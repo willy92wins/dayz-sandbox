@@ -2032,14 +2032,19 @@ class TestSTiempoOfflineOracle(unittest.TestCase):
             self.assertEqual(by_id["ENV-01"], "fail")
 
     def test_neg_anti_fabrication_declared_time_advance_without_two_separated_reads(self) -> None:
-        # 4) Avance temporal declarado con una sola lectura (b_read_op_id == partial_read_op_id) -> nunca PASA
+        # 4) Avance temporal declarado con una sola lectura para b_read y partial_read -> nunca PASA
+        # Eliminamos el partial_read de bridge.jsonl para que solo quede b_read
         with tempfile.TemporaryDirectory() as tmp:
             pdir = Path(tmp) / "run_single_read"
-            _build_synthetic_part(pdir)
-            spath = pdir / "samples" / "scenario.jsonl"
-            srows = f03_common.read_jsonl(spath)
-            srows[-1]["partial_read_op_id"] = srows[-1]["b_read_op_id"]
-            spath.write_text("\n".join(json.dumps(r, sort_keys=True) for r in srows) + "\n", encoding="utf-8")
+            info = _build_synthetic_part(pdir)
+            partial_read_id = info["ops"]["partial_read_op_id"]
+            bpath = pdir / "samples" / "bridge.jsonl"
+            rows = [
+                r
+                for r in f03_common.read_jsonl(bpath)
+                if r.get("op_id") != partial_read_id and partial_read_id not in (r.get("op_ids") or [])
+            ]
+            bpath.write_text("\n".join(json.dumps(r, sort_keys=True) for r in rows) + "\n", encoding="utf-8")
 
             v = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
             self.assertNotEqual(v["exit_code"], 0)
@@ -2047,17 +2052,42 @@ class TestSTiempoOfflineOracle(unittest.TestCase):
             self.assertIn(by_id["ENV-03"], ("fail", "missing"))
 
     def test_neg_anti_fabrication_env_set_without_subsequent_env_read(self) -> None:
-        # 5) Cambio de clima con solo env_set y sin env_read posterior -> INCONCLUSO (missing)
+        # 5) Cambio de clima (b_set) con solo env_set y sin env_read posterior -> INCONCLUSO (missing)
+        # Eliminamos TODAS las lecturas entre b_set y partial_set de bridge.jsonl
         with tempfile.TemporaryDirectory() as tmp:
             pdir = Path(tmp) / "run_no_read"
             info = _build_synthetic_part(pdir)
-            b_read_id = info["ops"]["b_read_op_id"]
+            b_set_id = info["ops"]["b_set_op_id"]
+            partial_set_id = info["ops"]["partial_set_op_id"]
             bpath = pdir / "samples" / "bridge.jsonl"
-            rows = [
-                r
-                for r in f03_common.read_jsonl(bpath)
-                if r.get("op_id") != b_read_id and b_read_id not in (r.get("op_ids") or [])
-            ]
+            bridge_rows = f03_common.read_jsonl(bpath)
+            
+            # Usar el indice para encontrar bridge_pos de b_set y partial_set
+            idx = s_tiempo_eval._index_bridge(bridge_rows)
+            b_set_pos = idx["enq_by_op"].get(b_set_id, {}).get("_bridge_pos", -1)
+            partial_set_pos = idx["enq_by_op"].get(partial_set_id, {}).get("_bridge_pos", -1)
+            
+            # Filtrar: eliminar todos los env_read (enq, poll, deliver, result) entre b_set y partial_set
+            rows = []
+            for r in bridge_rows:
+                if r.get("ev") == "enq" and r.get("verb") == "env_read":
+                    # Buscar el bridge_pos de este env_read en el indice
+                    pos = idx["enq_by_op"].get(r.get("op_id"), {}).get("_bridge_pos", -1)
+                    if b_set_pos >= 0 and partial_set_pos >= 0 and b_set_pos < pos < partial_set_pos:
+                        continue  # saltar este env_read
+                if r.get("ev") in ("poll", "deliver", "result"):
+                    op_ids = r.get("op_ids") or [r.get("op_id")]
+                    # Verificar si alguno de los op_ids corresponde a un env_read entre b_set y partial_set
+                    skip = False
+                    for oid in op_ids:
+                        pos2 = idx["enq_by_op"].get(oid, {}).get("_bridge_pos", -1)
+                        if b_set_pos >= 0 and partial_set_pos >= 0 and b_set_pos < pos2 < partial_set_pos:
+                            skip = True
+                            break
+                    if skip:
+                        continue
+                rows.append(r)
+
             bpath.write_text("\n".join(json.dumps(r, sort_keys=True) for r in rows) + "\n", encoding="utf-8")
 
             v = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
@@ -2111,6 +2141,441 @@ class TestSTiempoOfflineOracle(unittest.TestCase):
             self.assertEqual(v["exit_code"], 1)
             by_id = {c["id"]: c["status"] for c in v["checks"]}
             self.assertEqual(by_id["ENV-03"], "fail")
+
+
+    # --- Tests negativos para los 7 BLOQ de Sol (deben dar FALLA o INCONCLUSO, nunca PASS) ---
+
+    def test_neg_sol1_runner_hints_decide_ops(self) -> None:
+        """BLOQ 1: Fabricacion eliminando a_clean_set/a_clean_read y usando lecturas S2 como sustitutos;
+        reutilizando lluvia restaurada para acreditar nubes y niebla."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "run_sol1"
+            info = _build_synthetic_part(pdir)
+            
+            # Eliminar a_clean_set y a_clean_read de bridge.jsonl
+            a_clean_set_id = info["ops"]["a_clean_set_op_id"]
+            a_clean_read_id = info["ops"]["a_clean_read_op_id"]
+            bpath = pdir / "samples" / "bridge.jsonl"
+            rows = [
+                r for r in f03_common.read_jsonl(bpath)
+                if r.get("op_id") not in (a_clean_set_id, a_clean_read_id)
+                and a_clean_set_id not in (r.get("op_ids") or [])
+                and a_clean_read_id not in (r.get("op_ids") or [])
+            ]
+            bpath.write_text("\n".join(json.dumps(r, sort_keys=True) for r in rows) + "\n", encoding="utf-8")
+            
+            # Tambien eliminar de scenario.jsonl
+            spath = pdir / "samples" / "scenario.jsonl"
+            srows = f03_common.read_jsonl(spath)
+            srows = [r for r in srows if not isinstance(r, dict) or r.get("ev") != "scenario_summary" or
+                     (r.get("a_clean_set_op_id") != a_clean_set_id and r.get("a_clean_read_op_id") != a_clean_read_id)]
+            spath.write_text("\n".join(json.dumps(r, sort_keys=True) for r in srows) + "\n", encoding="utf-8")
+
+            v = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertNotEqual(v["exit_code"], 0, "BLOQ 1: fabricacion sin a_clean_set/read deberia fallar")
+            by_id = {c["id"]: c["status"] for c in v["checks"]}
+            # ENV-03 debe fallar porque falta a_clean_read
+            self.assertIn(by_id["ENV-03"], ("fail", "missing"))
+
+    def test_neg_sol2_pre_post_not_enclosing_s2(self) -> None:
+        """BLOQ 2: Fabricacion intercambiando pre/post y reutilizando lecturas antes de los rechazos."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "run_sol2"
+            info = _build_synthetic_part(pdir)
+            
+            # Intercambiar el orden temporal de pre y post en bridge.jsonl
+            # Hacer que post_read tenga tick_ms menor que pre_read
+            pre_id = info["ops"]["pre_op_id"]
+            post_id = info["ops"]["post_op_id"]
+            bpath = pdir / "samples" / "bridge.jsonl"
+            bridge_rows = f03_common.read_jsonl(bpath)
+            
+            # Encontrar los result events de pre y post y intercambiar sus tick_ms/dtsum_ms en el payload
+            pre_result = None
+            post_result = None
+            for r in bridge_rows:
+                if r.get("ev") == "result" and r.get("op_id") == pre_id:
+                    pre_result = r
+                elif r.get("ev") == "result" and r.get("op_id") == post_id:
+                    post_result = r
+            
+            if pre_result and post_result:
+                pre_res = pre_result.get("result", {})
+                post_res = post_result.get("result", {})
+                if pre_res.get("read", {}).get("has") == ["payload"] and post_res.get("read", {}).get("has") == ["payload"]:
+                    try:
+                        pre_unp = wire.unpack_payload(pre_res["read"])
+                        post_unp = wire.unpack_payload(post_res["read"])
+                        # Intercambiar tick_ms y dtsum_ms
+                        pre_tick = pre_unp["num"]["tick_ms"]
+                        pre_dtsum = pre_unp["num"]["dtsum_ms"]
+                        post_tick = post_unp["num"]["tick_ms"]
+                        post_dtsum = post_unp["num"]["dtsum_ms"]
+                        pre_unp["num"]["tick_ms"] = post_tick
+                        pre_unp["num"]["dtsum_ms"] = post_dtsum
+                        post_unp["num"]["tick_ms"] = pre_tick
+                        post_unp["num"]["dtsum_ms"] = pre_dtsum
+                        # Re-empacar
+                        pre_new_read = _pack(num=pre_unp["num"], str_map=pre_unp["str"], rows=pre_unp["rows"], ncol=pre_unp["ncol"], scol=pre_unp["scol"])
+                        pre_new_read["has"] = ["payload"]
+                        pre_res["read"] = pre_new_read
+                        post_new_read = _pack(num=post_unp["num"], str_map=post_unp["str"], rows=post_unp["rows"], ncol=post_unp["ncol"], scol=post_unp["scol"])
+                        post_new_read["has"] = ["payload"]
+                        post_res["read"] = post_new_read
+                        # Recalcular body_len
+                        for res, res_ev in [(pre_res, pre_result), (post_res, post_result)]:
+                            res_obj = dict(res)
+                            res_bytes = json.dumps(res_obj, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+                            res_ev["body_len"] = len(res_bytes)
+                            res_ev["result"] = res_obj
+                    except ValueError:
+                        pass
+            
+            # Tambien actualizar scenario.jsonl para que sea consistente (aunque el evaluador lo ignora)
+            spath = pdir / "samples" / "scenario.jsonl"
+            srows = f03_common.read_jsonl(spath)
+            for r in srows:
+                if isinstance(r, dict) and r.get("ev") == "scenario_summary":
+                    pre_id = r.get("pre_op_id")
+                    post_id = r.get("post_op_id")
+                    if pre_id and post_id:
+                        r["pre_op_id"] = post_id
+                        r["post_op_id"] = pre_id
+            spath.write_text("\n".join(json.dumps(r, sort_keys=True) for r in srows) + "\n", encoding="utf-8")
+            
+            bpath.write_text("\n".join(json.dumps(r, sort_keys=True) for r in bridge_rows) + "\n", encoding="utf-8")
+
+            v = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertNotEqual(v["exit_code"], 0, "BLOQ 2: pre/post intercambiados deberian fallar")
+            by_id = {c["id"]: c["status"] for c in v["checks"]}
+            self.assertEqual(by_id["ENV-04"], "fail")
+
+    def test_neg_sol3_env04_not_accrediting_cases(self) -> None:
+        """BLOQ 3: Fabricacion sustituyendo invalidos por copias del mismo caso y aceptaciones por solicitud ajena."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "run_sol3"
+            info = _build_synthetic_part(pdir)
+            
+            # En scenario.jsonl, reemplazar los 10 invalid_cases por 6 copias de overcast=1.20 y 4 de fecha invalida
+            # y reemplazar accepted por copias de una solicitud valida ajena
+            spath = pdir / "samples" / "scenario.jsonl"
+            srows = f03_common.read_jsonl(spath)
+            new_srows = []
+            for r in srows:
+                if isinstance(r, dict) and r.get("ev") == "backend_gate" and r.get("step") == "S2":
+                    if r.get("decision") == "rejected":
+                        # Saltar los rechazos originales
+                        continue
+                new_srows.append(r)
+            # Anadir 6 rechazos de overcast=1.20 y 4 de fecha invalida (todos iguales)
+            for i in range(6):
+                new_srows.append({
+                    "ev": "backend_gate", "step": "S2", "case_id": f"invalid_fake_{i}",
+                    "decision": "rejected", "reason": "out_of_range",
+                    "request": {"overcast": 1.20, "fog": 0.25, "rain": 0.0, "time_mult": 1.0,
+                                "year_n": 2026, "month_n": 6, "day_n": 15, "hour_n": 12, "minute_n": 0},
+                    "h_ms": 300000.0 + i * 10.0
+                })
+            for i in range(4):
+                new_srows.append({
+                    "ev": "backend_gate", "step": "S2", "case_id": f"invalid_fake_{i+6}",
+                    "decision": "rejected", "reason": "bad_date",
+                    "request": {"overcast": 0.85, "fog": 0.25, "rain": 0.6, "time_mult": 1.0,
+                                "year_n": 2026, "month_n": 13, "day_n": 15, "hour_n": 12, "minute_n": 0},
+                    "h_ms": 300060.0 + i * 10.0
+                })
+            spath.write_text("\n".join(json.dumps(r, sort_keys=True) for r in new_srows) + "\n", encoding="utf-8")
+
+            v = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertNotEqual(v["exit_code"], 0, "BLOQ 3: invalidos duplicados deberian fallar")
+            by_id = {c["id"]: c["status"] for c in v["checks"]}
+            self.assertEqual(by_id["ENV-04"], "fail")
+
+    def test_neg_sol4_worst_witnesses_recycled(self) -> None:
+        """BLOQ 4: Fabricacion copiando la primera fila periodica a las posteriores, reciclando testigos worst_*."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "run_sol4"
+            info = _build_synthetic_part(pdir)
+            
+            # En bridge.jsonl, reemplazar las filas watch_rows (job_read) para que todas tengan los mismos worst_*
+            # de la primera fila PERIODIC, cambiando solo tick_ms, dtsum_ms, frame, date
+            bpath = pdir / "samples" / "bridge.jsonl"
+            bridge_rows = f03_common.read_jsonl(bpath)
+            
+            # Encontrar op_ids de job_read desde los eventos enq
+            job_read_op_ids = set()
+            for r in bridge_rows:
+                if r.get("ev") == "enq" and r.get("verb") == "job_read":
+                    job_read_op_ids.add(r.get("op_id"))
+            
+            # Encontrar la primera fila PERIODIC en las job_read results
+            first_periodic_row = None
+            for r in bridge_rows:
+                if r.get("ev") == "result" and r.get("op_id") in job_read_op_ids:
+                    res = r.get("result", {})
+                    if res.get("read", {}).get("has") == ["payload"]:
+                        try:
+                            unp = wire.unpack_payload(res["read"])
+                            for row in unp["rows"]:
+                                if float(row.get("row_kind_n", -1)) == s_tiempo_eval.ROW_KIND_PERIODIC:
+                                    first_periodic_row = dict(row)
+                                    break
+                        except ValueError:
+                            pass
+                    if first_periodic_row:
+                        break
+            
+            if first_periodic_row:
+                worst_keys = ["worst_date_tick_ms", "worst_year_n", "worst_month_n", 
+                             "worst_day_n", "worst_hour_n", "worst_minute_n"]
+                worst_values = {k: first_periodic_row[k] for k in worst_keys}
+                
+                # Modificar todas las job_read results para usar los mismos worst_*
+                new_rows = []
+                for r in bridge_rows:
+                    if r.get("ev") == "result" and r.get("op_id") in job_read_op_ids:
+                        res = r.get("result", {})
+                        if res.get("read", {}).get("has") == ["payload"]:
+                            try:
+                                unp = wire.unpack_payload(res["read"])
+                                for row in unp["rows"]:
+                                    if float(row.get("row_kind_n", -1)) in (s_tiempo_eval.ROW_KIND_PERIODIC, s_tiempo_eval.ROW_KIND_FINAL):
+                                        for k in worst_keys:
+                                            row[k] = worst_values[k]
+                                # Re-empacar usando el helper _pack
+                                new_read = _pack(
+                                    num={"page_n": unp["num"]["page_n"], "page_size_n": unp["num"]["page_size_n"],
+                                         "pages_n": unp["num"]["pages_n"], "rows_total_n": unp["num"]["rows_total_n"],
+                                         "truncated_b": unp["num"]["truncated_b"]},
+                                    str_map=unp["str"],
+                                    rows=unp["rows"],
+                                    ncol=unp["ncol"],
+                                    scol=unp["scol"],
+                                )
+                                new_read["has"] = ["payload"]
+                                res["read"] = new_read
+                                # Recalcular body_len
+                                res_obj = dict(res)
+                                res_bytes = json.dumps(res_obj, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+                                r["body_len"] = len(res_bytes)
+                                r["result"] = res_obj
+                            except ValueError:
+                                pass
+                    new_rows.append(r)
+                bpath.write_text("\n".join(json.dumps(r, sort_keys=True) for r in new_rows) + "\n", encoding="utf-8")
+
+            v = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertNotEqual(v["exit_code"], 0, "BLOQ 4: testigos worst_* reciclados deberian fallar")
+            by_id = {c["id"]: c["status"] for c in v["checks"]}
+            # ENV-01 deberia fallar por worst_witness_out_of_slice
+            self.assertIn(by_id["ENV-01"], ("fail", "missing"))
+
+    def test_neg_sol5_env02_impossible_temporal_coverage(self) -> None:
+        """BLOQ 5: Fabricacion con slice_dur_dtsum_ms=15000, frames=150, max_dt=0.001 (imposible)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "run_sol5"
+            info = _build_synthetic_part(pdir)
+            
+            # En bridge.jsonl, modificar las job_read rows PERIODIC/FINAL para tener slice_dur_dtsum_ms=15000
+            # pero slice_max_dt_ms=0.001 y slice_frames_n=150 (imposible: 150 * 0.001 = 0.15 << 15000)
+            bpath = pdir / "samples" / "bridge.jsonl"
+            bridge_rows = f03_common.read_jsonl(bpath)
+            
+            # Encontrar op_ids de job_read desde los eventos enq
+            job_read_op_ids = set()
+            for r in bridge_rows:
+                if r.get("ev") == "enq" and r.get("verb") == "job_read":
+                    job_read_op_ids.add(r.get("op_id"))
+            
+            new_rows = []
+            for r in bridge_rows:
+                if r.get("ev") == "result" and r.get("op_id") in job_read_op_ids:
+                    res = r.get("result", {})
+                    if res.get("read", {}).get("has") == ["payload"]:
+                        try:
+                            unp = wire.unpack_payload(res["read"])
+                            for row in unp["rows"]:
+                                if float(row.get("row_kind_n", -1)) in (s_tiempo_eval.ROW_KIND_PERIODIC, s_tiempo_eval.ROW_KIND_FINAL):
+                                    row["slice_dur_dtsum_ms"] = 15000.0
+                                    row["slice_max_dt_ms"] = 0.001
+                                    row["slice_frames_n"] = 150.0
+                            new_read = _pack(
+                                num={"page_n": unp["num"]["page_n"], "page_size_n": unp["num"]["page_size_n"],
+                                     "pages_n": unp["num"]["pages_n"], "rows_total_n": unp["num"]["rows_total_n"],
+                                     "truncated_b": unp["num"]["truncated_b"]},
+                                str_map=unp["str"],
+                                rows=unp["rows"],
+                                ncol=unp["ncol"],
+                                scol=unp["scol"],
+                            )
+                            new_read["has"] = ["payload"]
+                            res["read"] = new_read
+                            res_obj = dict(res)
+                            res_bytes = json.dumps(res_obj, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+                            r["body_len"] = len(res_bytes)
+                            r["result"] = res_obj
+                        except ValueError:
+                            pass
+                    new_rows.append(r)
+                else:
+                    new_rows.append(r)
+            bpath.write_text("\n".join(json.dumps(r, sort_keys=True) for r in new_rows) + "\n", encoding="utf-8")
+
+            v = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertNotEqual(v["exit_code"], 0, "BLOQ 5: cobertura temporal imposible deberia fallar")
+            by_id = {c["id"]: c["status"] for c in v["checks"]}
+            self.assertEqual(by_id["ENV-02"], "fail")
+
+    def test_neg_sol6_counters_convergence_not_verified(self) -> None:
+        """BLOQ 6: Fabricacion con env_set_count_n=0, s0_read en 1100ms declarando convergencia en 1999ms."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "run_sol6"
+            info = _build_synthetic_part(pdir)
+            
+            # Poner todos los env_set_count_n a 0 en bridge.jsonl
+            bpath = pdir / "samples" / "bridge.jsonl"
+            bridge_rows = f03_common.read_jsonl(bpath)
+            
+            # Encontrar op_ids de env_set y env_read desde los eventos enq
+            env_set_read_op_ids = set()
+            for r in bridge_rows:
+                if r.get("ev") == "enq" and r.get("verb") in ("env_set", "env_read"):
+                    env_set_read_op_ids.add(r.get("op_id"))
+            
+            new_rows = []
+            for r in bridge_rows:
+                if r.get("ev") == "result" and r.get("op_id") in env_set_read_op_ids:
+                    res = r.get("result", {})
+                    if res.get("read", {}).get("has") == ["payload"]:
+                        try:
+                            unp = wire.unpack_payload(res["read"])
+                            unp["num"]["env_set_count_n"] = 0.0
+                            new_read = _pack(
+                                num=unp["num"], str_map=unp["str"],
+                                rows=unp["rows"], ncol=unp["ncol"], scol=unp["scol"]
+                            )
+                            new_read["has"] = ["payload"]
+                            res["read"] = new_read
+                            res_obj = dict(res)
+                            res_bytes = json.dumps(res_obj, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+                            r["body_len"] = len(res_bytes)
+                            r["result"] = res_obj
+                        except ValueError:
+                            pass
+                    new_rows.append(r)
+                else:
+                    new_rows.append(r)
+            bpath.write_text("\n".join(json.dumps(r, sort_keys=True) for r in new_rows) + "\n", encoding="utf-8")
+            
+            # Tambien modificar s0_read para declarar convergencia en 1999ms (tick_ms=1100, conv_tick_ms=1999)
+            # Buscar el s0_read result y modificar su conv_tick_ms
+            s0_read_id = info["ops"]["s0_read_op_id"]
+            for r in new_rows:
+                if r.get("ev") == "result" and r.get("op_id") == s0_read_id:
+                    res = r.get("result", {})
+                    if res.get("read", {}).get("has") == ["payload"]:
+                        try:
+                            unp = wire.unpack_payload(res["read"])
+                            unp["num"]["conv_tick_ms"] = 1999.0
+                            unp["num"]["conv_dtsum_ms"] = 1999.0
+                            new_read = _pack(
+                                num=unp["num"], str_map=unp["str"],
+                                rows=unp["rows"], ncol=unp["ncol"], scol=unp["scol"]
+                            )
+                            new_read["has"] = ["payload"]
+                            res["read"] = new_read
+                            res_obj = dict(res)
+                            res_bytes = json.dumps(res_obj, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+                            r["body_len"] = len(res_bytes)
+                            r["result"] = res_obj
+                        except ValueError:
+                            pass
+            
+            # Re-escribir bridge.jsonl con la modificacion adicional
+            bpath.write_text("\n".join(json.dumps(r, sort_keys=True) for r in new_rows) + "\n", encoding="utf-8")
+
+            v = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertNotEqual(v["exit_code"], 0, "BLOQ 6: contadores y convergencia fabricados deberian fallar")
+            by_id = {c["id"]: c["status"] for c in v["checks"]}
+            # ENV-00 falla por convergencia declarada fuera de plazo, ENV-04 por env_set_count_n
+            self.assertIn(by_id["ENV-00"], ("fail", "missing"))
+            self.assertIn(by_id["ENV-04"], ("fail", "missing"))
+
+    def test_neg_sol7_e2e_fabricated_runner(self) -> None:
+        """BLOQ 7: Runner fabricador que escribe trazas sinteticas sin ejecutar nada."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "run_sol7"
+            # Crear una parte con bridge.jsonl y scenario.jsonl minimos que parezcan validos
+            # pero sin operaciones reales ejecutadas
+            pdir.mkdir(parents=True)
+            samples_dir = pdir / "samples"
+            samples_dir.mkdir()
+            
+            # bridge.jsonl minimo: hello + un env_set + env_read + env_watch_start + job_read
+            cases = s_tiempo_eval.load_cases()
+            baseline_init = cases["baseline_init"]
+            preset_a = cases["preset_a"]
+            
+            op_nonce = "ffffffffffffffff"
+            tb = _BridgeTraceBuilder(op_nonce=op_nonce)
+            identity, probe_ver = _repo_identity(build="offline")
+            tb.add_hellos(build="offline", probe_ver=probe_ver)
+            
+            # Solo S0 y S1 minimos, sin S2-S4
+            tb.add_op(verb="env_set", enq_str={"qa_fault": wire.QA_FAULT_NONE},
+                     enq_num={k: float(v) for k, v in baseline_init.items()},
+                     res_num=_make_24_scalars(date_dict=baseline_init, conv_b=1.0, conv_tick_ms=1000.0, conv_dtsum_ms=0.0))
+            tb.add_op(verb="env_read", enq_str={"qa_fault": wire.QA_FAULT_NONE}, enq_num={},
+                     res_num=_make_24_scalars(date_dict=baseline_init, conv_b=1.0))
+            
+            # env_watch_start con solo 1 fila INIT y 1 FINAL
+            job_id = f"{op_nonce}-job1"
+            tb.add_op(verb="env_watch_start", enq_num={"duration_ms": 300000.0, "sample_step_ms": 15000.0, "converge_budget_ms": 1000.0, "sim_run_ms": 300000.0},
+                     enq_str={"qa_fault": wire.QA_FAULT_NONE},
+                     res_str={"job": job_id, "resource": "env", "state": "running"})
+            
+            # Fila INIT
+            init_row = _make_watch_row(seq_n=0, row_kind_n=s_tiempo_eval.ROW_KIND_INIT,
+                                       frame=10.0, tick_ms=2000.0, dtsum_ms=0.0, date_dict=preset_a)
+            # Fila FINAL (sin PERIODIC intermedias - cobertura insuficiente)
+            final_row = _make_watch_row(seq_n=1, row_kind_n=s_tiempo_eval.ROW_KIND_FINAL,
+                                        frame=3020.0, tick_ms=302000.0, dtsum_ms=300000.0, date_dict=preset_a,
+                                        slice_frames_n=3010.0, slice_dur_dtsum_ms=300000.0, slice_max_dt_ms=100.0)
+            
+            page_size = 4
+            tb.add_op(verb="job_read", enq_str={"job": job_id}, enq_num={"page_n": 0.0},
+                     res_str={"job": job_id, "reason": "done", "state": "done"},
+                     res_num={"page_n": 0.0, "page_size_n": float(page_size), "pages_n": 1.0, "rows_total_n": 2.0, "truncated_b": 0.0},
+                     res_rows=[init_row, final_row], ncol=s_tiempo_eval.ENV_WATCH_COLS)
+            
+            # s1_end_read
+            tb.add_op(verb="env_read", enq_str={"qa_fault": wire.QA_FAULT_NONE}, enq_num={},
+                     res_num=_make_24_scalars(date_dict=preset_a, conv_b=1.0, tick_ms=302000.0, dtsum_ms=300000.0, frame=3020.0))
+            
+            # scenario.jsonl minimo
+            tb.scenario_rows.append({"ev": "scenario_summary"})
+            
+            bridge_text = "\n".join(json.dumps(r, sort_keys=True) for r in tb.bridge_rows) + "\n"
+            (samples_dir / "bridge.jsonl").write_text(bridge_text, encoding="utf-8")
+            scen_text = "\n".join(json.dumps(r, sort_keys=True) for r in tb.scenario_rows) + "\n"
+            (samples_dir / "scenario.jsonl").write_text(scen_text, encoding="utf-8")
+            
+            manifest = {
+                "argv": ["s_tiempo_run.py", "--part", "run_sol7"],
+                "both": True, "build": "offline",
+                "execution_identity": {"mode": "offline", "part": "run_sol7"},
+                "faults": [], "id": "S-tiempo", "identity": identity,
+                "kind": "spike", "params": dict(identity["params"]),
+                "schema": gate_core.SCHEMA_MANIFEST, "started_utc": gate_core.utc_now(),
+            }
+            gate_core.write_json(pdir / "manifest.json", manifest)
+            gate_core.write_json(pdir / "part.json", {"build": "offline", "fault": None, "op_nonce": op_nonce, "part": "run_sol7", "spike": "S-tiempo"})
+            
+            v = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertNotEqual(v["exit_code"], 0, "BLOQ 7: runner fabricador deberia fallar")
+            by_id = {c["id"]: c["status"] for c in v["checks"]}
+            # Debe fallar por falta de S2, S3, S4, o por cobertura insuficiente
+            self.assertTrue(any(c["status"] in ("fail", "missing") for c in v["checks"]))
 
 
 class TestSTiempoEndToEndOffline(unittest.TestCase):
