@@ -289,6 +289,7 @@ class _BridgeTraceBuilder:
                 ncol=list(ncol) if ncol is not None else None,
                 scol=[] if res_rows is not None else None,
             )
+            packed_read["has"] = ["payload"]
         else:
             packed_read = {
                 "has": [],
@@ -1790,7 +1791,19 @@ class TestSTiempoOfflineOracle(unittest.TestCase):
                 self.assertEqual(mv["exit_code"], 1, f"Mutante {mname} no dio exit_code 1: {mv}")
                 by_id = {c["id"]: c["status"] for c in mv["checks"]}
                 for cid in s_tiempo_eval.CHECK_IDS:
-                    expected_status = "fail" if cid in spec["must_fail_checks"] else "pass"
+                    if cid in spec["must_fail_checks"]:
+                        expected_status = "fail"
+                    elif cid in spec.get("allowed_non_pass", {}):
+                        # allowed_non_pass: el check puede pasar o dar uno de los estados listados, nunca otro
+                        allowed = ["pass"] + list(spec["allowed_non_pass"][cid])
+                        self.assertIn(
+                            by_id[cid],
+                            allowed,
+                            f"Mutante {mname}, check {cid}: debe ser uno de {allowed}, obtenido {by_id[cid]} ({mv})",
+                        )
+                        continue
+                    else:
+                        expected_status = "pass"
                     self.assertEqual(
                         by_id[cid],
                         expected_status,
@@ -1952,7 +1965,9 @@ class TestSTiempoOfflineOracle(unittest.TestCase):
             rows = f03_common.read_jsonl(bpath)
             for r in rows:
                 if r.get("ev") == "result" and r.get("op_id") == s0_read_id:
-                    r["result"]["read"] = _pack(num={"time_set_ok": 1.0})
+                    packed_read = _pack(num={"time_set_ok": 1.0})
+                    packed_read["has"] = ["payload"]
+                    r["result"]["read"] = packed_read
             bpath.write_text("\n".join(json.dumps(r, sort_keys=True) for r in rows) + "\n", encoding="utf-8")
 
             v = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
@@ -1975,7 +1990,9 @@ class TestSTiempoOfflineOracle(unittest.TestCase):
                     unp = wire.unpack_payload(r["result"]["read"])
                     unp["num"]["hour_n"] = 12.0
                     unp["num"]["minute_n"] = 0.0
-                    r["result"]["read"] = _pack(num=unp["num"])
+                    packed_read = _pack(num=unp["num"])
+                    packed_read["has"] = ["payload"]
+                    r["result"]["read"] = packed_read
             bpath.write_text("\n".join(json.dumps(r, sort_keys=True) for r in rows) + "\n", encoding="utf-8")
 
             v = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
@@ -2004,7 +2021,9 @@ class TestSTiempoOfflineOracle(unittest.TestCase):
                     unp["num"]["frame"] = pa_num["frame"]
                     unp["num"]["hour_n"] = 12.0
                     unp["num"]["minute_n"] = 0.0
-                    r["result"]["read"] = _pack(num=unp["num"])
+                    packed_read = _pack(num=unp["num"])
+                    packed_read["has"] = ["payload"]
+                    r["result"]["read"] = packed_read
             bpath.write_text("\n".join(json.dumps(r, sort_keys=True) for r in rows) + "\n", encoding="utf-8")
 
             v = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)

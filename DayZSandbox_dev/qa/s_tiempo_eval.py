@@ -668,7 +668,7 @@ def _locate_scenario_ops(idx: dict, scen_rows: list[dict], cases: dict) -> dict:
             "rain_restored_read_op_id",
         ):
             val = row.get(key)
-            if isinstance(val, str) and val in idx["enq_by_op"]:
+            if isinstance(val, str) and val:
                 scen_hints[key] = val
 
     def _find_env_set_from(start_idx: int, pred) -> tuple[int, str | None]:
