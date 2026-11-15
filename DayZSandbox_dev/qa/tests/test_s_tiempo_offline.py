@@ -23,6 +23,18 @@ QA_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = QA_DIR.parent
 
 
+def _pack(num=None, str_map=None, rows=None, ncol=None, scol=None):
+    """Adaptador a la firma real de wire.pack_payload(scalars_str, scalars_num, num_cols, str_cols, row_dicts).
+    Arreglo del integrador del 2026-11-15: los tests se escribieron con una firma inventada."""
+    return wire.pack_payload(
+        scalars_str=dict(str_map) if str_map else None,
+        scalars_num=dict(num) if num else None,
+        num_cols=list(ncol) if ncol else None,
+        str_cols=list(scol) if scol else None,
+        row_dicts=list(rows) if rows else None,
+    )
+
+
 def _add_minutes_to_date(base_date: dict, delta_minutes: float) -> dict[str, float]:
     dt = datetime(
         int(base_date["year_n"]),
@@ -270,7 +282,7 @@ class _BridgeTraceBuilder:
         }
 
         if status == "done":
-            packed_read = wire.pack_payload(
+            packed_read = _pack(
                 num=res_num or {},
                 str_map=res_str or {},
                 rows=res_rows or [],
@@ -1553,7 +1565,7 @@ class TestSTiempoOfflineOracle(unittest.TestCase):
         num24 = _make_24_scalars(date_dict=cases["preset_a"])
         self.assertEqual(len(num24), 24)
         self.assertEqual(set(num24.keys()), set(s_tiempo_eval.ENV_SCALAR_KEYS))
-        packed24 = wire.pack_payload(num=num24)
+        packed24 = _pack(num=num24)
         res24 = {
             "done_ms": 2000.0,
             "dup": False,
@@ -1582,7 +1594,7 @@ class TestSTiempoOfflineOracle(unittest.TestCase):
             for i in range(4)
         ]
         self.assertEqual(len(s_tiempo_eval.ENV_WATCH_COLS), 35)
-        packed_page = wire.pack_payload(
+        packed_page = _pack(
             num={"page_n": 0.0, "page_size_n": 4.0, "pages_n": 6.0, "rows_total_n": 21.0, "truncated_b": 0.0},
             str_map={"job": "1122334455667788-2", "reason": "done", "state": "done"},
             rows=rows4,
@@ -1940,7 +1952,7 @@ class TestSTiempoOfflineOracle(unittest.TestCase):
             rows = f03_common.read_jsonl(bpath)
             for r in rows:
                 if r.get("ev") == "result" and r.get("op_id") == s0_read_id:
-                    r["result"]["read"] = wire.pack_payload(num={"time_set_ok": 1.0})
+                    r["result"]["read"] = _pack(num={"time_set_ok": 1.0})
             bpath.write_text("\n".join(json.dumps(r, sort_keys=True) for r in rows) + "\n", encoding="utf-8")
 
             v = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
@@ -1963,7 +1975,7 @@ class TestSTiempoOfflineOracle(unittest.TestCase):
                     unp = wire.unpack_payload(r["result"]["read"])
                     unp["num"]["hour_n"] = 12.0
                     unp["num"]["minute_n"] = 0.0
-                    r["result"]["read"] = wire.pack_payload(num=unp["num"])
+                    r["result"]["read"] = _pack(num=unp["num"])
             bpath.write_text("\n".join(json.dumps(r, sort_keys=True) for r in rows) + "\n", encoding="utf-8")
 
             v = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
@@ -1992,7 +2004,7 @@ class TestSTiempoOfflineOracle(unittest.TestCase):
                     unp["num"]["frame"] = pa_num["frame"]
                     unp["num"]["hour_n"] = 12.0
                     unp["num"]["minute_n"] = 0.0
-                    r["result"]["read"] = wire.pack_payload(num=unp["num"])
+                    r["result"]["read"] = _pack(num=unp["num"])
             bpath.write_text("\n".join(json.dumps(r, sort_keys=True) for r in rows) + "\n", encoding="utf-8")
 
             v = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
