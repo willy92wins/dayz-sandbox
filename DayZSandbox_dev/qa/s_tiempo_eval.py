@@ -1817,6 +1817,35 @@ def _eval_env_04(idx: dict, ops: dict, scen_rows: list[dict], cases: dict, wire_
         if not isinstance(req, dict) or validate_env_request(req) != (True, "ok"):
             return _chk("ENV-04", "fail", "invalid_request_marked_accepted")
 
+    # BLOQ 3: cada aceptacion registrada debe corresponder, en orden, a un env_set realmente encolado en el bridge
+    # (mismos valores de la solicitud), y cada orden valid_set_keys debe quedar acreditada por una de ellas.
+    def _req_key(req) -> tuple | None:
+        try:
+            return tuple(sorted((str(k), float(v)) for k, v in req.items()))
+        except (TypeError, ValueError, AttributeError):
+            return None
+
+    srv_set_enqs = [e for e in idx["enq_list"] if e.get("verb") == "env_set" and e.get("peer") == "server"]
+    enq_nums = [_unpack_enq_args(e)[1] for e in srv_set_enqs]
+    matched_op_ids: set[str] = set()
+    enq_pos = 0
+    for ar in accepted_rows:
+        req = ar["request"]
+        want = _req_key(req)
+        hit = None
+        for j in range(enq_pos, len(srv_set_enqs)):
+            have = _req_key({k: enq_nums[j].get(k) for k in req})
+            if want is not None and have == want:
+                hit = j
+                break
+        if hit is None:
+            return _chk("ENV-04", "fail", "accepted_row_without_enqueued_env_set")
+        matched_op_ids.add(str(srv_set_enqs[hit].get("op_id")))
+        enq_pos = hit + 1
+    for vk in valid_set_keys:
+        if str(ops.get(vk)) not in matched_op_ids:
+            return _chk("ENV-04", "fail", f"{vk}_without_matching_accepted_gate_row")
+
     # (b) Los 10 invalid_cases de S2 registran decision == "rejected" (6 "out_of_range", 4 "bad_date")
     expected_invalids = cases["invalid_cases"]
     if len(rejected_rows) != len(expected_invalids):
@@ -1839,6 +1868,12 @@ def _eval_env_04(idx: dict, ops: dict, scen_rows: list[dict], cases: dict, wire_
 
     if out_of_range_n != 6 or bad_date_n != 4:
         return _chk("ENV-04", "fail", f"rejected_reason_counts:{out_of_range_n}/{bad_date_n}")
+
+    # BLOQ 3: los rechazos son EXACTAMENTE los invalid_cases de la fixture, cada uno una vez (no copias del mismo caso)
+    if sorted(map(repr, (_req_key(rr["request"]) for rr in rejected_rows))) != sorted(
+        map(repr, (_req_key(c) for c in expected_invalids))
+    ):
+        return _chk("ENV-04", "fail", "rejected_requests_not_fixture_cases_each_once")
 
     return _chk("ENV-04", "pass", "ok")
 

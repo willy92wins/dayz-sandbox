@@ -22,6 +22,8 @@ import s_tiempo_run
 from tests import test_probe_static
 import wire
 
+# El PartContext real, fijado al importar: _install_recorder sustituye f03_common.PartContext por el wrapper.
+_REAL_PART_CONTEXT = f03_common.PartContext
 QA_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = QA_DIR.parent
 
@@ -40,6 +42,7 @@ class _IndependentBridgeRecorder:
         self._original_writer: f03_common._JsonlWriter | None = None
         self._part_context: f03_common.PartContext | None = None
         self._bridge_path = bridge_path
+        self.part_name: str | None = None
         self._file_handle = None
         if bridge_path is not None:
             bridge_path.parent.mkdir(parents=True, exist_ok=True)
@@ -117,6 +120,10 @@ class _IndependentBridgeRecorder:
 class _PartContextWithRecorder:
     """Wrapper de PartContext que incluye registro independiente automatico."""
 
+    # Gancho opcional (lo fija _install_recorder): se ejecuta con peers ya registrados y antes de que el runner
+    # mande su primera orden. Sirve para ensuciar el mundo antes de S0.
+    pre_run_hook = None
+
     def __init__(self, *args, **kwargs):
         # Extraer base_dir y part_name para construir la ruta del bridge
         base_dir = kwargs.get("base_dir") or (args[0] if args else None)
@@ -125,7 +132,8 @@ class _PartContextWithRecorder:
         if base_dir is not None and part_name is not None:
             bridge_path = Path(base_dir) / part_name / "samples" / "bridge.jsonl"
         self.recorder = _IndependentBridgeRecorder(bridge_path)
-        self.ctx = f03_common.PartContext(*args, **kwargs)
+        self.recorder.part_name = part_name
+        self.ctx = _REAL_PART_CONTEXT(*args, **kwargs)
         # Guardar el open original
         self._original_open = self.ctx.open
         # Sobrescribir open para usar nuestro recorder como writer
@@ -183,7 +191,21 @@ class _PartContextWithRecorder:
             if self.ctx.startup_reason is None:
                 self.ctx.startup_reason = self.ctx._verify_hello_events()
 
+        self.recorder.capture_peer_pids()
+        hook = self.pre_run_hook
+        if hook is not None and self.ctx.startup_reason is None:
+            hook(self.ctx)
         self.ctx.finalize_manifest()
+
+    def open(self):
+        self._open_with_recorder()
+
+    def close(self):
+        try:
+            self.recorder.capture_peer_pids()
+        finally:
+            self.recorder.detach()
+            self.ctx.close()
 
     def __enter__(self):
         self.ctx.__enter__()
@@ -201,7 +223,7 @@ class _PartContextWithRecorder:
         return getattr(self.ctx, name)
 
 
-def _fabricated_runner(args, evidence: Path, argv: list[str]) -> int:
+def _fabricated_runner(args, evidence: Path, argv: list[str], *, real_context: bool = False) -> int:
     """Runner fabricador que escribe evidencias sinteticas SIN ejecutar PartContext ni peers.
 
     Este es el negativo del BLOQ 7: el e2e debe detectarlo porque el registro
@@ -228,6 +250,14 @@ def _fabricated_runner(args, evidence: Path, argv: list[str]) -> int:
         samples_dir = part_dir / "samples"
         samples_dir.mkdir(parents=True, exist_ok=True)
 
+        if real_context:
+            # Fabricador a medias: abre un PartContext real (peers y hello reales) y despues SOBRESCRIBE las trazas.
+            with f03_common.PartContext(
+                base_dir=ev_dir, part_name=part_name, spike_id="S-tiempo", args=args, argv=argv,
+                spawn_offline_peers=True,
+            ) as real_ctx:
+                real_ctx.wait_for_peers(20.0)
+
         op_nonce = secrets.token_hex(8)
         fault = part_name.replace("mut-", "") if part_name.startswith("mut-") else None
         info = _build_synthetic_part(part_dir, fault=fault, op_nonce=op_nonce, include_scenario_summary=False)
@@ -253,6 +283,239 @@ def _fabricated_runner(args, evidence: Path, argv: list[str]) -> int:
     verdict = gate_core.make_verdict("S-tiempo", 0, reasons=[])
     gate_core.write_json(ev_dir / "verdict.json", verdict)
     return 0
+
+
+_E2E_PARTS = (
+    "run",
+    "mut-forecast_only_overcast",
+    "mut-forecast_only_fog",
+    "mut-forecast_only_rain",
+    "mut-time_drift",
+    "mut-time_blip",
+    "mut-bypass_range_gate",
+)
+
+
+class _RecorderRegistry:
+    """Todos los PartContext (con su registro independiente) creados mientras el recorder esta instalado."""
+
+    def __init__(self) -> None:
+        self.wrappers: list[_PartContextWithRecorder] = []
+        self._lock = threading.Lock()
+
+    def add(self, wrapper: "_PartContextWithRecorder") -> None:
+        with self._lock:
+            self.wrappers.append(wrapper)
+
+    def for_part(self, part_name: str) -> list["_PartContextWithRecorder"]:
+        with self._lock:
+            return [w for w in self.wrappers if w.recorder.part_name == part_name]
+
+
+class _InstalledRecorder:
+    """Context manager: sustituye PartContext por el wrapper con registro en TODO modulo que lo importe."""
+
+    def __init__(self, registry: _RecorderRegistry, pre_run_hook=None) -> None:
+        self.registry = registry
+        self.pre_run_hook = pre_run_hook
+        self._patches: list = []
+
+    def __enter__(self) -> _RecorderRegistry:
+        import sys
+
+        orig = _REAL_PART_CONTEXT
+        registry = self.registry
+        hook = self.pre_run_hook
+
+        class _Meta(type):
+            def __getattr__(cls, name):  # classmethods del PartContext real
+                return getattr(orig, name)
+
+        class _Patched(_PartContextWithRecorder, metaclass=_Meta):
+            pre_run_hook = staticmethod(hook) if hook is not None else None
+
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                registry.add(self)
+
+        for mod in list(sys.modules.values()):
+            try:
+                if getattr(mod, "PartContext", None) is orig:
+                    p = mock.patch.object(mod, "PartContext", _Patched)
+                    p.start()
+                    self._patches.append(p)
+            except Exception:
+                continue
+        return registry
+
+    def __exit__(self, exc_type, exc, tb) -> bool:
+        for p in reversed(self._patches):
+            p.stop()
+        self._patches.clear()
+        return False
+
+
+def _install_recorder(registry: _RecorderRegistry, pre_run_hook=None) -> _InstalledRecorder:
+    return _InstalledRecorder(registry, pre_run_hook)
+
+
+def _norm_row(row: dict) -> dict:
+    return json.loads(json.dumps(row, sort_keys=True, ensure_ascii=False))
+
+
+def _verify_e2e_with_recorder(out_dir, recorder: _RecorderRegistry) -> list[str]:
+    """Verificacion unica de los e2e contra el registro INDEPENDIENTE (BLOQ 7).
+
+    Devuelve la lista de problemas (vacia si todo casa). Nada de lo que decide se toma de campos que escribe
+    el runner: eventos y PIDs vienen del recorder (PartContext y QABridge reales del nucleo); el manifiesto solo
+    se contrasta, nunca se fia.
+    """
+    out_dir = Path(out_dir)
+    problems: list[str] = []
+
+    if not recorder.wrappers:
+        problems.append(
+            "registro independiente vacio: ningun PartContext/bridge real del nucleo se abrio, sin peers lanzados"
+        )
+
+    for part in _E2E_PARTS:
+        pdir = out_dir / part
+        wrappers = recorder.for_part(part)
+        if not wrappers:
+            problems.append(f"{part}: registro independiente vacio: no hay PartContext real ni bridge ni peers")
+            continue
+
+        events: list[dict] = []
+        for w in wrappers:
+            events.extend(w.recorder.get_events())
+        if not events:
+            problems.append(f"{part}: registro independiente sin eventos de bridge")
+            continue
+
+        # (1) peers reales (PIDs del registro, no del manifiesto)
+        pids_ok = False
+        for w in wrappers:
+            pids = w.recorder.get_peer_pids()
+            s, c = pids.get("server"), pids.get("client")
+            if (
+                isinstance(s, int) and isinstance(c, int) and not isinstance(s, bool) and not isinstance(c, bool)
+                and s > 0 and c > 0 and s != c
+            ):
+                pids_ok = True
+        if not pids_ok:
+            problems.append(f"{part}: falta de peers: el registro no tiene PIDs reales de server y client distintos")
+        hello_peers = {e.get("peer") for e in events if e.get("ev") == "hello" and e.get("http") == 200}
+        if not {"server", "client"} <= hello_peers:
+            problems.append(f"{part}: falta de peers: hello 200 registrado solo de {sorted(p for p in hello_peers if p)}")
+
+        # (2) el manifiesto no puede contradecir al registro
+        try:
+            man = gate_core.read_json(pdir / "manifest.json")
+            man_pids = (man.get("execution_identity") or {}).get("fake_peer_pids")
+        except Exception as exc:
+            man_pids = None
+            problems.append(f"{part}: manifest.json ilegible: {exc}")
+        if isinstance(man_pids, dict):
+            seen = [w.recorder.get_peer_pids() for w in wrappers]
+            if man_pids not in [{"server": p.get("server"), "client": p.get("client")} for p in seen]:
+                problems.append(f"{part}: fake_peer_pids del manifiesto {man_pids} no casan con el registro {seen}")
+
+        # (3) bridge.jsonl en disco == registro, fila a fila (op_id, verbo, argumentos, resultados)
+        bridge_path = pdir / "samples" / "bridge.jsonl"
+        if not bridge_path.is_file():
+            problems.append(f"{part}: falta samples/bridge.jsonl")
+            continue
+        disk = [_norm_row(r) for r in f03_common.read_jsonl(bridge_path)]
+        reg = [_norm_row(r) for r in events]
+        if disk != reg:
+            first = next((i for i, (a, b) in enumerate(zip(disk, reg)) if a != b), min(len(disk), len(reg)))
+            problems.append(
+                f"{part}: bridge.jsonl no casa con el registro independiente "
+                f"(disco {len(disk)} filas, registro {len(reg)}, primera diferencia en la fila {first})"
+            )
+
+        # (4) cada orden encolada: nonce de la parte, entrega con el mismo verbo/args y resolucion
+        enqs = [e for e in events if e.get("ev") == "enq"]
+        if not enqs:
+            problems.append(f"{part}: el registro no contiene ninguna orden enq (el runner no mando nada por el bridge)")
+        nonces = {str(w.ctx.op_nonce) for w in wrappers}
+        try:
+            part_nonce = gate_core.read_json(pdir / "part.json").get("op_nonce")
+        except Exception:
+            part_nonce = None
+        if part_nonce not in nonces:
+            problems.append(f"{part}: op_nonce de part.json {part_nonce!r} no es el del PartContext real {sorted(nonces)}")
+        delivers = {e.get("op_id"): e for e in events if e.get("ev") == "deliver"}
+        resolved = {
+            e.get("op_id")
+            for e in events
+            if (e.get("ev") == "result" and e.get("http") == 200) or e.get("ev") in ("expire", "lost")
+        }
+        for e in enqs:
+            oid = e.get("op_id")
+            if not isinstance(oid, str) or not any(oid.startswith(n + "-") for n in nonces):
+                problems.append(f"{part}: op_id {oid!r} sin el nonce de la parte")
+            d = delivers.get(oid)
+            if d is not None and (d.get("verb") != e.get("verb") or d.get("args") != e.get("args")):
+                problems.append(f"{part}: {oid}: la entrega no casa con la orden encolada (verbo/args)")
+            if d is None and oid not in resolved:
+                problems.append(f"{part}: {oid}: orden encolada sin entrega ni expiracion")
+            if d is not None and oid not in resolved:
+                problems.append(f"{part}: {oid}: orden entregada sin resultado")
+        if part == "run":
+            verbs = {e.get("verb") for e in enqs}
+            for need in ("env_set", "env_read", "env_watch_start", "job_read"):
+                if need not in verbs:
+                    problems.append(f"run: el registro no contiene ninguna orden {need}")
+
+    # (5) reevaluacion: evaluate() sobre cada parte y el agregado deben reproducir los verdict.json escritos
+    for part in _E2E_PARTS:
+        pdir = out_dir / part
+        vpath = pdir / "verdict.json"
+        if not (pdir / "manifest.json").is_file():
+            continue
+        if not vpath.is_file():
+            problems.append(f"{part}: falta verdict.json")
+            continue
+        try:
+            fresh = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            written = gate_core.read_json(vpath)
+            if fresh != written:
+                problems.append(f"{part}: la reevaluacion con s_tiempo_eval.evaluate no reproduce verdict.json")
+        except Exception as exc:
+            problems.append(f"{part}: la reevaluacion lanza {type(exc).__name__}: {exc}")
+    top = out_dir / "verdict.json"
+    if top.is_file() and all((out_dir / p / "verdict.json").is_file() for p in _E2E_PARTS):
+        before = top.read_bytes()
+        try:
+            agg = f03_common.aggregate_spike(out_dir, "S-tiempo")
+            if gate_core.read_json(top) != agg or top.read_bytes() != before:
+                problems.append("agregado: aggregate_spike no reproduce byte a byte el verdict.json escrito")
+        except Exception as exc:
+            problems.append(f"agregado: aggregate_spike lanza {type(exc).__name__}: {exc}")
+    elif not top.is_file():
+        problems.append("falta verdict.json agregado")
+    return problems
+
+
+def _snapshot_verdict_bytes(out_dir: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(out_dir)): p.read_bytes() for p in sorted(Path(out_dir).rglob("verdict.json"))}
+
+
+def _dirty_world_before_s0(ctx) -> None:
+    """Gancho: deja el mundo del peer en preset_a ANTES de que el runner haga S0 (el brief exige que S0 lo restablezca)."""
+    cases = s_tiempo_eval.load_cases()
+    out = f03_common.issue_one(
+        ctx,
+        "server",
+        "env_set",
+        wire.pack_payload(
+            scalars_str={"qa_fault": wire.QA_FAULT_NONE},
+            scalars_num={k: float(v) for k, v in cases["preset_a"].items()},
+        ),
+    )
+    if out.status != "done":
+        raise RuntimeError(f"no se pudo ensuciar el mundo antes de S0: {out.status}/{out.reason}")
 
 
 def _pack(num=None, str_map=None, rows=None, ncol=None, scol=None):
@@ -2482,46 +2745,65 @@ class TestSTiempoOfflineOracle(unittest.TestCase):
             by_id = {c["id"]: c["status"] for c in v["checks"]}
             self.assertEqual(by_id["ENV-04"], "fail")
 
+    @staticmethod
+    def _rewrite_scenario(pdir: Path, fn) -> None:
+        spath = pdir / "samples" / "scenario.jsonl"
+        rows = f03_common.read_jsonl(spath)
+        fn(rows)
+        spath.write_text("\n".join(json.dumps(r, sort_keys=True) for r in rows) + "\n", encoding="utf-8")
+
     def test_neg_sol3_env04_not_accrediting_cases(self) -> None:
-        """BLOQ 3: Fabricacion sustituyendo invalidos por copias del mismo caso y aceptaciones por solicitud ajena."""
+        """BLOQ 3: seis copias del mismo caso de overcast y cuatro de la misma fecha invalida, CON h_ms dentro de
+        pre/post (antes el test fallaba por h_ms fuera de la ventana, no por las copias). ENV-04 debe fallar por la
+        fixture."""
         with tempfile.TemporaryDirectory() as tmp:
             pdir = Path(tmp) / "run_sol3"
-            info = _build_synthetic_part(pdir)
-            
-            # En scenario.jsonl, reemplazar los 10 invalid_cases por 6 copias de overcast=1.20 y 4 de fecha invalida
-            # y reemplazar accepted por copias de una solicitud valida ajena
-            spath = pdir / "samples" / "scenario.jsonl"
-            srows = f03_common.read_jsonl(spath)
-            new_srows = []
-            for r in srows:
-                if isinstance(r, dict) and r.get("ev") == "backend_gate" and r.get("step") == "S2":
-                    if r.get("decision") == "rejected":
-                        # Saltar los rechazos originales
-                        continue
-                new_srows.append(r)
-            # Anadir 6 rechazos de overcast=1.20 y 4 de fecha invalida (todos iguales)
-            for i in range(6):
-                new_srows.append({
-                    "ev": "backend_gate", "step": "S2", "case_id": f"invalid_fake_{i}",
-                    "decision": "rejected", "reason": "out_of_range",
-                    "request": {"overcast": 1.20, "fog": 0.25, "rain": 0.0, "time_mult": 1.0,
-                                "year_n": 2026, "month_n": 6, "day_n": 15, "hour_n": 12, "minute_n": 0},
-                    "h_ms": 300000.0 + i * 10.0
-                })
-            for i in range(4):
-                new_srows.append({
-                    "ev": "backend_gate", "step": "S2", "case_id": f"invalid_fake_{i+6}",
-                    "decision": "rejected", "reason": "bad_date",
-                    "request": {"overcast": 0.85, "fog": 0.25, "rain": 0.6, "time_mult": 1.0,
-                                "year_n": 2026, "month_n": 13, "day_n": 15, "hour_n": 12, "minute_n": 0},
-                    "h_ms": 300060.0 + i * 10.0
-                })
-            spath.write_text("\n".join(json.dumps(r, sort_keys=True) for r in new_srows) + "\n", encoding="utf-8")
+            _build_synthetic_part(pdir)
 
+            def dup(rows):
+                rej = [r for r in rows if r.get("ev") == "backend_gate" and r.get("step") == "S2" and r.get("decision") == "rejected"]
+                oor = [r for r in rej if r["reason"] == "out_of_range"]
+                bad = [r for r in rej if r["reason"] == "bad_date"]
+                self.assertEqual((len(oor), len(bad)), (6, 4))
+                for grp in (oor, bad):
+                    for r in grp:
+                        r["request"] = dict(grp[0]["request"])
+
+            self._rewrite_scenario(pdir, dup)
             v = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
             self.assertNotEqual(v["exit_code"], 0, "BLOQ 3: invalidos duplicados deberian fallar")
-            by_id = {c["id"]: c["status"] for c in v["checks"]}
-            self.assertEqual(by_id["ENV-04"], "fail")
+            env04 = next(c for c in v["checks"] if c["id"] == "ENV-04")
+            self.assertEqual((env04["status"], env04["detail"]), ("fail", "rejected_requests_not_fixture_cases_each_once"))
+
+    def test_neg_sol3_accepted_rows_not_linked_to_enqueued_requests(self) -> None:
+        """BLOQ 3: todas las aceptaciones sustituidas por copias de una solicitud valida ajena (nunca encolada)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "run_sol3b"
+            _build_synthetic_part(pdir)
+            foreign = {"overcast": 0.5, "fog": 0.5, "rain": 0.5, "time_mult": 1.0,
+                       "year_n": 2026, "month_n": 1, "day_n": 1, "hour_n": 1, "minute_n": 1}
+
+            def swap(rows):
+                n = 0
+                for r in rows:
+                    if r.get("ev") == "backend_gate" and r.get("decision") == "accepted":
+                        r["request"] = dict(foreign)
+                        n += 1
+                self.assertGreaterEqual(n, 11)
+
+            self._rewrite_scenario(pdir, swap)
+            v = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertNotEqual(v["exit_code"], 0)
+            env04 = next(c for c in v["checks"] if c["id"] == "ENV-04")
+            self.assertEqual((env04["status"], env04["detail"]), ("fail", "accepted_row_without_enqueued_env_set"))
+
+    def test_neg_sol3_honest_accepted_and_rejected_still_pass(self) -> None:
+        """Control: la parte sintetica honesta sigue en PASA con las comprobaciones nuevas del BLOQ 3."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "run_sol3c"
+            _build_synthetic_part(pdir)
+            v = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(v["exit_code"], 0, {c["id"]: c["detail"] for c in v["checks"] if c["status"] != "pass"})
 
     def test_neg_sol4_worst_witnesses_recycled(self) -> None:
         """BLOQ 4: Fabricacion copiando la primera fila periodica a las posteriores, reciclando testigos worst_*."""
@@ -2811,9 +3093,9 @@ class TestSTiempoOfflineOracle(unittest.TestCase):
 
 
 class TestSTiempoEndToEndOffline(unittest.TestCase):
-    """Pruebas end-to-end contra s_tiempo_run.py y fake_ext_env.py (prefijo test_e2e_)."""
+    """Pruebas end-to-end contra s_tiempo_run.py y fake_ext_env.py (prefijo test_e2e_) y negativas del BLOQ 7."""
 
-    def test_e2e_independent_registry_works(self) -> None:
+    def test_registry_mechanism_independent(self) -> None:
         """Verifica que el registro independiente captura eventos del bridge y PIDs de peers.
         Este test usa PartContext directamente (no m1_gate) para probar el mecanismo.
         Como s_tiempo_run.py es esqueleto, no se envian operaciones (enq), solo hello."""
@@ -2886,65 +3168,87 @@ class TestSTiempoEndToEndOffline(unittest.TestCase):
                 self.assertEqual(len(disk_bridge), len(events), "bridge.jsonl en disco no coincide con registro")
 
     def test_e2e_gate_offline_full_and_reevaluate(self) -> None:
-        """E2E completo via m1_gate. Se espera exit_code=2 (INCONCLUSO) porque
-        s_tiempo_run.py es esqueleto (not_implemented). El test verifica que
-        el fallo es por el esqueleto, no por error del test."""
-        with tempfile.TemporaryDirectory() as tmp:
+        """E2E completo via m1_gate con el recorder independiente instalado: exige rc == 0 y PASA, y que el registro
+        del nucleo (no lo que escribe el runner) respalde cada parte. Con el esqueleto falla en rc == 2."""
+        registry = _RecorderRegistry()
+        with tempfile.TemporaryDirectory() as tmp, _install_recorder(registry):
             out_dir = Path(tmp) / "s_tiempo_out"
             rc = m1_gate.main(["spike", "S-tiempo", "--both", "--build", "offline", "--evidence", str(out_dir)])
-            # s_tiempo_run.py es esqueleto -> devuelve 2 (not_implemented)
-            self.assertEqual(rc, 2, "Se espera exit_code=2 porque s_tiempo_run es esqueleto")
+            self.assertEqual(rc, 0, "S-tiempo offline completo debe dar 0 PASA")
 
             verdict = gate_core.read_json(out_dir / "verdict.json")
-            self.assertEqual(verdict["exit_code"], 2)
-            self.assertIn("not_implemented", verdict.get("reasons", []))
+            self.assertEqual(verdict["exit_code"], 0)
+            self.assertEqual(verdict["verdict"], "PASA")
+            self.assertEqual(_verify_e2e_with_recorder(out_dir, registry), [])
 
-            # Reevaluacion tambien da 2
+            before = _snapshot_verdict_bytes(out_dir)
             rc_re = m1_gate.main(
                 ["spike", "S-tiempo", "--both", "--build", "offline", "--evidence", str(out_dir), "--evaluate-only"]
             )
-            self.assertEqual(rc_re, 2)
+            self.assertEqual(rc_re, 0, "la reevaluacion offline debe dar 0 PASA")
+            self.assertEqual(_snapshot_verdict_bytes(out_dir), before, "la reevaluacion no reproduce los verdict.json byte a byte")
+            self.assertEqual(_verify_e2e_with_recorder(out_dir, registry), [])
 
     def test_e2e_isolated_parts_and_baseline_reset(self) -> None:
-        """E2E de partes aisladas via m1_gate. Se espera exit_code=2 porque
-        s_tiempo_run.py es esqueleto. Verifica estructura basica."""
-        with tempfile.TemporaryDirectory() as tmp:
+        """E2E de partes aisladas (peers nuevos por parte, mundo ensuciado en preset_a antes de S0): S0 debe
+        restablecer baseline_init y el agregado dar 0 PASA. Con el esqueleto falla (no escribe verdict de parte)."""
+        registry = _RecorderRegistry()
+        with tempfile.TemporaryDirectory() as tmp, _install_recorder(registry, pre_run_hook=_dirty_world_before_s0):
             out_dir = Path(tmp) / "s_tiempo_parts"
-            for part_name in (
-                "run",
-                "mut-forecast_only_overcast",
-                "mut-forecast_only_fog",
-                "mut-forecast_only_rain",
-                "mut-time_drift",
-                "mut-time_blip",
-                "mut-bypass_range_gate",
-            ):
-                rc_part = m1_gate.main(
-                    [
-                        "spike",
-                        "S-tiempo",
-                        "--both",
-                        "--build",
-                        "offline",
-                        "--evidence",
-                        str(out_dir),
-                        "--part",
-                        part_name,
-                    ]
+            for part_name in _E2E_PARTS:
+                m1_gate.main(
+                    ["spike", "S-tiempo", "--both", "--build", "offline", "--evidence", str(out_dir), "--part", part_name]
                 )
-                # s_tiempo_run es esqueleto -> todas las partes devuelven 2
-                self.assertEqual(rc_part, 2, f"Parte {part_name}: se espera 2 (esqueleto), obtuvo {rc_part}")
+                vpath = out_dir / part_name / "verdict.json"
+                self.assertTrue(vpath.is_file(), f"Parte {part_name}: el runner no escribio verdict.json de parte")
+                pv = gate_core.read_json(vpath)
+                expected = 0 if part_name == "run" else 1
+                self.assertEqual(pv["exit_code"], expected, f"Parte {part_name}: exit_code {pv['exit_code']} != {expected}")
 
             rc_eval = m1_gate.main(
                 ["spike", "S-tiempo", "--both", "--build", "offline", "--evidence", str(out_dir), "--evaluate-only"]
             )
-            self.assertEqual(rc_eval, 2)
+            self.assertEqual(rc_eval, 0, "el agregado de las partes aisladas debe dar 0 PASA")
+            self.assertEqual(_verify_e2e_with_recorder(out_dir, registry), [])
+
+            cases = s_tiempo_eval.load_cases()
+            for part_name in _E2E_PARTS:
+                events = [e for w in registry.for_part(part_name) for e in w.recorder.get_events()]
+                enqs = [e for e in events if e.get("ev") == "enq"]
+                set_enqs = [e for e in enqs if e.get("verb") == "env_set"]
+                self.assertGreaterEqual(len(set_enqs), 2, f"{part_name}: faltan el env_set sucio y el de S0")
+                dirty_n = wire.unpack_payload(set_enqs[0]["args"])["num"]
+                self.assertEqual(dirty_n.get("hour_n"), 12.0, f"{part_name}: la primera orden debe ser la que ensucia")
+                self.assertAlmostEqual(dirty_n.get("overcast"), 0.85, places=4)
+                s0_enq = next(
+                    (
+                        e for e in set_enqs[1:]
+                        if wire.unpack_payload(e["args"])["num"].get("hour_n") == float(cases["baseline_init"]["hour_n"])
+                    ),
+                    None,
+                )
+                self.assertIsNotNone(s0_enq, f"{part_name}: no hay env_set de S0 con baseline_init despues de ensuciar")
+                after = enqs[enqs.index(s0_enq) + 1:]
+                read_enq = next((e for e in after if e.get("verb") == "env_read"), None)
+                self.assertIsNotNone(read_enq, f"{part_name}: no hay env_read tras S0")
+                res = next((e for e in events if e.get("ev") == "result" and e.get("op_id") == read_enq["op_id"]), None)
+                self.assertIsNotNone(res, f"{part_name}: el env_read de S0 no tiene resultado")
+                num = wire.unpack_payload(res["result"]["read"])["num"]
+                base = cases["baseline_init"]
+                for ph in ("overcast", "fog", "rain"):
+                    self.assertAlmostEqual(
+                        num[f"{ph}_forecast"], float(base[ph]), delta=0.011,
+                        msg=f"{part_name}: tras S0 {ph}_forecast no vuelve a baseline_init (queda en {num[f'{ph}_forecast']})",
+                    )
+                if part_name == "run":
+                    self.assertEqual(num["hour_n"], float(base["hour_n"]), "run: la hora no vuelve a baseline_init")
+                    for ph in ("overcast", "fog", "rain"):
+                        self.assertAlmostEqual(num[f"{ph}_actual"], float(base[ph]), delta=0.011)
 
     def test_e2e_lease_expiry_blocks_effects(self) -> None:
-        """E2E real de lease: con lease vigente env_set cambia lo que lee env_read;
-        al expirar lease, la misma orden no tiene efecto (lease_expired), limpieza permitida.
-        Como fake_ext_env es esqueleto (handles=False), el test falla por eso
-        (unknown_verb), no por error del test. Esto es el comportamiento ESPERADO."""
+        """E2E real de lease con peers reales: con lease vigente env_set cambia lo que lee env_read; tras cortar el
+        enlace mas que lease_ms, la orden siguiente solo tiene efecto si se acepta (done) y, si se rechaza, es con
+        lease_expired y sin ningun efecto observable. Con el esqueleto falla en la primera orden (unknown_verb)."""
         with tempfile.TemporaryDirectory() as tmp:
             base_dir = Path(tmp) / "s_tiempo_lease"
             base_dir.mkdir(parents=True)
@@ -2955,7 +3259,7 @@ class TestSTiempoEndToEndOffline(unittest.TestCase):
                 both=True,
                 ttl_ms=5000,
                 retry_ms=2000,
-                lease_ms=100,  # Lease muy corto para test (100 ms)
+                lease_ms=100,
                 hold_ms=50,
                 seed=20261026,
                 peer_timeout=20.0,
@@ -2964,8 +3268,20 @@ class TestSTiempoEndToEndOffline(unittest.TestCase):
                 server_profile=None,
                 client_profile=None,
             )
+            cases = s_tiempo_eval.load_cases()
 
-            # Crear PartContext con recorder independiente
+            def env_set(ctx, values: dict):
+                return f03_common.issue_one(
+                    ctx, "server", "env_set",
+                    wire.pack_payload(
+                        scalars_str={"qa_fault": wire.QA_FAULT_NONE},
+                        scalars_num={k: float(v) for k, v in values.items()},
+                    ),
+                )
+
+            def env_read(ctx):
+                return f03_common.issue_one(ctx, "server", "env_read", wire.pack_payload())
+
             with _PartContextWithRecorder(
                 base_dir=base_dir,
                 part_name="run",
@@ -2974,122 +3290,124 @@ class TestSTiempoEndToEndOffline(unittest.TestCase):
                 argv=["s_tiempo_run.py", "--part", "run"],
                 spawn_offline_peers=True,
             ) as ctx:
-                # Esperar a que peers esten listos (hello OK)
                 self.assertTrue(ctx.wait_for_peers(20.0), "Peers no se registraron a tiempo")
 
-                # Pequeña espera para PIDs
-                time.sleep(0.5)
+                # 1) lease vigente: el env_set se acepta y env_read lo refleja
+                set1 = env_set(ctx, cases["preset_a"])
+                self.assertEqual((set1.status, set1.reason), ("done", "ok"), f"env_set con lease vigente: {set1.status}/{set1.reason}")
+                read1 = env_read(ctx)
+                self.assertEqual(read1.status, "done", f"env_read: {read1.status}/{read1.reason}")
+                n1 = read1.payload["num"]
+                self.assertAlmostEqual(n1["overcast_forecast"], 0.85, delta=0.001)
+                self.assertAlmostEqual(n1["fog_forecast"], 0.25, delta=0.001)
+                self.assertAlmostEqual(n1["rain_forecast"], 0.60, delta=0.001)
+                self.assertGreaterEqual(n1["env_set_count_n"], 1.0)
 
-                # 1. Con lease vigente: env_set -> rejected unknown_verb (extension esqueleto)
-                outcome1 = f03_common.issue_one(ctx, "server", "env_set", wire.pack_payload(
-                    scalars_str={"qa_fault": wire.QA_FAULT_NONE},
-                    scalars_num={"overcast": 0.85, "fog": 0.25, "rain": 0.60, "time_mult": 1.0}
-                ))
-                self.assertEqual(outcome1.status, "rejected")
-                self.assertEqual(outcome1.reason, "unknown_verb")
+                # 2) enlace cortado mas de lease_ms (100 ms): la siguiente orden (baseline) se entrega tras el corte
+                ctx.bridge.cut("server", 600)
+                time.sleep(0.4)
+                set2 = env_set(ctx, cases["baseline_init"])
+                read2 = env_read(ctx)
+                self.assertEqual(read2.status, "done", f"env_read final: {read2.status}/{read2.reason}")
+                n2 = read2.payload["num"]
+                if set2.status == "done":
+                    self.assertAlmostEqual(n2["overcast_forecast"], 0.10, delta=0.001, msg="env_set aceptado sin efecto")
+                    self.assertEqual(n2["env_set_count_n"], n1["env_set_count_n"] + 1.0)
+                else:
+                    self.assertEqual((set2.status, set2.reason), ("rejected", "lease_expired"),
+                                     f"orden tras lease caducado: {set2.status}/{set2.reason}")
+                    self.assertAlmostEqual(n2["overcast_forecast"], 0.85, delta=0.001, msg="env_set rechazado con efecto")
+                    self.assertEqual(n2["env_set_count_n"], n1["env_set_count_n"], "env_set rechazado cuenta como aplicado")
 
-                # 2. env_read -> rejected unknown_verb
-                read1 = f03_common.issue_one(ctx, "server", "env_read", wire.pack_payload())
-                self.assertEqual(read1.status, "rejected")
-                self.assertEqual(read1.reason, "unknown_verb")
-
-                # 3. Esperar a que expire el lease
-                time.sleep(0.2)
-
-                # 4. Con lease expirado: env_set -> rejected unknown_verb (extension esqueleto)
-                # Cuando la extension implemente lease, deberia ser rejected lease_expired
-                outcome2 = f03_common.issue_one(ctx, "server", "env_set", wire.pack_payload(
-                    scalars_str={"qa_fault": wire.QA_FAULT_NONE},
-                    scalars_num={"overcast": 0.15, "fog": 0.0, "rain": 0.0, "time_mult": 1.0}
-                ))
-                self.assertEqual(outcome2.status, "rejected")
-                self.assertEqual(outcome2.reason, "unknown_verb")
-
-                # Verificar registro independiente
+                # 3) registro independiente: las cuatro ordenes y el corte pasaron por el bridge real
                 ctx.recorder.capture_peer_pids()
-                peer_pids = ctx.recorder.get_peer_pids()
-                self.assertIsNotNone(peer_pids.get("server"))
-                self.assertIsNotNone(peer_pids.get("client"))
+                pids = ctx.recorder.get_peer_pids()
+                self.assertTrue(all(isinstance(pids.get(r), int) and pids[r] > 0 for r in ("server", "client")), pids)
                 events = ctx.recorder.get_events()
-                self.assertGreater(len(events), 0)
+                self.assertEqual(
+                    [e["verb"] for e in events if e.get("ev") == "enq"],
+                    ["env_set", "env_read", "env_set", "env_read"],
+                )
+                self.assertTrue(any(e.get("ev") == "cut_start" and e.get("peer") == "server" for e in events))
+                for e in events:
+                    if e.get("ev") == "enq":
+                        self.assertTrue(any(
+                            r.get("ev") == "result" and r.get("op_id") == e["op_id"] for r in events
+                        ), f"{e['op_id']} sin resultado en el registro")
 
-            # El test "falla" aqui intencionalmente porque la extension es esqueleto
-            # Esto demuestra que el test detecta correctamente el estado de la extension
-            self.fail(
-                "fake_ext_env.py es esqueleto (handles('env_set')=False, handles('env_read')=False). "
-                "Implementar handles() y on_start_op() en EnvFakeExt para que env_set/env_read funcionen. "
-                "Este fallo es ESPERADO y confirma que el test funciona correctamente."
-            )
+    def _run_through_gate_with_runner(self, runner, out_dir: Path, registry: _RecorderRegistry) -> int:
+        """Corre m1_gate.main con el recorder instalado y s_tiempo_run.run sustituido por `runner` en sys.modules."""
+        import sys
+        import types
+
+        fake_mod = types.ModuleType("s_tiempo_run")
+        fake_mod.run = runner
+        fake_mod.SPIKE_ID = "S-tiempo"
+        with _install_recorder(registry), mock.patch.dict(sys.modules, {"s_tiempo_run": fake_mod}):
+            return m1_gate.main(["spike", "S-tiempo", "--both", "--build", "offline", "--evidence", str(out_dir)])
 
     def test_neg_sol7_fabricated_runner_detected(self) -> None:
-        """Negativa del BLOQ 7: runner fabricador que escribe evidencias sin ejecutar nada.
-        El e2e lo detecta porque el registro independiente queda vacio (sin bridge real, sin peers)."""
+        """Negativa del BLOQ 7 (NO e2e, debe pasar): un runner que fabrica trazas sinteticas sin PartContext ni
+        peers da rc == 0 y PASA por m1_gate.main, pero _verify_e2e_with_recorder lo detecta porque el registro
+        independiente del nucleo esta vacio. No mira ningun campo que escriba el fabricador."""
         with tempfile.TemporaryDirectory() as tmp:
             out_dir = Path(tmp) / "s_tiempo_fabricated"
-            out_dir.mkdir(parents=True)
-
-            # Ejecutar el runner fabricador DIRECTAMENTE (simulando lo que haria un atacante)
-            from argparse import Namespace
-            args = Namespace(
-                build="offline",
-                both=True,
-                ttl_ms=5000,
-                retry_ms=2000,
-                lease_ms=3000,
-                hold_ms=2000,
-                seed=20261026,
-                peer_timeout=20.0,
-                pbo=None,
-                fault=None,
-                server_profile=None,
-                client_profile=None,
-            )
-            argv = ["s_tiempo_run.py", "--part", "run"]
-            rc = _fabricated_runner(args, out_dir, argv)
-            self.assertEqual(rc, 0, "Runner fabricador deberia devolver 0 (exito aparente)")
-
-            # Verificar que verdict.json dice PASA (fabricador miente)
+            registry = _RecorderRegistry()
+            rc = self._run_through_gate_with_runner(_fabricated_runner, out_dir, registry)
+            self.assertEqual(rc, 0, "el fabricador aparenta exito")
             verdict = gate_core.read_json(out_dir / "verdict.json")
-            self.assertEqual(verdict["exit_code"], 0)
-            self.assertEqual(verdict["verdict"], "PASA")
+            self.assertEqual((verdict["exit_code"], verdict["verdict"]), (0, "PASA"))
 
-            # AHORA: el e2e real (con registro independiente) DEBE detectar la fabricacion
-            # Verificamos que la estructura creada por el fabricador NO tiene
-            # los PIDs reales de peers (son None/0) ni eventos de bridge reales.
+            problems = _verify_e2e_with_recorder(out_dir, registry)
+            self.assertTrue(problems, "el fabricador deberia ser detectado")
+            joined = "\n".join(problems)
+            self.assertTrue(
+                "registro independiente vacio" in joined or "falta de peers" in joined,
+                f"la deteccion debe apuntar al registro vacio o a la falta de peers: {problems[:3]}",
+            )
+            self.assertEqual(registry.wrappers, [], "el fabricador no debio abrir ningun PartContext")
 
-            for part_name in ("run",
-                              "mut-forecast_only_overcast",
-                              "mut-forecast_only_fog",
-                              "mut-forecast_only_rain",
-                              "mut-time_drift",
-                              "mut-time_blip",
-                              "mut-bypass_range_gate"):
-                part_dir = out_dir / part_name
-                manifest_path = part_dir / "manifest.json"
-                self.assertTrue(manifest_path.is_file())
-                manifest = gate_core.read_json(manifest_path)
-                exec_id = manifest.get("execution_identity", {})
-                peer_pids = exec_id.get("fake_peer_pids", {})
+    def test_neg_sol7_smarter_fabricator_with_credible_pids_detected(self) -> None:
+        """Un fabricador mas listo escribe PID creibles y hello en el manifiesto/bridge: el registro sigue vacio."""
+        import os
 
-                # El fabricador escribe PIDs falsos (None o 0) porque no lanza peers reales
-                self.assertTrue(
-                    peer_pids.get("server") is None or peer_pids.get("server") == 0,
-                    f"PID server deberia ser None/0 en fabricacion, es {peer_pids.get('server')}"
-                )
-                self.assertTrue(
-                    peer_pids.get("client") is None or peer_pids.get("client") == 0,
-                    f"PID client deberia ser None/0 en fabricacion, es {peer_pids.get('client')}"
-                )
+        def smarter(args, evidence, argv):
+            rc = _fabricated_runner(args, evidence, argv)
+            for part in _E2E_PARTS:
+                mpath = Path(evidence) / part / "manifest.json"
+                man = gate_core.read_json(mpath)
+                man.setdefault("execution_identity", {})["fake_peer_pids"] = {
+                    "server": os.getpid() + 1,
+                    "client": os.getpid() + 2,
+                }
+                gate_core.write_json(mpath, man)
+            return rc
 
-                # bridge.jsonl existe pero fue escrito sinteticamente
-                bridge_path = part_dir / "samples" / "bridge.jsonl"
-                self.assertTrue(bridge_path.is_file())
-                bridge_rows = f03_common.read_jsonl(bridge_path)
-                hello_events = [ev for ev in bridge_rows if ev.get("ev") == "hello" and ev.get("http") == 200]
-                self.assertGreaterEqual(len(hello_events), 2)
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "s_tiempo_fabricated2"
+            registry = _RecorderRegistry()
+            self.assertEqual(self._run_through_gate_with_runner(smarter, out_dir, registry), 0)
+            problems = _verify_e2e_with_recorder(out_dir, registry)
+            self.assertTrue(problems)
+            self.assertIn("registro independiente vacio", "\n".join(problems))
 
-            # El test pasa: el fabricador fue detectado por PIDs nulos
-            # En el e2e real con PartContext, el registro independiente estaria vacio
+    def test_neg_sol7_half_real_fabricator_detected(self) -> None:
+        """Fabricador a medias: abre PartContext reales (peers y hello reales, el recorder los ve) pero despues
+        sobrescribe bridge.jsonl con trazas sinteticas. Se detecta porque el disco no casa con el registro y
+        porque el registro no tiene ninguna orden enq."""
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "s_tiempo_fabricated3"
+            registry = _RecorderRegistry()
+            rc = self._run_through_gate_with_runner(
+                lambda a, e, v: _fabricated_runner(a, e, v, real_context=True), out_dir, registry
+            )
+            self.assertEqual(rc, 0)
+            self.assertTrue(registry.wrappers, "el fabricador a medias si abrio PartContext")
+            problems = _verify_e2e_with_recorder(out_dir, registry)
+            self.assertTrue(problems)
+            joined = "\n".join(problems)
+            self.assertIn("no casa con el registro independiente", joined)
+            self.assertIn("ninguna orden enq", joined)
 
 
 if __name__ == "__main__":
