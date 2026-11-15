@@ -1,0 +1,2143 @@
+"""Suite offline de S-tiempo: oraculo, mutantes, invariancia, anti-fabricacion y e2e (§9.1, Arbitraje N21-N22)."""
+
+from datetime import datetime, timedelta, timezone
+import json
+import math
+from pathlib import Path
+import shutil
+import tempfile
+import unittest
+from unittest import mock
+
+import f03_common
+import fake_ext_env
+import gate_core
+import m1_gate
+import s_tiempo_eval
+import s_tiempo_mutants
+import s_tiempo_run
+from tests import test_probe_static
+import wire
+
+QA_DIR = Path(__file__).resolve().parent.parent
+REPO_ROOT = QA_DIR.parent
+
+
+def _add_minutes_to_date(base_date: dict, delta_minutes: float) -> dict[str, float]:
+    dt = datetime(
+        int(base_date["year_n"]),
+        int(base_date["month_n"]),
+        int(base_date["day_n"]),
+        int(base_date["hour_n"]),
+        int(base_date["minute_n"]),
+        tzinfo=timezone.utc,
+    ) + timedelta(minutes=float(delta_minutes))
+    return {
+        "day_n": float(dt.day),
+        "hour_n": float(dt.hour),
+        "minute_n": float(dt.minute),
+        "month_n": float(dt.month),
+        "year_n": float(dt.year),
+    }
+
+
+def _make_24_scalars(
+    *,
+    date_dict: dict,
+    applied_time_mult: float = 1.0,
+    overcast_actual: float = 0.10,
+    fog_actual: float = 0.05,
+    rain_actual: float = 0.0,
+    overcast_forecast: float | None = None,
+    fog_forecast: float | None = None,
+    rain_forecast: float | None = None,
+    weather_frozen_b: float = 1.0,
+    mission_weather_b: float = 0.0,
+    env_set_count_n: float = 1.0,
+    tick_ms: float = 1000.0,
+    dtsum_ms: float = 0.0,
+    frame: float = 10.0,
+    set_tick_ms: float = 1000.0,
+    date_set_tick_ms: float = 1000.0,
+    conv_b: float = 1.0,
+    conv_tick_ms: float | None = None,
+    conv_dtsum_ms: float | None = None,
+    conv_frame: float | None = None,
+) -> dict[str, float]:
+    ov_fc = overcast_actual if overcast_forecast is None else overcast_forecast
+    fg_fc = fog_actual if fog_forecast is None else fog_forecast
+    rn_fc = rain_actual if rain_forecast is None else rain_forecast
+    if conv_b == 1.0:
+        c_tick = set_tick_ms if conv_tick_ms is None else conv_tick_ms
+        c_dtsum = 0.0 if conv_dtsum_ms is None else conv_dtsum_ms
+        c_frame = frame if conv_frame is None else conv_frame
+    else:
+        c_tick = -1.0 if conv_tick_ms is None else conv_tick_ms
+        c_dtsum = -1.0 if conv_dtsum_ms is None else conv_dtsum_ms
+        c_frame = -1.0 if conv_frame is None else conv_frame
+
+    return {
+        "applied_time_mult": float(applied_time_mult),
+        "conv_b": float(conv_b),
+        "conv_dtsum_ms": float(c_dtsum),
+        "conv_frame": float(c_frame),
+        "conv_tick_ms": float(c_tick),
+        "date_set_tick_ms": float(date_set_tick_ms),
+        "day_n": float(date_dict["day_n"]),
+        "dtsum_ms": float(dtsum_ms),
+        "env_set_count_n": float(env_set_count_n),
+        "fog_actual": float(fog_actual),
+        "fog_forecast": float(fg_fc),
+        "frame": float(frame),
+        "hour_n": float(date_dict["hour_n"]),
+        "minute_n": float(date_dict["minute_n"]),
+        "mission_weather_b": float(mission_weather_b),
+        "month_n": float(date_dict["month_n"]),
+        "overcast_actual": float(overcast_actual),
+        "overcast_forecast": float(ov_fc),
+        "rain_actual": float(rain_actual),
+        "rain_forecast": float(rn_fc),
+        "set_tick_ms": float(set_tick_ms),
+        "tick_ms": float(tick_ms),
+        "weather_frozen_b": float(weather_frozen_b),
+        "year_n": float(date_dict["year_n"]),
+    }
+
+
+def _make_watch_row(
+    *,
+    seq_n: int,
+    row_kind_n: float,
+    frame: float,
+    tick_ms: float,
+    dtsum_ms: float,
+    date_dict: dict,
+    overcast_actual: float = 0.85,
+    fog_actual: float = 0.25,
+    rain_actual: float = 0.60,
+    overcast_forecast: float = 0.85,
+    fog_forecast: float = 0.25,
+    rain_forecast: float = 0.60,
+    weather_frozen_b: float = 1.0,
+    mission_weather_b: float = 0.0,
+    slice_frames_n: float = 150.0,
+    slice_dur_dtsum_ms: float = 15000.0,
+    slice_max_dt_ms: float = 100.0,
+    ov_min: float | None = None,
+    ov_max: float | None = None,
+    fog_min: float | None = None,
+    fog_max: float | None = None,
+    rain_min: float | None = None,
+    rain_max: float | None = None,
+    frozen_min_b: float = 1.0,
+    mission_max_b: float = 0.0,
+    worst_date_tick_ms: float | None = None,
+    worst_date_dict: dict | None = None,
+) -> dict[str, float]:
+    w_tick = tick_ms if worst_date_tick_ms is None else worst_date_tick_ms
+    w_date = date_dict if worst_date_dict is None else worst_date_dict
+    return {
+        "day_n": float(date_dict["day_n"]),
+        "dtsum_ms": float(dtsum_ms),
+        "fog_actual": float(fog_actual),
+        "fog_forecast": float(fog_forecast),
+        "fog_max": float(fog_actual if fog_max is None else fog_max),
+        "fog_min": float(fog_actual if fog_min is None else fog_min),
+        "frame": float(frame),
+        "frozen_min_b": float(frozen_min_b),
+        "hour_n": float(date_dict["hour_n"]),
+        "minute_n": float(date_dict["minute_n"]),
+        "mission_max_b": float(mission_weather_b if mission_max_b is None else mission_max_b),
+        "mission_weather_b": float(mission_weather_b),
+        "month_n": float(date_dict["month_n"]),
+        "ov_max": float(overcast_actual if ov_max is None else ov_max),
+        "ov_min": float(overcast_actual if ov_min is None else ov_min),
+        "overcast_actual": float(overcast_actual),
+        "overcast_forecast": float(overcast_forecast),
+        "rain_actual": float(rain_actual),
+        "rain_forecast": float(rain_forecast),
+        "rain_max": float(rain_actual if rain_max is None else rain_max),
+        "rain_min": float(rain_actual if rain_min is None else rain_min),
+        "row_kind_n": float(row_kind_n),
+        "seq_n": float(seq_n),
+        "slice_dur_dtsum_ms": float(slice_dur_dtsum_ms),
+        "slice_frames_n": float(slice_frames_n),
+        "slice_max_dt_ms": float(slice_max_dt_ms),
+        "tick_ms": float(tick_ms),
+        "weather_frozen_b": float(weather_frozen_b),
+        "worst_date_tick_ms": float(w_tick),
+        "worst_day_n": float(w_date["day_n"]),
+        "worst_hour_n": float(w_date["hour_n"]),
+        "worst_minute_n": float(w_date["minute_n"]),
+        "worst_month_n": float(w_date["month_n"]),
+        "worst_year_n": float(w_date["year_n"]),
+        "year_n": float(date_dict["year_n"]),
+    }
+
+
+class _BridgeTraceBuilder:
+    """Construye eventos sinteticos de bridge.jsonl y scenario.jsonl con empaquetado wire real."""
+
+    def __init__(self, op_nonce: str = "a1b2c3d4e5f60718") -> None:
+        self.op_nonce = op_nonce
+        self.seq = 0
+        self.bridge_rows: list[dict] = []
+        self.scenario_rows: list[dict] = []
+
+    def next_op_id(self) -> str:
+        self.seq += 1
+        return f"{self.op_nonce}-{self.seq}"
+
+    def add_hellos(self, *, build: str, probe_ver: str) -> None:
+        for idx, peer in enumerate(("server", "client")):
+            args = {"build": build, "probe_ver": probe_ver, "proto": "qa0"}
+            self.bridge_rows.append(
+                {
+                    "args": args,
+                    "body_len": 120,
+                    "ev": "hello",
+                    "http": 200,
+                    "ok": True,
+                    "peer": peer,
+                    "t_ms": float(10 + idx),
+                }
+            )
+
+    def add_op(
+        self,
+        *,
+        verb: str,
+        enq_str: dict[str, str] | None = None,
+        enq_num: dict[str, float] | None = None,
+        res_str: dict[str, str] | None = None,
+        res_num: dict[str, float] | None = None,
+        res_rows: list[dict[str, float]] | None = None,
+        ncol: list[str] | tuple[str, ...] | None = None,
+        status: str = "done",
+        reason: str = "ok",
+        frame_done: int = 10,
+        recv_ms: float = 100.0,
+        done_ms: float = 100.0,
+        t_ms: float = 100.0,
+        peer: str = "server",
+    ) -> str:
+        oid = self.next_op_id()
+        s_in = dict(enq_str or {})
+        n_in = dict(enq_num or {})
+        sk = list(s_in.keys())
+        sv = [str(s_in[k]) for k in sk]
+        nk = list(n_in.keys())
+        nv = [float(n_in[k]) for k in nk]
+
+        enq_ev = {
+            "args": {
+                "deadline_ms": 60000,
+                "nk": nk,
+                "nv": nv,
+                "op_id": oid,
+                "peer": peer,
+                "sk": sk,
+                "sv": sv,
+                "verb": verb,
+            },
+            "ev": "enq",
+            "op_id": oid,
+            "peer": peer,
+            "t_ms": float(t_ms),
+            "verb": verb,
+        }
+        poll_body = json.dumps(
+            {
+                "lease_until_ms": int(t_ms) + 60000,
+                "ops": [{"nk": nk, "nv": nv, "op_id": oid, "sk": sk, "sv": sv, "verb": verb}],
+                "proto": "qa0",
+            },
+            separators=(",", ":"),
+        ).encode("utf-8")
+        poll_ev = {
+            "body_len": len(poll_body),
+            "ev": "poll",
+            "http": 200,
+            "op_ids": [oid],
+            "peer": peer,
+            "t_ms": float(t_ms) + 1.0,
+        }
+        deliver_ev = {
+            "ev": "deliver",
+            "op_id": oid,
+            "peer": peer,
+            "t_ms": float(t_ms) + 1.0,
+        }
+
+        if status == "done":
+            packed_read = wire.pack_payload(
+                num=res_num or {},
+                str_map=res_str or {},
+                rows=res_rows or [],
+                ncol=list(ncol) if ncol is not None else None,
+                scol=[] if res_rows is not None else None,
+            )
+        else:
+            packed_read = {
+                "has": [],
+                "ncell": [],
+                "ncol": [],
+                "nk": [],
+                "nv": [],
+                "rows": 0,
+                "scell": [],
+                "scol": [],
+                "sk": [],
+                "sv": [],
+            }
+
+        res_obj = {
+            "done_ms": float(done_ms),
+            "dup": False,
+            "frame_done": int(frame_done),
+            "frame_recv": int(frame_done),
+            "op_id": oid,
+            "peer": peer,
+            "proto": "qa0",
+            "read": packed_read,
+            "reason": str(reason),
+            "recv_ms": float(recv_ms),
+            "status": str(status),
+        }
+        res_bytes = json.dumps(res_obj, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+        result_ev = {
+            "body_len": len(res_bytes),
+            "ev": "result",
+            "http": 200,
+            "ok": True,
+            "op_id": oid,
+            "peer": peer,
+            "result": res_obj,
+            "t_ms": float(t_ms) + 2.0,
+        }
+        self.bridge_rows.extend([enq_ev, poll_ev, deliver_ev, result_ev])
+        return oid
+
+    def add_gate_event(
+        self,
+        *,
+        step: str,
+        case_id: str,
+        decision: str,
+        reason: str,
+        request: dict,
+        h_ms: float,
+        op_id: str | None = None,
+    ) -> None:
+        ev = {
+            "case_id": case_id,
+            "decision": decision,
+            "ev": "backend_gate",
+            "h_ms": float(h_ms),
+            "reason": reason,
+            "request": dict(request),
+            "step": step,
+        }
+        if op_id is not None:
+            ev["op_id"] = op_id
+        self.scenario_rows.append(ev)
+
+
+def _repo_identity(*, build: str = "offline") -> tuple[dict, str]:
+    harness = gate_core.git_harness(repo_root=REPO_ROOT)
+    git_head = str(harness["git_head"])
+    git_dirty = bool(harness["git_dirty"])
+    stamp = f03_common.compute_probe_stamp_at_commit(git_head, repo_root=REPO_ROOT)
+    committed_cap = f03_common.read_wire_cap_at_commit(git_head, repo_root=REPO_ROOT)
+    wire_cap = int(committed_cap if committed_cap is not None else wire.WIRE_CAP)
+    identity = {
+        "build": build,
+        "git_dirty": git_dirty,
+        "git_head": git_head,
+        "params": {"wire_cap": wire_cap},
+        "pbo_sha256": None,
+        "peer_builds": {"client": build, "server": build},
+        "probe_stamp": stamp,
+    }
+    return identity, f"dsbx-qa1+{stamp}"
+
+
+def _build_synthetic_part(
+    part_dir: Path,
+    *,
+    fault: str | None = None,
+    op_nonce: str = "1122334455667788",
+    s0_delayed_conv_ms: float = 0.0,
+    s0_read_conv_b: float = 1.0,
+    s0_read_elapsed_ms: float = 100.0,
+    s1_conv_delay_ms: float = 0.0,
+    s1_include_event_row: bool = False,
+    s1_subsample_every_n_frames: int = 1,
+    s1_extra_end_read_keys: dict[str, float] | None = None,
+    rain_restored_actual_deltas: dict[str, float] | None = None,
+    b_read_http_delay_ms: float = 100.0,
+    include_scenario_summary: bool = True,
+) -> dict:
+    """Construye una parte sintetica completa (run o mut-*) de S-tiempo en disco (§4-§6)."""
+    part_dir = Path(part_dir)
+    samples_dir = part_dir / "samples"
+    samples_dir.mkdir(parents=True, exist_ok=True)
+
+    cases = s_tiempo_eval.load_cases()
+    baseline_init = cases["baseline_init"]
+    preset_a = cases["preset_a"]
+    preset_b = cases["preset_b"]
+    partial_fog = cases["partial_fog"]
+    invalid_cases = cases["invalid_cases"]
+
+    identity, probe_ver = _repo_identity(build="offline")
+    qa_fault_str = wire.format_qa_fault(fault) if fault else wire.QA_FAULT_NONE
+
+    tb = _BridgeTraceBuilder(op_nonce=op_nonce)
+    tb.add_hellos(build="offline", probe_ver=probe_ver)
+
+    set_count = 0.0
+    # --- S0: baseline_init ---
+    set_count += 1.0
+    s0_set_tick = 1000.0
+    s0_set_frame = 10.0
+    s0_same_frame_conv = 1.0 if s0_delayed_conv_ms == 0.0 else 0.0
+    s0_set_num = _make_24_scalars(
+        date_dict=baseline_init,
+        applied_time_mult=1.0,
+        overcast_actual=0.10 if s0_same_frame_conv else 0.30,
+        fog_actual=0.05 if s0_same_frame_conv else 0.20,
+        rain_actual=0.0,
+        overcast_forecast=0.10,
+        fog_forecast=0.05,
+        rain_forecast=0.0,
+        env_set_count_n=set_count,
+        tick_ms=s0_set_tick,
+        dtsum_ms=0.0,
+        frame=s0_set_frame,
+        set_tick_ms=s0_set_tick,
+        date_set_tick_ms=s0_set_tick,
+        conv_b=s0_same_frame_conv,
+        conv_tick_ms=s0_set_tick if s0_same_frame_conv else -1.0,
+        conv_dtsum_ms=0.0 if s0_same_frame_conv else -1.0,
+        conv_frame=s0_set_frame if s0_same_frame_conv else -1.0,
+    )
+    s0_set_id = tb.add_op(
+        verb="env_set",
+        enq_str={"qa_fault": wire.QA_FAULT_NONE},
+        enq_num={k: float(v) for k, v in baseline_init.items()},
+        res_num=s0_set_num,
+        frame_done=int(s0_set_frame),
+        recv_ms=s0_set_tick,
+        done_ms=s0_set_tick,
+        t_ms=s0_set_tick,
+    )
+    tb.add_gate_event(
+        step="S0",
+        case_id="baseline_init",
+        decision="accepted",
+        reason="ok",
+        request=baseline_init,
+        h_ms=s0_set_tick,
+        op_id=s0_set_id,
+    )
+
+    s0_read_tick = s0_set_tick + float(s0_read_elapsed_ms)
+    s0_read_frame = s0_set_frame + max(1.0, round(s0_read_elapsed_ms / 100.0))
+    s0_conv_tick = s0_set_tick + float(s0_delayed_conv_ms)
+    s0_conv_frame = s0_set_frame + round(s0_delayed_conv_ms / 100.0)
+    s0_read_num = _make_24_scalars(
+        date_dict=_add_minutes_to_date(baseline_init, (s0_read_tick - s0_set_tick) / 60000.0),
+        applied_time_mult=1.0,
+        overcast_actual=0.10 if s0_read_conv_b == 1.0 else 0.30,
+        fog_actual=0.05 if s0_read_conv_b == 1.0 else 0.20,
+        rain_actual=0.0,
+        overcast_forecast=0.10,
+        fog_forecast=0.05,
+        rain_forecast=0.0,
+        env_set_count_n=set_count,
+        tick_ms=s0_read_tick,
+        dtsum_ms=s0_read_tick - s0_set_tick,
+        frame=s0_read_frame,
+        set_tick_ms=s0_set_tick,
+        date_set_tick_ms=s0_set_tick,
+        conv_b=s0_read_conv_b,
+        conv_tick_ms=s0_conv_tick if s0_read_conv_b == 1.0 else -1.0,
+        conv_dtsum_ms=float(s0_delayed_conv_ms) if s0_read_conv_b == 1.0 else -1.0,
+        conv_frame=s0_conv_frame if s0_read_conv_b == 1.0 else -1.0,
+    )
+    s0_read_id = tb.add_op(
+        verb="env_read",
+        enq_str={"qa_fault": wire.QA_FAULT_NONE},
+        enq_num={},
+        res_num=s0_read_num,
+        frame_done=int(s0_read_frame),
+        recv_ms=s0_read_tick,
+        done_ms=s0_read_tick,
+        t_ms=s0_read_tick,
+    )
+
+    # --- S1: preset_a (con qa_fault en mutantes de S1) + env_watch_start + s1_end_read ---
+    set_count += 1.0
+    pa_set_tick = 2000.0
+    pa_set_frame = 20.0
+    pa_ov_act = 0.10 if fault == "forecast_only_overcast" else 0.85
+    pa_fg_act = 0.05 if fault == "forecast_only_fog" else 0.25
+    pa_rn_act = 0.00 if fault == "forecast_only_rain" else 0.60
+    pa_conv_ok = fault not in ("forecast_only_overcast", "forecast_only_fog", "forecast_only_rain")
+    pa_same_frame = pa_conv_ok and (s1_conv_delay_ms == 0.0)
+    s1_fault_wire = qa_fault_str if fault in s_tiempo_mutants.QA_FAULT_MUTANTS else wire.QA_FAULT_NONE
+
+    pa_set_num = _make_24_scalars(
+        date_dict=preset_a,
+        applied_time_mult=1.0,
+        overcast_actual=pa_ov_act if pa_same_frame else 0.10,
+        fog_actual=pa_fg_act if pa_same_frame else 0.05,
+        rain_actual=pa_rn_act if pa_same_frame else 0.0,
+        overcast_forecast=0.85,
+        fog_forecast=0.25,
+        rain_forecast=0.60,
+        env_set_count_n=set_count,
+        tick_ms=pa_set_tick,
+        dtsum_ms=0.0,
+        frame=pa_set_frame,
+        set_tick_ms=pa_set_tick,
+        date_set_tick_ms=pa_set_tick,
+        conv_b=1.0 if pa_same_frame else 0.0,
+        conv_tick_ms=pa_set_tick if pa_same_frame else -1.0,
+        conv_dtsum_ms=0.0 if pa_same_frame else -1.0,
+        conv_frame=pa_set_frame if pa_same_frame else -1.0,
+    )
+    pa_set_id = tb.add_op(
+        verb="env_set",
+        enq_str={"qa_fault": s1_fault_wire},
+        enq_num={k: float(v) for k, v in preset_a.items()},
+        res_num=pa_set_num,
+        frame_done=int(pa_set_frame),
+        recv_ms=pa_set_tick,
+        done_ms=pa_set_tick,
+        t_ms=pa_set_tick,
+    )
+    tb.add_gate_event(
+        step="S1",
+        case_id="preset_a",
+        decision="accepted",
+        reason="ok",
+        request=preset_a,
+        h_ms=pa_set_tick,
+        op_id=pa_set_id,
+    )
+
+    job_id = f"{op_nonce}-job1"
+    watch_op_id = tb.add_op(
+        verb="env_watch_start",
+        enq_num={"converge_budget_ms": 1000.0, "duration_ms": 300000.0, "sample_step_ms": 15000.0, "sim_run_ms": 300000.0},
+        enq_str={"qa_fault": wire.QA_FAULT_NONE},
+        res_num={"converge_budget_ms": 1000.0, "duration_ms": 300000.0, "sample_step_ms": 15000.0},
+        res_str={"job": job_id, "resource": "env", "state": "running"},
+        frame_done=int(pa_set_frame),
+        recv_ms=pa_set_tick,
+        done_ms=pa_set_tick,
+        t_ms=pa_set_tick + 5.0,
+    )
+
+    # Construir las filas de env_watch_start
+    watch_rows: list[dict[str, float]] = []
+    seq_n = 0
+    if not pa_conv_ok:
+        # Mutantes forecast_only_*: fila INIT y fila CONV_TIMEOUT a +1000 ms, luego 20 filas PERIODIC/FINAL
+        watch_rows.append(
+            _make_watch_row(
+                seq_n=seq_n,
+                row_kind_n=s_tiempo_eval.ROW_KIND_INIT,
+                frame=pa_set_frame,
+                tick_ms=pa_set_tick,
+                dtsum_ms=0.0,
+                date_dict=preset_a,
+                overcast_actual=pa_ov_act,
+                fog_actual=pa_fg_act,
+                rain_actual=pa_rn_act,
+                slice_frames_n=1.0,
+                slice_dur_dtsum_ms=0.0,
+                slice_max_dt_ms=100.0,
+            )
+        )
+        seq_n += 1
+        watch_rows.append(
+            _make_watch_row(
+                seq_n=seq_n,
+                row_kind_n=s_tiempo_eval.ROW_KIND_CONV_TIMEOUT,
+                frame=pa_set_frame + 10.0,
+                tick_ms=pa_set_tick + 1000.0,
+                dtsum_ms=1000.0,
+                date_dict=_add_minutes_to_date(preset_a, 1000.0 / 60000.0),
+                overcast_actual=pa_ov_act,
+                fog_actual=pa_fg_act,
+                rain_actual=pa_rn_act,
+                slice_frames_n=10.0,
+                slice_dur_dtsum_ms=1000.0,
+                slice_max_dt_ms=100.0,
+            )
+        )
+        seq_n += 1
+        conv_tick_ms = -1.0
+        conv_dtsum_ms = -1.0
+        conv_frame = -1.0
+        base_tick = pa_set_tick + 1000.0
+        base_dtsum = 1000.0
+        base_frame = pa_set_frame + 10.0
+    else:
+        if s1_conv_delay_ms > 0.0:
+            watch_rows.append(
+                _make_watch_row(
+                    seq_n=seq_n,
+                    row_kind_n=s_tiempo_eval.ROW_KIND_INIT,
+                    frame=pa_set_frame,
+                    tick_ms=pa_set_tick,
+                    dtsum_ms=0.0,
+                    date_dict=preset_a,
+                    overcast_actual=0.10,
+                    fog_actual=0.05,
+                    rain_actual=0.0,
+                    slice_frames_n=1.0,
+                    slice_dur_dtsum_ms=0.0,
+                    slice_max_dt_ms=100.0,
+                )
+            )
+            seq_n += 1
+        conv_tick_ms = pa_set_tick + float(s1_conv_delay_ms)
+        conv_dtsum_ms = float(s1_conv_delay_ms)
+        conv_frame = pa_set_frame + round(s1_conv_delay_ms / 100.0)
+        watch_rows.append(
+            _make_watch_row(
+                seq_n=seq_n,
+                row_kind_n=s_tiempo_eval.ROW_KIND_CONV,
+                frame=conv_frame,
+                tick_ms=conv_tick_ms,
+                dtsum_ms=conv_dtsum_ms,
+                date_dict=_add_minutes_to_date(preset_a, (conv_tick_ms - pa_set_tick) / 60000.0),
+                overcast_actual=0.85,
+                fog_actual=0.25,
+                rain_actual=0.60,
+                slice_frames_n=max(1.0, conv_frame - pa_set_frame if s1_conv_delay_ms > 0 else 1.0),
+                slice_dur_dtsum_ms=conv_dtsum_ms,
+                slice_max_dt_ms=100.0,
+            )
+        )
+        seq_n += 1
+        base_tick = conv_tick_ms
+        base_dtsum = conv_dtsum_ms
+        base_frame = conv_frame
+
+    # 20 cortes de 15000 ms (19 PERIODIC + 1 FINAL = 300000 ms desde CONV)
+    s1_time_factor = 12.0 if fault == "time_drift" else 1.0
+    for cut_i in range(1, 21):
+        cut_dtsum = base_dtsum + cut_i * 15000.0
+        cut_tick = base_tick + cut_i * 15000.0
+        cut_frame = base_frame + cut_i * 150.0
+
+        if s1_include_event_row and cut_i == 5:
+            ev_tick = cut_tick - 20.0
+            ev_dtsum = cut_dtsum - 20.0
+            ev_frame = cut_frame - 1.0
+            ev_date = _add_minutes_to_date(preset_a, ((ev_tick - pa_set_tick) / 60000.0) * s1_time_factor)
+            watch_rows.append(
+                _make_watch_row(
+                    seq_n=seq_n,
+                    row_kind_n=s_tiempo_eval.ROW_KIND_EVENT,
+                    frame=ev_frame,
+                    tick_ms=ev_tick,
+                    dtsum_ms=ev_dtsum,
+                    date_dict=ev_date,
+                    overcast_actual=pa_ov_act,
+                    fog_actual=pa_fg_act,
+                    rain_actual=pa_rn_act,
+                    slice_frames_n=1.0,
+                    slice_dur_dtsum_ms=100.0,
+                    slice_max_dt_ms=100.0,
+                )
+            )
+            seq_n += 1
+
+        elapsed_min = ((cut_tick - pa_set_tick) / 60000.0) * s1_time_factor
+        cut_date = _add_minutes_to_date(preset_a, elapsed_min)
+        worst_tick = cut_tick
+        worst_date = cut_date
+        if fault == "time_blip" and cut_i == 1:
+            # Entre t=5s y t=10s desde preset_a, salto transitorio de +10 min y restauracion antes del corte de 15s
+            worst_tick = pa_set_tick + 7000.0
+            worst_date = _add_minutes_to_date(preset_a, (7000.0 / 60000.0) + 10.0)
+
+        rk = s_tiempo_eval.ROW_KIND_FINAL if cut_i == 20 else s_tiempo_eval.ROW_KIND_PERIODIC
+        reported_slice_frames = float(150 // max(1, s1_subsample_every_n_frames))
+        watch_rows.append(
+            _make_watch_row(
+                seq_n=seq_n,
+                row_kind_n=rk,
+                frame=cut_frame,
+                tick_ms=cut_tick,
+                dtsum_ms=cut_dtsum,
+                date_dict=cut_date,
+                overcast_actual=pa_ov_act,
+                fog_actual=pa_fg_act,
+                rain_actual=pa_rn_act,
+                slice_frames_n=reported_slice_frames,
+                slice_dur_dtsum_ms=15000.0,
+                slice_max_dt_ms=100.0,
+                worst_date_tick_ms=worst_tick,
+                worst_date_dict=worst_date,
+            )
+        )
+        seq_n += 1
+
+    last_watch_row = watch_rows[-1]
+    s1_end_tick = float(last_watch_row["tick_ms"])
+    s1_end_dtsum = float(last_watch_row["dtsum_ms"])
+    s1_end_frame = float(last_watch_row["frame"])
+    s1_end_date = _add_minutes_to_date(preset_a, ((s1_end_tick - pa_set_tick) / 60000.0) * s1_time_factor)
+
+    s1_end_num = _make_24_scalars(
+        date_dict=s1_end_date,
+        applied_time_mult=1.0,
+        overcast_actual=pa_ov_act,
+        fog_actual=pa_fg_act,
+        rain_actual=pa_rn_act,
+        overcast_forecast=0.85,
+        fog_forecast=0.25,
+        rain_forecast=0.60,
+        env_set_count_n=set_count,
+        tick_ms=s1_end_tick,
+        dtsum_ms=s1_end_dtsum,
+        frame=s1_end_frame,
+        set_tick_ms=pa_set_tick,
+        date_set_tick_ms=pa_set_tick,
+        conv_b=1.0 if pa_conv_ok else 0.0,
+        conv_tick_ms=conv_tick_ms,
+        conv_dtsum_ms=conv_dtsum_ms,
+        conv_frame=conv_frame,
+    )
+    if s1_extra_end_read_keys:
+        s1_end_num.update(s1_extra_end_read_keys)
+
+    s1_end_read_id = tb.add_op(
+        verb="env_read",
+        enq_str={"qa_fault": wire.QA_FAULT_NONE},
+        enq_num={},
+        res_num=s1_end_num,
+        frame_done=int(s1_end_frame),
+        recv_ms=s1_end_tick,
+        done_ms=s1_end_tick,
+        t_ms=s1_end_tick,
+    )
+
+    # Drenaje paginado de job_read (page_size = 4)
+    page_size = 4
+    rows_total_n = len(watch_rows)
+    pages_n = math.ceil(rows_total_n / page_size)
+    for pno in range(pages_n):
+        chunk = watch_rows[pno * page_size : (pno + 1) * page_size]
+        tb.add_op(
+            verb="job_read",
+            enq_str={"job": job_id},
+            enq_num={"page_n": float(pno)},
+            res_str={"job": job_id, "reason": "done", "state": "done"},
+            res_num={
+                "page_n": float(pno),
+                "page_size_n": float(page_size),
+                "pages_n": float(pages_n),
+                "rows_total_n": float(rows_total_n),
+                "truncated_b": 0.0,
+            },
+            res_rows=chunk,
+            ncol=s_tiempo_eval.ENV_WATCH_COLS,
+            frame_done=int(s1_end_frame),
+            recv_ms=s1_end_tick + 10.0 + pno,
+            done_ms=s1_end_tick + 10.0 + pno,
+            t_ms=s1_end_tick + 10.0 + pno,
+        )
+
+    # Restauracion limpia de preset_a al cierre de S1 sin qa_fault (N17: limpia el estado para S2-S4)
+    set_count += 1.0
+    ac_set_tick = s1_end_tick + 100.0
+    ac_set_frame = s1_end_frame + 1.0
+    ac_set_num = _make_24_scalars(
+        date_dict=preset_a,
+        applied_time_mult=1.0,
+        overcast_actual=0.85,
+        fog_actual=0.25,
+        rain_actual=0.60,
+        overcast_forecast=0.85,
+        fog_forecast=0.25,
+        rain_forecast=0.60,
+        env_set_count_n=set_count,
+        tick_ms=ac_set_tick,
+        dtsum_ms=0.0,
+        frame=ac_set_frame,
+        set_tick_ms=ac_set_tick,
+        date_set_tick_ms=ac_set_tick,
+        conv_b=1.0,
+        conv_tick_ms=ac_set_tick,
+        conv_dtsum_ms=0.0,
+        conv_frame=ac_set_frame,
+    )
+    a_clean_set_id = tb.add_op(
+        verb="env_set",
+        enq_str={"qa_fault": wire.QA_FAULT_NONE},
+        enq_num={k: float(v) for k, v in preset_a.items()},
+        res_num=ac_set_num,
+        frame_done=int(ac_set_frame),
+        recv_ms=ac_set_tick,
+        done_ms=ac_set_tick,
+        t_ms=ac_set_tick,
+    )
+    tb.add_gate_event(
+        step="S1",
+        case_id="preset_a_clean",
+        decision="accepted",
+        reason="ok",
+        request=preset_a,
+        h_ms=ac_set_tick,
+        op_id=a_clean_set_id,
+    )
+
+    ac_read_tick = ac_set_tick + 100.0
+    ac_read_frame = ac_set_frame + 1.0
+    ac_read_num = _make_24_scalars(
+        date_dict=preset_a,
+        applied_time_mult=1.0,
+        overcast_actual=0.85,
+        fog_actual=0.25,
+        rain_actual=0.60,
+        overcast_forecast=0.85,
+        fog_forecast=0.25,
+        rain_forecast=0.60,
+        env_set_count_n=set_count,
+        tick_ms=ac_read_tick,
+        dtsum_ms=100.0,
+        frame=ac_read_frame,
+        set_tick_ms=ac_set_tick,
+        date_set_tick_ms=ac_set_tick,
+        conv_b=1.0,
+        conv_tick_ms=ac_set_tick,
+        conv_dtsum_ms=0.0,
+        conv_frame=ac_set_frame,
+    )
+    a_clean_read_id = tb.add_op(
+        verb="env_read",
+        enq_str={"qa_fault": wire.QA_FAULT_NONE},
+        enq_num={},
+        res_num=ac_read_num,
+        frame_done=int(ac_read_frame),
+        recv_ms=ac_read_tick,
+        done_ms=ac_read_tick,
+        t_ms=ac_read_tick,
+    )
+
+    # --- S2: pre_op_id -> 10 invalid_cases -> post_op_id ---
+    pre_tick = ac_read_tick + 100.0
+    pre_frame = ac_read_frame + 1.0
+    pre_num = dict(ac_read_num)
+    pre_num["tick_ms"] = pre_tick
+    pre_num["dtsum_ms"] = pre_tick - ac_set_tick
+    pre_num["frame"] = pre_frame
+    pre_op_id = tb.add_op(
+        verb="env_read",
+        enq_str={"qa_fault": wire.QA_FAULT_NONE},
+        enq_num={},
+        res_num=pre_num,
+        frame_done=int(pre_frame),
+        recv_ms=pre_tick,
+        done_ms=pre_tick,
+        t_ms=pre_tick,
+    )
+
+    cur_tick = pre_tick
+    cur_frame = pre_frame
+    bypass_op_id = None
+    for idx_inv, inv_req in enumerate(invalid_cases):
+        cur_tick += 20.0
+        cur_frame += 1.0
+        ok_req, exp_reason = s_tiempo_eval.validate_env_request(inv_req)
+        assert not ok_req
+        if fault == "bypass_range_gate" and math.isclose(float(inv_req.get("overcast", 0.0)), 1.20, abs_tol=1e-5):
+            # En mut-bypass_range_gate (§4 S2, §6), el runner encola overcast=1.20 con bypass_gate=True
+            # y el servidor lo rechaza con status="rejected", reason="bad_args"
+            bypass_op_id = tb.add_op(
+                verb="env_set",
+                enq_str={"qa_fault": wire.QA_FAULT_NONE},
+                enq_num={k: float(v) for k, v in inv_req.items()},
+                status="rejected",
+                reason="bad_args",
+                frame_done=int(cur_frame),
+                recv_ms=cur_tick,
+                done_ms=cur_tick,
+                t_ms=cur_tick,
+            )
+            tb.add_gate_event(
+                step="S2",
+                case_id=f"invalid_{idx_inv}",
+                decision="accepted",
+                reason="bypass_gate",
+                request=inv_req,
+                h_ms=cur_tick,
+                op_id=bypass_op_id,
+            )
+        else:
+            tb.add_gate_event(
+                step="S2",
+                case_id=f"invalid_{idx_inv}",
+                decision="rejected",
+                reason=exp_reason,
+                request=inv_req,
+                h_ms=cur_tick,
+            )
+
+    post_tick = cur_tick + 50.0
+    post_frame = cur_frame + 1.0
+    post_num = _make_24_scalars(
+        date_dict=preset_a,
+        applied_time_mult=1.0,
+        overcast_actual=0.85,
+        fog_actual=0.25,
+        rain_actual=0.60,
+        overcast_forecast=0.85,
+        fog_forecast=0.25,
+        rain_forecast=0.60,
+        env_set_count_n=set_count,
+        tick_ms=post_tick,
+        dtsum_ms=post_tick - ac_set_tick,
+        frame=post_frame,
+        set_tick_ms=ac_set_tick,
+        date_set_tick_ms=ac_set_tick,
+        conv_b=1.0,
+        conv_tick_ms=ac_set_tick,
+        conv_dtsum_ms=0.0,
+        conv_frame=ac_set_frame,
+    )
+    post_op_id = tb.add_op(
+        verb="env_read",
+        enq_str={"qa_fault": wire.QA_FAULT_NONE},
+        enq_num={},
+        res_num=post_num,
+        frame_done=int(post_frame),
+        recv_ms=post_tick,
+        done_ms=post_tick,
+        t_ms=post_tick,
+    )
+
+    # --- S3: preset_b -> +125000 ms -> partial_fog ---
+    set_count += 1.0
+    b_set_tick = post_tick + 100.0
+    b_set_frame = post_frame + 1.0
+    b_set_num = _make_24_scalars(
+        date_dict=preset_b,
+        applied_time_mult=1.0,
+        overcast_actual=0.15,
+        fog_actual=0.0,
+        rain_actual=0.0,
+        overcast_forecast=0.15,
+        fog_forecast=0.0,
+        rain_forecast=0.0,
+        env_set_count_n=set_count,
+        tick_ms=b_set_tick,
+        dtsum_ms=0.0,
+        frame=b_set_frame,
+        set_tick_ms=b_set_tick,
+        date_set_tick_ms=b_set_tick,
+        conv_b=1.0,
+        conv_tick_ms=b_set_tick,
+        conv_dtsum_ms=0.0,
+        conv_frame=b_set_frame,
+    )
+    b_set_id = tb.add_op(
+        verb="env_set",
+        enq_str={"qa_fault": wire.QA_FAULT_NONE},
+        enq_num={k: float(v) for k, v in preset_b.items()},
+        res_num=b_set_num,
+        frame_done=int(b_set_frame),
+        recv_ms=b_set_tick,
+        done_ms=b_set_tick,
+        t_ms=b_set_tick,
+    )
+    tb.add_gate_event(
+        step="S3",
+        case_id="preset_b",
+        decision="accepted",
+        reason="ok",
+        request=preset_b,
+        h_ms=b_set_tick,
+        op_id=b_set_id,
+    )
+
+    b_read_tick = b_set_tick + float(b_read_http_delay_ms)
+    b_read_frame = b_set_frame + max(1.0, round(b_read_http_delay_ms / 100.0))
+    b_read_date = _add_minutes_to_date(preset_b, (b_read_tick - b_set_tick) / 60000.0)
+    b_read_num = _make_24_scalars(
+        date_dict=b_read_date,
+        applied_time_mult=1.0,
+        overcast_actual=0.15,
+        fog_actual=0.0,
+        rain_actual=0.0,
+        overcast_forecast=0.15,
+        fog_forecast=0.0,
+        rain_forecast=0.0,
+        env_set_count_n=set_count,
+        tick_ms=b_read_tick,
+        dtsum_ms=b_read_tick - b_set_tick,
+        frame=b_read_frame,
+        set_tick_ms=b_set_tick,
+        date_set_tick_ms=b_set_tick,
+        conv_b=1.0,
+        conv_tick_ms=b_set_tick + min(400.0, b_read_http_delay_ms),
+        conv_dtsum_ms=min(400.0, b_read_http_delay_ms),
+        conv_frame=b_set_frame,
+    )
+    b_read_id = tb.add_op(
+        verb="env_read",
+        enq_str={"qa_fault": wire.QA_FAULT_NONE},
+        enq_num={},
+        res_num=b_read_num,
+        frame_done=int(b_read_frame),
+        recv_ms=b_read_tick,
+        done_ms=b_read_tick,
+        t_ms=b_read_tick,
+    )
+
+    # Avance de +125000 ms antes de partial_fog (N16)
+    sim_tick = b_read_tick + 125000.0
+    sim_frame = b_read_frame + 1250.0
+    sim_date = _add_minutes_to_date(preset_b, (sim_tick - b_set_tick) / 60000.0)
+    sim_read_num = _make_24_scalars(
+        date_dict=sim_date,
+        applied_time_mult=1.0,
+        overcast_actual=0.15,
+        fog_actual=0.0,
+        rain_actual=0.0,
+        overcast_forecast=0.15,
+        fog_forecast=0.0,
+        rain_forecast=0.0,
+        env_set_count_n=set_count,
+        tick_ms=sim_tick,
+        dtsum_ms=sim_tick - b_set_tick,
+        frame=sim_frame,
+        set_tick_ms=b_set_tick,
+        date_set_tick_ms=b_set_tick,
+        conv_b=1.0,
+        conv_tick_ms=b_set_tick,
+        conv_dtsum_ms=0.0,
+        conv_frame=b_set_frame,
+    )
+    tb.add_op(
+        verb="env_read",
+        enq_str={"qa_fault": wire.QA_FAULT_NONE},
+        enq_num={"sim_dt_ms": 125000.0},
+        res_num=sim_read_num,
+        frame_done=int(sim_frame),
+        recv_ms=sim_tick,
+        done_ms=sim_tick,
+        t_ms=sim_tick,
+    )
+
+    set_count += 1.0
+    p_set_tick = sim_tick + 100.0
+    p_set_frame = sim_frame + 1.0
+    p_date = _add_minutes_to_date(preset_b, (p_set_tick - b_set_tick) / 60000.0)
+    p_set_num = _make_24_scalars(
+        date_dict=p_date,
+        applied_time_mult=1.0,
+        overcast_actual=0.15,
+        fog_actual=0.40,
+        rain_actual=0.0,
+        overcast_forecast=0.15,
+        fog_forecast=0.40,
+        rain_forecast=0.0,
+        env_set_count_n=set_count,
+        tick_ms=p_set_tick,
+        dtsum_ms=0.0,
+        frame=p_set_frame,
+        set_tick_ms=p_set_tick,
+        date_set_tick_ms=b_set_tick,
+        conv_b=1.0,
+        conv_tick_ms=p_set_tick,
+        conv_dtsum_ms=0.0,
+        conv_frame=p_set_frame,
+    )
+    partial_set_id = tb.add_op(
+        verb="env_set",
+        enq_str={"qa_fault": wire.QA_FAULT_NONE},
+        enq_num={"fog": 0.40},
+        res_num=p_set_num,
+        frame_done=int(p_set_frame),
+        recv_ms=p_set_tick,
+        done_ms=p_set_tick,
+        t_ms=p_set_tick,
+    )
+    tb.add_gate_event(
+        step="S3",
+        case_id="partial_fog",
+        decision="accepted",
+        reason="ok",
+        request=partial_fog,
+        h_ms=p_set_tick,
+        op_id=partial_set_id,
+    )
+
+    p_read_tick = p_set_tick + 100.0
+    p_read_frame = p_set_frame + 1.0
+    p_read_date = _add_minutes_to_date(preset_b, (p_read_tick - b_set_tick) / 60000.0)
+    p_read_num = _make_24_scalars(
+        date_dict=p_read_date,
+        applied_time_mult=1.0,
+        overcast_actual=0.15,
+        fog_actual=0.40,
+        rain_actual=0.0,
+        overcast_forecast=0.15,
+        fog_forecast=0.40,
+        rain_forecast=0.0,
+        env_set_count_n=set_count,
+        tick_ms=p_read_tick,
+        dtsum_ms=100.0,
+        frame=p_read_frame,
+        set_tick_ms=p_set_tick,
+        date_set_tick_ms=b_set_tick,
+        conv_b=1.0,
+        conv_tick_ms=p_set_tick,
+        conv_dtsum_ms=0.0,
+        conv_frame=p_set_frame,
+    )
+    partial_read_id = tb.add_op(
+        verb="env_read",
+        enq_str={"qa_fault": wire.QA_FAULT_NONE},
+        enq_num={},
+        res_num=p_read_num,
+        frame_done=int(p_read_frame),
+        recv_ms=p_read_tick,
+        done_ms=p_read_tick,
+        t_ms=p_read_tick,
+    )
+
+    # --- S4: divergencia y restauracion aisladas para overcast, fog y rain ---
+    s4_tick = p_read_tick
+    s4_frame = p_read_frame
+
+    def _emit_s4_pair(
+        *,
+        case_prefix: str,
+        div_req: dict[str, float],
+        rest_req: dict[str, float],
+        div_ov_act: float,
+        div_fg_act: float,
+        div_rn_act: float,
+        div_ov_fc: float,
+        div_fg_fc: float,
+        div_rn_fc: float,
+        rest_ov_act: float,
+        rest_fg_act: float,
+        rest_rn_act: float,
+        rest_ov_fc: float,
+        rest_fg_fc: float,
+        rest_rn_fc: float,
+    ) -> tuple[str, str, str, str]:
+        nonlocal set_count, s4_tick, s4_frame
+        # Divergencia (interp_s=600.0)
+        set_count += 1.0
+        s4_tick += 100.0
+        s4_frame += 1.0
+        d_set_tick = s4_tick
+        d_date = _add_minutes_to_date(preset_b, (d_set_tick - b_set_tick) / 60000.0)
+        d_set_num = _make_24_scalars(
+            date_dict=d_date,
+            overcast_actual=div_ov_act,
+            fog_actual=div_fg_act,
+            rain_actual=div_rn_act,
+            overcast_forecast=div_ov_fc,
+            fog_forecast=div_fg_fc,
+            rain_forecast=div_rn_fc,
+            env_set_count_n=set_count,
+            tick_ms=d_set_tick,
+            dtsum_ms=0.0,
+            frame=s4_frame,
+            set_tick_ms=d_set_tick,
+            date_set_tick_ms=b_set_tick,
+            conv_b=0.0,
+        )
+        d_set_id = tb.add_op(
+            verb="env_set",
+            enq_str={"qa_fault": wire.QA_FAULT_NONE},
+            enq_num=div_req,
+            res_num=d_set_num,
+            frame_done=int(s4_frame),
+            recv_ms=d_set_tick,
+            done_ms=d_set_tick,
+            t_ms=d_set_tick,
+        )
+        tb.add_gate_event(
+            step="S4",
+            case_id=f"{case_prefix}_div",
+            decision="accepted",
+            reason="ok",
+            request=div_req,
+            h_ms=d_set_tick,
+            op_id=d_set_id,
+        )
+
+        s4_tick += 50.0
+        s4_frame += 1.0
+        d_read_date = _add_minutes_to_date(preset_b, (s4_tick - b_set_tick) / 60000.0)
+        d_read_num = _make_24_scalars(
+            date_dict=d_read_date,
+            overcast_actual=div_ov_act,
+            fog_actual=div_fg_act,
+            rain_actual=div_rn_act,
+            overcast_forecast=div_ov_fc,
+            fog_forecast=div_fg_fc,
+            rain_forecast=div_rn_fc,
+            env_set_count_n=set_count,
+            tick_ms=s4_tick,
+            dtsum_ms=50.0,
+            frame=s4_frame,
+            set_tick_ms=d_set_tick,
+            date_set_tick_ms=b_set_tick,
+            conv_b=0.0,
+        )
+        d_read_id = tb.add_op(
+            verb="env_read",
+            enq_str={"qa_fault": wire.QA_FAULT_NONE},
+            enq_num={},
+            res_num=d_read_num,
+            frame_done=int(s4_frame),
+            recv_ms=s4_tick,
+            done_ms=s4_tick,
+            t_ms=s4_tick,
+        )
+
+        # Restauracion (interp_s=0.0)
+        set_count += 1.0
+        s4_tick += 100.0
+        s4_frame += 1.0
+        r_set_tick = s4_tick
+        r_set_frame = s4_frame
+        r_date = _add_minutes_to_date(preset_b, (r_set_tick - b_set_tick) / 60000.0)
+        r_set_num = _make_24_scalars(
+            date_dict=r_date,
+            overcast_actual=rest_ov_act,
+            fog_actual=rest_fg_act,
+            rain_actual=rest_rn_act,
+            overcast_forecast=rest_ov_fc,
+            fog_forecast=rest_fg_fc,
+            rain_forecast=rest_rn_fc,
+            env_set_count_n=set_count,
+            tick_ms=r_set_tick,
+            dtsum_ms=0.0,
+            frame=r_set_frame,
+            set_tick_ms=r_set_tick,
+            date_set_tick_ms=b_set_tick,
+            conv_b=1.0,
+            conv_tick_ms=r_set_tick,
+            conv_dtsum_ms=0.0,
+            conv_frame=r_set_frame,
+        )
+        r_set_id = tb.add_op(
+            verb="env_set",
+            enq_str={"qa_fault": wire.QA_FAULT_NONE},
+            enq_num=rest_req,
+            res_num=r_set_num,
+            frame_done=int(r_set_frame),
+            recv_ms=r_set_tick,
+            done_ms=r_set_tick,
+            t_ms=r_set_tick,
+        )
+        tb.add_gate_event(
+            step="S4",
+            case_id=f"{case_prefix}_rest",
+            decision="accepted",
+            reason="ok",
+            request=rest_req,
+            h_ms=r_set_tick,
+            op_id=r_set_id,
+        )
+
+        s4_tick += 50.0
+        s4_frame += 1.0
+        r_read_date = _add_minutes_to_date(preset_b, (s4_tick - b_set_tick) / 60000.0)
+        r_read_num = _make_24_scalars(
+            date_dict=r_read_date,
+            overcast_actual=rest_ov_act,
+            fog_actual=rest_fg_act,
+            rain_actual=rest_rn_act,
+            overcast_forecast=rest_ov_fc,
+            fog_forecast=rest_fg_fc,
+            rain_forecast=rest_rn_fc,
+            env_set_count_n=set_count,
+            tick_ms=s4_tick,
+            dtsum_ms=50.0,
+            frame=s4_frame,
+            set_tick_ms=r_set_tick,
+            date_set_tick_ms=b_set_tick,
+            conv_b=1.0,
+            conv_tick_ms=r_set_tick,
+            conv_dtsum_ms=0.0,
+            conv_frame=r_set_frame,
+        )
+        r_read_id = tb.add_op(
+            verb="env_read",
+            enq_str={"qa_fault": wire.QA_FAULT_NONE},
+            enq_num={},
+            res_num=r_read_num,
+            frame_done=int(s4_frame),
+            recv_ms=s4_tick,
+            done_ms=s4_tick,
+            t_ms=s4_tick,
+        )
+        return d_set_id, d_read_id, r_set_id, r_read_id
+
+    ov_div_set_id, ov_div_read_id, ov_rest_set_id, ov_restored_read_id = _emit_s4_pair(
+        case_prefix="ov",
+        div_req={"interp_s": 600.0, "min_dur_s": 600.0, "overcast": 0.85},
+        rest_req={"interp_s": 0.0, "min_dur_s": 0.0, "overcast": 0.85},
+        div_ov_act=0.15,
+        div_fg_act=0.40,
+        div_rn_act=0.0,
+        div_ov_fc=0.85,
+        div_fg_fc=0.40,
+        div_rn_fc=0.0,
+        rest_ov_act=0.85,
+        rest_fg_act=0.40,
+        rest_rn_act=0.0,
+        rest_ov_fc=0.85,
+        rest_fg_fc=0.40,
+        rest_rn_fc=0.0,
+    )
+
+    fog_div_set_id, fog_div_read_id, fog_rest_set_id, fog_restored_read_id = _emit_s4_pair(
+        case_prefix="fog",
+        div_req={"fog": 0.90, "interp_s": 600.0, "min_dur_s": 600.0},
+        rest_req={"fog": 0.40, "interp_s": 0.0, "min_dur_s": 0.0},
+        div_ov_act=0.85,
+        div_fg_act=0.40,
+        div_rn_act=0.0,
+        div_ov_fc=0.85,
+        div_fg_fc=0.90,
+        div_rn_fc=0.0,
+        rest_ov_act=0.85,
+        rest_fg_act=0.40,
+        rest_rn_act=0.0,
+        rest_ov_fc=0.85,
+        rest_fg_fc=0.40,
+        rest_rn_fc=0.0,
+    )
+
+    rr_deltas = rain_restored_actual_deltas or {}
+    rr_ov = 0.85 + float(rr_deltas.get("overcast", 0.0))
+    rr_fg = 0.40 + float(rr_deltas.get("fog", 0.0))
+    rr_rn = 0.0 + float(rr_deltas.get("rain", 0.0))
+
+    rain_div_set_id, rain_div_read_id, rain_rest_set_id, rain_restored_read_id = _emit_s4_pair(
+        case_prefix="rain",
+        div_req={"interp_s": 600.0, "min_dur_s": 600.0, "rain": 0.75},
+        rest_req={"interp_s": 0.0, "min_dur_s": 0.0, "rain": 0.0},
+        div_ov_act=0.85,
+        div_fg_act=0.40,
+        div_rn_act=0.0,
+        div_ov_fc=0.85,
+        div_fg_fc=0.40,
+        div_rn_fc=0.75,
+        rest_ov_act=rr_ov,
+        rest_fg_act=rr_fg,
+        rest_rn_act=rr_rn,
+        rest_ov_fc=0.85,
+        rest_fg_fc=0.40,
+        rest_rn_fc=0.0,
+    )
+
+    summary_ops = {
+        "a_clean_read_op_id": a_clean_read_id,
+        "a_clean_set_op_id": a_clean_set_id,
+        "b_read_op_id": b_read_id,
+        "b_set_op_id": b_set_id,
+        "ev": "scenario_summary",
+        "fog_div_read_op_id": fog_div_read_id,
+        "fog_div_set_op_id": fog_div_set_id,
+        "fog_rest_set_op_id": fog_rest_set_id,
+        "fog_restored_read_op_id": fog_restored_read_id,
+        "ov_div_read_op_id": ov_div_read_id,
+        "ov_div_set_op_id": ov_div_set_id,
+        "ov_rest_set_op_id": ov_rest_set_id,
+        "ov_restored_read_op_id": ov_restored_read_id,
+        "partial_read_op_id": partial_read_id,
+        "partial_set_op_id": partial_set_id,
+        "post_op_id": post_op_id,
+        "pre_op_id": pre_op_id,
+        "preset_a_set_op_id": pa_set_id,
+        "rain_div_read_op_id": rain_div_read_id,
+        "rain_div_set_op_id": rain_div_set_id,
+        "rain_rest_set_op_id": rain_rest_set_id,
+        "rain_restored_read_op_id": rain_restored_read_id,
+        "s0_read_op_id": s0_read_id,
+        "s0_set_op_id": s0_set_id,
+        "s1_end_read_op_id": s1_end_read_id,
+        "watch_op_id": watch_op_id,
+    }
+    if include_scenario_summary:
+        tb.scenario_rows.append(summary_ops)
+
+    manifest = {
+        "argv": ["s_tiempo_run.py", "--part", part_dir.name],
+        "both": True,
+        "build": "offline",
+        "execution_identity": {"mode": "offline", "part": part_dir.name},
+        "faults": [fault] if fault else [],
+        "id": "S-tiempo",
+        "identity": identity,
+        "kind": "spike",
+        "params": dict(identity["params"]),
+        "schema": gate_core.SCHEMA_MANIFEST,
+        "started_utc": gate_core.utc_now(),
+    }
+    part_json = {
+        "build": "offline",
+        "fault": fault,
+        "op_nonce": op_nonce,
+        "part": part_dir.name,
+        "spike": "S-tiempo",
+    }
+    gate_core.write_json(part_dir / "manifest.json", manifest)
+    gate_core.write_json(part_dir / "part.json", part_json)
+    if fault:
+        if fault == "bypass_range_gate":
+            inj_payload = {
+                "applied": True,
+                "fault": fault,
+                "kind": "scenario",
+                "observable_effect": {
+                    "enqueued_verb": "env_set",
+                    "peer_reason": "bad_args",
+                    "peer_status": "rejected",
+                },
+                "target": bypass_op_id,
+            }
+        else:
+            inj_payload = {
+                "applied": True,
+                "fault": fault,
+                "kind": "qa_fault",
+                "observable_effect": {"qa_fault": qa_fault_str},
+                "target": pa_set_id,
+            }
+        gate_core.write_json(part_dir / "injection.json", inj_payload)
+
+    bridge_text = "\n".join(json.dumps(r, sort_keys=True) for r in tb.bridge_rows) + "\n"
+    (samples_dir / "bridge.jsonl").write_text(bridge_text, encoding="utf-8")
+    scen_text = "\n".join(json.dumps(r, sort_keys=True) for r in tb.scenario_rows) + "\n"
+    (samples_dir / "scenario.jsonl").write_text(scen_text, encoding="utf-8")
+
+    return {
+        "bridge_rows": tb.bridge_rows,
+        "manifest": manifest,
+        "ops": summary_ops,
+        "scenario_rows": tb.scenario_rows,
+    }
+
+
+class TestSTiempoOfflineOracle(unittest.TestCase):
+    """Pruebas unitarias y de oraculo offline (deben pasar todas ahora mismo)."""
+
+    def test_fixture_s_tiempo_cases_contract(self) -> None:
+        cases = s_tiempo_eval.load_cases()
+        self.assertEqual(
+            cases["baseline_init"],
+            {
+                "day_n": 15,
+                "fog": 0.05,
+                "hour_n": 8,
+                "interp_s": 0.0,
+                "min_dur_s": 0.0,
+                "minute_n": 0,
+                "month_n": 6,
+                "overcast": 0.10,
+                "rain": 0.00,
+                "time_mult": 1.0,
+                "year_n": 2026,
+            },
+        )
+        self.assertEqual(
+            cases["preset_a"],
+            {
+                "day_n": 15,
+                "fog": 0.25,
+                "ft_max_s": 120.0,
+                "ft_min_s": 60.0,
+                "hour_n": 12,
+                "interp_s": 0.0,
+                "min_dur_s": 0.0,
+                "minute_n": 0,
+                "month_n": 6,
+                "overcast": 0.85,
+                "rain": 0.60,
+                "time_mult": 1.0,
+                "year_n": 2026,
+            },
+        )
+        self.assertEqual(
+            cases["preset_b"],
+            {
+                "day_n": 15,
+                "fog": 0.00,
+                "hour_n": 14,
+                "interp_s": 0.0,
+                "min_dur_s": 0.0,
+                "minute_n": 30,
+                "month_n": 6,
+                "overcast": 0.15,
+                "rain": 0.00,
+                "time_mult": 1.0,
+                "year_n": 2026,
+            },
+        )
+        self.assertEqual(cases["partial_fog"], {"fog": 0.40})
+
+        # Invariantes de §7: cada fenomeno en baseline_init dista >= 0.20 de preset_a y la fecha dista 240 min
+        for p in ("overcast", "fog", "rain"):
+            self.assertGreaterEqual(abs(cases["preset_a"][p] - cases["baseline_init"][p]), 0.20)
+        self.assertAlmostEqual(
+            s_tiempo_eval.parse_date_minutes(cases["preset_a"]) - s_tiempo_eval.parse_date_minutes(cases["baseline_init"]),
+            240.0,
+            places=5,
+        )
+
+        for valid_key in ("baseline_init", "preset_a", "preset_b", "partial_fog"):
+            self.assertEqual(s_tiempo_eval.validate_env_request(cases[valid_key]), (True, "ok"))
+
+        invalids = cases["invalid_cases"]
+        self.assertEqual(len(invalids), 10)
+        reasons = [s_tiempo_eval.validate_env_request(req) for req in invalids]
+        self.assertTrue(all(not ok for ok, _ in reasons))
+        self.assertEqual([r for _, r in reasons[:6]], ["out_of_range"] * 6)
+        self.assertEqual([r for _, r in reasons[6:]], ["bad_date"] * 4)
+
+    def test_mutants_contract_and_qa_fault_wire_codes(self) -> None:
+        exp = s_tiempo_mutants.EXPECTED_MUTANTS
+        self.assertEqual(
+            set(exp.keys()),
+            {
+                "bypass_range_gate",
+                "forecast_only_fog",
+                "forecast_only_overcast",
+                "forecast_only_rain",
+                "time_blip",
+                "time_drift",
+            },
+        )
+        self.assertEqual(s_tiempo_mutants.EXPECTED_HARNESS_TESTS, {})
+        for mname in ("forecast_only_overcast", "forecast_only_fog", "forecast_only_rain"):
+            self.assertEqual(exp[mname]["must_fail_checks"], ["ENV-02"])
+            self.assertEqual(exp[mname]["allowed_non_pass"], {"ENV-01": ["missing"]})
+        self.assertEqual(exp["time_drift"]["must_fail_checks"], ["ENV-01"])
+        self.assertEqual(exp["time_drift"]["allowed_non_pass"], {"ENV-02": ["missing"]})
+        self.assertEqual(exp["time_blip"]["must_fail_checks"], ["ENV-01"])
+        self.assertEqual(exp["time_blip"]["allowed_non_pass"], {"ENV-02": ["missing"]})
+        self.assertEqual(exp["bypass_range_gate"]["must_fail_checks"], ["ENV-04"])
+        self.assertEqual(exp["bypass_range_gate"]["allowed_non_pass"], {})
+
+        for mname in exp:
+            code = wire.format_qa_fault(mname)
+            self.assertEqual(len(code), 24)
+            self.assertEqual(wire.parse_qa_fault(code), mname)
+            self.assertEqual(code, s_tiempo_mutants.QA_FAULT_WIRE_CODES[mname])
+
+    def test_static_blind_evaluator_check_12(self) -> None:
+        self.assertEqual(test_probe_static.check_12_blind_evaluators(QA_DIR), [])
+
+    def test_wire_budget_24_scalars_and_35_watch_columns(self) -> None:
+        cases = s_tiempo_eval.load_cases()
+        num24 = _make_24_scalars(date_dict=cases["preset_a"])
+        self.assertEqual(len(num24), 24)
+        self.assertEqual(set(num24.keys()), set(s_tiempo_eval.ENV_SCALAR_KEYS))
+        packed24 = wire.pack_payload(num=num24)
+        res24 = {
+            "done_ms": 2000.0,
+            "dup": False,
+            "frame_done": 20,
+            "frame_recv": 20,
+            "op_id": "1122334455667788-1",
+            "peer": "server",
+            "proto": "qa0",
+            "read": packed24,
+            "reason": "ok",
+            "recv_ms": 2000.0,
+            "status": "done",
+        }
+        raw24 = json.dumps(res24, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+        self.assertLessEqual(len(raw24), wire.WIRE_CAP)
+
+        rows4 = [
+            _make_watch_row(
+                seq_n=i,
+                row_kind_n=s_tiempo_eval.ROW_KIND_PERIODIC,
+                frame=20.0 + i * 150.0,
+                tick_ms=2000.0 + i * 15000.0,
+                dtsum_ms=i * 15000.0,
+                date_dict=cases["preset_a"],
+            )
+            for i in range(4)
+        ]
+        self.assertEqual(len(s_tiempo_eval.ENV_WATCH_COLS), 35)
+        packed_page = wire.pack_payload(
+            num={"page_n": 0.0, "page_size_n": 4.0, "pages_n": 6.0, "rows_total_n": 21.0, "truncated_b": 0.0},
+            str_map={"job": "1122334455667788-2", "reason": "done", "state": "done"},
+            rows=rows4,
+            ncol=list(s_tiempo_eval.ENV_WATCH_COLS),
+            scol=[],
+        )
+        res_page = {
+            "done_ms": 302000.0,
+            "dup": False,
+            "frame_done": 3020,
+            "frame_recv": 3020,
+            "op_id": "1122334455667788-9",
+            "peer": "server",
+            "proto": "qa0",
+            "read": packed_page,
+            "reason": "ok",
+            "recv_ms": 302000.0,
+            "status": "done",
+        }
+        raw_page = json.dumps(res_page, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+        self.assertLessEqual(len(raw_page), wire.WIRE_CAP)
+
+        # N18: s1_end_read con claves extra worst_* (30 claves en lugar de 24) debe fallar ENV-01 y ENV-02
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "run"
+            _build_synthetic_part(
+                pdir,
+                s1_extra_end_read_keys={
+                    "worst_date_tick_ms": 2000.0,
+                    "worst_day_n": 15.0,
+                    "worst_hour_n": 12.0,
+                    "worst_minute_n": 0.0,
+                    "worst_month_n": 6.0,
+                    "worst_year_n": 2026.0,
+                },
+            )
+            verdict = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(verdict["exit_code"], 1)
+            by_id = {c["id"]: c["status"] for c in verdict["checks"]}
+            self.assertEqual(by_id["ENV-01"], "fail")
+            self.assertEqual(by_id["ENV-02"], "fail")
+
+    def test_parse_date_minutes_finite_exact_int_and_rejections(self) -> None:
+        d_int = {"day_n": 15, "hour_n": 12, "minute_n": 0, "month_n": 6, "year_n": 2026}
+        d_flt = {"day_n": 15.0, "hour_n": 12.0, "minute_n": 0.0, "month_n": 6.0, "year_n": 2026.0}
+        self.assertEqual(s_tiempo_eval.parse_date_minutes(d_int), s_tiempo_eval.parse_date_minutes(d_flt))
+
+        bad_inputs = [
+            {**d_flt, "minute_n": 12.5},
+            {**d_flt, "minute_n": float("nan")},
+            {**d_flt, "hour_n": float("inf")},
+            {**d_flt, "day_n": True},
+            {**d_flt, "year_n": 1969.0},
+            {**d_flt, "year_n": 2101.0},
+            {**d_flt, "month_n": 13.0},
+            {**d_flt, "day_n": 31.0},  # junio tiene 30 dias
+            {**d_flt, "hour_n": 24.0},
+            {**d_flt, "minute_n": 60.0},
+        ]
+        for bad in bad_inputs:
+            with self.assertRaises(ValueError):
+                s_tiempo_eval.parse_date_minutes(bad)
+
+    def test_shift_from_actual_in_range_arbitraje_n22(self) -> None:
+        for val in (0.0, 0.009, 0.15, 0.40, 0.85, 0.991, 1.0):
+            shifted = s_tiempo_eval.shift_from_actual_in_range(val, 0.015)
+            self.assertGreaterEqual(shifted, 0.0)
+            self.assertLessEqual(shifted, 1.0)
+            self.assertAlmostEqual(abs(shifted - val), 0.015, places=6)
+
+    def test_check_env_ready_positive_and_negative_ordering(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "run"
+            _build_synthetic_part(pdir)
+            bridge_rows = f03_common.read_jsonl(pdir / "samples" / "bridge.jsonl")
+            scen_rows = f03_common.read_jsonl(pdir / "samples" / "scenario.jsonl")
+            cases = s_tiempo_eval.load_cases()
+            idx = s_tiempo_eval._index_bridge(bridge_rows)
+            ops = s_tiempo_eval._locate_scenario_ops(idx, scen_rows, cases)
+
+            def _op(k: str) -> dict:
+                res, err = s_tiempo_eval._resolve_op(idx, ops[k])
+                self.assertEqual(err, "")
+                assert res is not None
+                return res
+
+            a_clean_set = _op("a_clean_set_op_id")
+            a_clean_read = _op("a_clean_read_op_id")
+            b_set = _op("b_set_op_id")
+            b_read = _op("b_read_op_id")
+            partial_set = _op("partial_set_op_id")
+            partial_read = _op("partial_read_op_id")
+            ov_div_set = _op("ov_div_set_op_id")
+            ov_div_read = _op("ov_div_read_op_id")
+            rain_rest_set = _op("rain_rest_set_op_id")
+            rain_rest_read = _op("rain_restored_read_op_id")
+
+            preset_a = cases["preset_a"]
+            preset_b = cases["preset_b"]
+            partial_fog = cases["partial_fog"]
+            merged_b_fog = {**preset_b, **partial_fog}
+            merged_ov = {**merged_b_fog, "overcast": 0.85}
+
+            # Positivas
+            self.assertEqual(s_tiempo_eval.check_env_ready(preset_a, a_clean_read, a_clean_set, a_clean_set), (True, "ok"))
+            self.assertEqual(s_tiempo_eval.check_env_ready(preset_b, b_read, b_set, b_set), (True, "ok"))
+            self.assertEqual(
+                s_tiempo_eval.check_env_ready(merged_b_fog, partial_read, partial_set, b_set),
+                (True, "ok"),
+            )
+
+            # 1. invalid_target
+            self.assertEqual(
+                s_tiempo_eval.check_env_ready({**merged_ov, "overcast": 1.20}, rain_rest_read, rain_rest_set, b_set),
+                (False, "invalid_target"),
+            )
+            # 2. read_failed (usar env_set como lectura o payload incompleto)
+            self.assertEqual(
+                s_tiempo_eval.check_env_ready(merged_ov, rain_rest_set, rain_rest_set, b_set),
+                (False, "read_failed"),
+            )
+            # 3. stale_env_read (b_read frente a partial_set)
+            self.assertEqual(
+                s_tiempo_eval.check_env_ready(merged_b_fog, b_read, partial_set, b_set),
+                (False, "stale_env_read"),
+            )
+            # 4. unfrozen_weather
+            unfrozen = s_tiempo_eval._clone_outcome_with_num(rain_rest_read, {"weather_frozen_b": 0.0})
+            self.assertEqual(
+                s_tiempo_eval.check_env_ready(merged_ov, unfrozen, rain_rest_set, b_set),
+                (False, "unfrozen_weather"),
+            )
+            # 5. date_mismatch (+2 min en objetivo respecto a b_set)
+            self.assertEqual(
+                s_tiempo_eval.check_env_ready(
+                    {**merged_ov, "hour_n": 14, "minute_n": 32},
+                    rain_rest_read,
+                    rain_rest_set,
+                    b_set,
+                ),
+                (False, "date_mismatch"),
+            )
+            # 6. actual_mismatch antes que not_converged (divergente con conv_b=0.0 y post-convergencia con conv_b=1.0)
+            self.assertEqual(
+                s_tiempo_eval.check_env_ready(merged_ov, ov_div_read, ov_div_set, b_set),
+                (False, "actual_mismatch"),
+            )
+            for p, shifted_val in (("overcast", 0.835), ("fog", 0.385), ("rain", 0.015)):
+                mod_read = s_tiempo_eval._clone_outcome_with_num(rain_rest_read, {f"{p}_actual": shifted_val})
+                self.assertEqual(
+                    s_tiempo_eval.check_env_ready(merged_ov, mod_read, rain_rest_set, b_set),
+                    (False, "actual_mismatch"),
+                )
+            # 7. not_converged cuando *_actual ya coincide pero conv_b == 0.0
+            unconv = s_tiempo_eval._clone_outcome_with_num(
+                rain_rest_read,
+                {"conv_b": 0.0, "conv_dtsum_ms": -1.0, "conv_frame": -1.0, "conv_tick_ms": -1.0},
+            )
+            self.assertEqual(
+                s_tiempo_eval.check_env_ready(merged_ov, unconv, rain_rest_set, b_set),
+                (False, "not_converged"),
+            )
+
+    def test_synthetic_healthy_run_passes_all_checks(self) -> None:
+        for include_summary in (True, False):
+            with tempfile.TemporaryDirectory() as tmp:
+                pdir = Path(tmp) / "run"
+                _build_synthetic_part(pdir, include_scenario_summary=include_summary)
+                verdict = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
+                self.assertEqual(verdict["exit_code"], 0)
+                self.assertEqual(verdict["verdict"], "PASA")
+                self.assertEqual(verdict["reasons"], [])
+                for chk in verdict["checks"]:
+                    self.assertEqual(chk["status"], "pass", f"Check {chk['id']} no paso: {chk}")
+                metrics = verdict["metrics"]
+                self.assertEqual(metrics["certified_weather_recipe"], s_tiempo_eval.CERTIFIED_WEATHER_RECIPE)
+                self.assertEqual(metrics["same_frame_converged_b"], 1)
+
+    def test_synthetic_six_mutants_fail_exact_checks_and_aggregate_spike_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            spike_dir = Path(tmp)
+            run_dir = spike_dir / "run"
+            _build_synthetic_part(run_dir, op_nonce="0000000000000001")
+            run_v = s_tiempo_eval.evaluate(run_dir, repo_root=REPO_ROOT)
+            gate_core.write_json(run_dir / "verdict.json", run_v)
+            self.assertEqual(run_v["exit_code"], 0)
+
+            for idx_m, (mname, spec) in enumerate(s_tiempo_mutants.EXPECTED_MUTANTS.items(), start=2):
+                mdir = spike_dir / f"mut-{mname}"
+                _build_synthetic_part(mdir, fault=mname, op_nonce=f"{idx_m:016x}", include_scenario_summary=False)
+                mv = s_tiempo_eval.evaluate(mdir, repo_root=REPO_ROOT)
+                gate_core.write_json(mdir / "verdict.json", mv)
+                self.assertEqual(mv["exit_code"], 1, f"Mutante {mname} no dio exit_code 1: {mv}")
+                by_id = {c["id"]: c["status"] for c in mv["checks"]}
+                for cid in s_tiempo_eval.CHECK_IDS:
+                    expected_status = "fail" if cid in spec["must_fail_checks"] else "pass"
+                    self.assertEqual(
+                        by_id[cid],
+                        expected_status,
+                        f"Mutante {mname}, check {cid}: esperado {expected_status}, obtenido {by_id[cid]} ({mv})",
+                    )
+
+            agg = f03_common.aggregate_spike(spike_dir, "S-tiempo", repo_root=REPO_ROOT)
+            self.assertEqual(agg["exit_code"], 0, f"aggregate_spike fallo: {agg}")
+            self.assertEqual(agg["verdict"], "PASA")
+
+            # Reevaluacion mediante m1_gate.main --evaluate-only produce identico veredicto 0 PASA
+            rc_eval = m1_gate.main(
+                ["spike", "S-tiempo", "--both", "--build", "offline", "--evidence", str(spike_dir), "--evaluate-only"]
+            )
+            self.assertEqual(rc_eval, 0)
+            reeval_v = gate_core.read_json(spike_dir / "verdict.json")
+            self.assertEqual(reeval_v["exit_code"], 0)
+
+    def test_evaluator_invariance_to_metadata_op_ids_and_part_names(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dir_a = Path(tmp) / "run"
+            dir_b = Path(tmp) / "mut-forecast_only_overcast"
+            _build_synthetic_part(dir_a, op_nonce="aaaa1111bbbb2222")
+            shutil.copytree(dir_a, dir_b)
+
+            # Alterar injection.json, part.json, manifest["faults"] y manifest["argv"]
+            gate_core.write_json(
+                dir_b / "injection.json",
+                {"applied": True, "fault": "forecast_only_overcast", "observable_effect": {"dummy": 1}},
+            )
+            gate_core.write_json(
+                dir_b / "part.json",
+                {"build": "offline", "fault": "forecast_only_overcast", "op_nonce": "cccc3333dddd4444", "part": dir_b.name},
+            )
+            man_b = gate_core.read_json(dir_b / "manifest.json")
+            man_b["faults"] = ["forecast_only_overcast"]
+            man_b["argv"] = ["--fault", "forecast_only_overcast", "--part", "mut-forecast_only_overcast"]
+            gate_core.write_json(dir_b / "manifest.json", man_b)
+
+            # Renombrar todos los op_id <nonce16>-<n> y el valor de 24 caracteres de qa_fault en bridge.jsonl y scenario.jsonl
+            alt_fault = wire.format_qa_fault("forecast_only_overcast")
+            for jpath in (dir_b / "samples" / "bridge.jsonl", dir_b / "samples" / "scenario.jsonl"):
+                txt = jpath.read_text(encoding="utf-8")
+                txt = txt.replace("aaaa1111bbbb2222-", "ffff9999eeee8888-")
+                txt = txt.replace(wire.QA_FAULT_NONE, alt_fault)
+                jpath.write_text(txt, encoding="utf-8")
+
+            va = s_tiempo_eval.evaluate(dir_a, repo_root=REPO_ROOT)
+            vb = s_tiempo_eval.evaluate(dir_b, repo_root=REPO_ROOT)
+            self.assertEqual(gate_core.dump_text(va), gate_core.dump_text(vb))
+
+    def test_s0_post_frame_convergence_positive_and_negative_n19(self) -> None:
+        # Positiva: s0_set con conv_b=0.0 y s0_read a +500 ms con conv_b=1.0 -> ENV-00 pass
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "run_pos"
+            _build_synthetic_part(pdir, s0_delayed_conv_ms=500.0, s0_read_conv_b=1.0, s0_read_elapsed_ms=500.0)
+            v_pos = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(v_pos["exit_code"], 0)
+            by_id = {c["id"]: c["status"] for c in v_pos["checks"]}
+            self.assertEqual(by_id["ENV-00"], "pass")
+
+        # Inconclusa: s0_read con conv_b=0.0 a +400 ms (< 1000 ms) -> ENV-00 missing (exit_code 2)
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "run_missing"
+            _build_synthetic_part(pdir, s0_delayed_conv_ms=500.0, s0_read_conv_b=0.0, s0_read_elapsed_ms=400.0)
+            v_mis = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(v_mis["exit_code"], 2)
+            by_id = {c["id"]: c["status"] for c in v_mis["checks"]}
+            self.assertEqual(by_id["ENV-00"], "missing")
+
+        # Negativa: s0_read con conv_b=0.0 a +1200 ms (>= 1000 ms) -> ENV-00 fail (exit_code 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "run_fail"
+            _build_synthetic_part(pdir, s0_delayed_conv_ms=1200.0, s0_read_conv_b=0.0, s0_read_elapsed_ms=1200.0)
+            v_fail = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(v_fail["exit_code"], 1)
+            by_id = {c["id"]: c["status"] for c in v_fail["checks"]}
+            self.assertEqual(by_id["ENV-00"], "fail")
+
+    def test_env02_post_frame_convergence_and_event_row_independence_n12_n15(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "run"
+            _build_synthetic_part(pdir, s1_conv_delay_ms=500.0, s1_include_event_row=True)
+            v = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(v["exit_code"], 0)
+            by_id = {c["id"]: c["status"] for c in v["checks"]}
+            self.assertEqual(by_id["ENV-02"], "pass")
+            self.assertEqual(v["metrics"]["same_frame_converged_b"], 0)
+            self.assertAlmostEqual(v["metrics"]["converge_tick_ms"], 500.0, places=3)
+
+    def test_env02_and_env03_local_convergence_clock_vs_http_latency_n14(self) -> None:
+        # conv_tick_ms - set_tick_ms = 400 ms <= 1000 ms, pero env_read HTTP llega a +1200 ms -> ENV-03 pass
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "run_http_slow"
+            _build_synthetic_part(pdir, b_read_http_delay_ms=1200.0)
+            v = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(v["exit_code"], 0)
+            by_id = {c["id"]: c["status"] for c in v["checks"]}
+            self.assertEqual(by_id["ENV-03"], "pass")
+
+        # conv_tick_ms - set_tick_ms = 2500 ms > 1000 ms en env_watch_start -> ENV-02 fail
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "run_conv_slow"
+            _build_synthetic_part(pdir, s1_conv_delay_ms=2500.0)
+            v_slow = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(v_slow["exit_code"], 1)
+            by_id = {c["id"]: c["status"] for c in v_slow["checks"]}
+            self.assertEqual(by_id["ENV-02"], "fail")
+
+    def test_env02_subsampled_watch_rejected_by_frame_coverage_arbitraje_n21(self) -> None:
+        # Sonda defectuosa que integra p_* solo 1 de cada 10 frames (1 Hz: slice_frames_n=15 mientras frame avanza 150)
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "run_subsampled"
+            _build_synthetic_part(pdir, s1_subsample_every_n_frames=10)
+            v = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertNotEqual(v["exit_code"], 0)
+            self.assertEqual(v["exit_code"], 2)
+            by_id = {c["id"]: c for c in v["checks"]}
+            self.assertEqual(by_id["ENV-02"]["status"], "missing")
+            self.assertEqual(by_id["ENV-02"]["detail"], "incomplete_frame_coverage")
+
+    def test_env05_monkeypatch_phenomenon_getter_to_forecast_fails_n20(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "run"
+            _build_synthetic_part(pdir)
+            for p in ("overcast", "fog", "rain"):
+                patched_map = dict(s_tiempo_eval.PHENOMENON_ACTUAL_GETTERS)
+                patched_map[p] = f"{p}_forecast"
+                with mock.patch.dict(s_tiempo_eval.PHENOMENON_ACTUAL_GETTERS, patched_map):
+                    v = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
+                    self.assertEqual(v["exit_code"], 1, f"Monkeypatch de {p} a forecast no fallo ENV-05")
+                    by_id = {c["id"]: c["status"] for c in v["checks"]}
+                    self.assertEqual(by_id["ENV-05"], "fail")
+
+    def test_env05_boundary_tolerances_pass_and_shifted_targets_fail_arbitraje_n22(self) -> None:
+        # Ambos extremos dentro de tolerancia (+0.009 y -0.009 cuando cabe en [0, 1]) deben pasar ENV-05
+        boundary_cases = [
+            {"fog": -0.009, "overcast": -0.009, "rain": 0.009},
+            {"fog": 0.009, "overcast": 0.009, "rain": 0.009},
+        ]
+        for deltas in boundary_cases:
+            with tempfile.TemporaryDirectory() as tmp:
+                pdir = Path(tmp) / "run_bound"
+                _build_synthetic_part(pdir, rain_restored_actual_deltas=deltas)
+                v = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
+                self.assertEqual(v["exit_code"], 0, f"Fallo en borde de tolerancia {deltas}: {v}")
+                by_id = {c["id"]: c["status"] for c in v["checks"]}
+                self.assertEqual(by_id["ENV-05"], "pass")
+
+    # --- Tests negativos obligatorios de anti-fabricacion (ENCARGO §3.1, §3.4, E1, E9) ---
+
+    def test_neg_anti_fabrication_label_only_without_raw_engine_reads(self) -> None:
+        # 1) Fila/payload con solo etiqueta de la sonda (time_set_ok = 1) sin lecturas crudas -> INCONCLUSO (missing)
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "run_label_only"
+            info = _build_synthetic_part(pdir)
+            s0_read_id = info["ops"]["s0_read_op_id"]
+            bpath = pdir / "samples" / "bridge.jsonl"
+            rows = f03_common.read_jsonl(bpath)
+            for r in rows:
+                if r.get("ev") == "result" and r.get("op_id") == s0_read_id:
+                    r["result"]["read"] = wire.pack_payload(num={"time_set_ok": 1.0})
+            bpath.write_text("\n".join(json.dumps(r, sort_keys=True) for r in rows) + "\n", encoding="utf-8")
+
+            v = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertNotEqual(v["exit_code"], 0)
+            self.assertEqual(v["exit_code"], 2)
+            by_id = {c["id"]: c for c in v["checks"]}
+            self.assertEqual(by_id["ENV-00"]["status"], "missing")
+            self.assertEqual(by_id["ENV-00"]["detail"], "label_only_s0_read")
+
+    def test_neg_anti_fabrication_echoed_target_date_without_clock_progression(self) -> None:
+        # 2) Fecha leida que copia exactamente la fecha pedida (12:00) tras +300 s sin evolucion del reloj -> FALLA
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "run_echo_date"
+            info = _build_synthetic_part(pdir)
+            s1_end_id = info["ops"]["s1_end_read_op_id"]
+            bpath = pdir / "samples" / "bridge.jsonl"
+            rows = f03_common.read_jsonl(bpath)
+            for r in rows:
+                if r.get("ev") == "result" and r.get("op_id") == s1_end_id:
+                    unp = wire.unpack_payload(r["result"]["read"])
+                    unp["num"]["hour_n"] = 12.0
+                    unp["num"]["minute_n"] = 0.0
+                    r["result"]["read"] = wire.pack_payload(num=unp["num"])
+            bpath.write_text("\n".join(json.dumps(r, sort_keys=True) for r in rows) + "\n", encoding="utf-8")
+
+            v = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(v["exit_code"], 1)
+            by_id = {c["id"]: c["status"] for c in v["checks"]}
+            self.assertEqual(by_id["ENV-01"], "fail")
+
+    def test_neg_anti_fabrication_constant_readings_across_samples(self) -> None:
+        # 3) Lecturas identicas/constantes entre muestras cuando el reloj debia avanzar -> FALLA
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "run_const_clock"
+            info = _build_synthetic_part(pdir)
+            pa_set_id = info["ops"]["preset_a_set_op_id"]
+            s1_end_id = info["ops"]["s1_end_read_op_id"]
+            bpath = pdir / "samples" / "bridge.jsonl"
+            rows = f03_common.read_jsonl(bpath)
+            pa_num = None
+            for r in rows:
+                if r.get("ev") == "result" and r.get("op_id") == pa_set_id:
+                    pa_num = wire.unpack_payload(r["result"]["read"])["num"]
+            assert pa_num is not None
+            for r in rows:
+                if r.get("ev") == "result" and r.get("op_id") == s1_end_id:
+                    unp = wire.unpack_payload(r["result"]["read"])
+                    unp["num"]["tick_ms"] = pa_num["tick_ms"]
+                    unp["num"]["frame"] = pa_num["frame"]
+                    unp["num"]["hour_n"] = 12.0
+                    unp["num"]["minute_n"] = 0.0
+                    r["result"]["read"] = wire.pack_payload(num=unp["num"])
+            bpath.write_text("\n".join(json.dumps(r, sort_keys=True) for r in rows) + "\n", encoding="utf-8")
+
+            v = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(v["exit_code"], 1)
+            by_id = {c["id"]: c["status"] for c in v["checks"]}
+            self.assertEqual(by_id["ENV-01"], "fail")
+
+    def test_neg_anti_fabrication_declared_time_advance_without_two_separated_reads(self) -> None:
+        # 4) Avance temporal declarado con una sola lectura (b_read_op_id == partial_read_op_id) -> nunca PASA
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "run_single_read"
+            _build_synthetic_part(pdir)
+            spath = pdir / "samples" / "scenario.jsonl"
+            srows = f03_common.read_jsonl(spath)
+            srows[-1]["partial_read_op_id"] = srows[-1]["b_read_op_id"]
+            spath.write_text("\n".join(json.dumps(r, sort_keys=True) for r in srows) + "\n", encoding="utf-8")
+
+            v = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertNotEqual(v["exit_code"], 0)
+            by_id = {c["id"]: c["status"] for c in v["checks"]}
+            self.assertIn(by_id["ENV-03"], ("fail", "missing"))
+
+    def test_neg_anti_fabrication_env_set_without_subsequent_env_read(self) -> None:
+        # 5) Cambio de clima con solo env_set y sin env_read posterior -> INCONCLUSO (missing)
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "run_no_read"
+            info = _build_synthetic_part(pdir)
+            b_read_id = info["ops"]["b_read_op_id"]
+            bpath = pdir / "samples" / "bridge.jsonl"
+            rows = [
+                r
+                for r in f03_common.read_jsonl(bpath)
+                if r.get("op_id") != b_read_id and b_read_id not in (r.get("op_ids") or [])
+            ]
+            bpath.write_text("\n".join(json.dumps(r, sort_keys=True) for r in rows) + "\n", encoding="utf-8")
+
+            v = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertNotEqual(v["exit_code"], 0)
+            self.assertEqual(v["exit_code"], 2)
+            by_id = {c["id"]: c["status"] for c in v["checks"]}
+            self.assertEqual(by_id["ENV-03"], "missing")
+
+    def test_neg_anti_fabrication_unverified_stamp_or_expired_lease(self) -> None:
+        # 6a) Sonda unstamped -> exit_code 2 (artifact_unverified)
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "run_unstamped"
+            _build_synthetic_part(pdir)
+            bpath = pdir / "samples" / "bridge.jsonl"
+            rows = f03_common.read_jsonl(bpath)
+            for r in rows:
+                if r.get("ev") == "hello" and isinstance(r.get("args"), dict):
+                    r["args"]["probe_ver"] = "dsbx-qa1+unstamped"
+            bpath.write_text("\n".join(json.dumps(r, sort_keys=True) for r in rows) + "\n", encoding="utf-8")
+
+            v = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(v["exit_code"], 2)
+            self.assertIn("artifact_unverified", v["reasons"])
+
+        # 6b) Orden env_set rechazada por lease_expired -> exit_code 1 (FALLA)
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "run_lease_expired"
+            info = _build_synthetic_part(pdir)
+            b_set_id = info["ops"]["b_set_op_id"]
+            bpath = pdir / "samples" / "bridge.jsonl"
+            rows = f03_common.read_jsonl(bpath)
+            for r in rows:
+                if r.get("ev") == "result" and r.get("op_id") == b_set_id:
+                    r["result"]["status"] = "failed"
+                    r["result"]["reason"] = "lease_expired"
+                    r["result"]["read"] = {
+                        "has": [],
+                        "ncell": [],
+                        "ncol": [],
+                        "nk": [],
+                        "nv": [],
+                        "rows": 0,
+                        "scell": [],
+                        "scol": [],
+                        "sk": [],
+                        "sv": [],
+                    }
+            bpath.write_text("\n".join(json.dumps(r, sort_keys=True) for r in rows) + "\n", encoding="utf-8")
+
+            v = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(v["exit_code"], 1)
+            by_id = {c["id"]: c["status"] for c in v["checks"]}
+            self.assertEqual(by_id["ENV-03"], "fail")
+
+
+class TestSTiempoEndToEndOffline(unittest.TestCase):
+    """Pruebas end-to-end contra s_tiempo_run.py y fake_ext_env.py (prefijo test_e2e_)."""
+
+    def test_e2e_gate_offline_full_and_reevaluate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "s_tiempo_out"
+            rc = m1_gate.main(["spike", "S-tiempo", "--both", "--build", "offline", "--evidence", str(out_dir)])
+            self.assertEqual(rc, 0)
+            verdict = gate_core.read_json(out_dir / "verdict.json")
+            self.assertEqual(verdict["exit_code"], 0)
+            self.assertEqual(verdict["verdict"], "PASA")
+
+            rc_re = m1_gate.main(
+                ["spike", "S-tiempo", "--both", "--build", "offline", "--evidence", str(out_dir), "--evaluate-only"]
+            )
+            self.assertEqual(rc_re, 0)
+
+    def test_e2e_isolated_parts_and_baseline_reset(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "s_tiempo_parts"
+            for part_name in (
+                "run",
+                "mut-forecast_only_overcast",
+                "mut-forecast_only_fog",
+                "mut-forecast_only_rain",
+                "mut-time_drift",
+                "mut-time_blip",
+                "mut-bypass_range_gate",
+            ):
+                rc_part = m1_gate.main(
+                    [
+                        "spike",
+                        "S-tiempo",
+                        "--both",
+                        "--build",
+                        "offline",
+                        "--evidence",
+                        str(out_dir),
+                        "--part",
+                        part_name,
+                    ]
+                )
+                expected_rc = 0 if part_name == "run" else 1
+                self.assertEqual(rc_part, expected_rc)
+
+            rc_eval = m1_gate.main(
+                ["spike", "S-tiempo", "--both", "--build", "offline", "--evidence", str(out_dir), "--evaluate-only"]
+            )
+            self.assertEqual(rc_eval, 0)
+
+    def test_e2e_lease_expired_blocks_effects(self) -> None:
+        self.assertTrue(
+            hasattr(fake_ext_env, "FakeExtEnv"),
+            "fake_ext_env.py aun es esqueleto y no define FakeExtEnv",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

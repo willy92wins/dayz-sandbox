@@ -1,9 +1,1986 @@
-"""Evaluador esqueleto de S-tiempo (brief F0.3-0 §5.1)."""
+"""Evaluador puro y ciego de S-tiempo (brief §5, F0.3-0 §5.2, §6.1(12), Arbitraje N21-N22).
 
+Esquema exacto de las evidencias en ``part_dir / "samples"`` que la implementacion debe producir:
+
+1. ``samples/bridge.jsonl`` (eventos JSONL emitidos por ``QABridge``):
+   - ``hello`` (HTTP 200): ``peer`` en ``{"server", "client"}``, ``proto == "qa0"``,
+     ``build == manifest["build"]``, ``probe_ver == "dsbx-qa1+" + expected_stamp``.
+   - ``enq``, ``poll``, ``deliver``, ``result`` (HTTP 200 con ``body_len <= wire.WIRE_CAP``),
+     ``lost``, ``expire`` y ``wire_cap_exceeded``.
+   - Resultados de ``env_set`` y ``env_read`` (instantaneos en ``server``, ``status == "done"``,
+     ``read.has == ["payload"]``, ``rows == 0``, ``sk == []``, ``ncol == []``, ``scol == []``):
+     devuelven siempre las **24 claves escalares numericas** exactas en ``read.nk`` / ``read.nv``:
+       * ``year_n``, ``month_n``, ``day_n``, ``hour_n``, ``minute_n`` (float entero exacto,
+         unidad conteo ``_n``): fecha y hora del mundo leidas en ese frame con
+         ``g_Game.GetWorld().GetDate(y, mo, d, h, mi)`` tras aplicar ``world.SetDate(...)``.
+       * ``applied_time_mult`` (float, factor ``(0.0, 64.0]``): ultimo factor aplicado por la
+         extension mediante ``g_Game.GetWorld().SetTimeMultiplier(time_mult)`` (``0.0`` antes
+         del primero).
+       * ``overcast_actual``, ``fog_actual``, ``rain_actual`` (float en ``[0.0, 1.0]``, fraccion):
+         lecturas crudas de ``g_Game.GetWeather().GetOvercast().GetActual()``,
+         ``GetFog().GetActual()`` y ``GetRain().GetActual()``.
+       * ``overcast_forecast``, ``fog_forecast``, ``rain_forecast`` (float en ``[0.0, 1.0]``,
+         fraccion): lecturas crudas de ``GetOvercast().GetForecast()``, ``GetFog().GetForecast()``
+         y ``GetRain().GetForecast()``.
+       * ``weather_frozen_b``, ``mission_weather_b`` (float booleano ``_b`` en ``{0.0, 1.0}``):
+         lecturas de ``weather.GetWeatherUpdateFrozen()`` (tras ``SetWeatherUpdateFreeze(true)``)
+         y ``weather.GetMissionWeather()`` (tras ``MissionWeather(false)``).
+       * ``env_set_count_n`` (float entero exacto, conteo ``_n``): contador acumulado de ordenes
+         ``env_set`` validas aplicadas en el servidor.
+       * ``tick_ms``, ``dtsum_ms``, ``frame`` (float, ``_ms`` y conteo de frame): reloj de pared
+         del peer ``g_Game.GetTickTime() * 1000.0``, integracion ``Sigma(timeslice) * 1000.0`` de
+         la sonda y contador ``m_Frame`` del motor en la sonda.
+       * ``set_tick_ms``, ``date_set_tick_ms`` (float, ``_ms``): ``tick_ms`` del ultimo ``env_set``
+         valido y del ultimo ``env_set`` que incluyo las 5 claves de fecha (``-1.0`` si no hubo;
+         las actualizaciones parciales sin fecha conservan ``date_set_tick_ms``).
+       * ``conv_b``, ``conv_tick_ms``, ``conv_dtsum_ms``, ``conv_frame`` (float): indicador
+         booleano ``_b`` en ``{0.0, 1.0}`` y sellos del primer frame desde el ultimo ``env_set``
+         en que ``OnTick(float timeslice)`` observo los 3 ``|GetActual() - GetForecast()| <= 0.01``
+         con ``weather_frozen_b == 1.0`` y ``mission_weather_b == 0.0`` (``-1.0`` en los 3 sellos
+         mientras ``conv_b == 0.0``).
+
+   - Trabajo ``env_watch_start`` (``resource = "env"``, ``page_size = 4``, ``max_rows = 4096``,
+     ``max_duration_ms = 900000.0``, ``deadman = "stop"``) y sus paginas ``job_read``:
+     ``scol = []`` y las **35 columnas numericas** exactas en ``read.ncol`` / ``read.ncell``:
+       * ``seq_n`` (float entero ``0, 1, ...``): indice secuencial de fila en el trabajo.
+       * ``row_kind_n`` (float entero en ``{0.0..5.0}``): fase de la fila (``0.0`` = ``INIT``,
+         ``1.0`` = ``CONV``, ``2.0`` = ``CONV_TIMEOUT``, ``3.0`` = ``PERIODIC``, ``4.0`` = ``EVENT``,
+         ``5.0`` = ``FINAL``).
+       * ``frame``, ``tick_ms``, ``dtsum_ms`` (float): contador ``m_Frame``, ``GetTickTime()*1000``
+         y ``m_LastSetDtSumMs`` acumulados en ``OnTick(float timeslice)`` en el frame de emision.
+       * ``year_n``, ``month_n``, ``day_n``, ``hour_n``, ``minute_n`` (float entero): lectura
+         puntual de ``world.GetDate`` en el frame de emision de la fila.
+       * ``overcast_actual``, ``fog_actual``, ``rain_actual`` (float en ``[0.0, 1.0]``): lectura
+         puntual de ``GetActual()`` de los 3 fenomenos en el frame de emision.
+       * ``overcast_forecast``, ``fog_forecast``, ``rain_forecast`` (float en ``[0.0, 1.0]``):
+         lectura puntual de ``GetForecast()`` de los 3 fenomenos en el frame de emision.
+       * ``weather_frozen_b``, ``mission_weather_b`` (float en ``{0.0, 1.0}``): lectura puntual de
+         ``GetWeatherUpdateFrozen()`` y ``GetMissionWeather()`` en el frame de emision.
+       * ``slice_frames_n``, ``slice_dur_dtsum_ms``, ``slice_max_dt_ms`` (float): numero de frames
+         integrados en la rodaja ``p_*`` desde el corte periodico anterior (desde ``CONV`` para el
+         primero, sin reiniciarse por ``EVENT``; igual a ``frame - prev_cut_frame`` en cada fila
+         ``PERIODIC``/``FINAL``), duracion ``Sigma(dt)`` en ms de la rodaja y maximo ``dt_ms`` de
+         frame en la rodaja.
+       * ``ov_min``, ``ov_max``, ``fog_min``, ``fog_max``, ``rain_min``, ``rain_max`` (float en
+         ``[0.0, 1.0]``): minimos y maximos crudos por frame de ``GetActual()`` observados en
+         ``OnTick`` durante la rodaja post-convergencia.
+       * ``frozen_min_b``, ``mission_max_b`` (float en ``{0.0, 1.0}``): minimo de
+         ``weather_frozen_b`` y maximo de ``mission_weather_b`` en todos los frames de la rodaja.
+       * ``worst_date_tick_ms``, ``worst_year_n``, ``worst_month_n``, ``worst_day_n``,
+         ``worst_hour_n``, ``worst_minute_n`` (float): ``tick_ms`` y lectura cruda ``world.GetDate``
+         del frame con mayor error absoluto de fecha dentro de la rodaja.
+
+2. ``samples/scenario.jsonl`` (eventos JSONL registrados por el runner):
+   - Eventos de compuerta del backend emitidos por ``submit_env_set`` en ``S0..S4``:
+     ``{"ev": "backend_gate", "step": "S0|S1|S2|S3|S4", "case_id": "<str>",
+     "decision": "accepted|rejected", "reason": "ok|out_of_range|bad_date|bad_args",
+     "request": <dict>, "h_ms": <float>}`` (y opcionalmente ``"op_id": "<str>"`` cuando se acepta).
+   - Registros opcionales de pasos/lecturas (``pre_op_id``, ``post_op_id``, evaluaciones de
+     ``check_env_ready``).
+
+3. ``samples/probe_log.jsonl`` (opcional):
+   - Lineas ``[DSBX_QA] callback_budget_exhausted`` extraidas de los logs de los peers.
+"""
+
+import calendar
+from datetime import datetime, timezone
+import math
+from pathlib import Path
+
+import f03_common
 import gate_core
+import wire
 
 SPIKE_ID = "S-tiempo"
+CHECK_IDS = ("ENV-00", "ENV-01", "ENV-02", "ENV-03", "ENV-04", "ENV-05")
+
+DATE_KEYS = ("year_n", "month_n", "day_n", "hour_n", "minute_n")
+PHENOMENA_KEYS = ("overcast", "fog", "rain")
+OPTIONAL_TIMING_KEYS = ("interp_s", "min_dur_s", "ft_min_s", "ft_max_s")
+ALLOWED_REQUEST_KEYS = frozenset(DATE_KEYS + PHENOMENA_KEYS + ("time_mult",) + OPTIONAL_TIMING_KEYS)
+
+ENV_SCALAR_KEYS = (
+    "year_n",
+    "month_n",
+    "day_n",
+    "hour_n",
+    "minute_n",
+    "applied_time_mult",
+    "overcast_actual",
+    "fog_actual",
+    "rain_actual",
+    "overcast_forecast",
+    "fog_forecast",
+    "rain_forecast",
+    "weather_frozen_b",
+    "mission_weather_b",
+    "env_set_count_n",
+    "tick_ms",
+    "dtsum_ms",
+    "frame",
+    "set_tick_ms",
+    "date_set_tick_ms",
+    "conv_b",
+    "conv_tick_ms",
+    "conv_dtsum_ms",
+    "conv_frame",
+)
+ENV_SCALAR_KEYS_SET = frozenset(ENV_SCALAR_KEYS)
+
+ENV_WATCH_COLS = (
+    "seq_n",
+    "row_kind_n",
+    "frame",
+    "tick_ms",
+    "dtsum_ms",
+    "year_n",
+    "month_n",
+    "day_n",
+    "hour_n",
+    "minute_n",
+    "overcast_actual",
+    "fog_actual",
+    "rain_actual",
+    "overcast_forecast",
+    "fog_forecast",
+    "rain_forecast",
+    "weather_frozen_b",
+    "mission_weather_b",
+    "slice_frames_n",
+    "slice_dur_dtsum_ms",
+    "slice_max_dt_ms",
+    "ov_min",
+    "ov_max",
+    "fog_min",
+    "fog_max",
+    "rain_min",
+    "rain_max",
+    "frozen_min_b",
+    "mission_max_b",
+    "worst_date_tick_ms",
+    "worst_year_n",
+    "worst_month_n",
+    "worst_day_n",
+    "worst_hour_n",
+    "worst_minute_n",
+)
+ENV_WATCH_COLS_SET = frozenset(ENV_WATCH_COLS)
+
+ROW_KIND_INIT = 0.0
+ROW_KIND_CONV = 1.0
+ROW_KIND_CONV_TIMEOUT = 2.0
+ROW_KIND_PERIODIC = 3.0
+ROW_KIND_EVENT = 4.0
+ROW_KIND_FINAL = 5.0
+VALID_ROW_KINDS = frozenset(
+    {
+        ROW_KIND_INIT,
+        ROW_KIND_CONV,
+        ROW_KIND_CONV_TIMEOUT,
+        ROW_KIND_PERIODIC,
+        ROW_KIND_EVENT,
+        ROW_KIND_FINAL,
+    }
+)
+
+PHENOMENON_ACTUAL_GETTERS = {
+    "overcast": "overcast_actual",
+    "fog": "fog_actual",
+    "rain": "rain_actual",
+}
+
+CERTIFIED_WEATHER_RECIPE = {
+    "forecast_time_limits_s": [60.0, 120.0],
+    "limits": [0.0, 1.0],
+    "mission_weather": False,
+    "rain_thresholds": [0.0, 1.0, 30.0],
+    "set_interp_s": 0.0,
+    "set_min_dur_s": 0.0,
+    "weather_update_freeze": True,
+}
+
+CASES_PATH = Path(__file__).resolve().parent / "fixtures" / "s_tiempo_cases.json"
 
 
-def evaluate(_part_dir):
-    return gate_core.make_verdict(SPIKE_ID, 2, reasons=["not_implemented"])
+def _chk(cid: str, status: str, detail: str = "") -> dict:
+    return {"detail": detail, "id": cid, "status": status}
+
+
+def load_cases(cases_path: Path | None = None) -> dict:
+    path = Path(cases_path) if cases_path is not None else CASES_PATH
+    return gate_core.read_json(path)
+
+
+def _is_finite_number(val) -> bool:
+    return not isinstance(val, bool) and isinstance(val, (int, float)) and math.isfinite(float(val))
+
+
+def _is_exact_int_number(val) -> bool:
+    if not _is_finite_number(val):
+        return False
+    fval = float(val)
+    return fval == math.floor(fval)
+
+
+def validate_env_request(request_dict: dict) -> tuple[bool, str]:
+    """Valida una solicitud de env_set segun las reglas del backend (§3.2, §4, §5 ENV-04)."""
+    if not isinstance(request_dict, dict) or not request_dict:
+        return False, "bad_args"
+
+    for key, val in request_dict.items():
+        if not isinstance(key, str) or key not in ALLOWED_REQUEST_KEYS:
+            return False, "bad_args"
+        if not _is_finite_number(val):
+            return False, "bad_args"
+
+    present_date_keys = [k for k in DATE_KEYS if k in request_dict]
+    if present_date_keys:
+        if len(present_date_keys) != len(DATE_KEYS):
+            return False, "bad_date"
+        for k in DATE_KEYS:
+            if not _is_exact_int_number(request_dict[k]):
+                return False, "bad_date"
+        year = int(float(request_dict["year_n"]))
+        month = int(float(request_dict["month_n"]))
+        day = int(float(request_dict["day_n"]))
+        hour = int(float(request_dict["hour_n"]))
+        minute = int(float(request_dict["minute_n"]))
+        if not (1970 <= year <= 2100):
+            return False, "bad_date"
+        if not (1 <= month <= 12):
+            return False, "bad_date"
+        max_day = calendar.monthrange(year, month)[1]
+        if not (1 <= day <= max_day):
+            return False, "bad_date"
+        if not (0 <= hour <= 23):
+            return False, "bad_date"
+        if not (0 <= minute <= 59):
+            return False, "bad_date"
+
+    for p in PHENOMENA_KEYS:
+        if p in request_dict:
+            pval = float(request_dict[p])
+            if not (0.0 <= pval <= 1.0):
+                return False, "out_of_range"
+
+    if "time_mult" in request_dict:
+        tm = float(request_dict["time_mult"])
+        if not (0.0 < tm <= 64.0):
+            return False, "out_of_range"
+
+    for tkey in ("interp_s", "min_dur_s"):
+        if tkey in request_dict:
+            tval = float(request_dict[tkey])
+            if not (0.0 <= tval <= 3600.0):
+                return False, "out_of_range"
+
+    if "ft_min_s" in request_dict or "ft_max_s" in request_dict:
+        ft_min = float(request_dict.get("ft_min_s", 60.0))
+        ft_max = float(request_dict.get("ft_max_s", 120.0))
+        if not (10.0 <= ft_min <= ft_max <= 3600.0):
+            return False, "out_of_range"
+
+    has_date = len(present_date_keys) == len(DATE_KEYS)
+    has_time_mult = "time_mult" in request_dict
+    has_phenom = any(p in request_dict for p in PHENOMENA_KEYS)
+    if not (has_date or has_time_mult or has_phenom):
+        return False, "bad_args"
+
+    return True, "ok"
+
+
+def parse_date_minutes(num: dict, prefix: str = "") -> float:
+    """Convierte (year_n..minute_n) en minutos UTC desde epoch, validando finitud e integralidad (§5)."""
+    if not isinstance(num, dict):
+        raise ValueError("num must be a dict")
+    if f"{prefix}year_n" not in num and isinstance(num.get("payload"), dict):
+        payload_num = num["payload"].get("num")
+        if isinstance(payload_num, dict):
+            num = payload_num
+    elif f"{prefix}year_n" not in num and isinstance(num.get("num"), dict):
+        num = num["num"]
+
+    ints: list[int] = []
+    for base_key in DATE_KEYS:
+        key = f"{prefix}{base_key}"
+        if key not in num:
+            raise ValueError(f"missing date key {key!r}")
+        val = num[key]
+        if not _is_exact_int_number(val):
+            raise ValueError(f"date key {key!r} must be finite exact integer, got {val!r}")
+        ints.append(int(float(val)))
+
+    iv_y, iv_mo, iv_d, iv_h, iv_mi = ints
+    if not (1970 <= iv_y <= 2100):
+        raise ValueError(f"year out of range: {iv_y}")
+    dt = datetime(iv_y, iv_mo, iv_d, iv_h, iv_mi, tzinfo=timezone.utc)
+    return dt.timestamp() / 60.0
+
+
+def shift_from_actual_in_range(actual_val: float, delta: float = 0.015) -> float:
+    """Construye un valor objetivo a distancia ``delta`` del actual leido dentro de [0.0, 1.0] (N22)."""
+    fval = float(actual_val)
+    dval = abs(float(delta))
+    cand_up = round(fval + dval, 6)
+    if cand_up <= 1.0:
+        return cand_up
+    return round(fval - dval, 6)
+
+
+def _get_phenomenon_actual(read_num: dict, phenomenon: str) -> float:
+    getter_key = PHENOMENON_ACTUAL_GETTERS.get(phenomenon, f"{phenomenon}_actual")
+    return float(read_num[getter_key])
+
+
+def _extract_outcome_parts(outcome) -> tuple[str, int, float, float, dict, str, str] | None:
+    """Normaliza OpOutcome, evento result de bridge.jsonl o dict sintetico."""
+    if outcome is None:
+        return None
+    if hasattr(outcome, "status") and hasattr(outcome, "payload"):
+        status = str(getattr(outcome, "status", ""))
+        frame_done = int(getattr(outcome, "frame_done", 0))
+        recv_ms = float(getattr(outcome, "recv_ms", 0.0))
+        done_ms = float(getattr(outcome, "done_ms", 0.0))
+        verb = str(getattr(outcome, "verb", ""))
+        op_id = str(getattr(outcome, "op_id", ""))
+        payload = getattr(outcome, "payload", None)
+        num = payload.get("num") if isinstance(payload, dict) and isinstance(payload.get("num"), dict) else {}
+        return status, frame_done, recv_ms, done_ms, dict(num), verb, op_id
+
+    if not isinstance(outcome, dict):
+        return None
+
+    if "result" in outcome and isinstance(outcome["result"], dict):
+        res = outcome["result"]
+        status = str(res.get("status") or "")
+        frame_done = int(res.get("frame_done") or 0)
+        recv_ms = float(res.get("recv_ms") or 0.0)
+        done_ms = float(res.get("done_ms") or 0.0)
+        verb = str(outcome.get("verb") or res.get("verb") or "")
+        op_id = str(outcome.get("op_id") or res.get("op_id") or "")
+        raw_read = res.get("read") if isinstance(res.get("read"), dict) else {}
+        if status == "done" and raw_read.get("has") == ["payload"]:
+            try:
+                unp = wire.unpack_payload(raw_read)
+                num = unp["num"]
+            except ValueError:
+                num = {}
+        else:
+            num = {}
+        return status, frame_done, recv_ms, done_ms, dict(num), verb, op_id
+
+    if "status" in outcome and ("payload" in outcome or "read" in outcome or "num" in outcome):
+        status = str(outcome.get("status") or "")
+        frame_done = int(outcome.get("frame_done", 0))
+        recv_ms = float(outcome.get("recv_ms", 0.0))
+        done_ms = float(outcome.get("done_ms", 0.0))
+        verb = str(outcome.get("verb") or "")
+        op_id = str(outcome.get("op_id") or "")
+        if isinstance(outcome.get("payload"), dict) and isinstance(outcome["payload"].get("num"), dict):
+            num = dict(outcome["payload"]["num"])
+        elif isinstance(outcome.get("num"), dict):
+            num = dict(outcome["num"])
+        elif isinstance(outcome.get("read"), dict) and outcome["read"].get("has") == ["payload"]:
+            try:
+                num = dict(wire.unpack_payload(outcome["read"])["num"])
+            except ValueError:
+                num = {}
+        else:
+            num = {}
+        return status, frame_done, recv_ms, done_ms, num, verb, op_id
+
+    if any(k in outcome for k in ENV_SCALAR_KEYS):
+        num = dict(outcome)
+        frame_val = int(float(num.get("frame", 0.0))) if _is_finite_number(num.get("frame")) else 0
+        done_val = float(num.get("tick_ms", 0.0)) if _is_finite_number(num.get("tick_ms")) else 0.0
+        return "done", frame_val, done_val, done_val, num, "", ""
+
+    return None
+
+
+def _has_exact_24_scalars(num: dict) -> bool:
+    if not isinstance(num, dict) or set(num.keys()) != ENV_SCALAR_KEYS_SET:
+        return False
+    return all(_is_finite_number(num[k]) for k in ENV_SCALAR_KEYS)
+
+
+def _is_label_only_num(num: dict) -> bool:
+    """Detecta un payload que solo trae una etiqueta de sonda (ej. time_set_ok=1) sin lecturas crudas del motor."""
+    if not isinstance(num, dict) or not num:
+        return False
+    raw_core = {"year_n", "month_n", "day_n", "hour_n", "minute_n", "overcast_actual", "fog_actual", "rain_actual", "tick_ms"}
+    return raw_core.isdisjoint(num.keys())
+
+
+def check_env_ready(
+    target: dict,
+    read_outcome,
+    last_set_outcome,
+    last_date_set_outcome=None,
+) -> tuple[bool, str]:
+    """Predicado de preparacion de ambiente con el orden estricto de §5 (cierra N3, N11, N14, N16, N17, N20)."""
+    # 1. Validacion del objetivo
+    ok_target, _ = validate_env_request(target)
+    if not ok_target:
+        return False, "invalid_target"
+
+    # 2. Estado y presencia de las 24 claves
+    r_parts = _extract_outcome_parts(read_outcome)
+    s_parts = _extract_outcome_parts(last_set_outcome)
+    if r_parts is None or s_parts is None:
+        return False, "read_failed"
+    r_status, r_frame_done, _r_recv_ms, r_done_ms, read_num, r_verb, r_op_id = r_parts
+    s_status, s_frame_done, _s_recv_ms, s_done_ms, set_num, _s_verb, s_op_id = s_parts
+
+    if r_status != "done" or s_status != "done":
+        return False, "read_failed"
+    if r_verb == "env_set" or (r_op_id and s_op_id and r_op_id == s_op_id):
+        return False, "read_failed"
+    if not _has_exact_24_scalars(read_num) or not _has_exact_24_scalars(set_num):
+        return False, "read_failed"
+
+    date_set_num = None
+    if last_date_set_outcome is not None:
+        ds_parts = _extract_outcome_parts(last_date_set_outcome)
+        if ds_parts is None or ds_parts[0] != "done" or not _has_exact_24_scalars(ds_parts[4]):
+            return False, "read_failed"
+        date_set_num = ds_parts[4]
+
+    # 3. Barrera de edad respecto al ultimo env_set
+    if (
+        r_frame_done < s_frame_done
+        or r_done_ms < s_done_ms
+        or float(read_num["env_set_count_n"]) != float(set_num["env_set_count_n"])
+        or float(read_num["tick_ms"]) < float(set_num["tick_ms"])
+        or float(read_num["set_tick_ms"]) != float(set_num["set_tick_ms"])
+    ):
+        return False, "stale_env_read"
+
+    # 4. Clima congelado y sin weather de mision
+    if float(read_num["weather_frozen_b"]) != 1.0 or float(read_num["mission_weather_b"]) != 0.0:
+        return False, "unfrozen_weather"
+
+    # 5. Coherencia de fecha respecto al origen de fecha
+    if all(k in target for k in DATE_KEYS):
+        date_origin_ms = (
+            float(date_set_num["set_tick_ms"])
+            if date_set_num is not None
+            else float(set_num["date_set_tick_ms"])
+        )
+        if (
+            date_origin_ms < 0.0
+            or float(read_num["date_set_tick_ms"]) != date_origin_ms
+            or float(read_num["tick_ms"]) < date_origin_ms
+        ):
+            return False, "date_mismatch"
+        try:
+            actual_min = parse_date_minutes(read_num)
+            target_min = parse_date_minutes(target)
+        except ValueError:
+            return False, "date_mismatch"
+        expected_min = target_min + ((float(read_num["tick_ms"]) - date_origin_ms) / 60000.0) * 1.0
+        if abs(actual_min - expected_min) > 1.0:
+            return False, "date_mismatch"
+
+    # 6. Comparacion de *_actual (nunca *_forecast) ANTES de la guarda de convergencia (N20)
+    for p in PHENOMENA_KEYS:
+        if p in target:
+            actual_val = _get_phenomenon_actual(read_num, p)
+            if abs(actual_val - float(target[p])) > 0.01:
+                return False, "actual_mismatch"
+
+    # 7. Guarda de convergencia local en plazo <= 1000.0 ms (N14, N20)
+    conv_dt_tick = float(read_num["conv_tick_ms"]) - float(read_num["set_tick_ms"])
+    conv_dtsum = float(read_num["conv_dtsum_ms"])
+    if (
+        float(read_num["conv_b"]) != 1.0
+        or not (0.0 <= conv_dt_tick <= 1000.0)
+        or not (0.0 <= conv_dtsum <= 1000.0)
+    ):
+        return False, "not_converged"
+
+    # 8. Todo verificado
+    return True, "ok"
+
+
+def _clone_outcome_with_num(base_outcome, num_updates: dict) -> dict:
+    parts = _extract_outcome_parts(base_outcome)
+    assert parts is not None
+    status, frame_done, recv_ms, done_ms, read_num, verb, op_id = parts
+    merged_num = dict(read_num)
+    merged_num.update(num_updates)
+    return {
+        "done_ms": done_ms,
+        "frame_done": frame_done,
+        "op_id": op_id,
+        "payload": {"num": merged_num, "rows": [], "str": {}},
+        "recv_ms": recv_ms,
+        "status": status,
+        "verb": verb,
+    }
+
+
+def _index_bridge(bridge_rows: list[dict]) -> dict:
+    enq_list: list[dict] = []
+    enq_by_op: dict[str, dict] = {}
+    deliver_by_op: dict[str, list[dict]] = {}
+    polls_by_op: dict[str, list[dict]] = {}
+    results_by_op: dict[str, list[dict]] = {}
+    terminal_err_by_op: dict[str, str] = {}
+
+    for pos, ev in enumerate(bridge_rows):
+        kind = ev.get("ev")
+        oid = ev.get("op_id")
+        if kind == "enq" and isinstance(oid, str) and oid not in enq_by_op:
+            entry = dict(ev)
+            entry["_bridge_pos"] = pos
+            enq_by_op[oid] = entry
+            enq_list.append(entry)
+        elif kind == "deliver" and isinstance(oid, str):
+            deliver_by_op.setdefault(oid, []).append(ev)
+        elif kind == "poll" and ev.get("http") == 200:
+            for pid in ev.get("op_ids") or []:
+                polls_by_op.setdefault(pid, []).append(ev)
+        elif kind == "result" and ev.get("http") == 200 and isinstance(oid, str):
+            results_by_op.setdefault(oid, []).append(ev)
+        elif kind == "lost" and isinstance(oid, str):
+            terminal_err_by_op.setdefault(oid, "result_lost")
+        elif kind == "expire" and isinstance(oid, str):
+            terminal_err_by_op.setdefault(oid, "result_timeout")
+
+    return {
+        "deliver_by_op": deliver_by_op,
+        "enq_by_op": enq_by_op,
+        "enq_list": enq_list,
+        "polls_by_op": polls_by_op,
+        "results_by_op": results_by_op,
+        "terminal_err_by_op": terminal_err_by_op,
+    }
+
+
+def _unpack_enq_args(enq_ev: dict) -> tuple[dict[str, str], dict[str, float]]:
+    args = enq_ev.get("args") if isinstance(enq_ev.get("args"), dict) else {}
+    sk = args.get("sk") if isinstance(args.get("sk"), list) else []
+    sv = args.get("sv") if isinstance(args.get("sv"), list) else []
+    nk = args.get("nk") if isinstance(args.get("nk"), list) else []
+    nv = args.get("nv") if isinstance(args.get("nv"), list) else []
+    s_map = {str(k): str(v) for k, v in zip(sk, sv)}
+    n_map = {str(k): float(v) for k, v in zip(nk, nv) if _is_finite_number(v)}
+    return s_map, n_map
+
+
+def _resolve_op(idx: dict, op_id: str | None) -> tuple[dict | None, str]:
+    if not isinstance(op_id, str) or not op_id:
+        return None, "missing_op"
+    res_list = idx["results_by_op"].get(op_id) or []
+    if res_list:
+        res_ev = res_list[0]
+        enq_ev = idx["enq_by_op"].get(op_id) or {}
+        res_body = res_ev.get("result") if isinstance(res_ev.get("result"), dict) else {}
+        status = str(res_body.get("status") or "")
+        reason = str(res_body.get("reason") or "")
+        raw_read = res_body.get("read") if isinstance(res_body.get("read"), dict) else {}
+        unp = {"ncol": [], "num": {}, "rows": [], "scol": [], "str": {}}
+        payload_valid = True
+        if status == "done" and raw_read.get("has") == ["payload"]:
+            try:
+                unp = wire.unpack_payload(raw_read)
+            except ValueError:
+                payload_valid = False
+        return (
+            {
+                "body_len": int(res_ev.get("body_len", -1)),
+                "bridge_pos": int(enq_ev.get("_bridge_pos", -1)),
+                "done_ms": float(res_body.get("done_ms") or 0.0),
+                "dup": bool(res_body.get("dup", False)),
+                "enq_ev": enq_ev,
+                "enq_t_ms": float(enq_ev.get("t_ms", 0.0)),
+                "frame_done": int(res_body.get("frame_done") or 0),
+                "frame_recv": int(res_body.get("frame_recv") or 0),
+                "op_id": op_id,
+                "payload": unp,
+                "payload_valid": payload_valid,
+                "raw_read": raw_read,
+                "reason": reason,
+                "recv_ms": float(res_body.get("recv_ms") or 0.0),
+                "res_ev": res_ev,
+                "res_t_ms": float(res_ev.get("t_ms", 0.0)),
+                "status": status,
+                "verb": str(enq_ev.get("verb") or ""),
+            },
+            "",
+        )
+    err = idx["terminal_err_by_op"].get(op_id)
+    if err:
+        return None, err
+    if op_id in idx["enq_by_op"]:
+        return None, "result_timeout"
+    return None, "missing_op"
+
+
+def _req_matches(n_map: dict[str, float], expected: dict, *, exact_keys: bool = True) -> bool:
+    if exact_keys and set(n_map.keys()) != set(expected.keys()):
+        return False
+    for k, v in expected.items():
+        if k not in n_map or not math.isclose(float(n_map[k]), float(v), abs_tol=1e-5):
+            return False
+    return True
+
+
+def _locate_scenario_ops(idx: dict, scen_rows: list[dict], cases: dict) -> dict:
+    """Identifica las operaciones de S0..S4 desde bridge.jsonl (y pistas de scenario.jsonl si existen)."""
+    srv_enqs = [e for e in idx["enq_list"] if e.get("peer") == "server"]
+    baseline_init = cases["baseline_init"]
+    preset_a = cases["preset_a"]
+    preset_b = cases["preset_b"]
+    partial_fog = cases["partial_fog"]
+
+    # Mapear hints explicitos de scenario.jsonl si el runner los emitio
+    scen_hints: dict[str, str] = {}
+    for row in scen_rows:
+        if not isinstance(row, dict):
+            continue
+        for key in (
+            "s0_set_op_id",
+            "s0_read_op_id",
+            "preset_a_set_op_id",
+            "watch_op_id",
+            "s1_end_read_op_id",
+            "a_clean_set_op_id",
+            "a_clean_read_op_id",
+            "pre_op_id",
+            "post_op_id",
+            "b_set_op_id",
+            "b_read_op_id",
+            "partial_set_op_id",
+            "partial_read_op_id",
+            "ov_div_set_op_id",
+            "ov_div_read_op_id",
+            "ov_rest_set_op_id",
+            "ov_restored_read_op_id",
+            "fog_div_set_op_id",
+            "fog_div_read_op_id",
+            "fog_rest_set_op_id",
+            "fog_restored_read_op_id",
+            "rain_div_set_op_id",
+            "rain_div_read_op_id",
+            "rain_rest_set_op_id",
+            "rain_restored_read_op_id",
+        ):
+            val = row.get(key)
+            if isinstance(val, str) and val in idx["enq_by_op"]:
+                scen_hints[key] = val
+
+    def _find_env_set_from(start_idx: int, pred) -> tuple[int, str | None]:
+        for i in range(start_idx, len(srv_enqs)):
+            ev = srv_enqs[i]
+            if ev.get("verb") != "env_set":
+                continue
+            _s, n_map = _unpack_enq_args(ev)
+            if pred(n_map):
+                return i, str(ev["op_id"])
+        return len(srv_enqs), None
+
+    s0_idx, s0_set_id = _find_env_set_from(
+        0,
+        lambda nm: _req_matches(nm, baseline_init, exact_keys=False) and nm.get("hour_n") == 8.0,
+    )
+    pa_idx, preset_a_set_id = _find_env_set_from(
+        (s0_idx + 1) if s0_set_id else 0,
+        lambda nm: (
+            nm.get("hour_n") == 12.0
+            and math.isclose(nm.get("overcast", -1.0), 0.85, abs_tol=1e-5)
+            and math.isclose(nm.get("fog", -1.0), 0.25, abs_tol=1e-5)
+            and math.isclose(nm.get("rain", -1.0), 0.60, abs_tol=1e-5)
+        ),
+    )
+
+    watch_idx = len(srv_enqs)
+    watch_op_id = scen_hints.get("watch_op_id")
+    for i in range((pa_idx + 1) if preset_a_set_id else 0, len(srv_enqs)):
+        ev = srv_enqs[i]
+        if ev.get("verb") == "env_watch_start":
+            watch_idx = i
+            watch_op_id = str(ev["op_id"])
+            break
+
+    ac_search_start = (watch_idx + 1) if watch_op_id else ((pa_idx + 1) if preset_a_set_id else 0)
+    ac_idx, a_clean_set_id = _find_env_set_from(
+        ac_search_start,
+        lambda nm: (
+            nm.get("hour_n") == 12.0
+            and math.isclose(nm.get("overcast", -1.0), 0.85, abs_tol=1e-5)
+            and math.isclose(nm.get("fog", -1.0), 0.25, abs_tol=1e-5)
+            and math.isclose(nm.get("rain", -1.0), 0.60, abs_tol=1e-5)
+        ),
+    )
+
+    b_search_start = (ac_idx + 1) if a_clean_set_id else ac_search_start
+    b_idx, b_set_id = _find_env_set_from(
+        b_search_start,
+        lambda nm: (
+            nm.get("hour_n") == 14.0
+            and nm.get("minute_n") == 30.0
+            and math.isclose(nm.get("overcast", -1.0), 0.15, abs_tol=1e-5)
+            and math.isclose(nm.get("fog", -1.0), 0.0, abs_tol=1e-5)
+            and math.isclose(nm.get("rain", -1.0), 0.0, abs_tol=1e-5)
+        ),
+    )
+
+    part_search_start = (b_idx + 1) if b_set_id else b_search_start
+    part_idx, partial_set_id = _find_env_set_from(
+        part_search_start,
+        lambda nm: (
+            math.isclose(nm.get("fog", -1.0), float(partial_fog["fog"]), abs_tol=1e-5)
+            and not any(k in nm for k in DATE_KEYS)
+            and "overcast" not in nm
+            and "rain" not in nm
+        ),
+    )
+
+    s4_start = (part_idx + 1) if partial_set_id else part_search_start
+    ov_div_idx, ov_div_set_id = _find_env_set_from(
+        s4_start,
+        lambda nm: math.isclose(nm.get("overcast", -1.0), 0.85, abs_tol=1e-5) and nm.get("interp_s", 0.0) >= 100.0,
+    )
+    ov_rest_idx, ov_rest_set_id = _find_env_set_from(
+        (ov_div_idx + 1) if ov_div_set_id else s4_start,
+        lambda nm: math.isclose(nm.get("overcast", -1.0), 0.85, abs_tol=1e-5) and nm.get("interp_s", 0.0) == 0.0,
+    )
+    fog_div_idx, fog_div_set_id = _find_env_set_from(
+        (ov_rest_idx + 1) if ov_rest_set_id else s4_start,
+        lambda nm: math.isclose(nm.get("fog", -1.0), 0.90, abs_tol=1e-5) and nm.get("interp_s", 0.0) >= 100.0,
+    )
+    fog_rest_idx, fog_rest_set_id = _find_env_set_from(
+        (fog_div_idx + 1) if fog_div_set_id else s4_start,
+        lambda nm: math.isclose(nm.get("fog", -1.0), 0.40, abs_tol=1e-5) and nm.get("interp_s", 0.0) == 0.0,
+    )
+    rain_div_idx, rain_div_set_id = _find_env_set_from(
+        (fog_rest_idx + 1) if fog_rest_set_id else s4_start,
+        lambda nm: math.isclose(nm.get("rain", -1.0), 0.75, abs_tol=1e-5) and nm.get("interp_s", 0.0) >= 100.0,
+    )
+    rain_rest_idx, rain_rest_set_id = _find_env_set_from(
+        (rain_div_idx + 1) if rain_div_set_id else s4_start,
+        lambda nm: math.isclose(nm.get("rain", -1.0), 0.0, abs_tol=1e-5) and nm.get("interp_s", 0.0) == 0.0,
+    )
+
+    def _reads_between(lo_idx: int, hi_idx: int) -> list[dict]:
+        lo = max(0, lo_idx)
+        hi = min(len(srv_enqs), hi_idx)
+        return [srv_enqs[i] for i in range(lo, hi) if srv_enqs[i].get("verb") == "env_read"]
+
+    def _first_bound(*indices: int) -> int:
+        for ix in indices:
+            if 0 <= ix < len(srv_enqs):
+                return ix
+        return len(srv_enqs)
+
+    # S0 read
+    s0_reads = _reads_between(s0_idx + 1, _first_bound(pa_idx, watch_idx, ac_idx, b_idx)) if s0_set_id else []
+    s0_read_id = scen_hints.get("s0_read_op_id") or (str(s0_reads[-1]["op_id"]) if s0_reads else None)
+
+    # S1 end read (entre watch_start y a_clean_set)
+    s1_end_reads = (
+        _reads_between(watch_idx + 1, _first_bound(ac_idx, b_idx))
+        if watch_op_id
+        else (_reads_between(pa_idx + 1, _first_bound(ac_idx, b_idx)) if preset_a_set_id else [])
+    )
+    s1_end_read_id = scen_hints.get("s1_end_read_op_id") or (
+        str(s1_end_reads[-1]["op_id"]) if s1_end_reads else None
+    )
+
+    # Entre a_clean_set y b_set viven: a_clean_read (S1), pre_op_id (S2) y post_op_id (S2)
+    s1_s2_reads = _reads_between(ac_idx + 1, _first_bound(b_idx, part_idx, ov_div_idx)) if a_clean_set_id else []
+    a_clean_read_id = scen_hints.get("a_clean_read_op_id")
+    pre_op_id = scen_hints.get("pre_op_id")
+    post_op_id = scen_hints.get("post_op_id")
+
+    if len(s1_s2_reads) >= 3:
+        if post_op_id is None:
+            post_op_id = str(s1_s2_reads[-1]["op_id"])
+        if pre_op_id is None:
+            pre_op_id = str(s1_s2_reads[-2]["op_id"])
+        if a_clean_read_id is None:
+            a_clean_read_id = str(s1_s2_reads[-3]["op_id"])
+    elif len(s1_s2_reads) == 2:
+        if a_clean_read_id is None:
+            a_clean_read_id = str(s1_s2_reads[0]["op_id"])
+        if post_op_id is None:
+            post_op_id = str(s1_s2_reads[1]["op_id"])
+    elif len(s1_s2_reads) == 1:
+        if a_clean_read_id is None:
+            a_clean_read_id = str(s1_s2_reads[0]["op_id"])
+
+    # Entre b_set y partial_set viven: b_read (de poll_env_converged) y opcionalmente el env_read(sim_dt_ms=125000)
+    b_reads = _reads_between(b_idx + 1, _first_bound(part_idx, ov_div_idx)) if b_set_id else []
+    b_read_id = scen_hints.get("b_read_op_id")
+    if b_read_id is None and b_reads:
+        non_sim_reads = []
+        for rev in b_reads:
+            _s, r_nm = _unpack_enq_args(rev)
+            if float(r_nm.get("sim_dt_ms", 0.0)) < 60000.0:
+                non_sim_reads.append(rev)
+        chosen_b_reads = non_sim_reads if non_sim_reads else b_reads
+        # poll_env_converged termina en la primera lectura con conv_b == 1.0 (o la ultima dentro de 1000 ms)
+        b_read_id = str(chosen_b_reads[-1]["op_id"])
+        for rev in chosen_b_reads:
+            ro, _ = _resolve_op(idx, str(rev["op_id"]))
+            if ro is not None and ro["status"] == "done" and ro["payload"]["num"].get("conv_b") == 1.0:
+                b_read_id = str(rev["op_id"])
+                break
+
+    partial_reads = (
+        _reads_between(part_idx + 1, _first_bound(ov_div_idx, ov_rest_idx, fog_div_idx))
+        if partial_set_id
+        else []
+    )
+    partial_read_id = scen_hints.get("partial_read_op_id") or (
+        str(partial_reads[-1]["op_id"]) if partial_reads else None
+    )
+
+    ov_div_reads = _reads_between(ov_div_idx + 1, _first_bound(ov_rest_idx, fog_div_idx)) if ov_div_set_id else []
+    ov_div_read_id = scen_hints.get("ov_div_read_op_id") or (
+        str(ov_div_reads[-1]["op_id"]) if ov_div_reads else None
+    )
+
+    ov_rest_reads = _reads_between(ov_rest_idx + 1, _first_bound(fog_div_idx, fog_rest_idx)) if ov_rest_set_id else []
+    ov_restored_read_id = scen_hints.get("ov_restored_read_op_id") or (
+        str(ov_rest_reads[-1]["op_id"]) if ov_rest_reads else None
+    )
+
+    fog_div_reads = _reads_between(fog_div_idx + 1, _first_bound(fog_rest_idx, rain_div_idx)) if fog_div_set_id else []
+    fog_div_read_id = scen_hints.get("fog_div_read_op_id") or (
+        str(fog_div_reads[-1]["op_id"]) if fog_div_reads else None
+    )
+
+    fog_rest_reads = _reads_between(fog_rest_idx + 1, _first_bound(rain_div_idx, rain_rest_idx)) if fog_rest_set_id else []
+    fog_restored_read_id = scen_hints.get("fog_restored_read_op_id") or (
+        str(fog_rest_reads[-1]["op_id"]) if fog_rest_reads else None
+    )
+
+    rain_div_reads = _reads_between(rain_div_idx + 1, _first_bound(rain_rest_idx)) if rain_div_set_id else []
+    rain_div_read_id = scen_hints.get("rain_div_read_op_id") or (
+        str(rain_div_reads[-1]["op_id"]) if rain_div_reads else None
+    )
+
+    rain_rest_reads = _reads_between(rain_rest_idx + 1, len(srv_enqs)) if rain_rest_set_id else []
+    rain_restored_read_id = scen_hints.get("rain_restored_read_op_id") or (
+        str(rain_rest_reads[-1]["op_id"]) if rain_rest_reads else None
+    )
+
+    return {
+        "a_clean_read_op_id": a_clean_read_id,
+        "a_clean_set_op_id": scen_hints.get("a_clean_set_op_id") or a_clean_set_id,
+        "b_read_op_id": b_read_id,
+        "b_set_op_id": scen_hints.get("b_set_op_id") or b_set_id,
+        "fog_div_read_op_id": fog_div_read_id,
+        "fog_div_set_op_id": scen_hints.get("fog_div_set_op_id") or fog_div_set_id,
+        "fog_rest_set_op_id": scen_hints.get("fog_rest_set_op_id") or fog_rest_set_id,
+        "fog_restored_read_op_id": fog_restored_read_id,
+        "ov_div_read_op_id": ov_div_read_id,
+        "ov_div_set_op_id": scen_hints.get("ov_div_set_op_id") or ov_div_set_id,
+        "ov_rest_set_op_id": scen_hints.get("ov_rest_set_op_id") or ov_rest_set_id,
+        "ov_restored_read_op_id": ov_restored_read_id,
+        "partial_read_op_id": partial_read_id,
+        "partial_set_op_id": scen_hints.get("partial_set_op_id") or partial_set_id,
+        "post_op_id": post_op_id,
+        "pre_op_id": pre_op_id,
+        "preset_a_set_op_id": scen_hints.get("preset_a_set_op_id") or preset_a_set_id,
+        "rain_div_read_op_id": rain_div_read_id,
+        "rain_div_set_op_id": scen_hints.get("rain_div_set_op_id") or rain_div_set_id,
+        "rain_rest_set_op_id": scen_hints.get("rain_rest_set_op_id") or rain_rest_set_id,
+        "rain_restored_read_op_id": rain_restored_read_id,
+        "s0_read_op_id": s0_read_id,
+        "s0_set_op_id": scen_hints.get("s0_set_op_id") or s0_set_id,
+        "s1_end_read_op_id": s1_end_read_id,
+        "watch_op_id": watch_op_id,
+    }
+
+
+def _collect_watch_pages(idx: dict, watch_op_id: str | None) -> tuple[dict | None, list[dict], str]:
+    """Recupera las paginas terminales de job_read para env_watch_start."""
+    if not isinstance(watch_op_id, str) or not watch_op_id:
+        return None, [], "missing_watch_op"
+    w_res, w_err = _resolve_op(idx, watch_op_id)
+    if w_res is None:
+        return None, [], w_err or "missing_watch_result"
+    if w_res["status"] != "done" or not w_res["payload_valid"]:
+        return None, [], f"watch_start_failed:{w_res['status']}/{w_res['reason']}"
+
+    job_id = str(w_res["payload"]["str"].get("job") or watch_op_id)
+    if w_res["payload"]["str"].get("resource") != "env":
+        return None, [], "bad_watch_resource"
+
+    # Buscar todos los job_read para este job_id
+    terminal_pages: dict[int, dict] = {}
+    terminal_meta: dict | None = None
+    saw_any_read = False
+
+    for enq_ev in idx["enq_list"]:
+        if enq_ev.get("peer") != "server" or enq_ev.get("verb") != "job_read":
+            continue
+        s_map, n_map = _unpack_enq_args(enq_ev)
+        if s_map.get("job") != job_id:
+            continue
+        saw_any_read = True
+        jr_res, jr_err = _resolve_op(idx, str(enq_ev["op_id"]))
+        if jr_res is None:
+            return None, [], f"tech:{jr_err}"
+        if jr_res["status"] != "done" or not jr_res["payload_valid"]:
+            return None, [], "job_read_not_done"
+        unp = jr_res["payload"]
+        state = str(unp["str"].get("state") or "")
+        if state in f03_common.TERMINAL_JOB_STATES:
+            pno = int(unp["num"].get("page_n", int(n_map.get("page_n", 0.0))))
+            terminal_pages[pno] = unp
+            if pno == 0 or terminal_meta is None:
+                terminal_meta = unp
+
+    if not saw_any_read or terminal_meta is None:
+        return None, [], "missing_terminal_job_read"
+
+    term_state = str(terminal_meta["str"].get("state") or "")
+    term_reason = str(terminal_meta["str"].get("reason") or "")
+    if term_state in ("failed", "expired"):
+        return terminal_meta, [], f"job_{term_state}:{term_reason}"
+
+    rows_total_n = int(terminal_meta["num"].get("rows_total_n", -1))
+    pages_n = int(terminal_meta["num"].get("pages_n", -1))
+    if rows_total_n < 0 or pages_n < 0:
+        return terminal_meta, [], "bad_job_page_meta"
+    if rows_total_n == 0:
+        return terminal_meta, [], "empty_watch_rows"
+
+    if sorted(terminal_pages.keys()) != list(range(pages_n)):
+        return terminal_meta, [], "incomplete_job_pages"
+
+    all_rows: list[dict] = []
+    for pno in range(pages_n):
+        page_unp = terminal_pages[pno]
+        if str(page_unp["str"].get("state") or "") != term_state:
+            return terminal_meta, [], "page_state_changed"
+        if int(page_unp["num"].get("rows_total_n", -1)) != rows_total_n:
+            return terminal_meta, [], "page_rows_total_changed"
+        if list(page_unp["ncol"]) != list(ENV_WATCH_COLS) or page_unp["scol"] != []:
+            return terminal_meta, [], "bad_watch_columns"
+        all_rows.extend(page_unp["rows"])
+
+    if len(all_rows) != rows_total_n:
+        return terminal_meta, [], "watch_row_count_mismatch"
+
+    return terminal_meta, all_rows, ""
+
+
+def _check_envelope_clock(op_info: dict, build: str) -> tuple[bool, str]:
+    """Verifica la coherencia entre el reloj del transporte y el del mundo por build (§5 ENV-01, D3)."""
+    num = op_info["payload"]["num"]
+    tick_ms = float(num["tick_ms"])
+    recv_ms = float(op_info["recv_ms"])
+    done_ms = float(op_info["done_ms"])
+    if build in ("retail", "diag"):
+        if abs(tick_ms - done_ms) > 50.0:
+            return False, "tick_done_drift_exceeded"
+    else:
+        if done_ms < recv_ms or (done_ms - recv_ms) > 1000.0:
+            return False, "offline_envelope_latency_invalid"
+    return True, "ok"
+
+
+def _eval_env_00(idx: dict, ops: dict, cases: dict) -> dict:
+    s0_set_id = ops.get("s0_set_op_id")
+    if not s0_set_id:
+        return _chk("ENV-00", "missing", "missing_s0_set")
+    s0_set, err_set = _resolve_op(idx, s0_set_id)
+    if s0_set is None:
+        return _chk("ENV-00", "missing", err_set)
+    if s0_set["status"] != "done" or not s0_set["payload_valid"]:
+        return _chk("ENV-00", "fail", f"s0_set_not_done:{s0_set['status']}/{s0_set['reason']}")
+
+    set_num = s0_set["payload"]["num"]
+    if _is_label_only_num(set_num):
+        return _chk("ENV-00", "missing", "label_only_s0_set")
+    if not _has_exact_24_scalars(set_num) or s0_set["payload"]["str"] != {} or s0_set["payload"]["rows"] != []:
+        return _chk("ENV-00", "fail", "bad_s0_set_24_keys")
+
+    set_tick_ms = float(set_num["set_tick_ms"])
+    if (
+        set_tick_ms < 0.0
+        or float(set_num["date_set_tick_ms"]) != set_tick_ms
+        or float(set_num["applied_time_mult"]) != 1.0
+        or float(set_num["conv_b"]) not in (0.0, 1.0)
+    ):
+        return _chk("ENV-00", "fail", "bad_s0_set_fields")
+
+    s0_read_id = ops.get("s0_read_op_id")
+    if not s0_read_id:
+        return _chk("ENV-00", "missing", "missing_s0_read")
+    s0_read, err_read = _resolve_op(idx, s0_read_id)
+    if s0_read is None:
+        return _chk("ENV-00", "missing", err_read)
+    if s0_read["verb"] != "env_read" or s0_read["op_id"] == s0_set["op_id"]:
+        return _chk("ENV-00", "missing", "missing_independent_s0_read")
+    if s0_read["status"] != "done" or not s0_read["payload_valid"]:
+        return _chk("ENV-00", "fail", f"s0_read_not_done:{s0_read['status']}/{s0_read['reason']}")
+
+    read_num = s0_read["payload"]["num"]
+    if _is_label_only_num(read_num):
+        return _chk("ENV-00", "missing", "label_only_s0_read")
+    if not _has_exact_24_scalars(read_num) or s0_read["payload"]["str"] != {} or s0_read["payload"]["rows"] != []:
+        return _chk("ENV-00", "fail", "bad_s0_read_24_keys")
+
+    # N19: si s0_read tiene conv_b == 0.0 con tick_ms - set_tick_ms < 1000.0 ms -> missing
+    elapsed_tick = float(read_num["tick_ms"]) - set_tick_ms
+    if float(read_num["conv_b"]) == 0.0 and 0.0 <= elapsed_tick < 1000.0:
+        return _chk("ENV-00", "missing", "s0_read_before_convergence_budget")
+
+    if float(read_num["set_tick_ms"]) != set_tick_ms:
+        return _chk("ENV-00", "fail", "s0_read_set_tick_mismatch")
+    if float(read_num["conv_b"]) != 1.0:
+        return _chk("ENV-00", "fail", "s0_read_not_converged")
+    conv_dt = float(read_num["conv_tick_ms"]) - set_tick_ms
+    if not (0.0 <= conv_dt <= 1000.0) or not (0.0 <= float(read_num["conv_dtsum_ms"]) <= 1000.0):
+        return _chk("ENV-00", "fail", "s0_read_conv_budget_exceeded")
+
+    baseline_init = cases["baseline_init"]
+    try:
+        read_min = parse_date_minutes(read_num)
+        base_min = parse_date_minutes(baseline_init)
+    except ValueError:
+        return _chk("ENV-00", "fail", "s0_read_bad_date")
+    expected_min = base_min + ((float(read_num["tick_ms"]) - set_tick_ms) / 60000.0) * 1.0
+    if abs(read_min - expected_min) > 1.0:
+        return _chk("ENV-00", "fail", "s0_read_date_mismatch")
+
+    if (
+        abs(float(read_num["overcast_actual"]) - 0.10) > 0.01
+        or abs(float(read_num["fog_actual"]) - 0.05) > 0.01
+        or abs(float(read_num["rain_actual"]) - 0.0) > 0.01
+    ):
+        return _chk("ENV-00", "fail", "s0_read_actual_mismatch")
+
+    ready, reason = check_env_ready(baseline_init, s0_read, s0_set, s0_set)
+    if (ready, reason) != (True, "ok"):
+        return _chk("ENV-00", "fail", f"s0_check_env_ready:{reason}")
+
+    return _chk("ENV-00", "pass", "ok")
+
+
+def _eval_env_01(idx: dict, ops: dict, cases: dict, build: str) -> dict:
+    pa_id = ops.get("preset_a_set_op_id")
+    if not pa_id:
+        return _chk("ENV-01", "missing", "missing_preset_a_set")
+    pa_set, err_pa = _resolve_op(idx, pa_id)
+    if pa_set is None:
+        return _chk("ENV-01", "missing", err_pa)
+    if pa_set["status"] != "done" or not pa_set["payload_valid"]:
+        return _chk("ENV-01", "fail", f"preset_a_set_not_done:{pa_set['status']}/{pa_set['reason']}")
+
+    pa_num = pa_set["payload"]["num"]
+    if _is_label_only_num(pa_num):
+        return _chk("ENV-01", "missing", "label_only_preset_a_set")
+    if not _has_exact_24_scalars(pa_num):
+        return _chk("ENV-01", "fail", "bad_preset_a_set_24_keys")
+
+    set_tick_ms = float(pa_num["set_tick_ms"])
+    if (
+        set_tick_ms < 0.0
+        or float(pa_num["date_set_tick_ms"]) != set_tick_ms
+        or float(pa_num["applied_time_mult"]) != 1.0
+    ):
+        return _chk("ENV-01", "fail", "bad_preset_a_set_fields")
+
+    ok_env, env_reason = _check_envelope_clock(pa_set, build)
+    if not ok_env:
+        return _chk("ENV-01", "fail", env_reason)
+
+    preset_a = cases["preset_a"]
+    target_a_min = parse_date_minutes(preset_a)
+
+    def _expected_min(t_ms: float) -> float:
+        return target_a_min + ((float(t_ms) - set_tick_ms) / 60000.0) * 1.0
+
+    watch_meta, watch_rows, watch_err = _collect_watch_pages(idx, ops.get("watch_op_id"))
+    if watch_err:
+        if watch_err.startswith("tech:"):
+            return _chk("ENV-01", "missing", watch_err.split(":", 1)[1])
+        if watch_err in ("missing_watch_op", "missing_watch_result", "missing_terminal_job_read", "empty_watch_rows"):
+            return _chk("ENV-01", "missing", watch_err)
+        return _chk("ENV-01", "fail", watch_err)
+    assert watch_meta is not None
+
+    # (a) Validacion de fecha y testigo worst_* exclusivamente en las filas de 35 columnas de env_watch_start (N18)
+    for idx_r, row in enumerate(watch_rows):
+        if _is_label_only_num(row):
+            return _chk("ENV-01", "missing", "label_only_watch_row")
+        if set(row.keys()) != ENV_WATCH_COLS_SET or not all(_is_finite_number(row[c]) for c in ENV_WATCH_COLS):
+            return _chk("ENV-01", "fail", "bad_watch_row_35_cols")
+        if not _is_exact_int_number(row["seq_n"]) or int(float(row["seq_n"])) != idx_r:
+            return _chk("ENV-01", "fail", "watch_seq_mismatch")
+
+        row_tick = float(row["tick_ms"])
+        worst_tick = float(row["worst_date_tick_ms"])
+        if not (set_tick_ms <= worst_tick <= row_tick):
+            return _chk("ENV-01", "fail", "worst_date_tick_out_of_bounds")
+
+        try:
+            row_min = parse_date_minutes(row)
+            worst_min = parse_date_minutes(row, prefix="worst_")
+        except ValueError:
+            return _chk("ENV-01", "fail", "watch_row_invalid_date")
+
+        if idx_r == 0 and abs(row_min - target_a_min) > 1.0:
+            return _chk("ENV-01", "fail", "seq0_date_mismatch")
+        if abs(row_min - _expected_min(row_tick)) > 1.0:
+            return _chk("ENV-01", "fail", f"row_date_drift_at_seq_{idx_r}")
+        if abs(worst_min - _expected_min(worst_tick)) > 1.0:
+            return _chk("ENV-01", "fail", f"worst_date_blip_at_seq_{idx_r}")
+
+    # (b) Validacion de s1_end_read (24 escalares exactos, sin worst_*, N18)
+    end_id = ops.get("s1_end_read_op_id")
+    if not end_id:
+        return _chk("ENV-01", "missing", "missing_s1_end_read")
+    s1_end, err_end = _resolve_op(idx, end_id)
+    if s1_end is None:
+        return _chk("ENV-01", "missing", err_end)
+    if s1_end["verb"] != "env_read" or s1_end["op_id"] == pa_set["op_id"]:
+        return _chk("ENV-01", "missing", "missing_independent_s1_end_read")
+    if s1_end["status"] != "done" or not s1_end["payload_valid"]:
+        return _chk("ENV-01", "fail", f"s1_end_read_not_done:{s1_end['status']}/{s1_end['reason']}")
+
+    end_num = s1_end["payload"]["num"]
+    if _is_label_only_num(end_num):
+        return _chk("ENV-01", "missing", "label_only_s1_end_read")
+    if not _has_exact_24_scalars(end_num) or s1_end["payload"]["str"] != {} or s1_end["payload"]["rows"] != []:
+        return _chk("ENV-01", "fail", "bad_s1_end_read_24_keys")
+
+    if (
+        float(end_num["applied_time_mult"]) != 1.0
+        or float(end_num["set_tick_ms"]) != set_tick_ms
+        or float(end_num["date_set_tick_ms"]) != set_tick_ms
+    ):
+        return _chk("ENV-01", "fail", "bad_s1_end_read_metadata")
+
+    try:
+        end_min = parse_date_minutes(end_num)
+    except ValueError:
+        return _chk("ENV-01", "fail", "s1_end_read_invalid_date")
+
+    end_tick = float(end_num["tick_ms"])
+    if abs(end_min - _expected_min(end_tick)) > 1.0:
+        return _chk("ENV-01", "fail", "s1_end_read_date_drift")
+
+    ok_end_env, end_env_reason = _check_envelope_clock(s1_end, build)
+    if not ok_end_env:
+        return _chk("ENV-01", "fail", end_env_reason)
+
+    # Anti-fabricacion: el reloj (tick_ms, dtsum_ms, frame) no puede quedarse constante ni retroceder
+    if end_tick <= float(pa_num["tick_ms"]) or float(end_num["frame"]) <= float(pa_num["frame"]):
+        return _chk("ENV-01", "fail", "s1_clock_did_not_advance")
+
+    conv_rows = [r for r in watch_rows if float(r["row_kind_n"]) == ROW_KIND_CONV]
+    if not conv_rows:
+        return _chk("ENV-01", "missing", "missing_conv_row")
+    conv_row = conv_rows[0]
+    conv_tick_ms = float(conv_row["tick_ms"])
+    conv_dtsum_ms = float(conv_row["dtsum_ms"])
+
+    periodic_final = [
+        r
+        for r in watch_rows
+        if float(r["row_kind_n"]) in (ROW_KIND_PERIODIC, ROW_KIND_FINAL) and float(r["tick_ms"]) >= conv_tick_ms
+    ]
+    prev_p_tick = conv_tick_ms
+    prev_p_dtsum = conv_dtsum_ms
+    prev_p_frame = float(conv_row["frame"])
+    max_step_ms = 0.0
+    for pr in periodic_final:
+        cur_tick = float(pr["tick_ms"])
+        cur_dtsum = float(pr["dtsum_ms"])
+        cur_frame = float(pr["frame"])
+        if cur_tick <= prev_p_tick or cur_dtsum <= prev_p_dtsum or cur_frame <= prev_p_frame:
+            return _chk("ENV-01", "fail", "constant_or_non_increasing_clock")
+        step_dt = max(cur_tick - prev_p_tick, cur_dtsum - prev_p_dtsum)
+        if step_dt > max_step_ms:
+            max_step_ms = step_dt
+        prev_p_tick = cur_tick
+        prev_p_dtsum = cur_dtsum
+        prev_p_frame = cur_frame
+
+    # Cobertura de ventana en ENV-01 (si no hubo violacion previa, cualquier falta de cobertura -> missing)
+    if len(periodic_final) < 20:
+        return _chk("ENV-01", "missing", "fewer_than_20_periodic_rows")
+    if max_step_ms > 20000.0:
+        return _chk("ENV-01", "missing", "periodic_step_exceeded")
+
+    last_row = watch_rows[-1]
+    tick_ms_end = float(last_row["tick_ms"])
+    dtsum_ms_end = float(last_row["dtsum_ms"])
+    delta_tick_ms = tick_ms_end - conv_tick_ms
+    delta_dtsum_ms = dtsum_ms_end - conv_dtsum_ms
+    if delta_tick_ms < 300000.0 or delta_dtsum_ms < 300000.0:
+        return _chk("ENV-01", "missing", "window_shorter_than_300s")
+    if abs(delta_dtsum_ms - delta_tick_ms) / delta_tick_ms > 0.05:
+        return _chk("ENV-01", "missing", "dtsum_tick_drift_exceeded")
+
+    if build in ("retail", "diag"):
+        delta_h_ms = float(s1_end["res_t_ms"]) - float(pa_set["enq_t_ms"])
+        if delta_h_ms < 295000.0 or abs(delta_h_ms - delta_tick_ms) / delta_tick_ms > 0.05:
+            return _chk("ENV-01", "missing", "harness_clock_mismatch")
+
+    return _chk("ENV-01", "pass", "ok")
+
+
+def _eval_env_02(idx: dict, ops: dict) -> tuple[dict, dict]:
+    metrics: dict = {}
+    pa_id = ops.get("preset_a_set_op_id")
+    if not pa_id:
+        return _chk("ENV-02", "missing", "missing_preset_a_set"), metrics
+    pa_set, err_pa = _resolve_op(idx, pa_id)
+    if pa_set is None:
+        return _chk("ENV-02", "missing", err_pa), metrics
+    if pa_set["status"] != "done" or not pa_set["payload_valid"]:
+        return _chk("ENV-02", "fail", "preset_a_set_not_done"), metrics
+
+    pa_num = pa_set["payload"]["num"]
+    if _is_label_only_num(pa_num):
+        return _chk("ENV-02", "missing", "label_only_preset_a_set"), metrics
+    if not _has_exact_24_scalars(pa_num):
+        return _chk("ENV-02", "fail", "bad_preset_a_set_24_keys"), metrics
+
+    set_tick_ms = float(pa_num["set_tick_ms"])
+    set_frame = float(pa_num["frame"])
+
+    watch_meta, watch_rows, watch_err = _collect_watch_pages(idx, ops.get("watch_op_id"))
+    if watch_err:
+        if watch_err.startswith("tech:"):
+            return _chk("ENV-02", "missing", watch_err.split(":", 1)[1]), metrics
+        if watch_err in ("missing_watch_op", "missing_watch_result", "missing_terminal_job_read", "empty_watch_rows"):
+            return _chk("ENV-02", "missing", watch_err), metrics
+        return _chk("ENV-02", "fail", watch_err), metrics
+    assert watch_meta is not None
+
+    for idx_r, row in enumerate(watch_rows):
+        if _is_label_only_num(row):
+            return _chk("ENV-02", "missing", "label_only_watch_row"), metrics
+        if set(row.keys()) != ENV_WATCH_COLS_SET or not all(_is_finite_number(row[c]) for c in ENV_WATCH_COLS):
+            return _chk("ENV-02", "fail", "bad_watch_row_35_cols"), metrics
+        if not _is_exact_int_number(row["seq_n"]) or int(float(row["seq_n"])) != idx_r:
+            return _chk("ENV-02", "fail", "watch_seq_mismatch"), metrics
+        if float(row["row_kind_n"]) not in VALID_ROW_KINDS:
+            return _chk("ENV-02", "fail", "invalid_row_kind"), metrics
+
+    # (a) Convergencia (row_kind_n == 1.0 CONV) en <= 1000.0 ms
+    if any(float(r["row_kind_n"]) == ROW_KIND_CONV_TIMEOUT for r in watch_rows):
+        return _chk("ENV-02", "fail", "conv_timeout_row"), metrics
+
+    conv_indices = [i for i, r in enumerate(watch_rows) if float(r["row_kind_n"]) == ROW_KIND_CONV]
+    if len(conv_indices) > 1:
+        return _chk("ENV-02", "fail", "multiple_conv_rows"), metrics
+    if not conv_indices:
+        if any(
+            (float(r["tick_ms"]) - set_tick_ms) > 1000.0 or float(r["dtsum_ms"]) > 1000.0
+            for r in watch_rows
+        ):
+            return _chk("ENV-02", "fail", "conv_budget_exceeded_without_conv"), metrics
+        return _chk("ENV-02", "missing", "trace_ended_before_conv"), metrics
+
+    conv_idx = conv_indices[0]
+    conv_row = watch_rows[conv_idx]
+    for pre_r in watch_rows[:conv_idx]:
+        if float(pre_r["row_kind_n"]) != ROW_KIND_INIT:
+            return _chk("ENV-02", "fail", "non_init_row_before_conv"), metrics
+        if (float(pre_r["tick_ms"]) - set_tick_ms) > 1000.0 or float(pre_r["dtsum_ms"]) > 1000.0:
+            return _chk("ENV-02", "fail", "init_row_exceeded_conv_budget"), metrics
+
+    conv_tick_ms = float(conv_row["tick_ms"])
+    conv_dtsum_ms = float(conv_row["dtsum_ms"])
+    conv_frame = float(conv_row["frame"])
+    if not (0.0 <= conv_tick_ms - set_tick_ms <= 1000.0) or not (0.0 <= conv_dtsum_ms <= 1000.0):
+        return _chk("ENV-02", "fail", "conv_row_outside_1000ms_budget"), metrics
+
+    # (b) Sostenimiento post-convergencia (ignora INIT 0.0, evalua CONV 1.0 y posteriores 3.0, 4.0, 5.0)
+    for pos_r in range(conv_idx, len(watch_rows)):
+        row = watch_rows[pos_r]
+        rk = float(row["row_kind_n"])
+        if pos_r > conv_idx and rk not in (ROW_KIND_PERIODIC, ROW_KIND_EVENT, ROW_KIND_FINAL):
+            return _chk("ENV-02", "fail", "unexpected_row_kind_after_conv"), metrics
+        if float(row["tick_ms"]) < conv_tick_ms or float(row["dtsum_ms"]) < conv_dtsum_ms:
+            return _chk("ENV-02", "fail", "row_clock_before_conv"), metrics
+
+        if (
+            abs(float(row["overcast_actual"]) - 0.85) > 0.01
+            or abs(float(row["fog_actual"]) - 0.25) > 0.01
+            or abs(float(row["rain_actual"]) - 0.60) > 0.01
+            or float(row["weather_frozen_b"]) != 1.0
+            or float(row["mission_weather_b"]) != 0.0
+        ):
+            return _chk("ENV-02", "fail", f"point_weather_violation_at_seq_{pos_r}"), metrics
+
+        if (
+            float(row["ov_min"]) > float(row["ov_max"])
+            or abs(float(row["ov_min"]) - 0.85) > 0.01
+            or abs(float(row["ov_max"]) - 0.85) > 0.01
+            or float(row["fog_min"]) > float(row["fog_max"])
+            or abs(float(row["fog_min"]) - 0.25) > 0.01
+            or abs(float(row["fog_max"]) - 0.25) > 0.01
+            or float(row["rain_min"]) > float(row["rain_max"])
+            or abs(float(row["rain_min"]) - 0.60) > 0.01
+            or abs(float(row["rain_max"]) - 0.60) > 0.01
+            or float(row["frozen_min_b"]) != 1.0
+            or float(row["mission_max_b"]) != 0.0
+        ):
+            return _chk("ENV-02", "fail", f"slice_extrema_violation_at_seq_{pos_r}"), metrics
+
+    # Comprobar coherencia con s1_end_read
+    end_id = ops.get("s1_end_read_op_id")
+    if not end_id:
+        return _chk("ENV-02", "missing", "missing_s1_end_read"), metrics
+    s1_end, err_end = _resolve_op(idx, end_id)
+    if s1_end is None:
+        return _chk("ENV-02", "missing", err_end), metrics
+    if s1_end["verb"] != "env_read" or s1_end["op_id"] == pa_set["op_id"]:
+        return _chk("ENV-02", "missing", "missing_independent_s1_end_read"), metrics
+    if s1_end["status"] != "done" or not s1_end["payload_valid"]:
+        return _chk("ENV-02", "fail", "s1_end_read_not_done"), metrics
+
+    end_num = s1_end["payload"]["num"]
+    if _is_label_only_num(end_num):
+        return _chk("ENV-02", "missing", "label_only_s1_end_read"), metrics
+    if not _has_exact_24_scalars(end_num):
+        return _chk("ENV-02", "fail", "bad_s1_end_read_24_keys"), metrics
+
+    if (
+        float(end_num["conv_b"]) != 1.0
+        or not math.isclose(float(end_num["conv_tick_ms"]), conv_tick_ms, abs_tol=1e-3)
+        or not math.isclose(float(end_num["conv_dtsum_ms"]), conv_dtsum_ms, abs_tol=1e-3)
+        or abs(float(end_num["overcast_actual"]) - 0.85) > 0.01
+        or abs(float(end_num["fog_actual"]) - 0.25) > 0.01
+        or abs(float(end_num["rain_actual"]) - 0.60) > 0.01
+        or float(end_num["weather_frozen_b"]) != 1.0
+        or float(end_num["mission_weather_b"]) != 0.0
+    ):
+        return _chk("ENV-02", "fail", "s1_end_read_mismatch"), metrics
+
+    # (c) Cobertura independiente de EVENT y verificacion contra el contador frame (N12, N15, N21)
+    periodic_final = [
+        r for r in watch_rows[conv_idx + 1 :] if float(r["row_kind_n"]) in (ROW_KIND_PERIODIC, ROW_KIND_FINAL)
+    ]
+    prev_p_tick = conv_tick_ms
+    prev_p_dtsum = conv_dtsum_ms
+    prev_p_frame = conv_frame
+    for pr in periodic_final:
+        if (
+            float(pr["tick_ms"]) <= prev_p_tick
+            or float(pr["dtsum_ms"]) <= prev_p_dtsum
+            or float(pr["frame"]) <= prev_p_frame
+        ):
+            return _chk("ENV-02", "fail", "constant_or_non_increasing_clock"), metrics
+        prev_p_tick = float(pr["tick_ms"])
+        prev_p_dtsum = float(pr["dtsum_ms"])
+        prev_p_frame = float(pr["frame"])
+
+    last_row = watch_rows[-1]
+    tick_ms_end = float(last_row["tick_ms"])
+    dtsum_ms_end = float(last_row["dtsum_ms"])
+    if float(last_row["row_kind_n"]) != ROW_KIND_FINAL:
+        return _chk("ENV-02", "missing", "missing_final_row"), metrics
+    if (tick_ms_end - conv_tick_ms) < 300000.0 or (dtsum_ms_end - conv_dtsum_ms) < 300000.0:
+        return _chk("ENV-02", "missing", "sustained_window_shorter_than_300s"), metrics
+    if len(periodic_final) < 20:
+        return _chk("ENV-02", "missing", "fewer_than_20_periodic_rows"), metrics
+
+    total_slice_dur = sum(float(r["slice_dur_dtsum_ms"]) for r in periodic_final)
+    if abs(total_slice_dur - (dtsum_ms_end - conv_dtsum_ms)) > 1.0:
+        return _chk("ENV-02", "missing", "slice_dur_sum_mismatch"), metrics
+
+    prev_cut_frame = conv_frame
+    for pr in periodic_final:
+        cur_frame = float(pr["frame"])
+        expected_frames = cur_frame - prev_cut_frame
+        slice_frames = float(pr["slice_frames_n"])
+        slice_dur = float(pr["slice_dur_dtsum_ms"])
+        slice_max_dt = float(pr["slice_max_dt_ms"])
+        min_frames = max(1, math.floor(10.0 * (slice_dur / 15000.0)))
+
+        # N21: slice_frames_n tiene que ser igual al avance de frame desde el corte periodico anterior
+        # (desde CONV para el primero), sin reiniciarlo por EVENT.
+        if (
+            expected_frames < 1.0
+            or not _is_exact_int_number(slice_frames)
+            or not _is_exact_int_number(expected_frames)
+            or int(slice_frames) != int(expected_frames)
+        ):
+            return _chk("ENV-02", "missing", "incomplete_frame_coverage"), metrics
+        if int(slice_frames) < min_frames:
+            return _chk("ENV-02", "missing", "slice_frames_below_minimum"), metrics
+        if slice_max_dt <= 0.0 or slice_max_dt > 1000.0:
+            return _chk("ENV-02", "missing", "slice_max_dt_exceeded"), metrics
+        prev_cut_frame = cur_frame
+
+    for ev_r in watch_rows[conv_idx + 1 :]:
+        if float(ev_r["row_kind_n"]) == ROW_KIND_EVENT:
+            if float(ev_r["slice_frames_n"]) != 1.0 or float(ev_r["slice_max_dt_ms"]) > 1000.0:
+                return _chk("ENV-02", "missing", "bad_event_row_slice_meta"), metrics
+
+    metrics = {
+        "certified_weather_recipe": dict(CERTIFIED_WEATHER_RECIPE),
+        "converge_dtsum_ms": conv_dtsum_ms,
+        "converge_frames_n": int(round(conv_frame - set_frame)),
+        "converge_tick_ms": conv_tick_ms - set_tick_ms,
+        "same_frame_converged_b": 1 if (conv_idx == 0 and int(round(conv_frame - set_frame)) == 0) else 0,
+    }
+    return _chk("ENV-02", "pass", "ok"), metrics
+
+
+def _eval_env_03(idx: dict, ops: dict, cases: dict) -> dict:
+    req_keys = (
+        "a_clean_set_op_id",
+        "a_clean_read_op_id",
+        "b_set_op_id",
+        "b_read_op_id",
+        "partial_set_op_id",
+        "partial_read_op_id",
+    )
+    resolved: dict[str, dict] = {}
+    for k in req_keys:
+        oid = ops.get(k)
+        if not oid:
+            return _chk("ENV-03", "missing", f"missing_{k}")
+        ro, err = _resolve_op(idx, oid)
+        if ro is None:
+            return _chk("ENV-03", "missing", err)
+        if ro["status"] != "done" or not ro["payload_valid"]:
+            return _chk("ENV-03", "fail", f"{k}_not_done:{ro['status']}/{ro['reason']}")
+        num = ro["payload"]["num"]
+        if _is_label_only_num(num):
+            return _chk("ENV-03", "missing", f"label_only_{k}")
+        if not _has_exact_24_scalars(num):
+            return _chk("ENV-03", "fail", f"bad_24_keys_{k}")
+        resolved[k] = ro
+
+    a_clean_set = resolved["a_clean_set_op_id"]
+    a_clean_read = resolved["a_clean_read_op_id"]
+    b_set = resolved["b_set_op_id"]
+    b_read = resolved["b_read_op_id"]
+    partial_set = resolved["partial_set_op_id"]
+    partial_read = resolved["partial_read_op_id"]
+
+    for r_op, s_op in ((a_clean_read, a_clean_set), (b_read, b_set), (partial_read, partial_set)):
+        if r_op["verb"] != "env_read" or r_op["op_id"] == s_op["op_id"]:
+            return _chk("ENV-03", "missing", "missing_post_set_env_read")
+
+    if b_read["op_id"] == partial_read["op_id"]:
+        return _chk("ENV-03", "missing", "missing_two_separated_reads_in_s3")
+
+    preset_a = cases["preset_a"]
+    preset_b = cases["preset_b"]
+    partial_fog = cases["partial_fog"]
+    merged_b_fog = {**preset_b, **partial_fog}
+
+    # (a) Restauracion limpia de preset_a al cierre de S1 (posterior a s1_end_read, N17)
+    s1_end_id = ops.get("s1_end_read_op_id")
+    if s1_end_id:
+        s1_end, _ = _resolve_op(idx, s1_end_id)
+        if s1_end is not None and a_clean_set["bridge_pos"] <= s1_end["bridge_pos"]:
+            return _chk("ENV-03", "fail", "a_clean_set_not_after_s1_end_read")
+
+    ac_set_num = a_clean_set["payload"]["num"]
+    ac_read_num = a_clean_read["payload"]["num"]
+    ac_set_tick = float(ac_set_num["set_tick_ms"])
+    if (
+        float(ac_read_num["set_tick_ms"]) != ac_set_tick
+        or float(ac_read_num["date_set_tick_ms"]) != ac_set_tick
+        or float(ac_read_num["conv_b"]) != 1.0
+        or not (0.0 <= float(ac_read_num["conv_tick_ms"]) - ac_set_tick <= 1000.0)
+        or not (0.0 <= float(ac_read_num["conv_dtsum_ms"]) <= 1000.0)
+    ):
+        return _chk("ENV-03", "fail", "a_clean_read_not_converged")
+    if check_env_ready(preset_a, a_clean_read, a_clean_set, a_clean_set) != (True, "ok"):
+        return _chk("ENV-03", "fail", "a_clean_check_env_ready_failed")
+
+    # (b) Cambio a preset_b (0.0 explicito en fog y rain)
+    _bs_str, bs_enq_num = _unpack_enq_args(b_set["enq_ev"])
+    if "fog" not in bs_enq_num or "rain" not in bs_enq_num or bs_enq_num["fog"] != 0.0 or bs_enq_num["rain"] != 0.0:
+        return _chk("ENV-03", "fail", "preset_b_missing_explicit_zero_args")
+
+    b_set_num = b_set["payload"]["num"]
+    b_read_num = b_read["payload"]["num"]
+    b_set_tick = float(b_set_num["set_tick_ms"])
+    if (
+        float(b_read_num["conv_b"]) != 1.0
+        or not (0.0 <= float(b_read_num["conv_tick_ms"]) - b_set_tick <= 1000.0)
+        or not (0.0 <= float(b_read_num["conv_dtsum_ms"]) <= 1000.0)
+        or abs(float(b_read_num["overcast_actual"]) - 0.15) > 0.01
+        or abs(float(b_read_num["fog_actual"]) - 0.0) > 0.01
+        or abs(float(b_read_num["rain_actual"]) - 0.0) > 0.01
+    ):
+        return _chk("ENV-03", "fail", "b_read_mismatch")
+
+    try:
+        b_read_min = parse_date_minutes(b_read_num)
+        preset_b_min = parse_date_minutes(preset_b)
+    except ValueError:
+        return _chk("ENV-03", "fail", "b_read_invalid_date")
+    if abs(b_read_min - (preset_b_min + ((float(b_read_num["tick_ms"]) - b_set_tick) / 60000.0))) > 1.0:
+        return _chk("ENV-03", "fail", "b_read_date_mismatch")
+    if check_env_ready(preset_b, b_read, b_set, b_set) != (True, "ok"):
+        return _chk("ENV-03", "fail", "b_read_check_env_ready_failed")
+
+    # (c) Actualizacion parcial partial_fog tras >= 120000.0 ms y >= 2.0 min conservando origen de fecha (N16)
+    _ps_str, ps_enq_num = _unpack_enq_args(partial_set["enq_ev"])
+    if (
+        "fog" not in ps_enq_num
+        or not math.isclose(ps_enq_num["fog"], 0.40, abs_tol=1e-5)
+        or any(k in ps_enq_num for k in DATE_KEYS)
+        or "overcast" in ps_enq_num
+        or "rain" in ps_enq_num
+    ):
+        return _chk("ENV-03", "fail", "partial_fog_enq_keys_mismatch")
+
+    p_set_num = partial_set["payload"]["num"]
+    p_read_num = partial_read["payload"]["num"]
+    p_set_tick = float(p_set_num["set_tick_ms"])
+    p_read_tick = float(p_read_num["tick_ms"])
+
+    if (p_read_tick - b_set_tick) < 120000.0 or (p_read_tick - float(b_read_num["tick_ms"])) < 120000.0:
+        return _chk("ENV-03", "fail", "partial_fog_insufficient_tick_advance")
+
+    try:
+        p_read_min = parse_date_minutes(p_read_num)
+    except ValueError:
+        return _chk("ENV-03", "fail", "partial_read_invalid_date")
+
+    if (p_read_min - preset_b_min) < 2.0 or (p_read_min - b_read_min) < 2.0:
+        return _chk("ENV-03", "fail", "partial_fog_insufficient_date_advance")
+
+    if (
+        float(p_read_num["date_set_tick_ms"]) != b_set_tick
+        or float(p_read_num["set_tick_ms"]) != p_set_tick
+        or p_set_tick <= b_set_tick
+        or abs(float(p_read_num["fog_actual"]) - 0.40) > 0.01
+        or abs(float(p_read_num["overcast_actual"]) - 0.15) > 0.01
+        or abs(float(p_read_num["rain_actual"]) - 0.0) > 0.01
+    ):
+        return _chk("ENV-03", "fail", "partial_read_state_or_origin_mismatch")
+
+    if check_env_ready(merged_b_fog, partial_read, partial_set, b_set) != (True, "ok"):
+        return _chk("ENV-03", "fail", "partial_read_check_env_ready_failed")
+
+    return _chk("ENV-03", "pass", "ok")
+
+
+def _eval_env_04(idx: dict, ops: dict, scen_rows: list[dict], cases: dict, wire_cap: int) -> dict:
+    # Ningun enq de env_set en toda la corrida puede llevar fenomenos fuera de [0, 1] o fecha invalida
+    for enq_ev in idx["enq_list"]:
+        if enq_ev.get("verb") != "env_set":
+            continue
+        _s_map, n_map = _unpack_enq_args(enq_ev)
+        ok_req, _reason = validate_env_request(n_map)
+        if not ok_req:
+            return _chk("ENV-04", "fail", "invalid_env_set_enqueued_to_bridge")
+
+    pre_id = ops.get("pre_op_id")
+    post_id = ops.get("post_op_id")
+    if not pre_id or not post_id:
+        return _chk("ENV-04", "missing", "missing_s2_pre_or_post_op_id")
+
+    pre_op, err_pre = _resolve_op(idx, pre_id)
+    if pre_op is None:
+        return _chk("ENV-04", "missing", err_pre)
+    post_op, err_post = _resolve_op(idx, post_id)
+    if post_op is None:
+        return _chk("ENV-04", "missing", err_post)
+
+    if pre_op["verb"] != "env_read" or post_op["verb"] != "env_read" or pre_op["op_id"] == post_op["op_id"]:
+        return _chk("ENV-04", "missing", "missing_distinct_s2_reads")
+    if pre_op["status"] != "done" or post_op["status"] != "done" or not pre_op["payload_valid"] or not post_op["payload_valid"]:
+        return _chk("ENV-04", "fail", "s2_pre_or_post_not_done")
+
+    pre_num = pre_op["payload"]["num"]
+    post_num = post_op["payload"]["num"]
+    if _is_label_only_num(pre_num) or _is_label_only_num(post_num):
+        return _chk("ENV-04", "missing", "label_only_s2_read")
+    if not _has_exact_24_scalars(pre_num) or not _has_exact_24_scalars(post_num):
+        return _chk("ENV-04", "fail", "bad_s2_read_24_keys")
+
+    # En S2 (entre pre_op y post_op) debe haber 0 eventos enq y 0 deliver de env_set en bridge.jsonl
+    for enq_ev in idx["enq_list"]:
+        bpos = int(enq_ev.get("_bridge_pos", -1))
+        if pre_op["bridge_pos"] < bpos < post_op["bridge_pos"] and enq_ev.get("verb") == "env_set":
+            return _chk("ENV-04", "fail", "env_set_enq_during_s2")
+    for oid, deliv_list in idx["deliver_by_op"].items():
+        enq_ev = idx["enq_by_op"].get(oid) or {}
+        if enq_ev.get("verb") == "env_set":
+            for dev in deliv_list:
+                t_ms = float(dev.get("t_ms", -1.0))
+                if float(pre_op["enq_t_ms"]) <= t_ms <= float(post_op["res_t_ms"]):
+                    return _chk("ENV-04", "fail", "env_set_delivered_during_s2")
+
+    if float(post_num["env_set_count_n"]) != float(pre_num["env_set_count_n"]):
+        return _chk("ENV-04", "fail", "s2_env_set_count_changed")
+    for p in PHENOMENA_KEYS:
+        if abs(float(post_num[f"{p}_forecast"]) - float(pre_num[f"{p}_forecast"])) > 0.001:
+            return _chk("ENV-04", "fail", f"s2_{p}_forecast_changed")
+
+    # (a) Todas las ordenes env_set validas de S0, S1, S3 y S4 registran decision == "accepted"
+    # y tienen su enq y result(status == "done") con body_len <= wire.WIRE_CAP
+    valid_set_keys = (
+        "s0_set_op_id",
+        "preset_a_set_op_id",
+        "a_clean_set_op_id",
+        "b_set_op_id",
+        "partial_set_op_id",
+        "ov_div_set_op_id",
+        "ov_rest_set_op_id",
+        "fog_div_set_op_id",
+        "fog_rest_set_op_id",
+        "rain_div_set_op_id",
+        "rain_rest_set_op_id",
+    )
+    for vk in valid_set_keys:
+        oid = ops.get(vk)
+        if not oid:
+            return _chk("ENV-04", "missing", f"missing_{vk}")
+        v_op, v_err = _resolve_op(idx, oid)
+        if v_op is None:
+            return _chk("ENV-04", "missing", v_err)
+        if v_op["status"] != "done" or not v_op["payload_valid"]:
+            return _chk("ENV-04", "fail", f"{vk}_not_done")
+        if v_op["body_len"] <= 0 or v_op["body_len"] > wire_cap:
+            return _chk("ENV-04", "fail", f"{vk}_result_body_len:{v_op['body_len']}")
+        polls = idx["polls_by_op"].get(oid) or []
+        if not polls or int(polls[0].get("body_len", wire_cap + 1)) > wire_cap:
+            return _chk("ENV-04", "fail", f"{vk}_poll_body_len_exceeded")
+
+    # Verificar tambien que ningun poll/result de la parte supere wire_cap
+    for oid, res_list in idx["results_by_op"].items():
+        for rev in res_list:
+            blen = int(rev.get("body_len", -1))
+            if blen <= 0 or blen > wire_cap:
+                return _chk("ENV-04", "fail", f"result_body_len_exceeded:{oid}:{blen}")
+        for pev in idx["polls_by_op"].get(oid) or []:
+            pblen = int(pev.get("body_len", -1))
+            if pblen <= 0 or pblen > wire_cap:
+                return _chk("ENV-04", "fail", f"poll_body_len_exceeded:{oid}:{pblen}")
+
+    gate_rows = [r for r in scen_rows if isinstance(r, dict) and r.get("ev") == "backend_gate"]
+    if not gate_rows:
+        return _chk("ENV-04", "missing", "no_backend_gate_rows")
+
+    accepted_rows = [r for r in gate_rows if r.get("decision") == "accepted"]
+    rejected_rows = [r for r in gate_rows if r.get("decision") == "rejected"]
+
+    if len(accepted_rows) < len(valid_set_keys):
+        return _chk("ENV-04", "fail", f"accepted_gate_count:{len(accepted_rows)}")
+    for ar in accepted_rows:
+        req = ar.get("request")
+        if not isinstance(req, dict) or validate_env_request(req) != (True, "ok"):
+            return _chk("ENV-04", "fail", "invalid_request_marked_accepted")
+
+    # (b) Los 10 invalid_cases de S2 registran decision == "rejected" (6 "out_of_range", 4 "bad_date")
+    expected_invalids = cases["invalid_cases"]
+    if len(rejected_rows) != len(expected_invalids):
+        return _chk("ENV-04", "fail", f"rejected_gate_count:{len(rejected_rows)}")
+
+    out_of_range_n = 0
+    bad_date_n = 0
+    for rr in rejected_rows:
+        req = rr.get("request")
+        reason = rr.get("reason")
+        if not isinstance(req, dict):
+            return _chk("ENV-04", "fail", "rejected_case_request_not_dict")
+        ok_val, exp_reason = validate_env_request(req)
+        if ok_val or reason != exp_reason:
+            return _chk("ENV-04", "fail", f"rejected_case_reason_mismatch:{reason}!={exp_reason}")
+        if reason == "out_of_range":
+            out_of_range_n += 1
+        elif reason == "bad_date":
+            bad_date_n += 1
+
+    if out_of_range_n != 6 or bad_date_n != 4:
+        return _chk("ENV-04", "fail", f"rejected_reason_counts:{out_of_range_n}/{bad_date_n}")
+
+    return _chk("ENV-04", "pass", "ok")
+
+
+def _eval_env_05(idx: dict, ops: dict, cases: dict) -> dict:
+    req_keys = (
+        "b_set_op_id",
+        "b_read_op_id",
+        "partial_set_op_id",
+        "ov_div_set_op_id",
+        "ov_div_read_op_id",
+        "ov_rest_set_op_id",
+        "ov_restored_read_op_id",
+        "fog_div_set_op_id",
+        "fog_div_read_op_id",
+        "fog_rest_set_op_id",
+        "fog_restored_read_op_id",
+        "rain_div_set_op_id",
+        "rain_div_read_op_id",
+        "rain_rest_set_op_id",
+        "rain_restored_read_op_id",
+    )
+    resolved: dict[str, dict] = {}
+    for k in req_keys:
+        oid = ops.get(k)
+        if not oid:
+            return _chk("ENV-05", "missing", f"missing_{k}")
+        ro, err = _resolve_op(idx, oid)
+        if ro is None:
+            return _chk("ENV-05", "missing", err)
+        if ro["status"] != "done" or not ro["payload_valid"]:
+            return _chk("ENV-05", "fail", f"{k}_not_done:{ro['status']}/{ro['reason']}")
+        num = ro["payload"]["num"]
+        if _is_label_only_num(num):
+            return _chk("ENV-05", "missing", f"label_only_{k}")
+        if not _has_exact_24_scalars(num):
+            return _chk("ENV-05", "fail", f"bad_24_keys_{k}")
+        resolved[k] = ro
+
+    b_set = resolved["b_set_op_id"]
+    b_read = resolved["b_read_op_id"]
+    partial_set = resolved["partial_set_op_id"]
+
+    preset_b = cases["preset_b"]
+    partial_fog = cases["partial_fog"]
+    merged_b_fog = {**preset_b, **partial_fog}
+    merged_ov = {**merged_b_fog, "overcast": 0.85}
+    target_fog_div = {**merged_ov, "fog": 0.90}
+    target_rain_div = {**merged_ov, "rain": 0.75}
+
+    # (a) y (b) Divergencia con interp_s=600.0 y restauracion con interp_s=0.0 aisladas por fenomeno
+    s4_specs = (
+        (
+            "overcast",
+            merged_ov,
+            resolved["ov_div_set_op_id"],
+            resolved["ov_div_read_op_id"],
+            resolved["ov_rest_set_op_id"],
+            resolved["ov_restored_read_op_id"],
+        ),
+        (
+            "fog",
+            target_fog_div,
+            resolved["fog_div_set_op_id"],
+            resolved["fog_div_read_op_id"],
+            resolved["fog_rest_set_op_id"],
+            resolved["fog_restored_read_op_id"],
+        ),
+        (
+            "rain",
+            target_rain_div,
+            resolved["rain_div_set_op_id"],
+            resolved["rain_div_read_op_id"],
+            resolved["rain_rest_set_op_id"],
+            resolved["rain_restored_read_op_id"],
+        ),
+    )
+
+    for altered_p, div_target, div_set, div_read, rest_set, rest_read in s4_specs:
+        if div_read["verb"] != "env_read" or div_read["op_id"] == div_set["op_id"]:
+            return _chk("ENV-05", "missing", f"missing_div_read_{altered_p}")
+        if rest_read["verb"] != "env_read" or rest_read["op_id"] == rest_set["op_id"]:
+            return _chk("ENV-05", "missing", f"missing_rest_read_{altered_p}")
+
+        div_num = div_read["payload"]["num"]
+        for p in PHENOMENA_KEYS:
+            t_val = float(div_target[p])
+            if abs(float(div_num[f"{p}_forecast"]) - t_val) > 0.01:
+                return _chk("ENV-05", "fail", f"{altered_p}_div_forecast_mismatch_{p}")
+            act_diff = abs(float(div_num[f"{p}_actual"]) - t_val)
+            if p == altered_p:
+                if act_diff <= 0.10:
+                    return _chk("ENV-05", "fail", f"{altered_p}_div_actual_not_diverged")
+            else:
+                if act_diff > 0.01:
+                    return _chk("ENV-05", "fail", f"{altered_p}_div_other_phenom_shifted_{p}")
+
+        # N20: check_env_ready debe devolver (False, "actual_mismatch"), nunca "not_converged"
+        if check_env_ready(div_target, div_read, div_set, b_set) != (False, "actual_mismatch"):
+            return _chk("ENV-05", "fail", f"{altered_p}_div_check_env_ready_not_actual_mismatch")
+
+        rest_num = rest_read["payload"]["num"]
+        rest_set_tick = float(rest_set["payload"]["num"]["set_tick_ms"])
+        if (
+            float(rest_num["conv_b"]) != 1.0
+            or not (0.0 <= float(rest_num["conv_tick_ms"]) - rest_set_tick <= 1000.0)
+            or not (0.0 <= float(rest_num["conv_dtsum_ms"]) <= 1000.0)
+        ):
+            return _chk("ENV-05", "fail", f"{altered_p}_restored_not_converged")
+        if check_env_ready(merged_ov, rest_read, rest_set, b_set) != (True, "ok"):
+            return _chk("ENV-05", "fail", f"{altered_p}_restored_check_env_ready_failed")
+
+    # (c) Negativas post-convergencia con conv_b == 1.0 y demas guardas satisfechas (cierra N20 y N22)
+    rain_rest_set = resolved["rain_rest_set_op_id"]
+    rain_restored_read = resolved["rain_restored_read_op_id"]
+    rr_num = rain_restored_read["payload"]["num"]
+
+    if (
+        abs(float(rr_num["overcast_forecast"]) - 0.85) > 0.01
+        or abs(float(rr_num["fog_forecast"]) - 0.40) > 0.01
+        or abs(float(rr_num["rain_forecast"]) - 0.0) > 0.01
+    ):
+        return _chk("ENV-05", "fail", "rain_restored_forecast_mismatch")
+
+    # (c.1) 3 lecturas post-convergencia con conv_b == 1.0 y *_forecast intactos donde solo cambia un *_actual en 0.015 (N20)
+    post_conv_actual_shifts = (
+        ("overcast", 0.835),
+        ("fog", 0.385),
+        ("rain", 0.015),
+    )
+    for p, shifted_actual in post_conv_actual_shifts:
+        mod_read = _clone_outcome_with_num(rain_restored_read, {f"{p}_actual": shifted_actual})
+        if check_env_ready(merged_ov, mod_read, rain_rest_set, b_set) != (False, "actual_mismatch"):
+            return _chk("ENV-05", "fail", f"post_conv_actual_shift_not_detected_{p}")
+
+    # (c.2) 3 objetivos construidos a 0.015 del *_actual leido dentro del rango valido [0.0, 1.0] (N22)
+    for p in PHENOMENA_KEYS:
+        shifted_target_val = shift_from_actual_in_range(float(rr_num[f"{p}_actual"]), 0.015)
+        mod_target = {**merged_ov, p: shifted_target_val}
+        if check_env_ready(mod_target, rain_restored_read, rain_rest_set, b_set) != (False, "actual_mismatch"):
+            return _chk("ENV-05", "fail", f"target_shift_from_actual_not_detected_{p}")
+
+    # (c.3) Copia de rain_restored_read con conv_b = 0.0 y *_actual en el objetivo -> (False, "not_converged")
+    unconv_read = _clone_outcome_with_num(
+        rain_restored_read,
+        {
+            "conv_b": 0.0,
+            "conv_dtsum_ms": -1.0,
+            "conv_frame": -1.0,
+            "conv_tick_ms": -1.0,
+        },
+    )
+    if check_env_ready(merged_ov, unconv_read, rain_rest_set, b_set) != (False, "not_converged"):
+        return _chk("ENV-05", "fail", "unconverged_copy_not_rejected")
+
+    # (c.4) Lectura vieja b_read frente a partial_set -> (False, "stale_env_read")
+    if check_env_ready(merged_b_fog, b_read, partial_set, b_set) != (False, "stale_env_read"):
+        return _chk("ENV-05", "fail", "stale_read_not_rejected")
+
+    # (c.5) Objetivo con fecha desplazada +2.0 min (14:32 respecto a b_set) -> (False, "date_mismatch")
+    bad_date_target = {**merged_ov, "hour_n": 14, "minute_n": 32}
+    if check_env_ready(bad_date_target, rain_restored_read, rain_rest_set, b_set) != (False, "date_mismatch"):
+        return _chk("ENV-05", "fail", "date_shifted_target_not_rejected")
+
+    # (c.6) Objetivo invalido con overcast = 1.20 -> (False, "invalid_target")
+    invalid_target = {**merged_ov, "overcast": 1.20}
+    if check_env_ready(invalid_target, rain_restored_read, rain_rest_set, b_set) != (False, "invalid_target"):
+        return _chk("ENV-05", "fail", "invalid_target_not_rejected")
+
+    return _chk("ENV-05", "pass", "ok")
+
+
+def evaluate(part_dir, *, repo_root: Path | None = None) -> dict:
+    pdir = Path(part_dir)
+    raw_manifest = gate_core.read_json(pdir / "manifest.json")
+    manifest = {
+        "both": bool(raw_manifest.get("both", True)),
+        "build": raw_manifest.get("build"),
+        "id": raw_manifest.get("id", SPIKE_ID),
+        "identity": raw_manifest.get("identity"),
+        "kind": raw_manifest.get("kind", "spike"),
+        "params": raw_manifest.get("params") if isinstance(raw_manifest.get("params"), dict) else {},
+        "schema": raw_manifest.get("schema"),
+    }
+    spike_id = str(manifest["id"] or SPIKE_ID)
+    build = manifest["build"]
+    req_peers = ("server", "client") if manifest["both"] else ("server",)
+
+    samples_dir = pdir / "samples"
+    bridge_rows = f03_common.read_jsonl(samples_dir / "bridge.jsonl")
+    scen_rows = f03_common.read_jsonl(samples_dir / "scenario.jsonl")
+    probe_logs = f03_common.read_jsonl(samples_dir / "probe_log.jsonl")
+
+    def _early_inconclusive(reason: str) -> dict:
+        checks = [_chk(cid, "missing", reason) for cid in CHECK_IDS]
+        return gate_core.make_verdict(spike_id, 2, checks=checks, metrics={}, reasons=[reason])
+
+    identity = manifest.get("identity")
+    if not isinstance(identity, dict):
+        return _early_inconclusive("params_unverified")
+
+    if build in ("retail", "diag") and identity.get("git_dirty") is not False:
+        return _early_inconclusive("git_dirty")
+
+    peer_builds = identity.get("peer_builds")
+    if not isinstance(peer_builds, dict) or any(peer_builds.get(r) != build for r in req_peers):
+        return _early_inconclusive("build_mismatch")
+
+    good_hellos = [
+        ev
+        for ev in bridge_rows
+        if ev.get("ev") == "hello" and ev.get("http") == 200 and ev.get("ok") is not False
+    ]
+    for role in req_peers:
+        if not any(ev.get("peer") == role for ev in good_hellos):
+            return _early_inconclusive("build_mismatch")
+    for ev in good_hellos:
+        args = ev.get("args") if isinstance(ev.get("args"), dict) else {}
+        proto = args.get("proto") if "proto" in args else ev.get("proto")
+        h_build = args.get("build") if "build" in args else ev.get("build")
+        if proto != "qa0" or h_build != build:
+            return _early_inconclusive("build_mismatch")
+
+    git_head = identity.get("git_head")
+    try:
+        expected_stamp = f03_common.compute_probe_stamp_at_commit(git_head or "", repo_root=repo_root)
+    except f03_common.StampSourceUnavailableError:
+        return _early_inconclusive("stamp_source_unavailable")
+
+    expected_pv = f"dsbx-qa1+{expected_stamp}"
+    if identity.get("probe_stamp") != expected_stamp:
+        return _early_inconclusive("artifact_unverified")
+    for ev in good_hellos:
+        args = ev.get("args") if isinstance(ev.get("args"), dict) else {}
+        pv = args.get("probe_ver") if "probe_ver" in args else ev.get("probe_ver")
+        if not isinstance(pv, str) or pv == "dsbx-qa1+unstamped" or pv != expected_pv:
+            return _early_inconclusive("artifact_unverified")
+
+    ok_params, param_reason = f03_common.verify_eval_params_at_commit(manifest, repo_root=repo_root)
+    if not ok_params:
+        return _early_inconclusive(param_reason)
+
+    if any(ev.get("ev") == "wire_cap_exceeded" for ev in bridge_rows):
+        return _early_inconclusive("wire_cap_exceeded")
+
+    if any(r.get("ev") == "operator_timeout" for r in scen_rows):
+        return _early_inconclusive("operator_timeout")
+
+    if any(r.get("tag") == "callback_budget_exhausted" for r in probe_logs):
+        return _early_inconclusive("callback_budget_exhausted")
+
+    id_params = identity["params"]
+    wire_cap = int(id_params["wire_cap"])
+    cases = load_cases()
+    idx = _index_bridge(bridge_rows)
+    ops = _locate_scenario_ops(idx, scen_rows, cases)
+
+    c00 = _eval_env_00(idx, ops, cases)
+    c01 = _eval_env_01(idx, ops, cases, str(build))
+    c02, env02_metrics = _eval_env_02(idx, ops)
+    c03 = _eval_env_03(idx, ops, cases)
+    c04 = _eval_env_04(idx, ops, scen_rows, cases, wire_cap)
+    c05 = _eval_env_05(idx, ops, cases)
+
+    checks = [c00, c01, c02, c03, c04, c05]
+    metrics = dict(env02_metrics)
+    metrics["wire_cap"] = wire_cap
+
+    failed = [c["id"] for c in checks if c["status"] == "fail"]
+    if failed:
+        return gate_core.make_verdict(spike_id, 1, checks=checks, metrics=metrics, reasons=failed)
+
+    tech_reasons: list[str] = []
+    for c in checks:
+        if c["status"] != "pass" and c["detail"] in ("result_lost", "result_timeout", "operator_timeout"):
+            if c["detail"] not in tech_reasons:
+                tech_reasons.append(c["detail"])
+    if tech_reasons:
+        return gate_core.make_verdict(spike_id, 2, checks=checks, metrics=metrics, reasons=tech_reasons)
+
+    if any(c["status"] != "pass" for c in checks):
+        missing_ids = [c["id"] for c in checks if c["status"] != "pass"]
+        return gate_core.make_verdict(spike_id, 2, checks=checks, metrics=metrics, reasons=missing_ids)
+
+    return gate_core.make_verdict(spike_id, 0, checks=checks, metrics=metrics, reasons=[])
