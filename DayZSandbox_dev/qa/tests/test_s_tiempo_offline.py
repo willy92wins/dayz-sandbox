@@ -862,7 +862,12 @@ def _repo_identity(*, build: str = "offline") -> tuple[dict, str]:
         "build": build,
         "git_dirty": git_dirty,
         "git_head": git_head,
-        "params": {"wire_cap": wire_cap},
+        # D12 del núcleo final: la identidad trae los parámetros de probe-budget de git_head.
+        "params": {
+            "wire_cap": wire_cap,
+            "probe_budget_log_poll_ms": f03_common.PROBE_BUDGET_LOG_POLL_MS,
+            "probe_budget_retry_ms": f03_common.PROBE_BUDGET_RETRY_MS,
+        },
         "pbo_sha256": None,
         "peer_builds": {"client": build, "server": build},
         "probe_stamp": stamp,
