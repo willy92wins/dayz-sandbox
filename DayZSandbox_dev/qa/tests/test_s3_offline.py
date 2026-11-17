@@ -1463,8 +1463,10 @@ class S3SolR1BlockingNegativeTests(S3EvidenceTestBase):
     """Negativas de la ronda 4: cada BLOQ de Sol con su reproduccion y motivo."""
 
     def test_neg_sol1_03_motion_from_observed_positions(self):
+        # r7b: S3-01 aporta la lectura (act_observe) que acredita la
+        # posicion inicial; sin ella S3-02 seria missing, no never_reached.
         case = self.case()
-        case.build(checks={"S3-00", "S3-02", "S3-03"})
+        case.build(checks={"S3-00", "S3-01", "S3-02", "S3-03"})
         for row in case.jobs["s3_02_once"]["rows"]:
             row.update({"x_m": 4520.0, "z_m": 10320.0, "dist_mark_m": 0.8,
                         "mark_state": "en_marca"})
@@ -2092,18 +2094,22 @@ class S3R7Tests(S3EvidenceTestBase):
         chk = _check(v, "S3-02")
         self.assertEqual(chk["status"], "fail", chk)
         self.assertEqual(chk["detail"], "mark_not_ordered", chk)
-
-    def test_r7_02b_mark_y_from_order(self):
         case = self.case(); case.build()
-        _set_arg_num(case.jobs["s3_02_once"]["args"], "wp_y_m", 0.0)
-        # ordena wp_y=100 via ncol: fila de args lleva wp_y en ncell
-        args = case.jobs["s3_02_once"]["args"]
-        idx = list(args["ncol"]).index("wp_y_m")
-        args["ncell"][idx] = 100.0
+        case.jobs["s3_02_once"]["rows"][4]["wp_z_m"] = 5000.0
         v = self.evaluate(case)
         chk = _check(v, "S3-02")
         self.assertEqual(chk["status"], "fail", chk)
         self.assertEqual(chk["detail"], "mark_not_ordered", chk)
+
+    def test_r7_02b_mark_y_ignored(self):
+        # r7b: el wp_y_m de la orden y de las filas no se compara ni
+        # decide nada; la marca se ancla solo en (x, z).
+        case = self.case(); case.build()
+        args = case.jobs["s3_02_once"]["args"]
+        idx = list(args["ncol"]).index("wp_y_m")
+        args["ncell"][idx] = 100.0
+        v = self.evaluate(case)
+        self.assertEqual(_check(v, "S3-02")["status"], "pass", _check(v, "S3-02"))
 
     def test_r7_04_s302_actor_already_moving_first_row(self):
         case = self.case(); case.build()
@@ -2349,6 +2355,74 @@ class S3R7Tests(S3EvidenceTestBase):
         v2 = self.evaluate(case2, part_name="r7-part-b-renamed")
         self.assertEqual([c["status"] for c in v1["checks"]], [c["status"] for c in v2["checks"]])
         self.assertEqual(v1["exit_code"], 0, v1)
+
+    def test_r7b_01_h1_surface_height_passes(self):
+        # H1 de s3_final_fakes: y_m = wp_y_m = 250 (SurfaceY real).
+        case = self.case(); case.build()
+        for job in case.jobs.values():
+            for row in job["rows"]:
+                if "y_m" in row:
+                    row["y_m"] = 250.0; row["wp_y_m"] = 250.0
+        v = self.evaluate(case)
+        for cid in ("S3-02", "S3-03", "S3-06"):
+            self.assertEqual(_check(v, cid)["status"], "pass", _check(v, cid))
+
+    def test_r7b_01b_h1b_echoed_mark_passes(self):
+        # H1b: la sonda devuelve la marca tal como la recibio (wp_y_m=0)
+        # con el actor a 250 m; la llegada se mide en (x, z).
+        case = self.case(); case.build()
+        for job in case.jobs.values():
+            for row in job["rows"]:
+                if "y_m" in row:
+                    row["y_m"] = 250.0; row["wp_y_m"] = 0.0
+        v = self.evaluate(case)
+        for cid in ("S3-02", "S3-03"):
+            self.assertEqual(_check(v, cid)["status"], "pass", _check(v, cid))
+
+    def test_r7b_02_g2_settle_sampled_passes(self):
+        # G2 de s3_honest2: cierre a P_settle+10000 con la primera
+        # muestra dentro a +400 ms; la sonda declara 10000 coherentes.
+        case = self.case(); case.build()
+        job = case.jobs["s3_02_once"]
+        s = job["start_ms"]
+        job["rows"][3]["tick_ms"] = s + 6000.0
+        job["rows"][4]["tick_ms"] = s + 11600.0
+        job["rows"][4]["dtsum_ms"] = 11600.0
+        job["rows"][4]["settle_dtsum_ms"] = 10000.0
+        job["end_ms"] = s + 11600.0
+        v = self.evaluate(case)
+        self.assertEqual(_check(v, "S3-02")["status"], "pass", _check(v, "S3-02"))
+        # Sol r6/3: dtsum [500,1000,1500,6000,11000] con 9500 final.
+        case = self.case(); case.build()
+        rows = case.jobs["s3_02_once"]["rows"]
+        for row, dt in zip(rows, (500.0, 1000.0, 1500.0, 6000.0, 11000.0)):
+            row["dtsum_ms"] = dt
+        rows[3]["settle_dtsum_ms"] = 4500.0
+        rows[4]["settle_dtsum_ms"] = 9500.0
+        v = self.evaluate(case)
+        chk = _check(v, "S3-02")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertEqual(chk["detail"], "settle_window_short", chk)
+
+    def test_r7b_02c_settle_declared_10000_but_samples_less(self):
+        # La sonda declara 10000 pero desde L solo han pasado 9400 ms.
+        case = self.case(); case.build()
+        rows = case.jobs["s3_02_once"]["rows"]
+        rows[4]["dtsum_ms"] = 10900.0
+        rows[4]["settle_dtsum_ms"] = 10000.0
+        v = self.evaluate(case)
+        chk = _check(v, "S3-02")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertEqual(chk["detail"], "settle_dtsum_mismatch", chk)
+
+    def test_r7b_03_no_reading_no_accredited_position(self):
+        # Sin act_observe ni lectura de act_scene_apply: solo queda el
+        # ancla de la fixture, que es supuesta; tiene que ser missing.
+        case = self.case(); case.build(checks={"S3-00", "S3-02"})
+        v = self.evaluate(case)
+        chk = _check(v, "S3-02")
+        self.assertEqual(chk["status"], "missing", chk)
+        self.assertEqual(chk["detail"], "missing_initial_position", chk)
 
     def test_r7_13_loop_initial_arrival_not_a_leg(self):
         case = self.case(); case.build()

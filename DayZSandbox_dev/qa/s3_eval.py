@@ -810,19 +810,13 @@ def _ordered_marks(job):
     return out
 
 
-def _ordered_marks3(job):
-    """Marca ordenada M: las 3 coordenadas salen de args.ncol del enq (D1)."""
-    xs = _arg_col_values(job["args"], "wp_x_m")
-    ys = _arg_col_values(job["args"], "wp_y_m")
-    zs = _arg_col_values(job["args"], "wp_z_m")
-    if xs is None or ys is None or zs is None or not xs or not (len(xs) == len(ys) == len(zs)):
-        return None
-    out = []
-    for x, y, z in zip(xs, ys, zs):
-        if any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in (x, y, z)):
-            return None
-        out.append((float(x), float(y), float(z)))
-    return out
+def _ordered_marks_xz(job):
+    """Marca ordenada M en (x, z): la orden no lleva altura real (r7b).
+
+    El wp_y_m de la orden y el de cada fila no se comparan ni deciden
+    nada; las marcas se anclan a la orden y a la fixture solo en (x, z).
+    """
+    return _ordered_marks(job)
 
 
 def _job_not_done(job):
@@ -831,39 +825,26 @@ def _job_not_done(job):
     return state != "done"
 
 
-def _accredited_xz(idx, job, actor_id, fixture_xz=None):
-    """(x,z) inicial acreditada: act_observe previo o colocacion de la fixture.
+def _accredited_xz(idx, job, actor_id):
+    """(x,z) inicial acreditada: solo de una lectura (r7b, E9).
 
-    D1: nunca se toma de la fila 0 si el actor ya anda; el ancla horizontal
-    es la del observe previo al trabajo o la fixture (centro/origen).
-    Devuelve None si no hay fuente acreditada.
+    Sale del act_observe previo o de la posicion leida en la respuesta
+    de act_scene_apply (sus filas leidas), nunca de la posicion pedida
+    en los args ni del ancla de la fixture, que es supuesta, no medida.
+    Devuelve None si no hay ninguna lectura.
     """
-    # act_observe done con fila del actor, anterior en el bridge al start.
-    for op_id, enq in idx["enq"].items():
-        if enq.get("verb") != "act_observe":
-            continue
-        payload, _err = _done_payload(idx, op_id)
-        if payload is None:
-            continue
-        for row in payload["rows"]:
-            if _text(row, "actor_id") == actor_id:
-                x, z = _num(row, "x_m"), _num(row, "z_m")
-                if x is not None and z is not None:
-                    return (x, z)
-    # act_scene_apply: colocacion (x_m,z_m) del actor en sus filas.
-    for op_id, enq in idx["enq"].items():
-        if enq.get("verb") != "act_scene_apply":
-            continue
-        args = enq.get("args") or {}
-        aids = _arg_col_values(args, "actor_id")
-        xs = _arg_col_values(args, "x_m")
-        zs = _arg_col_values(args, "z_m")
-        if aids and xs and zs and actor_id in aids:
-            i = aids.index(actor_id)
-            if isinstance(xs[i], (int, float)) and isinstance(zs[i], (int, float)):
-                return (float(xs[i]), float(zs[i]))
-    if fixture_xz is not None:
-        return fixture_xz
+    for verb in ("act_observe", "act_scene_apply"):
+        for op_id, enq in idx["enq"].items():
+            if enq.get("verb") != verb:
+                continue
+            payload, _err = _done_payload(idx, op_id)
+            if payload is None:
+                continue
+            for row in payload["rows"]:
+                if _text(row, "actor_id") == actor_id:
+                    x, z = _num(row, "x_m"), _num(row, "z_m")
+                    if x is not None and z is not None:
+                        return (x, z)
     return None
 
 
@@ -896,11 +877,10 @@ def _eval_s3_02(scen_rows, idx, fixtures=None):
         return _miss("S3-02", "missing_dtsum")
     if not inc:
         return _fail("S3-02", "dtsum_not_growing")
-    marks3 = _ordered_marks3(job)
-    if marks3 is None or len(marks3) != 1:
+    marks = _ordered_marks_xz(job)
+    if marks is None or len(marks) != 1:
         return _miss("S3-02", "ordered_mark_missing")
-    wx, wy, wz = marks3[0]
-    fixture_xz = None
+    wx, wz = marks[0]
     if fixtures is not None:
         points = (fixtures.get("marks") or {}).get("points") or {}
         point = points.get("once_reachable") or {}
@@ -909,13 +889,10 @@ def _eval_s3_02(scen_rows, idx, fixtures=None):
             return _miss("S3-02", "fixture_mark_missing")
         if (wx, wz) != (float(fx), float(fz)):
             return _fail("S3-02", "ordered_mark_mismatch")
-        opoint = points.get("once_origin") or {}
-        if isinstance(opoint.get("x_m"), (int, float)) and isinstance(opoint.get("z_m"), (int, float)):
-            fixture_xz = (float(opoint["x_m"]), float(opoint["z_m"]))
-    # D1/brief:166: distancia inicial en el plano (x,z) desde la posicion
+    # brief:166: distancia inicial en el plano (x,z) desde la posicion
     # inicial acreditada, no desde la fila 0 (el actor puede ya andar).
     actor_id = _arg_str(args, "actor_id") or rows[0].get("actor_id")
-    init_xz = _accredited_xz(idx, job, actor_id, fixture_xz)
+    init_xz = _accredited_xz(idx, job, actor_id)
     if init_xz is None:
         return _miss("S3-02", "missing_initial_position")
     x0, z0 = init_xz
@@ -923,22 +900,21 @@ def _eval_s3_02(scen_rows, idx, fixtures=None):
     if not (19.9 <= d0 <= 20.1):
         return _fail("S3-02", f"initial_distance:{d0:.6f}")
     start_meta = _num(job["meta"]["num"], "start_tick_ms")
-    # La marca ordenada (3 coords) se exige en TODAS las filas, tambien tras
-    # la llegada; el wp_y_m de la sonda nunca decide solo (D1).
+    # La marca ordenada se exige en (x, z) en TODAS las filas, tambien
+    # tras la llegada; el wp_y_m de la fila no se compara (r7b).
     for row in jrows:
-        mx, my_r, mz = _mark3(row)
-        if None in (mx, my_r, mz):
+        mx, mz = _num(row, "wp_x_m"), _num(row, "wp_z_m")
+        if None in (mx, mz):
             return _miss("S3-02", "missing_mark_position")
-        if (mx, my_r, mz) != (wx, wy, wz):
+        if (mx, mz) != (wx, wz):
             return _fail("S3-02", "mark_not_ordered")
     reach = None
     for pos, row in enumerate(jrows):
         x = _num(row, "x_m")
-        y = _num(row, "y_m")
         z = _num(row, "z_m")
-        if None in (x, y, z):
+        if None in (x, z):
             return _miss("S3-02", "missing_mark_position")
-        dm = _dist3(x, y, z, wx, wy, wz)
+        dm = _dist(x, z, wx, wz)
         if _boundary(dm):
             return _miss("S3-02", "quantization_boundary")
         if dm < 1.5:
@@ -953,40 +929,58 @@ def _eval_s3_02(scen_rows, idx, fixtures=None):
         return _miss("S3-02", "missing_tick")
     if tick - start_meta > 30000.0:
         return _fail("S3-02", "reach_too_late")
+    # Ventana de asentamiento muestreada (r7b): L es la ultima muestra
+    # fuera de 1.5 m antes de la llegada, F la primera dentro y Z la
+    # ultima fila. P_settle cae en (L.dtsum_ms, F.dtsum_ms].
+    if reach == 0:
+        return _miss("S3-02", "missing_settle_bracket")
+    prev = jrows[reach - 1]
+    lx, lz = _num(prev, "x_m"), _num(prev, "z_m")
+    l_dtsum = _num(prev, "dtsum_ms")
+    if None in (lx, lz, l_dtsum):
+        return _miss("S3-02", "missing_settle_bracket")
+    if _dist(lx, lz, wx, wz) < 1.5:
+        return _miss("S3-02", "missing_settle_bracket")
+    f_dtsum = _num(jrows[reach], "dtsum_ms")
+    if f_dtsum is None:
+        return _miss("S3-02", "missing_settle_tick")
     px = _num(jrows[reach], "x_m")
     pz = _num(jrows[reach], "z_m")
-    py = _num(jrows[reach], "y_m") or 0.0
     if px is None or pz is None:
         return _miss("S3-02", "missing_settle_position")
-    settle_last_dtsum = None
     observed_drift = 0.0
-    reach_dtsum = _num(jrows[reach], "dtsum_ms")
     for row in jrows[reach:]:
         x = _num(row, "x_m")
         z = _num(row, "z_m")
         t = _num(row, "dtsum_ms")
         if None in (x, z, t):
             return _miss("S3-02", "missing_position")
-        drift = _dist3(px, py, pz, x, _num(row, "y_m") or 0.0, z)
+        drift = _dist(px, pz, x, z)
         if _boundary(drift):
             return _miss("S3-02", "quantization_boundary")
         if drift >= 0.5:
             return _fail("S3-02", f"settle_drift:{drift:.6f}")
         observed_drift = max(observed_drift, drift)
-        settle_last_dtsum = t
-    if settle_last_dtsum is None or reach_dtsum is None:
-        return _miss("S3-02", "missing_settle_tick")
-    # brief:85: P_settle es el primer instante acreditado dentro (<1.5 m).
-    # Solo se conoce entre muestras: no se certifica desde la previa (fuera).
-    # La ventana cruda desde P_settle y el settle_dtsum_ms de la sonda
-    # tienen que concordar y cubrir >=10000 ms.
-    raw_window = settle_last_dtsum - reach_dtsum
+    # El settle_dtsum_ms declarado tiene que ser coherente con el
+    # intervalo [fila.dtsum - F.dtsum, fila.dtsum - L.dtsum) de cada
+    # fila desde F (el extremo de L es abierto: P_settle > L.dtsum).
+    for row in jrows[reach:-1]:
+        declared = _num(row, "settle_dtsum_ms")
+        t = _num(row, "dtsum_ms")
+        if declared is None or t is None:
+            continue
+        if declared < t - f_dtsum - 1e-6 or declared >= t - l_dtsum - 1e-9:
+            if declared != 0.0 or t != f_dtsum:
+                return _fail("S3-02", "settle_dtsum_mismatch")
     probe_settle = _num(jrows[-1], "settle_dtsum_ms")
     if probe_settle is None:
         return _miss("S3-02", "missing_settle_dtsum")
-    if probe_settle < 10000.0 or raw_window < 10000.0:
+    if probe_settle < 10000.0:
         return _fail("S3-02", "settle_window_short")
-    if abs(probe_settle - raw_window) > 500.0:
+    z_dtsum = _num(jrows[-1], "dtsum_ms")
+    if z_dtsum is None:
+        return _miss("S3-02", "missing_settle_tick")
+    if probe_settle < z_dtsum - f_dtsum - 1e-6 or probe_settle >= z_dtsum - l_dtsum - 1e-9:
         return _fail("S3-02", "settle_dtsum_mismatch")
     reported = _num(jrows[-1], "settle_max_drift_m")
     if reported is None:
@@ -1078,11 +1072,10 @@ def _eval_s3_03(scen_rows, idx, fixtures=None):
         return _fail("S3-03", "loop_window_short")
     if _job_not_done(hold) or _job_not_done(loop):
         return _miss("S3-03", "job_not_done")
-    marks3 = _ordered_marks3(loop)
-    if marks3 is None or len(marks3) != 2:
+    marks = _ordered_marks_xz(loop)
+    if marks is None or len(marks) != 2:
         return _miss("S3-03", "ordered_marks_missing")
-    marks = [(x, z) for x, _y, z in marks3]
-    mark_by_xz = {(x, z): (x, y, z) for x, y, z in marks3}
+    mark_by_xz = {(x, z): (x, z) for x, z in marks}
     if fixtures is not None:
         points = (fixtures.get("marks") or {}).get("points") or {}
         expected = []
@@ -1104,22 +1097,20 @@ def _eval_s3_03(scen_rows, idx, fixtures=None):
         x = _num(row, "x_m")
         y = _num(row, "y_m")
         z = _num(row, "z_m")
-        mx, my_r, mz = _mark3(row)
-        if None in (x, y, z, mx, my_r, mz):
+        mx, mz = _num(row, "wp_x_m"), _num(row, "wp_z_m")
+        if None in (x, y, z, mx, mz):
             return _miss("S3-03", "missing_loop_columns")
         if (mx, mz) not in mark_set:
             return _fail("S3-03", "mark_not_ordered")
-        if (mx, my_r, mz) != mark_by_xz[(mx, mz)]:
-            return _fail("S3-03", "mark_not_ordered")
         if prev_pos is not None:
             path_sum += _dist3(prev_pos[0], prev_pos[1], prev_pos[2], x, y, z)
-        # Salida acreditada: >=1.5 m de la ultima marca de llegada.
+        # Salida acreditada: >=1.5 m (x, z) de la ultima marca de llegada.
         if last_arrival_wp is not None:
-            lx, ly, lz = mark_by_xz[last_arrival_wp]
-            if _dist3(x, y, z, lx, ly, lz) >= 1.5:
+            lx, lz = mark_by_xz[last_arrival_wp]
+            if _dist(x, z, lx, lz) >= 1.5:
                 departed = True
         om = mark_by_xz[(mx, mz)]
-        dm = _dist3(x, y, z, om[0], om[1], om[2])
+        dm = _dist(x, z, om[0], om[1])
         if _boundary(dm):
             return _miss("S3-03", "quantization_boundary")
         if dm < 1.5:
@@ -1555,23 +1546,23 @@ def _eval_s3_06(scen_rows, idx, fixtures=None):
         for row in jrows:
             if _text(row, "mark_state") == "en_marca":
                 return _fail("S3-06", f"{name}:en_marca")
-        marks3 = _ordered_marks3(job)
-        if marks3 is None or len(marks3) != 1:
+        marks = _ordered_marks_xz(job)
+        if marks is None or len(marks) != 1:
             return _miss("S3-06", f"{name}:ordered_mark_missing")
-        mx_order, my_order, mz_order = marks3[0]
-        # Punto 14: distancia cruda (posicion cruda vs marca ordenada) en
-        # TODAS las filas; <1.5 m en cualquiera es fail aunque la sonda
-        # no diga en_marca.
+        mx_order, mz_order = marks[0]
+        # Punto 14: distancia cruda en (x, z) (posicion cruda vs marca
+        # ordenada) en TODAS las filas; <1.5 m en cualquiera es fail
+        # aunque la sonda no diga en_marca.
         for row in jrows:
-            mx_r, my_r, mz_r = _mark3(row)
-            if None in (mx_r, my_r, mz_r):
+            mx_r, mz_r = _num(row, "wp_x_m"), _num(row, "wp_z_m")
+            if None in (mx_r, mz_r):
                 return _miss("S3-06", f"{name}:missing_mark_position")
-            if (mx_r, my_r, mz_r) != (mx_order, my_order, mz_order):
+            if (mx_r, mz_r) != (mx_order, mz_order):
                 return _fail("S3-06", f"{name}:mark_not_ordered")
-            x, y, z = _pos3(row)
-            if None in (x, y, z):
+            x, z = _num(row, "x_m"), _num(row, "z_m")
+            if None in (x, z):
                 return _miss("S3-06", f"{name}:missing_position")
-            dm = _dist3(x, y, z, mx_order, my_order, mz_order)
+            dm = _dist(x, z, mx_order, mz_order)
             if _boundary(dm):
                 return _miss("S3-06", f"{name}:quantization_boundary")
             if dm < 1.5:
@@ -1592,7 +1583,7 @@ def _eval_s3_06(scen_rows, idx, fixtures=None):
         lz = _num(last, "z_m")
         if lx is None or lz is None:
             return _miss("S3-06", f"{name}:missing_position")
-        final_dist = _dist3(lx, _num(last, "y_m") or 0.0, lz, mx_order, my_order, mz_order)
+        final_dist = _dist(lx, lz, mx_order, mz_order)
         if _boundary(final_dist):
             return _miss("S3-06", f"{name}:quantization_boundary")
         if final_dist < 1.5:
