@@ -1085,7 +1085,12 @@ def _eval_s3_02(scen_rows, idx, fixtures=None):
         return _miss("S3-02", "quantization_boundary")
     if reported >= 0.5:
         return _fail("S3-02", "settle_max_drift")
-    if reported + 1e-6 < observed_drift:
+    # r8b: el mismo contraste en un solo sentido que HOLD (linea 1157) y
+    # ROAM (linea 1567), con MAX_DIST_EPS_M. La deriva observada se
+    # reconstruye desde el segmento L->F entre muestras, mientras la
+    # sonda la mide por tick; con ruido de +-2 cm en y un reporte honesto
+    # puede quedar hasta ~4 cm por debajo de esa reconstruccion.
+    if reported + MAX_DIST_EPS_M < observed_drift:
         return _fail("S3-02", "settle_max_drift_below_observed")
     return _pass("S3-02")
 

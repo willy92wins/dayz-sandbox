@@ -2858,6 +2858,195 @@ class S3R8Tests(S3EvidenceTestBase):
         self.assertEqual(chk["detail"], "reach_bracket_straddles_timeout", chk)
 
 
+class S3R8bTests(S3EvidenceTestBase):
+    """Ronda 8b: altura real (y=250) con evidencia coherente.
+
+    Coherente = lecturas previas (act_observe, P0), filas y marcas a la
+    misma altura real. Los scripts de las pasadas solo subian las filas
+    a 250 y dejaban las lecturas a y=0: eso es incoherente y el
+    evaluador lo rechaza bien (ver test_r8b_06).
+    """
+
+    def _height_sane(self, wp_y=250.0):
+        case = self.case(); case.build()
+        _set_all_observe_y(case, 250.0)
+        for job in case.jobs.values():
+            for row in job["rows"]:
+                if "y_m" in row:
+                    row["y_m"] = 250.0
+                if "wp_y_m" in row:
+                    row["wp_y_m"] = wp_y
+        return case
+
+    def test_r8b_01_flat_height_250_full_passes(self):
+        # Caso 1/3/4 coherente: todo a y=250 (observes + filas + wp_y).
+        v = self.evaluate(self._height_sane(250.0))
+        self.assertEqual(v["exit_code"], 0, v)
+        for c in v["checks"]:
+            self.assertEqual(c["status"], "pass", c)
+        # H1b coherente: wp_y_m=0 (eco de la orden), actor a 250.
+        v = self.evaluate(self._height_sane(0.0), part_name="part-wp0")
+        self.assertEqual(v["exit_code"], 0, v)
+        for c in v["checks"]:
+            self.assertEqual(c["status"], "pass", c)
+
+    def test_r8b_02_roam_slope_12pct_passes(self):
+        # Caso 2 (h01 H1) coherente: pendiente del 12 % desde el P0
+        # leido a 250; el centro de la fixture solo ancla P0 en (x, z).
+        # Si el evaluador usara (cx, 0, cz) en 3D, dc seria ~250 m.
+        case = self.case(); case.build()
+        _set_all_observe_y(case, 250.0)
+        for name, cx, cz in (("s3_05_urban", 4600.0, 10300.0),
+                             ("s3_05_open", 4400.0, 9800.0)):
+            rows = case.jobs[name]["rows"]
+            peak = 0.0
+            for row in rows:
+                row["y_m"] = 250.0 + 0.12 * (row["x_m"] - cx)
+                row["wp_y_m"] = row["y_m"]
+                peak = max(peak, math.dist((cx, 250.0, cz),
+                                           (row["x_m"], row["y_m"], row["z_m"])))
+            for row in rows:
+                row["max_dist_tick_m"] = peak
+        v = self.evaluate(case)
+        self.assertEqual(_check(v, "S3-05")["status"], "pass", _check(v, "S3-05"))
+
+    def test_r8b_03_roam_honest_variants_pass(self):
+        # h01 coherente: ruido de +-2 cm, wp_y_m=0 sin SurfaceY, spawn
+        # desplazado 0,3 m y destinos en los bordes del anillo.
+        case = self.case(); case.build()
+        _set_all_observe_y(case, 250.0)
+        rows = case.jobs["s3_05_urban"]["rows"]
+        # Spawn 0,3 m al este: lectura y filas se desplazan juntas.
+        payload = case.ops["s3_05_obs_urban"]["payload"]
+        _set_cell(payload, "x_m", 0, 4600.3)
+        ring = [(4611.55, 10300.0), (4589.05, 10300.0), (4600.3, 10311.25),
+                (4600.3, 10288.75), (4605.55, 10305.25), (4595.05, 10294.75)]
+        path = 0.0; prev = (4600.3, 10300.0); peak = 0.0
+        for i, (row, (x, z)) in enumerate(zip(rows, ring)):
+            y = 250.0 + (0.02 if i % 2 else -0.02)
+            path += math.dist((prev[0], 250.0, prev[1]), (x, y, z)); prev = (x, z)
+            peak = max(peak, math.dist((4600.3, 250.0, 10300.0), (x, y, z)))
+            row.update({"x_m": x, "z_m": z, "y_m": y, "wp_x_m": x, "wp_y_m": 0.0,
+                        "wp_z_m": z, "path_len_m": path, "max_dist_tick_m": peak})
+        for row in case.jobs["s3_05_open"]["rows"]:
+            row["y_m"] = 250.0; row["wp_y_m"] = 0.0
+        v = self.evaluate(case)
+        self.assertEqual(_check(v, "S3-05")["status"], "pass", _check(v, "S3-05"))
+
+    def test_r8b_04_noise_2cm_full_passes(self):
+        # Sana con ruido de +-2 cm en y en todos los trabajos de
+        # comportamiento; la sonda declara lo del builder (0 de deriva).
+        # Con a7c10b6 cae S3-02 por settle_max_drift_below_observed
+        # (1e-6); con el eps de HOLD/ROAM pasa.
+        case = self._height_sane(250.0)
+        for name in ("s3_05_urban", "s3_05_open"):
+            rows = case.jobs[name]["rows"]
+            cx = 4600.0 if name.endswith("urban") else 4400.0
+            cz = 10300.0 if name.endswith("urban") else 9800.0
+            peak = 0.0
+            for i, row in enumerate(rows):
+                row["y_m"] = 250.0 + (0.02 if i % 2 else -0.02)
+                peak = max(peak, math.dist((cx, 250.0, cz),
+                                           (row["x_m"], row["y_m"], row["z_m"])))
+            for row in rows:
+                row["max_dist_tick_m"] = peak
+        for name in ("s3_02_once", "s3_03_hold", "s3_03_loop",
+                     "s3_06_unreachable", "s3_06_require_threat"):
+            for i, row in enumerate(case.jobs[name]["rows"]):
+                row["y_m"] = 250.0 + (0.02 if i % 2 else -0.02)
+        v = self.evaluate(case)
+        self.assertEqual(v["exit_code"], 0, v)
+        for c in v["checks"]:
+            self.assertEqual(c["status"], "pass", c)
+
+    def test_r8b_05_settle_drift_below_observed_still_fails(self):
+        # La negativa del eps: deriva real de 0,3 m declarada como 0
+        # sigue cayendo por SU detail (0 + 0,05 < 0,3).
+        case = self._height_sane(250.0)
+        rows = case.jobs["s3_02_once"]["rows"]
+        rows[3]["x_m"] = 4539.5; rows[4]["x_m"] = 4539.5
+        v = self.evaluate(case)
+        chk = _check(v, "S3-02")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertEqual(chk["detail"], "settle_max_drift_below_observed", chk)
+
+    def test_r8b_06_incoherent_height_still_rejected(self):
+        # Lo que hacian los scripts: filas a 250 con lecturas a y=0.
+        # Incoherente: el rechazo es correcto y se conserva.
+        case = self.case(); case.build()
+        for job in case.jobs.values():
+            for row in job["rows"]:
+                if "y_m" in row:
+                    row["y_m"] = 250.0; row["wp_y_m"] = 250.0
+        v = self.evaluate(case)
+        self.assertEqual(_check(v, "S3-02")["status"], "fail", _check(v, "S3-02"))
+        self.assertEqual(_check(v, "S3-02")["detail"], "never_reached", _check(v, "S3-02"))
+        self.assertEqual(_check(v, "S3-03")["detail"], "hold_moved", _check(v, "S3-03"))
+        self.assertEqual(_check(v, "S3-05")["detail"], "urban:outside_radius",
+                         _check(v, "S3-05"))
+
+    def test_r8b_07_fabrications_on_height_sane_still_fail(self):
+        # Las fabricaciones conocidas, sobre la sana a y=250 coherente:
+        # cada una cae por su check y su detail, no por la altura.
+        def legs2(case):
+            case.jobs["s3_03_loop"]["rows"][-1]["legs_completed_n"] = 2.0
+
+        def unreachable_reached(case):
+            rows = case.jobs["s3_06_unreachable"]["rows"]
+            rows.insert(1, _brow(seq_n=99, tick_ms=rows[0]["tick_ms"] + 6500,
+                                 dtsum_ms=7000, x_m=4520.0, y_m=250.0, z_m=10339.7,
+                                 wp_x_m=4520.0, wp_y_m=250.0, wp_z_m=10340.0,
+                                 mark_state="en_ruta"))
+
+        def zero_ids(case):
+            for row in case.jobs["s3_post_after"]["rows"]:
+                row.update({"cb_inst_id": 0.0, "observed_emote_id": 0.0,
+                            "anim_cmd_id": 0.0})
+
+        def roam_ring(case):
+            for row in case.jobs["s3_05_urban"]["rows"]:
+                row["wp_x_m"] = 4602.0; row["wp_z_m"] = 10300.0
+
+        def roam_out_ticks(case):
+            case.jobs["s3_05_urban"]["rows"][2]["out_of_radius_ticks_n"] = 18.0
+            case.jobs["s3_05_urban"]["rows"][2]["max_dist_tick_m"] = 22.0
+
+        def settle_short(case):
+            case.jobs["s3_02_once"]["rows"][4]["settle_dtsum_ms"] = 9500.0
+
+        def known_emote(case):
+            _set_arg_str(case.ops["s3_unknown"]["args"], "emote_key", "nod")
+
+        def stop_ack(case):
+            _set_scalar_num(case.ops["s3_stop_after"]["payload"], "rows_total_n", 7.0)
+
+        def post_other_inst(case):
+            case.jobs["s3_post_after"]["inst"] = "s9-inst"
+
+        def hold_counter(case):
+            case.jobs["s3_03_hold"]["rows"][0]["max_dist_tick_m"] = 3.0
+
+        for label, fn, cid, needle in (
+            ("F1 loop 2 legs", legs2, "S3-03", "legs_below_three:2"),
+            ("F2 unreachable reached", unreachable_reached, "S3-06", "en_marca"),
+            ("F3 callback ids 0", zero_ids, "S3-09", "callback_identity_missing"),
+            ("F5 roam fuera del anillo", roam_ring, "S3-05", "dest_outside_ring"),
+            ("F5b roam out ticks", roam_out_ticks, "S3-05", "out_of_radius_ticks"),
+            ("F7 settle 9500", settle_short, "S3-02", "settle_window_short"),
+            ("F8 unknown con key conocida", known_emote, "S3-08", "known_emote_key"),
+            ("F9 stop ack rows_total", stop_ack, "S3-08", "stop_ack_mismatch:rows_total"),
+            ("F10 post en otra instancia", post_other_inst, "S3-08", "post_not_same_instance"),
+            ("F4b hold max_dist 3", hold_counter, "S3-03", "hold_max_dist"),
+        ):
+            with self.subTest(fabricacion=label):
+                case = self._height_sane(250.0)
+                fn(case)
+                v = self.evaluate(case, part_name="fab-" + label.split()[0])
+                chk = _check(v, cid)
+                self.assertEqual(chk["status"], "fail", (label, chk))
+                self.assertIn(needle, chk["detail"], (label, chk))
+
+
 class S3MutantTests(S3EvidenceTestBase):
     """Cada mutante de EXPECTED_MUTANTS sale exit 1 con sus must_fail_checks en fail."""
 
