@@ -26,7 +26,7 @@
       "z_m": 10340.0,
       "dist_from": "once_unreachable_origin",
       "dist_m": 20.0,
-      "note": "interior de un hangar grande, sin acceso directo desde el llano"
+      "note": "interior de un hangar grande, sin acceso directo desde el llano; en llano a la altura de su origen (regla D6: referencia y_P0)"
     },
     "threat_origin": {
       "mode": "ONCE",
@@ -38,7 +38,8 @@
       "x_m": 4540.0,
       "z_m": 10320.0,
       "dist_from": "threat_origin",
-      "dist_m": 20.0
+      "dist_m": 20.0,
+      "note": "en llano a la altura de su origen (regla D6: referencia y_P0)"
     },
     "threat_infected": {
       "mode": "ONCE",

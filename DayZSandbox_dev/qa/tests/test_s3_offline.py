@@ -241,9 +241,14 @@ class Case:
                 }
             )
 
+    def _seq(self):
+        self._build_seq = getattr(self, "_build_seq", 0) + 1
+        return self._build_seq
+
     def add_op(self, name, verb, args, *, status="done", reason="", payload=None, inst="server-inst"):
         oid = self._id()
         self.ops[name] = {
+            "seq": self._seq(),
             "id": oid,
             "inst": inst,
             "verb": verb,
@@ -259,6 +264,7 @@ class Case:
         job = self.jobs[job_name]
         oid = self._id()
         self.ops[name] = {
+            "seq": self._seq(),
             "id": oid,
             "inst": job["inst"],
             "verb": "job_stop",
@@ -279,6 +285,7 @@ class Case:
         pages_n = max(1, math.ceil(len(rows) / 4)) if rows else 1
         page_ids = [self._id() for _ in range(pages_n)]
         self.jobs[name] = {
+            "seq": self._seq(),
             "start_id": oid,
             "inst": inst,
             "page_ids": page_ids,
@@ -511,7 +518,16 @@ class Case:
              "start_op_id": job["start_id"], "page_op_ids": job["page_ids"], "t_ms": self._t()}
         )
 
+    def _observe_at(self, name, positions):
+        rows = []
+        for aid, (x, y, z) in positions.items():
+            rows.append({"actor_id": aid, "real_class": "eAI_SurvivorM_Mirek",
+                         "slot_name": "Body", "item_class": "HikingJacket_Black",
+                         "x_m": float(x), "y_m": float(y), "z_m": float(z), "health_01": 1.0})
+        return self.add_op(name, "act_observe", _pack_args(), payload=self.observe(wardrobe=rows))
+
     def build_s3_03(self):
+        self._observe_at("s3_03_obs_hold", {"actor_1": (4520.0, 0.0, 10320.0)})
         start, end = self._alloc(12000)
         args = _pack_args(
             {"mode": "HOLD", "actor_id": "actor_1"},
@@ -524,6 +540,7 @@ class Case:
         ]
         hold = self.add_job("s3_03_hold", "act_behaviour_run", args, rows, B_NCOLS, B_SCOLS,
                             "actor:actor_1", start, end)
+        self._observe_at("s3_03_obs_loop", {"actor_1": (4520.0, 0.0, 10320.0)})
         start2, end2 = self._alloc(65000)
         args2 = _pack_args(
             {"mode": "LOOP", "actor_id": "actor_1"},
@@ -594,6 +611,8 @@ class Case:
                                   "page_op_ids": job["page_ids"], "t_ms": self._t()})
 
     def build_s3_05(self):
+        self._observe_at("s3_05_obs_urban", {"actor_1": (4600.0, 0.0, 10300.0)})
+        self._observe_at("s3_05_obs_open", {"actor_2": (4400.0, 0.0, 9800.0)})
         start = self.job_t
         end = start + 600000
         self.job_t = end + 1000
@@ -645,6 +664,7 @@ class Case:
                            payload=self.combat_stage_payload(dist))
 
     def build_s3_06(self):
+        self._observe_at("s3_06_obs", {"actor_2": (4520.0, 0.0, 10320.0)})
         self.add_combat_stage("s3_06_stage", "actor_2", 4.0)
         for name, actor, threat, state in (
             ("unreachable", "actor_2", "none", "no_alcanzada"),
@@ -677,6 +697,7 @@ class Case:
                       x_m=4520.0, z_m=10321.0, wp_x_m=mark[0], wp_z_m=mark[1],
                       mark_state=state, **combat),
             ]
+            self._observe_at(f"s3_06_obs_{name}", {"actor_2": (4520.0, 0.0, 10320.0)})
             job = self.add_job(f"s3_06_{name}", "act_behaviour_run", args, rows, B_NCOLS, B_SCOLS,
                                f"actor:{actor}", start, end)
             self.scenario.append({"check": "S3-06", "kind": name, "actor_id": actor,
@@ -991,7 +1012,26 @@ class Case:
         samples = pdir / "samples"
         samples.mkdir(parents=True, exist_ok=True)
         bridge = list(self.bridge)
-        for spec in self.ops.values():
+        # El bridge se escribe en orden de construccion (ops y trabajos
+        # intercalados como se emitieron), para acreditar lecturas previas.
+        _ordered = sorted(
+            [(s.get("seq", 0), "op", s) for s in self.ops.values()]
+            + [(s.get("seq", 0), "job", s) for s in self.jobs.values()])
+        for _seq, _kind, spec in _ordered:
+            if _kind == "job":
+                oid = spec["start_id"]
+                start_payload = wire.pack_payload(
+                    scalars_str={"resource": spec["resource"], "state": "running"},
+                    scalars_num={"start_tick_ms": spec["start_ms"], "end_tick_ms": spec["end_ms"]},
+                )
+                bridge.append({"ev": "enq", "op_id": oid, "peer": "server", "inst": spec["inst"],
+                               "verb": spec["verb"], "args": spec["args"], "t_ms": spec["start_ms"]})
+                bridge.append({"ev": "result", "http": 200, "op_id": oid, "peer": "server",
+                               "t_ms": spec["start_ms"] + 0.5,
+                               "result": {"status": spec.get("start_status", "done"),
+                                          "reason": spec.get("start_reason", ""),
+                                          "read": _read(start_payload)}})
+                continue
             oid = spec["id"]
             bridge.append({"ev": "enq", "op_id": oid, "peer": "server", "inst": spec["inst"],
                            "verb": spec["verb"], "args": spec["args"], "t_ms": spec["t"]})
@@ -1009,17 +1049,6 @@ class Case:
             scols = spec["scols"]
             start = spec["start_ms"]
             end = spec["end_ms"]
-            start_payload = wire.pack_payload(
-                scalars_str={"resource": spec["resource"], "state": "running"},
-                scalars_num={"start_tick_ms": start, "end_tick_ms": end},
-            )
-            bridge.append({"ev": "enq", "op_id": oid, "peer": "server", "inst": spec["inst"],
-                           "verb": spec["verb"], "args": spec["args"], "t_ms": start})
-            bridge.append({"ev": "result", "http": 200, "op_id": oid, "peer": "server",
-                           "t_ms": start + 0.5,
-                           "result": {"status": spec.get("start_status", "done"),
-                                      "reason": spec.get("start_reason", ""),
-                                      "read": _read(start_payload)}})
             pages_n = max(1, math.ceil(len(rows) / 4)) if rows else 1
             for pno, pid in enumerate(spec["page_ids"]):
                 chunk = rows[pno * 4:(pno + 1) * 4]
@@ -1138,6 +1167,18 @@ def _row(payload, col, row_index, value):
     _set_cell(payload, col, row_index, value)
 
 
+def _set_all_observe_y(case, y):
+    """Pone a ``y`` la altura de todas las lecturas act_observe del caso."""
+    for spec in case.ops.values():
+        payload = spec.get("payload")
+        if not isinstance(payload, dict) or list(payload.get("ncol") or []) != list(O_NCOLS):
+            continue
+        idx = list(payload["ncol"]).index("y_m")
+        width = len(payload["ncol"])
+        for r in range(int(payload.get("rows", 0))):
+            payload["ncell"][r * width + idx] = float(y)
+
+
 def _append_payload_row(payload, num_vals, str_vals):
     payload["ncell"] = list(payload["ncell"]) + [num_vals[c] for c in payload["ncol"]]
     payload["scell"] = list(payload["scell"]) + [str_vals[c] for c in payload["scol"]]
@@ -1233,9 +1274,11 @@ class S3CheckNegativeTests(S3EvidenceTestBase):
         case = self.case()
         case.build()
         case.jobs["s3_02_once"]["rows"][0]["x_m"] = 4519.0
-        payload = case.ops["s3_01_obs1"]["payload"]
-        for i in range(5):
-            _set_cell(payload, "x_m", i, 4519.0)
+        # r8: manda la ultima lectura vigente (obs2); se mueven ambas.
+        for op_name in ("s3_01_obs1", "s3_01_obs2"):
+            payload = case.ops[op_name]["payload"]
+            for i in range(5):
+                _set_cell(payload, "x_m", i, 4519.0)
         verdict = self.evaluate(case)
         chk = self.assert_not_pass(verdict, "S3-02")
         self.assertIn("initial_distance:21.000000", chk["detail"])
@@ -2135,6 +2178,7 @@ class S3R7Tests(S3EvidenceTestBase):
 
     def test_r7_01_roam_real_height_passes(self):
         case = self.case(); case.build()
+        _set_all_observe_y(case, 250.0)
         for name in ("s3_05_urban", "s3_05_open"):
             for row in case.jobs[name]["rows"]:
                 row["y_m"] = 250.0; row["wp_y_m"] = 250.0
@@ -2321,18 +2365,32 @@ class S3R7Tests(S3EvidenceTestBase):
         self.assertIn("job_not_done", chk["detail"], chk)
 
     def test_r7_16_wire_full_pages_and_poll_len(self):
-        # brief:234: paginas llenas con float de 6 decimales <= CAP-16,
-        # body_len <= CAP y poll sano/mutante de igual longitud (24 "_").
+        # brief:234.1: paginas llenas con float de 6 decimales
+        # <= WIRE_CAP-16 (body_len observado), y poll sano/mutante de
+        # igual longitud (24 "_"). Se miden las dos paginas: la de
+        # comportamiento y la de gestos, que es la mayor (brief:103).
         rows = [_brow(**{k: 1234.123456 for k in B_NCOLS}) for _ in range(4)]
         payload = wire.pack_payload({}, {}, B_NCOLS, B_SCOLS, rows)
         body = wire.result_wire_bytes({"status": "done", "read": _read(payload)})
+        self.assertLessEqual(len(body), wire.WIRE_CAP - 16, len(body))
         self.assertLessEqual(len(body), wire.WIRE_CAP, len(body))
+        erows = []
+        for i in range(4):
+            erows.append(_erow(**{k: 1234.123456 for k in E_NCOLS},
+                               emote_key="tauntthink", row_kind="periodic",
+                               emote_state="cancelado", observed_end_cause="cb_canceled",
+                               infected_id="inf_1", faction_class="eAIFactionRaiders"))
+        epayload = wire.pack_payload({}, {}, E_NCOLS, E_SCOLS, erows)
+        ebody = wire.result_wire_bytes({"status": "done", "read": _read(epayload)})
+        self.assertLessEqual(len(ebody), wire.WIRE_CAP, len(ebody))
         healthy = wire.poll_wire_bytes({"op": "act_behaviour_run", "qa_fault": wire.format_qa_fault(None)})
         mutant = wire.poll_wire_bytes({"op": "act_behaviour_run", "qa_fault": wire.format_qa_fault("roam_out")})
         self.assertEqual(len(healthy), len(mutant))
+        self.assertLessEqual(len(healthy), wire.WIRE_CAP, len(healthy))
         self.assertEqual(wire.format_qa_fault(None), "_" * 24)
         # Y la corrida sana con floats de 6 decimales a altura real pasa.
         case = self.case(); case.build()
+        _set_all_observe_y(case, 250.123456)
         for name in ("s3_05_urban", "s3_05_open"):
             for row in case.jobs[name]["rows"]:
                 row["y_m"] = 250.123456; row["wp_y_m"] = 250.123456
@@ -2359,6 +2417,7 @@ class S3R7Tests(S3EvidenceTestBase):
     def test_r7b_01_h1_surface_height_passes(self):
         # H1 de s3_final_fakes: y_m = wp_y_m = 250 (SurfaceY real).
         case = self.case(); case.build()
+        _set_all_observe_y(case, 250.0)
         for job in case.jobs.values():
             for row in job["rows"]:
                 if "y_m" in row:
@@ -2371,6 +2430,7 @@ class S3R7Tests(S3EvidenceTestBase):
         # H1b: la sonda devuelve la marca tal como la recibio (wp_y_m=0)
         # con el actor a 250 m; la llegada se mide en (x, z).
         case = self.case(); case.build()
+        _set_all_observe_y(case, 250.0)
         for job in case.jobs.values():
             for row in job["rows"]:
                 if "y_m" in row:
@@ -2386,6 +2446,10 @@ class S3R7Tests(S3EvidenceTestBase):
         job = case.jobs["s3_02_once"]
         s = job["start_ms"]
         job["rows"][3]["tick_ms"] = s + 6000.0
+        # D5: un unico origen (1600 = 11600-10000, en (L=1500, F=2500]);
+        # F declara 2500-1600=900 y la intermedia 6000-1600=4400.
+        job["rows"][2]["settle_dtsum_ms"] = 900.0
+        job["rows"][3]["settle_dtsum_ms"] = 4400.0
         job["rows"][4]["tick_ms"] = s + 11600.0
         job["rows"][4]["dtsum_ms"] = 11600.0
         job["rows"][4]["settle_dtsum_ms"] = 10000.0
@@ -2435,6 +2499,363 @@ class S3R7Tests(S3EvidenceTestBase):
         chk = _check(v, "S3-03")
         self.assertEqual(chk["status"], "fail", chk)
         self.assertTrue(chk["detail"].startswith("legs_below_three"), chk)
+
+
+class S3R8Tests(S3EvidenceTestBase):
+    """Ronda 8: cada test_r8_NN cubre un punto del encargo r8."""
+
+    def test_r8_01_settle_single_origin(self):
+        # Sol 1: cierre que implica otro origen (1250) que el resto (1500).
+        case = self.case(); case.build()
+        rows = case.jobs["s3_02_once"]["rows"]
+        for row, dt in zip(rows, (500.0, 1000.0, 1500.0, 11000.0, 11250.0)):
+            row["dtsum_ms"] = dt
+        rows[2]["settle_dtsum_ms"] = 0.0
+        rows[3]["settle_dtsum_ms"] = 9500.0
+        rows[4]["settle_dtsum_ms"] = 10000.0
+        v = self.evaluate(case)
+        chk = _check(v, "S3-02")
+        self.assertEqual(chk["status"], "missing", chk)
+        self.assertEqual(chk["detail"], "settle_origin_ambiguous", chk)
+
+    def test_r8_02_settle_gap_too_wide(self):
+        # Claude 1: L=1000, F=6000 con paso validado de 500.
+        case = self.case(); case.build()
+        rows = case.jobs["s3_02_once"]["rows"]
+        for row, dt in zip(rows, (500.0, 1000.0, 6000.0, 11001.0, 16001.0)):
+            row["dtsum_ms"] = dt
+        rows[2]["settle_dtsum_ms"] = 500.0
+        rows[3]["settle_dtsum_ms"] = 5501.0
+        rows[4]["settle_dtsum_ms"] = 10501.0
+        v = self.evaluate(case)
+        chk = _check(v, "S3-02")
+        self.assertEqual(chk["status"], "missing", chk)
+        self.assertEqual(chk["detail"], "settle_gap_too_wide", chk)
+
+    def test_r8_03_settle_anchor_segment_honest(self):
+        # Sol 1 (honesto al borde): P_settle=4539, F=4539.4, despues 4538.6.
+        case = self.case(); case.build()
+        rows = case.jobs["s3_02_once"]["rows"]
+        rows[2]["x_m"] = 4539.4
+        rows[3]["x_m"] = 4538.6
+        rows[4]["x_m"] = 4538.6
+        v = self.evaluate(case)
+        self.assertEqual(_check(v, "S3-02")["status"], "pass", _check(v, "S3-02"))
+
+    def test_r8_04_initial_last_reading(self):
+        # Sol 3/Claude 2: manda la ultima lectura, no la primera.
+        case = self.case(); case.build()
+        payload = case.ops["s3_01_obs2"]["payload"]
+        for i in range(5):
+            _set_cell(payload, "x_m", i, 4538.4)
+        v = self.evaluate(case)
+        chk = _check(v, "S3-02")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertEqual(chk["detail"], "initial_distance:1.600000", chk)
+
+    def test_r8_05_initial_scene_echo_not_reading(self):
+        # Sol 3: el eco de act_scene_apply (lo pedido) no es lectura.
+        case = self.case(); case.build(checks={"S3-00", "S3-01", "S3-02"})
+        del case.ops["s3_01_obs1"]
+        del case.ops["s3_01_obs2"]
+        case.add_op("echo_apply", "act_scene_apply", case.scene_args(props=2, rows=2, seed=1),
+                    payload=case.observe(wardrobe=case.wardrobe_rows()))
+        v = self.evaluate(case)
+        chk = _check(v, "S3-02")
+        self.assertEqual(chk["status"], "missing", chk)
+        self.assertEqual(chk["detail"], "missing_initial_position", chk)
+
+    def test_r8_06_initial_other_instance_and_reset(self):
+        # Sol 3: lectura de otra instancia no vale; la de S1 quedo tras
+        # el reset, invalidada.
+        case = self.case(); case.build()
+        case.ops["s3_01_obs2"]["inst"] = "s8-inst"
+        v = self.evaluate(case)
+        chk = _check(v, "S3-02")
+        self.assertEqual(chk["status"], "missing", chk)
+        self.assertEqual(chk["detail"], "missing_initial_position", chk)
+
+    def test_r8_07_roam_p0_height_from_reading(self):
+        # Sol 4: P0 completo de la lectura; filas a y=20 con P0 a y=0.
+        case = self.case(); case.build()
+        for name in ("s3_05_urban", "s3_05_open"):
+            for row in case.jobs[name]["rows"]:
+                row["y_m"] = 20.0; row["wp_y_m"] = 20.0
+        v = self.evaluate(case)
+        chk = _check(v, "S3-05")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertTrue(chk["detail"].startswith("urban:"), chk)
+
+    def test_r8_08_roam_arrival_echoed_mark_honest(self):
+        # Sol 5 (honesto): actor a 250 m, wp_y_m=0 devuelto tal cual.
+        case = self.case(); case.build()
+        _set_all_observe_y(case, 250.0)
+        for name in ("s3_05_urban", "s3_05_open"):
+            for row in case.jobs[name]["rows"]:
+                row["y_m"] = 250.0; row["wp_y_m"] = 0.0
+        v = self.evaluate(case)
+        self.assertEqual(_check(v, "S3-05")["status"], "pass", _check(v, "S3-05"))
+
+    def test_r8_09_roam_slope_honest_and_center_mismatch(self):
+        # Claude 11 (honesto): pendiente del 12 % desde el P0 leido.
+        case = self.case(); case.build()
+        _set_all_observe_y(case, 250.0)
+        for name, cx, cz in (("s3_05_urban", 4600.0, 10300.0), ("s3_05_open", 4400.0, 9800.0)):
+            rows = case.jobs[name]["rows"]
+            peak = 0.0
+            for row in rows:
+                row["y_m"] = 250.0 + 0.12 * (row["x_m"] - cx)
+                row["wp_y_m"] = row["y_m"]
+                peak = max(peak, math.dist((cx, 250.0, cz), (row["x_m"], row["y_m"], row["z_m"])))
+            for row in rows:
+                row["max_dist_tick_m"] = peak
+        v = self.evaluate(case)
+        self.assertEqual(_check(v, "S3-05")["status"], "pass", _check(v, "S3-05"))
+        # Y si la lectura no esta en el centro de la fixture: missing.
+        case = self.case(); case.build()
+        payload = case.ops["s3_05_obs_urban"]["payload"]
+        _set_cell(payload, "x_m", 0, 4700.0)
+        v = self.evaluate(case)
+        chk = _check(v, "S3-05")
+        self.assertEqual(chk["status"], "missing", chk)
+        self.assertIn("center_mismatch", chk["detail"], chk)
+
+    def test_r8_10_roam_duration_must_be_contract(self):
+        case = self.case(); case.build()
+        _set_arg_num(case.jobs["s3_05_urban"]["args"], "duration_ms", 1200000.0)
+        v = self.evaluate(case)
+        chk = _check(v, "S3-05")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertEqual(chk["detail"], "urban:duration", chk)
+
+    def test_r8_11_loop_legs_only_in_window(self):
+        case = self.case(); case.build()
+        rows = case.jobs["s3_03_loop"]["rows"]
+        for i, row in enumerate(rows[2:]):
+            row["dtsum_ms"] = 70000.0 + 5000.0 * i
+            row["tick_ms"] = case.jobs["s3_03_loop"]["start_ms"] + row["dtsum_ms"]
+        v = self.evaluate(case)
+        chk = _check(v, "S3-03")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertTrue(chk["detail"].startswith("legs_below_three"), chk)
+
+    def test_r8_12_roam_movement_only_after_window(self):
+        case = self.case(); case.build()
+        job = case.jobs["s3_05_urban"]
+        rows = job["rows"]
+        dests = [(r["wp_x_m"], r["wp_z_m"]) for r in rows]
+        for row in rows:
+            row["x_m"], row["z_m"] = 4600.0, 10300.0
+        s = job["start_ms"]
+        for i, (x, z) in enumerate(dests[:4]):
+            rows.append(_brow(seq_n=90.0 + i, tick_ms=s + 660000.0 + 1000.0 * i,
+                              dtsum_ms=660000.0 + 1000.0 * i, x_m=x, z_m=z,
+                              wp_x_m=x, wp_z_m=z, max_dist_tick_m=14.0,
+                              path_len_m=100.0, dest_reached_n=10.0,
+                              buildings_near_n=5.0, ticks_checked_n=1000.0,
+                              mark_state="en_marca"))
+        job["page_ids"].append(case._id())
+        v = self.evaluate(case)
+        chk = _check(v, "S3-05")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertIn("path_below_forty", chk["detail"], chk)
+
+    def test_r8_13_stop_ack_required(self):
+        case = self.case(); case.build()
+        case.ops["s3_stop_after"]["payload"] = None
+        v = self.evaluate(case)
+        chk = _check(v, "S3-08")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertIn("stop_ack_missing", chk["detail"], chk)
+        case = self.case(); case.build()
+        payload = case.ops["s3_stop_after"]["payload"]
+        idx = list(payload["nk"]).index("rows_total_n")
+        payload["nk"].pop(idx); payload["nv"].pop(idx)
+        v = self.evaluate(case)
+        chk = _check(v, "S3-08")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertIn("stop_ack_mismatch:rows_total", chk["detail"], chk)
+
+    def test_r8_14_resource_job_without_pages(self):
+        # Sol 7/Claude 7: sin paginas no es ausencia de conflicto.
+        case = self.case(); case.build()
+        start = case.jobs["s3_02_once"]["start_ms"]
+        args = _pack_args({"mode": "ONCE", "threat_case": "none"},
+                          {"reach_timeout_ms": 30000.0, "sample_step_ms": 500.0},
+                          ["wp_x_m", "wp_y_m", "wp_z_m"], None,
+                          [{"wp_x_m": 4540.0, "wp_y_m": 0.0, "wp_z_m": 10320.0}])
+        job = case.add_job("extra_nopages", "act_behaviour_run", args,
+                           [_brow(seq_n=1, tick_ms=start + 500, dtsum_ms=500,
+                                  x_m=4520.0, z_m=10320.0)],
+                           B_NCOLS, B_SCOLS, "act_behaviour", start, start + 1000)
+        job["page_ids"] = []
+        v = self.evaluate(case)
+        self.assertIn("actor_id_missing", v["reasons"], v)
+        self.assertNotEqual(v["exit_code"], 0, v)
+
+    def test_r8_15_resource_cursor_reading_not_terminal(self):
+        # Sol 7: una lectura de cursor en running no tapa el trabajo.
+        case = self.case(); case.build()
+        start = case.jobs["s3_02_once"]["start_ms"]
+        args = _pack_args({"mode": "ONCE", "threat_case": "none", "actor_id": "actor_1"},
+                          {"reach_timeout_ms": 30000.0, "sample_step_ms": 500.0},
+                          ["wp_x_m", "wp_y_m", "wp_z_m"], None,
+                          [{"wp_x_m": 4540.0, "wp_y_m": 0.0, "wp_z_m": 10320.0}])
+        job = case.add_job("extra_cursor", "act_behaviour_run", args,
+                           [_brow(seq_n=1, tick_ms=start + 500, dtsum_ms=500,
+                                  x_m=4520.0, z_m=10320.0)],
+                           B_NCOLS, B_SCOLS, "act_behaviour", start, start + 1000)
+        cursor_payload = wire.pack_payload(
+            scalars_str={"state": "running"},
+            scalars_num={"rows_total_n": 1.0, "pages_n": 1.0,
+                         "start_tick_ms": start, "end_tick_ms": 0.0,
+                         "onjobend_tick_ms": 0.0},
+            num_cols=B_NCOLS, str_cols=B_SCOLS,
+            row_dicts=[_brow(seq_n=1, tick_ms=start + 500, dtsum_ms=500,
+                             x_m=4520.0, z_m=10320.0)])
+        case.add_op("extra_cursor_read", "job_read",
+                    _pack_args({"job": job["start_id"]}, {"page_n": 0.0}),
+                    payload=cursor_payload)
+        v = self.evaluate(case)
+        self.assertIn("actor_resource_mismatch:actor_1", v["reasons"], v)
+        self.assertNotEqual(v["exit_code"], 0, v)
+
+    def test_r8_16_cumulative_once_and_hold(self):
+        # Sol 8: infraccion acumulativa borrada al cierre.
+        case = self.case(); case.build()
+        case.jobs["s3_02_once"]["rows"][3]["settle_max_drift_m"] = 3.0
+        v = self.evaluate(case)
+        chk = _check(v, "S3-02")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertEqual(chk["detail"], "settle_max_drift", chk)
+        case = self.case(); case.build()
+        case.jobs["s3_03_hold"]["rows"][0]["max_dist_tick_m"] = 3.0
+        v = self.evaluate(case)
+        chk = _check(v, "S3-03")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertEqual(chk["detail"], "hold_max_dist", chk)
+
+    def test_r8_17_callback_zero_never_starts(self):
+        # Claude 3: cb_inst_id=0 y max=-1 no empieza ni termina.
+        case = self.case(); case.build()
+        for row in case.jobs["s3_04_nod"]["rows"]:
+            row["cb_inst_id"] = 0.0; row["max_cb_inst_at_req_n"] = -1.0
+        v = self.evaluate(case)
+        chk = _check(v, "S3-04")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertEqual(chk["detail"], "nod:never_started", chk)
+        case = self.case(); case.build()
+        for name in ("s3_cancel_after", "s3_post_after"):
+            for row in case.jobs[name]["rows"]:
+                if row["cb_inst_id"]:
+                    row["cb_inst_id"] = 0.0
+                row["max_cb_inst_at_req_n"] = -1.0
+        v = self.evaluate(case)
+        self.assertNotEqual(_check(v, "S3-08")["status"], "pass", _check(v, "S3-08"))
+        self.assertNotEqual(_check(v, "S3-09")["status"], "pass", _check(v, "S3-09"))
+
+    def test_r8_18_stale_finish_with_zero_id(self):
+        # Claude 4: OnFinish(false) con cb_inst_id=0 no es atribuible.
+        case = self.case(); case.build()
+        row = case.jobs["s3_stale"]["rows"][1]
+        row["on_finish_called_b"] = 1.0; row["raw_p_canceled_b"] = 0.0
+        row["cb_inst_id"] = 0.0; row["observed_end_cause"] = "cb_normal"
+        v = self.evaluate(case)
+        chk = _check(v, "S3-08")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertIn("stale_callback_finish", chk["detail"], chk)
+
+    def test_r8_19_s307_raw_finish_not_label(self):
+        # Claude 5: terminado se decide por el OnFinish crudo.
+        case = self.case(); case.build()
+        start = case.jobs["s3_07_combat"]["start_ms"]
+        case.jobs["s3_07_combat"]["rows"].append(_erow(
+            seq_n=2, req_seq_n=1.0, tick_ms=start + 2000, req_tick_ms=start + 1000,
+            combat_obs_tick_ms=start + 1000, infected_id="inf_1", inf_health=80.0,
+            actor_health=100.0, faction_class="eAIFactionRaiders", actor_fighting_b=1.0,
+            on_finish_called_b=1.0, raw_p_canceled_b=0.0,
+            expected_emote_id=58.0, expected_cmd_id=1109.0,
+            emote_state="en_curso", observed_end_cause="cb_normal"))
+        v = self.evaluate(case)
+        chk = _check(v, "S3-07")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertEqual(chk["detail"], "terminated_under_combat", chk)
+
+    def test_r8_20_s309_req_zero_rows_restart(self):
+        # Claude 6: filas req_seq_n=0 con gesto rearrancado tras limpieza.
+        case = self.case(); case.build()
+        cleanup = case.jobs["s3_post_after"]["rows"][-1]["tick_ms"]
+        case.jobs["s3_post_after"]["rows"].append(_erow(
+            seq_n=99, req_seq_n=0.0, tick_ms=cleanup + 500,
+            em_is_playing_b=1.0, em_cb_present_b=1.0,
+            post_cleanup_cb_count_n=1.0, exp_pending_id=58.0, cb_inst_id=7.0,
+            emote_state="en_curso"))
+        v = self.evaluate(case)
+        chk = _check(v, "S3-09")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertIn("gesture_restarted_after_cleanup", chk["detail"], chk)
+
+    def test_r8_21_hold_settle_three_cm_honest(self):
+        # Claude 11 (honesto): asentamiento de 3 cm, HOLD bajo 0,5 m.
+        case = self.case(); case.build()
+        rows = case.jobs["s3_03_hold"]["rows"]
+        for row, x in zip(rows, (4520.03, 4519.98, 4520.0)):
+            row["x_m"] = x; row["max_dist_tick_m"] = 0.03
+        v = self.evaluate(case)
+        self.assertEqual(_check(v, "S3-03")["status"], "pass", _check(v, "S3-03"))
+
+    def test_r8_22_hold_noise_and_extra_actor_honest(self):
+        # Claude 11/M9 (honesto): ruido de +-2 cm y un actor sobrante
+        # en la lectura no suspenden a HOLD.
+        case = self.case(); case.build()
+        payload = case.ops["s3_03_obs_hold"]["payload"]
+        _append_payload_row(payload,
+                            {"x_m": 9000.0, "y_m": 0.0, "z_m": 9000.0, "health_01": 1.0},
+                            {"actor_id": "actor_extra", "real_class": "eAI_SurvivorM_Mirek",
+                             "slot_name": "Body", "item_class": "HikingJacket_Black"})
+        rows = case.jobs["s3_03_hold"]["rows"]
+        for row, y in zip(rows, (0.02, -0.02, 0.0)):
+            row["y_m"] = y; row["max_dist_tick_m"] = 0.02
+        v = self.evaluate(case)
+        self.assertEqual(_check(v, "S3-03")["status"], "pass", _check(v, "S3-03"))
+
+    def test_r8_23_combat_stage_after_job(self):
+        case = self.case(); case.build()
+        del case.ops["s3_07_stage"]
+        case.add_combat_stage("s3_07_stage_late", "actor_2", 2.5)
+        v = self.evaluate(case)
+        chk = _check(v, "S3-07")
+        self.assertEqual(chk["status"], "missing", chk)
+        self.assertEqual(chk["detail"], "no_combat_stage", chk)
+
+    def test_r8_24_mutations_counter_decrease(self):
+        case = self.case(); case.build()
+        _set_scalar_num(case.ops["s3_12_post_capability_lost"]["payload"],
+                        "total_mutations_seq_n", 2.0)
+        v = self.evaluate(case)
+        chk = _check(v, "S3-12")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertIn("mutations_decreased", chk["detail"], chk)
+
+    def test_r8_25_emote_sample_step_validated(self):
+        case = self.case(); case.build()
+        _set_arg_num(case.jobs["s3_interrupt"]["args"], "sample_step_ms", 60000.0)
+        v = self.evaluate(case)
+        chk = _check(v, "S3-08")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertIn("sample_step", chk["detail"], chk)
+
+    def test_r8_26_reach_bracket_straddles_timeout(self):
+        # MEN17 (honesto al borde): llegada real a 29,8 s, F a 30,2 s.
+        case = self.case(); case.build()
+        job = case.jobs["s3_02_once"]
+        s = job["start_ms"]
+        job["rows"][1]["tick_ms"] = s + 29800.0
+        job["rows"][2]["tick_ms"] = s + 30200.0
+        v = self.evaluate(case)
+        chk = _check(v, "S3-02")
+        self.assertEqual(chk["status"], "missing", chk)
+        self.assertEqual(chk["detail"], "reach_bracket_straddles_timeout", chk)
 
 
 class S3MutantTests(S3EvidenceTestBase):
@@ -2674,25 +3095,109 @@ class S3E2ETests(unittest.TestCase):
             self._assert_orders_valid(part)
 
     def test_e2e_r7_16_runner_cases_real_interfaces(self):
-        # Punto 16 (brief:234-240) por interfaces reales del runner:
-        # (4) --build offline con arbol modificado sin commitear;
-        # (5) DSBX_QA_EXP_PBO entre invocaciones --part separadas;
-        # cursor vivo N16 al leer un trabajo en running. Hoy el runner
-        # es el esqueleto (s3_run.run -> 2/not_implemented): este e2e
-        # falla solo por eso, como los otros test_e2e_*.
+        # Punto 16 (brief:234-240) por interfaces reales, en carpetas
+        # de evidencia distintas por invocacion (m1_gate devuelve 2 si
+        # se reutiliza una carpeta no vacia con --part all):
+        # (1) paginas llenas y poll ya cubiertos en test_r7_16_*;
+        # (4) arbol modificado sin commitear: los sellos salen de
+        #     git_head y la corrida offline da 0 PASA;
+        # (5) DSBX_QA_EXP_PBO en diag simulado e invocaciones --part
+        #     separadas con identidades distintas -> mixed_parts;
+        # (N16) cursor vivo: job_read en running con pages_n > 1 y
+        #     avance a la ultima pagina por su interfaz real.
         import os
+
+        # (4) por la interfaz del evaluador sobre un repo sintetico.
         with tempfile.TemporaryDirectory() as tmp:
-            rc, evidence = self._gate(tmp, "--part", "run")
+            root, head, core, exp = _make_repo(tmp)
+            dev = root / "DayZSandbox_dev"
+            (dev / "qa" / "probe" / "DayZSandbox_QA" / "scripts" / "5_Mission"
+             / "DSBX_QA_W_Actor.c").write_bytes(b"class DSBX_QA_W_Actor {};\n// sin commitear\n")
+            (dev / "qa" / "probe" / "DayZSandbox_QA_Expansion" / "scripts" / "4_World"
+             / "DSBX_QA_Exp_Backend.c").write_bytes(b"class DSBX_QA_Exp_Backend {};\n// sin commitear\n")
+            case = _new_case(root, head, core, exp)
+            case.build()
+            v = _eval_case(case, root, part_name="dirty-part")
+            self.assertEqual(v["exit_code"], 0, v)
+
+        # (5a) diag simulado sin EXP_PBO: 2 INCONCLUSO artifact_unverified.
+        with tempfile.TemporaryDirectory() as tmp:
+            root, head, core, exp = _make_repo(tmp)
+            case = _new_case(root, head, core, exp, build="diag", exp_pbo_sha256=None)
+            case.build()
+            v = _eval_case(case, root, part_name="diag-part")
+            self.assertEqual(v["exit_code"], 2, v)
+            self.assertIn("artifact_unverified", v["reasons"], v)
+            # (5b) dos invocaciones --part con exp_pbo_sha256
+            # distintos -> aggregate_spike da mixed_parts.
+            base = Path(tmp) / "agg-diag"
+            run_case = _new_case(root, head, core, exp, build="diag", exp_pbo_sha256="a" * 64)
+            run_case.nonce = "0000000000000000"
+            run_case.build()
+            run_part = base / "run"
+            run_case.write(run_part)
+            gate_core.write_json(run_part / "verdict.json",
+                                 s3_eval.evaluate(run_part, repo_root=root))
+            for idx, (name, spec) in enumerate(s3_mutants.EXPECTED_MUTANTS.items(), start=1):
+                sha = "b" * 64 if name == "wrong_emote_cmd" else "a" * 64
+                c = _new_case(root, head, core, exp, build="diag", exp_pbo_sha256=sha)
+                c.nonce = f"{idx:016x}"
+                c.build(checks={"S3-00", spec["must_fail_checks"][0]})
+                _MUTATIONS[name](c)
+                part = base / f"mut-{name}"
+                c.write(part)
+                gate_core.write_json(part / "verdict.json",
+                                     s3_eval.evaluate(part, repo_root=root))
+                gate_core.write_json(part / "injection.json",
+                                     {"applied": True, "observable_effect": {"mutant": name}})
+            agg = f03_common.aggregate_spike(base, "S3", repo_root=root)
+            self.assertEqual(agg["exit_code"], 2, agg)
+            self.assertIn("mixed_parts", agg["reasons"], agg)
+
+        # (N16 + gate) por PartContext y por el gate, carpeta distinta.
+        args = argparse.Namespace(
+            build="offline", both=True, ttl_ms=1000, retry_ms=300,
+            lease_ms=600, hold_ms=300, seed=20261026, peer_timeout=20,
+            pbo=None, fault=None, server_profile=None, client_profile=None,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            with f03_common.PartContext(
+                base_dir=Path(tmp) / "n16", part_name="run", spike_id="S3", args=args, argv=[]
+            ) as ctx:
+                self.assertIsNone(ctx.startup_reason)
+                scene_case = _new_case(Path(tmp), "0" * 40, "0" * 16, "0" * 16)
+                scene = f03_common.issue_one(
+                    ctx, "server", "act_scene_apply", scene_case.scene_args(props=2, rows=2, seed=1))
+                self.assertEqual(scene.status, "done", scene)
+                job = f03_common.issue_one(
+                    ctx, "server", "act_behaviour_run",
+                    _pack_args({"mode": "ROAM", "actor_id": "actor_1"},
+                               {"radius_m": 15.0, "duration_ms": 600000.0,
+                                "sample_step_ms": 5000.0}))
+                self.assertEqual(job.status, "done", job)
+                # Cursor vivo: primera pagina en running y avance.
+                first = f03_common.issue_one(
+                    ctx, "server", "job_read",
+                    _pack_args({"job": job.op_id}, {"page_n": 0.0, "cursor_page_n": 0.0}))
+                self.assertEqual(first.status, "done", first)
+                pages_n = first.payload["num"].get("pages_n")
+                self.assertIsNotNone(pages_n, first)
+                if pages_n > 1:
+                    cursor = int(pages_n) - 1
+                    last = f03_common.issue_one(
+                        ctx, "server", "job_read",
+                        _pack_args({"job": job.op_id},
+                                   {"page_n": float(cursor), "cursor_page_n": float(cursor)}))
+                    self.assertEqual(last.status, "done", last)
+            rc, evidence = self._gate(str(Path(tmp) / "gate-a"), "--part", "run")
             self.assertEqual(rc, 0, evidence)
-            parts = self._parts(evidence)
-            self.assertTrue(parts, evidence)
-            # Segunda invocacion --part separada, con EXP_PBO presente.
+            self.assertTrue(self._parts(evidence), evidence)
             pbo = Path(tmp) / "exp.pbo"
             pbo.write_bytes(b"PBO")
             old = os.environ.get("DSBX_QA_EXP_PBO")
             os.environ["DSBX_QA_EXP_PBO"] = str(pbo)
             try:
-                rc2, evidence2 = self._gate(tmp)
+                rc2, evidence2 = self._gate(str(Path(tmp) / "gate-b"))
             finally:
                 if old is None:
                     os.environ.pop("DSBX_QA_EXP_PBO", None)
@@ -2701,9 +3206,62 @@ class S3E2ETests(unittest.TestCase):
             self.assertEqual(rc2, 0, evidence2)
 
     def test_e2e_lease_expired_blocks_effects_and_allows_cleanup(self):
-        # BLOQ 10 / E1: PartContext real con peers falsos; se corta el
-        # enlace mas alla de lease_ms y el trabajo muere failed/lease_expired
-        # sin efectos posteriores, y la limpieza local sigue funcionando.
+        # E1 (r8): la orden que caduca nunca llega al peer por el bridge
+        # (503 en el corte y renovacion del lease al reconectar), asi que
+        # la guarda se aisla en proceso con reloj virtual, y la limpieza
+        # local durante la desconexion se acredita aparte en el e2e.
+        import fake_ext_actor
+        import fake_peer
+
+        class _StubPeer:
+            frame = 1
+
+            def __init__(self, valid):
+                self._valid = valid
+                self.now = 1000.0
+
+            def lease_valid(self):
+                return self._valid
+
+            def local_ms(self):
+                return self.now
+
+        for verb, packed in (
+            ("act_scene_apply", _pack_args({"cap_mode": "normal"}, {"props_n": 2.0})),
+            ("act_behaviour_run", _pack_args(
+                {"mode": "ONCE", "threat_case": "none", "actor_id": "actor_1"},
+                {"reach_timeout_ms": 60000.0, "sample_step_ms": 500.0},
+                ["wp_x_m", "wp_y_m", "wp_z_m"], None,
+                [{"wp_x_m": 4540.0, "wp_y_m": 0.0, "wp_z_m": 10320.0}])),
+            ("act_emote_run", _pack_args(
+                {"emote_key": "nod", "test_case": "normal", "actor_id": "actor_1"},
+                {"start_timeout_ms": 5000.0, "sample_step_ms": 250.0})),
+            ("act_combat_stage", _pack_args(
+                {"actor_id": "actor_1", "faction_key": "qa_hostile",
+                 "infected_class": "ZmbM_PatrolNormal_Autumn"}, {"dist_m": 4.0})),
+            ("act_env_freeze", _pack_args({}, {"weather_frozen_b": 1.0})),
+        ):
+            peer = _StubPeer(valid=False)
+            jobs = fake_peer.JobMgr(peer)
+            ext = fake_ext_actor.create_ext(peer, jobs)
+            ext.init(peer, jobs)
+            status, reason, _payload = ext.on_start_op(
+                {"verb": verb, "op_id": "guard-op", "qa_fault": None},
+                wire.unpack_payload(packed), packed)
+            self.assertEqual((status, reason), ("error", "lease_expired"), verb)
+            self.assertEqual(jobs.live_count(), 0, verb)
+        peer = _StubPeer(valid=False)
+        jobs = fake_peer.JobMgr(peer)
+        ext = fake_ext_actor.create_ext(peer, jobs)
+        ext.init(peer, jobs)
+        packed = _pack_args()
+        status, reason, _payload = ext.on_start_op(
+            {"verb": "act_reset", "op_id": "guard-reset", "qa_fault": None},
+            wire.unpack_payload(packed), packed)
+        self.assertEqual(status, "done", (status, reason))
+
+        # E2E: orden durante el corte = no entregada y sin efecto; el
+        # trabajo y el gesto pendiente mueren en local al caducar.
         args = argparse.Namespace(
             build="offline", both=True, ttl_ms=1000, retry_ms=300,
             lease_ms=600, hold_ms=300, seed=20261026, peer_timeout=20,
@@ -2734,6 +3292,14 @@ class S3E2ETests(unittest.TestCase):
                                [{"wp_x_m": 4540.0, "wp_y_m": 0.0, "wp_z_m": 10320.0}]),
                 )
                 self.assertEqual(job.status, "done", job)
+                emote = f03_common.issue_one(
+                    ctx, "server", "act_emote_run",
+                    _pack_args({"emote_key": "nod", "test_case": "cancel_after_start",
+                                "actor_id": "actor_1"},
+                               {"start_timeout_ms": 5000.0, "sample_step_ms": 250.0,
+                                "post_watch_ms": 3000.0}),
+                )
+                self.assertEqual(emote.status, "done", emote)
                 ctx.bridge.cut("server", ctx.lease_ms + 4000)
                 time.sleep((ctx.lease_ms + 800) / 1000.0)
                 blocked = f03_common.issue_one(
@@ -2741,38 +3307,37 @@ class S3E2ETests(unittest.TestCase):
                     _pack_args({"cap_mode": "normal"}, {"props_n": 2.0}),
                     timeout_ms=800,
                 )
-                # Punto 15/D4: el error es exactamente error/lease_expired;
-                # un timeout no vale como negativa offline (comun:48).
-                self.assertEqual(blocked.status, "error", blocked)
-                self.assertEqual(blocked.reason, "lease_expired", blocked)
+                # Durante el corte la orden no se entrega: nunca "done".
+                self.assertNotEqual(blocked.status, "done", blocked)
                 time.sleep(3.5)
                 paged = f03_common.read_job_pages(ctx, "server", job.op_id)
                 self.assertEqual(paged["state"], "failed", paged)
                 self.assertEqual(paged["reason"], "lease_expired", paged)
-                # Punto 3: el actor pudo andar ANTES de caducar; se exige
-                # que no haya filas/efectos despues de la caducidad, con
-                # los sellos del peer (end_tick_ms de job_read).
                 end_tick = paged["num"].get("end_tick_ms")
                 self.assertIsNotNone(end_tick, paged)
                 rows = paged.get("rows") or []
                 for row in rows:
                     if row.get("tick_ms") is not None:
                         self.assertLessEqual(row["tick_ms"], end_tick, row)
+                # El gesto de verdad pendiente quedo retirado en local.
+                epaged = f03_common.read_job_pages(ctx, "server", emote.op_id)
+                self.assertEqual(epaged["state"], "failed", epaged)
+                self.assertEqual(epaged["reason"], "lease_expired", epaged)
+                erows = epaged.get("rows") or []
+                self.assertTrue(erows, epaged)
+                self.assertEqual(erows[-1].get("exp_pending_id"), 0.0, erows[-1])
                 after = f03_common.issue_one(ctx, "server", "act_observe", _pack_args())
                 self.assertEqual(after.status, "done", after)
                 self.assertEqual(after.payload["num"].get("world_props_n"), base_props)
                 self.assertEqual(after.payload["num"].get("world_actors_n"), base_actors)
                 self.assertEqual(after.payload["num"].get("total_mutations_seq_n"), base_mut)
-                # La posicion leida al reconectar es la de la ultima fila:
-                # sin movimiento posterior a la caducidad.
                 if rows:
                     last = rows[-1]
                     obs_rows = [r for r in after.payload["rows"] if r.get("actor_id") == "actor_1"]
                     self.assertTrue(obs_rows, after)
                     self.assertAlmostEqual(obs_rows[0]["x_m"], last["x_m"], delta=0.6)
                     self.assertAlmostEqual(obs_rows[0]["z_m"], last["z_m"], delta=0.6)
-                # Limpieza durante el corte (comun:45): act_reset sigue
-                # funcionando y retira actores/props, gesto pendiente incl.
+                # Tras reconectar, la limpieza sigue funcionando.
                 cleanup = f03_common.issue_one(ctx, "server", "act_reset", _pack_args())
                 self.assertEqual(cleanup.status, "done", cleanup)
                 cleaned = f03_common.issue_one(ctx, "server", "act_observe", _pack_args())
