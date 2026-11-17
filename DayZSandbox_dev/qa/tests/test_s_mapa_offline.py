@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 from unittest import mock
 import zlib
@@ -327,6 +328,22 @@ def _verify_part_against_record(part_dir: Path, rec: _TrafficRecord) -> list[str
     if not any(r.get("ev") == "result" and r.get("http") == 200 for r in written):
         problems.append("no_results")
     return problems
+
+
+_D12_PROBE_BUDGET = (
+    ("probe_budget_log_poll_ms", "PROBE_BUDGET_LOG_POLL_MS"),
+    ("probe_budget_retry_ms", "PROBE_BUDGET_RETRY_MS"),
+)
+
+
+def _probe_budget_identity_params() -> dict[str, int]:
+    """Parametros de probe-budget que declara f03_common en ``git_head``.
+
+    ``verify_eval_params_at_commit`` los exige en ``identity.params`` cuando el
+    commit los define; se construyen en un solo sitio para no repetir las dos
+    entradas en cada manifiesto sintetico.
+    """
+    return {pname: int(getattr(f03_common, cname)) for pname, cname in _D12_PROBE_BUDGET}
 
 
 def _build_synthetic_part(
@@ -824,7 +841,20 @@ def _build_synthetic_part(
         # el motor coloca con un residuo deterministico dentro de la tolerancia.
         obs_x = req_x + 0.0125
         obs_z = req_z - 0.0125
-        obs_y = surf_y - bbox_min_y + contact_offset_y_m
+        # Terreno bueno: la superficie que se lee en la posicion observada es la
+        # interpolacion de las muestras certificadas del parche (en V1/V2 el
+        # escalon de costa da 3,0/2,5 m, no la altura del lado de tierra).
+        obs_surf_y = s_mapa_eval.interpolate_patch_surface(
+            cert_cap["patches"][vid]["samples_256"],
+            p_info["roi_px"],
+            obs_x,
+            obs_z,
+        )
+        if obs_surf_y is None:
+            # Un mutante puede proyectar la posicion observada fuera del parche;
+            # se conserva la altura del rasgo y MAP-03 falla cerrado.
+            obs_surf_y = surf_y
+        obs_y = obs_surf_y - bbox_min_y + contact_offset_y_m
         a_pl = wire.pack_payload(
             scalars_str={"point_id": vid, "class_id": "Barrel_Green"},
             scalars_num={"req_x_m": req_x, "req_z_m": req_z},
@@ -852,7 +882,7 @@ def _build_synthetic_part(
                 "obs_z_m": obs_z,
                 "bbox_min_y_m": bbox_min_y,
                 "bbox_max_y_m": bbox_max_y,
-                "obs_surf_y_m": surf_y,
+                "obs_surf_y_m": obs_surf_y,
                 "pre_count_n": 0.0,
                 "post_count_n": 0.0,
                 "tick_ms": clock_ms[0],
@@ -1196,12 +1226,10 @@ def _build_synthetic_part(
             "build": build,
             "git_dirty": git_dirty,
             "git_head": git_head,
-            # D12 del núcleo final: la identidad trae los parámetros de probe-budget de git_head.
             "params": {
                 "hold_ms": 2000,
                 "lease_ms": 3000,
-                "probe_budget_log_poll_ms": f03_common.PROBE_BUDGET_LOG_POLL_MS,
-                "probe_budget_retry_ms": f03_common.PROBE_BUDGET_RETRY_MS,
+                **_probe_budget_identity_params(),
                 "retry_ms": 2000,
                 "seed": 20261026,
                 "ttl_ms": 5000,
@@ -1254,6 +1282,23 @@ def _init_temp_git_repo(root: Path, *, wire_cap: int = 3500) -> str:
     _git_run(root, "add", ".")
     _git_run(root, "commit", "-m", "initial")
     return _git_run(root, "rev-parse", "HEAD").stdout.strip()
+
+
+def _load_s_mapa_eval_at_commit(rev: str, module_name: str):
+    """Carga el ``s_mapa_eval.py`` historico de ``rev`` como modulo aparte.
+
+    El fuente se lee con ``git -c core.autocrlf=false show`` y se ejecuta en un
+    modulo nuevo cuyo ``__file__`` apunta al fichero real del oraculo: asi
+    ``FROZEN_FIXTURE_PATH`` resuelve a la fixture congelada del arbol y el
+    evaluador historico no comparte estado con el actual.
+    """
+    src = _git_run(REPO_ROOT, "show", f"{rev}:DayZSandbox_dev/qa/s_mapa_eval.py").stdout
+    real_path = QA_DIR / "s_mapa_eval.py"
+    mod = types.ModuleType(module_name)
+    mod.__file__ = str(real_path)
+    sys.modules[module_name] = mod
+    exec(compile(src, str(real_path), "exec"), mod.__dict__)
+    return mod
 
 
 class SMapaOracleOfflineTests(unittest.TestCase):
@@ -2664,20 +2709,33 @@ class SMapaOracleOfflineTests(unittest.TestCase):
             self.assertEqual(v["reasons"], ["unaccredited_fixture"])
 
     def test_sol2_obs_surface_at_observed_position(self) -> None:
-        """Variante honesta r2: superficie medida en la posicion observada (0,04 m / 0,12 m) da PASA."""
+        """Variante honesta r2: la superficie interpolada en la posicion observada (+0,12 m) da PASA."""
         with tempfile.TemporaryDirectory() as tmp:
             pdir = Path(tmp) / "run_observed_surface"
             _build_synthetic_part(pdir, git_head=self.real_git_head, probe_stamp=self.real_probe_stamp)
+            cert = json.loads(
+                (pdir / "samples" / "s_mapa_certifying_capture.json").read_text(encoding="utf-8")
+            )
             rows = f03_common.read_jsonl(pdir / "samples" / "bridge.jsonl")
             for _row, res, u in _iter_done_reads(rows):
                 if u["str"].get("decision_id") != "placed":
                     continue
+                pid = u["str"].get("point_id")
                 req_x = float(u["num"]["req_x_m"])
                 req_z = float(u["num"]["req_z_m"])
-                terrain = float(u["num"]["terrain_y_m"])
-                obs_surf = terrain + 0.12
-                u["num"]["obs_x_m"] = req_x + 0.04
-                u["num"]["obs_z_m"] = req_z
+                obs_x = req_x + 0.04
+                obs_z = req_z
+                if pid in s_mapa_eval.VER_IDS:
+                    patch = cert["patches"][pid]
+                    base = s_mapa_eval.interpolate_patch_surface(
+                        patch["samples_256"], patch["roi_px"], obs_x, obs_z
+                    )
+                    self.assertIsNotNone(base)
+                    obs_surf = float(base) + 0.12
+                else:
+                    obs_surf = float(u["num"]["terrain_y_m"]) + 0.12
+                u["num"]["obs_x_m"] = obs_x
+                u["num"]["obs_z_m"] = obs_z
                 u["num"]["obs_surf_y_m"] = obs_surf
                 u["num"]["obs_y_m"] = obs_surf - float(u["num"]["bbox_min_y_m"])
                 _repack_read(res, u)
@@ -2685,6 +2743,134 @@ class SMapaOracleOfflineTests(unittest.TestCase):
             v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
             self.assertEqual(v["exit_code"], 0, v)
             self.assertTrue(all(c["status"] == "pass" for c in v["checks"]), v)
+
+    # =========================================================================
+    # Reapertura del oraculo (17-nov): MAP-03 contra la superficie interpolada.
+    # =========================================================================
+    def test_coast_step_interpolated_surface_e64c0d1_fails_fixed_passes(self) -> None:
+        """Escalon de costa sobre terreno bueno: e64c0d1 falla MAP-03 y el arreglo pasa.
+
+        V1 cae en el punto medio del escalon mar/tierra: las muestras certificadas
+        solo tienen 0,0 (mar) y 6,0 (tierra) y la interpolacion bilineal en la
+        posicion observada da 2,98 m.  El evaluador de e64c0d1 compara con la
+        altura del lado de tierra (6,0 m) y da FALLA; el arreglo compara con la
+        interpolacion en la posicion observada y da PASA.
+        """
+        old_eval = _load_s_mapa_eval_at_commit("e64c0d1", "s_mapa_eval_e64c0d1")
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "coast_healthy"
+            _build_synthetic_part(pdir, git_head=self.real_git_head, probe_stamp=self.real_probe_stamp)
+
+            fx = gate_core.read_json(pdir / "samples" / "s_mapa_puntos.json")
+            cert = gate_core.read_json(pdir / "samples" / "s_mapa_certifying_capture.json")
+            v1_fix = next(p for p in fx["verification_points"] if p["point_id"] == "V1")
+            self.assertEqual(v1_fix["feature_kind"], "coast_ns")
+            self.assertEqual(float(v1_fix["certified_y_m"]), 6.0)
+
+            placed_v1 = None
+            for _row, res, u in _iter_done_reads(f03_common.read_jsonl(pdir / "samples" / "bridge.jsonl")):
+                if u["str"].get("point_id") == "V1" and u["str"].get("decision_id") == "placed":
+                    placed_v1 = u
+                    break
+            self.assertIsNotNone(placed_v1)
+            obs_x = float(placed_v1["num"]["obs_x_m"])
+            obs_z = float(placed_v1["num"]["obs_z_m"])
+            interp = s_mapa_eval.interpolate_patch_surface(
+                cert["patches"]["V1"]["samples_256"],
+                cert["patches"]["V1"]["roi_px"],
+                obs_x,
+                obs_z,
+            )
+            self.assertIsNotNone(interp)
+            self.assertAlmostEqual(float(interp), 3.0, delta=0.1)
+            self.assertAlmostEqual(
+                float(placed_v1["num"]["obs_surf_y_m"]), float(interp), places=6
+            )
+
+            v_old = old_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            old_m3 = next(c for c in v_old["checks"] if c["id"] == "MAP-03")
+            self.assertEqual(old_m3["status"], "fail")
+            self.assertIn("obs_surface_vs_certified_mismatch:V1", old_m3["detail"])
+
+            v_new = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(v_new["exit_code"], 0, v_new)
+            self.assertTrue(all(c["status"] == "pass" for c in v_new["checks"]), v_new)
+
+    def test_map03_negatives_fail_only_map03_with_detail(self) -> None:
+        """Las negativas de MAP-03 siguen cayendo solo por MAP-03, con su detalle."""
+        with tempfile.TemporaryDirectory() as tmp:
+            # (a) El objeto flota 2,0 m sobre la superficie interpolada (contacto > 0,2 m).
+            p_float = Path(tmp) / "neg_floating_object"
+            _build_synthetic_part(p_float, git_head=self.real_git_head, probe_stamp=self.real_probe_stamp)
+            rows = f03_common.read_jsonl(p_float / "samples" / "bridge.jsonl")
+            for _row, res, u in _iter_done_reads(rows):
+                if u["str"].get("decision_id") != "placed" or u["str"].get("point_id") not in s_mapa_eval.VER_IDS:
+                    continue
+                u["num"]["obs_y_m"] = (
+                    float(u["num"]["obs_surf_y_m"]) - float(u["num"]["bbox_min_y_m"]) + 2.0
+                )
+                _repack_read(res, u)
+            _write_jsonl(p_float / "samples" / "bridge.jsonl", rows)
+            v_float = s_mapa_eval.evaluate(p_float, repo_root=REPO_ROOT)
+            self.assertEqual(v_float["exit_code"], 1, v_float)
+            failed = [c["id"] for c in v_float["checks"] if c["status"] != "pass"]
+            self.assertEqual(failed, ["MAP-03"], v_float)
+            c3_float = next(c for c in v_float["checks"] if c["id"] == "MAP-03")
+            self.assertIn("contact_height_error", c3_float["detail"])
+
+            # (b) La superficie leida en la posicion observada miente 2,0 m sobre la interpolada.
+            p_surf = Path(tmp) / "neg_lying_surface"
+            _build_synthetic_part(p_surf, git_head=self.real_git_head, probe_stamp=self.real_probe_stamp)
+            rows2 = f03_common.read_jsonl(p_surf / "samples" / "bridge.jsonl")
+            for _row, res, u in _iter_done_reads(rows2):
+                if u["str"].get("decision_id") != "placed" or u["str"].get("point_id") not in s_mapa_eval.VER_IDS:
+                    continue
+                u["num"]["obs_surf_y_m"] = float(u["num"]["obs_surf_y_m"]) + 2.0
+                u["num"]["obs_y_m"] = (
+                    float(u["num"]["obs_surf_y_m"]) - float(u["num"]["bbox_min_y_m"])
+                )
+                _repack_read(res, u)
+            _write_jsonl(p_surf / "samples" / "bridge.jsonl", rows2)
+            v_surf = s_mapa_eval.evaluate(p_surf, repo_root=REPO_ROOT)
+            self.assertEqual(v_surf["exit_code"], 1, v_surf)
+            failed2 = [c["id"] for c in v_surf["checks"] if c["status"] != "pass"]
+            self.assertEqual(failed2, ["MAP-03"], v_surf)
+            c3_surf = next(c for c in v_surf["checks"] if c["id"] == "MAP-03")
+            self.assertIn("obs_surface_vs_interpolated_mismatch", c3_surf["detail"])
+
+    def test_only_map03_changes_verdict_against_e64c0d1(self) -> None:
+        """Compara e64c0d1 y el arreglo: solo MAP-03 cambia (sana); los mutantes no cambian de veredicto."""
+        old_eval = _load_s_mapa_eval_at_commit("e64c0d1", "s_mapa_eval_e64c0d1")
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "ev"
+            parts = [("run", None)] + [(f"mut-{name}", name) for name in s_mapa_mutants.EXPECTED_MUTANTS]
+            for pname, mutant in parts:
+                pdir = base / pname
+                _build_synthetic_part(
+                    pdir,
+                    git_head=self.real_git_head,
+                    probe_stamp=self.real_probe_stamp,
+                    mutant=mutant,
+                )
+                v_old = old_eval.evaluate(pdir, repo_root=REPO_ROOT)
+                v_new = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+                old_by = {c["id"]: c["status"] for c in v_old["checks"]}
+                new_by = {c["id"]: c["status"] for c in v_new["checks"]}
+                self.assertEqual(set(old_by), set(new_by))
+                for cid in sorted(old_by):
+                    if cid == "MAP-03":
+                        continue
+                    self.assertEqual(new_by[cid], old_by[cid], f"{pname}/{cid}")
+                if mutant is None:
+                    self.assertEqual(old_by["MAP-03"], "fail", v_old)
+                    self.assertEqual(new_by["MAP-03"], "pass", v_new)
+                    self.assertEqual(v_new["exit_code"], 0, v_new)
+                else:
+                    self.assertEqual(v_old["exit_code"], 1, v_old)
+                    self.assertEqual(v_new["exit_code"], 1, v_new)
+                    spec = s_mapa_mutants.EXPECTED_MUTANTS[mutant]
+                    for must in spec["must_fail_checks"]:
+                        self.assertEqual(new_by[must], "fail", f"{pname}/{must}")
 
     # =========================================================================
     # Tests end-to-end (prefijo test_e2e_): ejercitan la implementacion real

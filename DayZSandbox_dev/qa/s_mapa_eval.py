@@ -115,6 +115,10 @@ CAL_IDS = ("C1", "C2", "C3")
 VER_IDS = ("V1", "V2", "V3")
 PATCH_IDS = ("C1", "C2", "C3", "V1", "V2", "V3")
 SURFACE_IDS = ("P_GROUND", "P_OUT", "P_BRIDGE", "P_ROOF")
+# Rejilla del brief (§4.1 y §4.2): muestras cada 3,75 m, x = 3,75*u y
+# z = 15360,0 - 3,75*v sobre un mundo de 15360,0 m.
+GRID_STEP_M = 3.75
+WORLD_SIZE_M = 15360.0
 # Clase contractual de la plantilla (§4.3, D5).  No basta con que la respuesta
 # repita la clase pedida: el pedido y la observacion tienen que ser esta clase.
 CONTRACT_CLASS = "Barrel_Green"
@@ -485,6 +489,63 @@ def locate_world_feature_from_patch(
         }
 
     return None
+
+
+def interpolate_patch_surface(
+    samples_256: list[tuple[float, float]] | list[list[float]],
+    roi_px: list[int] | tuple[int, int, int, int],
+    x_m: float,
+    z_m: float,
+) -> float | None:
+    """Superficie esperada en ``(x_m, z_m)`` interpolada desde las 256 muestras certificadas.
+
+    Rejilla del brief (§4.1 y §4.2): las muestras del parche estan en
+    ``x = GRID_STEP_M * u`` y ``z = WORLD_SIZE_M - GRID_STEP_M * v`` con
+    ``u = roi_px[0] + c`` y ``v = roi_px[1] + r`` para ``r, c`` en ``0..15``.
+    La interpolacion es bilineal entre las cuatro muestras vecinas, con pesos
+    ``(1-fx)(1-fy)``, ``fx(1-fy)``, ``(1-fx)fy`` y ``fx*fy`` donde ``fx``/``fy``
+    son las fracciones de celda de la posicion pedida.  Es determinista y no
+    usa la altura del lado de tierra del escalon: en una costa, el punto medio
+    entre la ultima muestra de tierra y la primera de mar interpola entre ambas
+    alturas (p.ej. 3,0 m para un escalon de 0,0/6,0 m), que es lo que mide
+    ``SurfaceY`` en el motor.
+
+    Devuelve ``None`` si la posicion cae fuera de la rejilla del parche o si
+    alguna muestra no es un par finito; MAP-03 lo trata como fallo cerrado.
+    """
+    if not isinstance(samples_256, list) or len(samples_256) != 256:
+        return None
+    if not isinstance(roi_px, (list, tuple)) or len(roi_px) != 4:
+        return None
+    if not (_is_finite_num(x_m) and _is_finite_num(z_m)):
+        return None
+    u = float(x_m) / GRID_STEP_M
+    v = (WORLD_SIZE_M - float(z_m)) / GRID_STEP_M
+    cu = u - float(roi_px[0])
+    cv = v - float(roi_px[1])
+    if cu < 0.0 or cu > 15.0 or cv < 0.0 or cv > 15.0:
+        return None
+    c0 = min(int(math.floor(cu)), 15)
+    r0 = min(int(math.floor(cv)), 15)
+    c1 = c0 + 1 if c0 < 15 else 15
+    r1 = r0 + 1 if r0 < 15 else 15
+    fx = cu - float(c0)
+    fy = cv - float(r0)
+    corners = ((r0, c0), (r0, c1), (r1, c0), (r1, c1))
+    vals: dict[tuple[int, int], float] = {}
+    for rr, cc in corners:
+        cell = samples_256[rr * 16 + cc]
+        if not isinstance(cell, (list, tuple)) or len(cell) != 2:
+            return None
+        if not (_is_finite_num(cell[0]) and _is_finite_num(cell[1])):
+            return None
+        vals[(rr, cc)] = float(cell[0])
+    return (
+        vals[(r0, c0)] * (1.0 - fx) * (1.0 - fy)
+        + vals[(r0, c1)] * fx * (1.0 - fy)
+        + vals[(r1, c0)] * (1.0 - fx) * fy
+        + vals[(r1, c1)] * fx * fy
+    )
 
 
 def det_2d(
@@ -2237,16 +2298,35 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
             break
 
         # Testigo independiente de la superficie en las coordenadas que tocan:
-        # la superficie observada se acredita contra la captura certificadora
-        # congelada (altura del rasgo) y, para P_GROUND, contra la superficie
-        # certificada.  El contacto se calcula en la posicion observada, como
-        # exige el brief, sin imponer igualdad vertical entre posiciones distintas
-        # (un desplazamiento de 0,04 m puede cambiar 0,12 m la altura).
+        # la superficie observada en (obs_x_m, obs_z_m) se contrasta con el
+        # terreno certificado del parche interpolado en esa misma posicion
+        # (rejilla de 3,75 m del brief §4.1/§4.2, bilineal entre las cuatro
+        # muestras vecinas).  No se usa la altura del lado de tierra del
+        # escalon de costa: el rasgo esta en el punto medio del escalon y su
+        # altura no es la del terreno en la posicion observada.  Se mantiene la
+        # tolerancia de 1,5 m de este testigo: el brief §7 (MAP-03) no fija otra
+        # para el contraste de superficie, solo exige contacto vertical < 0,2 m.
+        # El contacto se sigue midiendo contra la superficie observada alli, sin
+        # imponer igualdad vertical entre posiciones distintas (un desplazamiento
+        # de 0,04 m puede cambiar 0,12 m la altura).
         if pid in VER_IDS:
-            cert_y = float(reconstructed_certified[pid]["certified_y_m"])
-            if abs(obs_surf_y - cert_y) > 1.5:
+            cert_info = reconstructed_certified[pid]
+            expected_surf_y = interpolate_patch_surface(
+                cert_cap["patches"][pid]["samples_256"],
+                cert_info["roi_px"],
+                obs_x,
+                obs_z,
+            )
+            if expected_surf_y is None:
                 map03_ok = False
-                map03_detail = f"obs_surface_vs_certified_mismatch:{pid}:{obs_surf_y:.3f}!={cert_y:.3f}"
+                map03_detail = f"surface_interpolation_unavailable:{pid}"
+                break
+            if abs(obs_surf_y - expected_surf_y) > 1.5:
+                map03_ok = False
+                map03_detail = (
+                    f"obs_surface_vs_interpolated_mismatch:{pid}:"
+                    f"{obs_surf_y:.3f}!={expected_surf_y:.3f}"
+                )
                 break
             w_ref = rebuilt_world_features[pid]
             if abs(terrain_y - float(w_ref["srv_y_m"])) > 5.0:
