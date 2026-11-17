@@ -27,11 +27,17 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
+import subprocess as _subprocess
+
 import f03_common
 import gate_core
 import s_perf_eval
 import s_perf_mutants
 import wire
+
+# The real Popen, captured ONCE at import (Claude MEN 9): a wrapper a runner
+# installed in a previous session is never mistaken for the real launch.
+_REAL_POPEN = _subprocess.Popen
 
 PASA, FALLA, INCONCLUSO = 0, 1, 2  # codigos de gate_core.verdict_name
 from tests import e2e_witness
@@ -1117,6 +1123,17 @@ def _step_segment(
             h = t0 + H_OFFSET_MS + cp_off * h_scale
             rec.update(issued_ms=h, ack_ms=h + 1.0, read_ms=h + 2.0, t_explicit=True)
         seg.append(rec)
+        # Page-0 polls of the running sampler (brief s4.2: the runner reads
+        # page 0 while the window runs): each poll returns the rows emitted
+        # so far, stamped by the core at the checkpoint's server instant.
+        # They anchor the 1 Hz rows to the core clock at job_read precision.
+        _poll_tick = t0 + cp_off + snap_tick_shift
+        _n_poll = max(0, min(len(rows), int(cp_off // 1000) + 1)) if rows else 0
+        seg.append(_job_read_done(jid, state="running", rows=rows[:_n_poll],
+                                  rows_total_n=len(rows), pages_n=4,
+                                  end_tick_ms=_poll_tick, onjobend_tick_ms=_poll_tick,
+                                  released_tick_ms=_poll_tick,
+                                  start_tick_ms=ws_kw["start_tick_ms"]))
     kw = {"rows": rows, "rows_total_n": len(rows), **_window_marks(rows)}
     kw.update(read_kwargs or {})
     kw.setdefault("start_tick_ms", ws_kw["start_tick_ms"])
@@ -3034,7 +3051,7 @@ class _StimulusController:
         # rewriting the stimulus env) is never used: at spawn time the
         # controller restores and calls only its captured Popen.
         import subprocess as _sp
-        captured_popen = _sp.Popen
+        captured_popen = _REAL_POPEN
 
         class ControlledPartContext(original_pc):
             def _spawn_peers(self):
@@ -3060,6 +3077,7 @@ class _StimulusController:
         try:
             yield self
         finally:
+            _sp.Popen = captured_popen
             f03_common.PartContext = original_pc
             for k in fixed:
                 if saved[k] is None:
@@ -3715,53 +3733,70 @@ def _cycle_violations(events: list[dict], expected_originals=E2E_ORIGINALS) -> l
 
 
 def _e1_violations(events: list[dict]) -> list[str]:
-    """E1 on real evidence (D4): with the lease really expired on the fake peer,
-    (a) the perf_sampler job (the job of the perf_window_start) ends
-    failed/lease_expired, (b) every S-perf effect attempted after the first
-    lease_expired signal (perf_step_apply non-cleanup, perf_window_start,
-    perf_snap with injection, perf_budget_check) is error/lease_expired and
-    creates nothing, (c) a cleanup perf_step_apply still runs done, and
-    (d) a final snapshot after it shows 0 own entities."""
+    """E1 on real evidence (D4, r4 point 5): the stimulus expires the lease
+    from the start, so EVERY S-perf effect in the part -- perf_preflight,
+    perf_step_apply non-cleanup, perf_window_start and perf_snap with the
+    N6 injection -- must end error/lease_expired and create nothing, from
+    the first order on (not only after the first lease_expired signal the
+    implementation itself chooses to emit). perf_budget_check has no
+    effect (0 spawns) and is NOT required to be blocked. A cleanup
+    perf_step_apply still runs done, a final snapshot after it shows 0 own
+    entities, and a perf_sampler job that did start ends
+    failed/lease_expired (the core deadman)."""
     out: list[str] = []
     by_id = {e["op_id"]: e for e in events if e.get("ev") == "enq"}
     seq = [(by_id[e["op_id"]]["verb"], _unpack_result(e), (e.get("result") or {}).get("status"),
-            (e.get("result") or {}).get("reason")) for e in events
+            (e.get("result") or {}).get("reason"), e["op_id"]) for e in events
            if e.get("ev") == "result" and e["op_id"] in by_id]
-    start = next((u for v, u, _s, _r in seq if v == "perf_window_start" and u), None)
+    start = next((u for v, u, _s, _r, _o in seq if v == "perf_window_start" and u), None)
     sampler_job = (start or {}).get("str", {}).get("job")
-    expiry_idx = next((i for i, (_v, u, s, r) in enumerate(seq)
-                       if r == "lease_expired" or (u and (u.get("str") or {}).get("reason") == "lease_expired")), None)
-    if expiry_idx is None:
+    expiry_seen = any(r == "lease_expired" or (u and (u.get("str") or {}).get("reason") == "lease_expired")
+                      for _v, u, _s, r, _o in seq)
+    if not expiry_seen:
         return ["E1: no lease_expired signal at all (the lease was never expired)"]
     sampler_dead = any(v == "job_read" and u and u["str"].get("job") == sampler_job
                        and u["str"].get("state") == "failed" and u["str"].get("reason") == "lease_expired"
-                       for v, u, _s, _r in seq)
-    start_blocked = any(v == "perf_window_start" and s == "error" and r == "lease_expired" for v, _u, s, r in seq)
+                       for v, u, _s, _r, _o in seq)
+    start_blocked = any(v == "perf_window_start" and s == "error" and r == "lease_expired" for v, _u, s, r, _o in seq)
     if sampler_job and not sampler_dead:
         out.append(f"E1: the perf_sampler job {sampler_job!r} did not end failed/lease_expired")
     if not sampler_job and not start_blocked:
         out.append("E1: no perf_sampler job and perf_window_start was not blocked either")
-    for i, (v, u, s, r) in enumerate(seq):
-        if i <= expiry_idx:
-            continue
+
+    def _is_inject(op_id: str, u) -> bool:
+        enq = by_id.get(op_id, {})
+        try:
+            req = wire.unpack_payload(enq.get("args") or {})
+            if int((req.get("num") or {}).get("inject_foreign_cargo_b", 0) or 0) == 1:
+                return True
+        except Exception:
+            pass
+        return bool(u and int((u.get("num") or {}).get("foreign_injected_b", 0) or 0) == 1)
+
+    for v, u, s, r, op_id in seq:
         is_cleanup = v == "perf_step_apply" and u and u["str"].get("step_id") == "cleanup"
-        if v in ("perf_step_apply", "perf_window_start", "perf_budget_check") and not is_cleanup:
+        is_effect = v in ("perf_preflight", "perf_window_start") or (v == "perf_step_apply" and not is_cleanup) \
+            or (v == "perf_snap" and _is_inject(op_id, u))
+        if is_effect:
             if not (s == "error" and r == "lease_expired"):
                 out.append(f"E1: effect {v} after lease expiry was not blocked (status={s}, reason={r})")
             if u and int(u["num"].get("entities_alive_n", 0) or 0) > 0:
                 out.append(f"E1: effect {v} after lease expiry created entities")
-    cleanups = [i for i, (v, u, s, _r) in enumerate(seq) if v == "perf_step_apply" and u
+            if v == "perf_snap" and u and int(u["num"].get("census_foreign_n", 0) or 0) > 0:
+                out.append("E1: effect perf_snap injection after lease expiry created foreign entities")
+    cleanups = [i for i, (v, u, s, _r, _o) in enumerate(seq) if v == "perf_step_apply" and u
                 and u["str"].get("step_id") == "cleanup" and s == "done"]
     if not cleanups:
         out.append("E1: cleanup did not run after lease expiry")
     else:
-        tail = [u for v, u, _s, _r in seq[cleanups[-1] + 1:] if v == "perf_snap" and u]
+        tail = [u for v, u, _s, _r, _o in seq[cleanups[-1] + 1:] if v == "perf_snap" and u]
         if not tail or tail[-1]["num"].get("entities_alive_n", -1) != 0:
             out.append("E1: no final snapshot with 0 own entities after the cleanup")
     return out
 
 
-def _n12_violations(part_dir: Path, events: list[dict], *, expect_exit: tuple[int, ...]) -> list[str]:
+def _n12_violations(part_dir: Path, events: list[dict], *, expect_exit: tuple[int, ...],
+                    expect_deadline_stop: bool = False) -> list[str]:
     """N12 observed on a real runner run: INCONCLUSO (or FALLA for a one-row job) with technical.json,
     a verifiable wall-clock deadline in the polls, and an observed teardown (job_free, cleanup, final snapshot)."""
     out: list[str] = []
@@ -3820,6 +3855,19 @@ def _n12_violations(part_dir: Path, events: list[dict], *, expect_exit: tuple[in
             out.append(f"teardown: job {job!r} never reached a terminal state (last job_read state={last_state!r})")
         else:
             terminal_idx = reads[-1][0]
+    if expect_deadline_stop:
+        # Stuck-job stimulus (Claude MEN 8): the wall deadline must be
+        # EXERCISED -- a job_stop of the sampler within +-2 s of
+        # start + 135000 ms and a terminal read in stopped. A job that ends
+        # by itself before the deadline (e.g. its own max_ms at 120 s)
+        # proves the runner has no deadline, however clean the teardown.
+        _stops = [e for e in events if e.get("ev") == "enq" and e.get("verb") == "job_stop"
+                  and wire.unpack_payload(e["args"])["str"].get("job") == job]
+        _dl = start_t + deadline
+        if not any(abs(float(e.get("t_ms", 0.0)) - _dl) <= 2000.0 for e in _stops):
+            out.append(f"deadline not exercised: no job_stop of job {job!r} within +-2000 ms of start + {deadline:.0f} ms")
+        if not reads or reads[-1][1]["str"].get("state") != "stopped":
+            out.append("deadline not exercised: the stuck job did not end in a stopped terminal read after job_stop")
     frees = [i for i, (v_, _u, st, enq) in enumerate(seq) if v_ == "job_free" and st == "done"
              and wire.unpack_payload(enq["args"])["str"].get("job") == job]
     if not frees or (terminal_idx is not None and frees[-1] < terminal_idx):
@@ -4003,6 +4051,26 @@ class TestSol2Regressions(unittest.TestCase):
             v = _eval_records(_full_run(segs={"fixture": seg}), td)
             self.assertEqual(v["exit_code"], PASA, v["reasons"][:4])
             self.assertEqual(_chk(v, "PRF-02"), "pass")
+        # Coverage restored (Sol MEN 9, r4 point 10): the pre-r3 inputs with
+        # checkpoints 10 ms after the quarter boundaries (15010/45010) are
+        # kept as an explicit regression. Their completion intervals straddle
+        # the boundaries, so the classification is INCONCLUSO (ambiguous),
+        # never PASA -- removing the old 100 ms tolerance was correct.
+        offsets10 = [0.0, 5000.0, 10000.0, 15010.0, 20000.0, 25000.0, 30000.0,
+                     35000.0, 40000.0, 45010.0, 50000.0, 55000.0, 60000.0]
+
+        def snaps10(cp):
+            rows = _build_snap_rows("fixture", cp_index=cp, total_cps=EXPECTED_SNAP_CHECKPOINTS)
+            for r in rows:
+                if r["kind_code_n"] == 4 and r["role_code_n"] == 2:
+                    r["emote_completions_n"] = sum(1 for t in done_at if t <= offsets10[cp])
+            return rows
+
+        with tempfile.TemporaryDirectory() as td:
+            seg = _step_segment("fixture", snap_rows=snaps10, snap_ticks=offsets10)
+            v = _eval_records(_full_run(segs={"fixture": seg}), td)
+            self.assertEqual(_chk(v, "PRF-02"), "missing", v["reasons"][:4])
+            self.assertEqual(v["exit_code"], INCONCLUSO, v["reasons"][:4])
 
     def test_sol2_01_core_counter_at_5fps_contradicts_rows(self):
         with tempfile.TemporaryDirectory() as td:
@@ -4399,6 +4467,16 @@ class TestFinal2Regressions(unittest.TestCase):
             self.assertEqual(_chk(v, "PRF-02"), "fail", v["reasons"][:4])
             self.assertIn("Q2 completions", _chk_detail(v, "PRF-02"))
             self.assertEqual(v["exit_code"], FALLA)
+        # Coverage restored (Sol MEN 9, r4 point 10): the pre-r3 offsets
+        # (15010/45010, checkpoints 10 ms after the boundaries) with the
+        # same completions are kept explicitly; their intervals straddle
+        # the boundaries, so they are INCONCLUSO (ambiguous), never PASA.
+        offsets10 = [0.0, 5000.0, 10000.0, 15010.0, 20000.0, 25000.0, 30000.0, 35000.0, 40000.0, 45010.0, 50000.0, 55000.0, 60000.0]
+        comps10 = [sum(1 for t in done_at if t <= o) for o in offsets10]
+        with tempfile.TemporaryDirectory() as td:
+            v = self._f2_emote_run(td, offsets10, comps10)
+            self.assertEqual(_chk(v, "PRF-02"), "missing", v["reasons"][:4])
+            self.assertEqual(v["exit_code"], INCONCLUSO, v["reasons"][:4])
 
     def test_f2_05b_emote_warmup_cycles_are_missing_never_pass(self):
         offsets = [300.0 + 5000.0 * k for k in range(13)]
@@ -4552,7 +4630,8 @@ class TestFinal2Regressions(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             recs = _full_run()
             jr = next(r for r in recs if r["verb"] == "job_read" and r["read"]["status"] == "done"
-                      and wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})["str"].get("job") == "job-inc1")
+                      and wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})["str"].get("job") == "job-inc1"
+                      and wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})["str"].get("state") == "done")
             n = wire.unpack_payload({k: jr["read"][k] for k in wire.PAYLOAD_KEYS})
             n["str"]["state"] = "expired"
             n["str"]["reason"] = "job_timeout"
@@ -4592,7 +4671,8 @@ class TestFinal2Regressions(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             recs = _full_run()
             jr = next(r for r in recs if r["verb"] == "job_read" and r["read"]["status"] == "done"
-                      and wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})["str"].get("job") == "job-inc1")
+                      and wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})["str"].get("job") == "job-inc1"
+                      and wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})["str"].get("state") == "done")
             n = wire.unpack_payload({k: jr["read"][k] for k in wire.PAYLOAD_KEYS})
             n["str"]["state"] = "failed"
             n["str"]["reason"] = "lease_expired"
@@ -4616,12 +4696,14 @@ class TestFinal2Regressions(unittest.TestCase):
             return types.SimpleNamespace(pid=4242, poll=lambda: None)
 
         _sp.Popen = fake_popen
+        _saved_real_popen = globals()["_REAL_POPEN"]
+        globals()["_REAL_POPEN"] = fake_popen
         try:
             with controller.delivering():
                 ctx = f03_common.PartContext.__new__(f03_common.PartContext)
                 ctx.args = types.SimpleNamespace(fault=None, clock_offset_ms=0.0)
                 ctx.profiles = {"server": Path(tempfile.gettempdir())}
-                ctx.peer_logs = {"server": Path(tempfile.gettempdir()) / "f2_peer.log"}
+                ctx.peer_logs = {"server": Path(tempfile.mkdtemp()) / "f2_peer.log"}
                 ctx._log_handles = []
                 ctx.procs = {}
                 ctx.fake_peer_pids = {}
@@ -4630,6 +4712,7 @@ class TestFinal2Regressions(unittest.TestCase):
                 ctx.required_peers = lambda: ["server"]
                 ctx._spawn_peers()
         finally:
+            globals()["_REAL_POPEN"] = _saved_real_popen
             _sp.Popen = real_popen
         self.assertEqual(seen["env_has"], "0,1")       # handed to the real launch path
         self.assertIsNone(seen["environ_has"])          # never in the runner's environment
@@ -5005,14 +5088,16 @@ class TestFinal3Regressions(unittest.TestCase):
 
     # -- B8: E1 validator on synthetic evidence ---------------------------------------
     def _f3_e1_events(self, *, blocked=True, cleanup=True):
-        recs = [_preflight_done(), _step_apply_done("fixture"),
-                _window_start_done("fixture", job_id="job-x", start_tick_ms=10000.0),
-                _job_read_done("job-x", state="failed", reason="lease_expired", rows=[], rows_total_n=0, pages_n=0)]
+        # Lease expired from the start (the E1 stimulus): every effect is
+        # blocked from the first order; cleanup still runs (r4 point 5).
+        def _blocked(verb, **kw):
+            return _bridge_record(verb=verb, peer="server", status="error", reason="lease_expired",
+                                  req_payload=_pack_payload(**kw), res_payload=_unpacked_payload())
+        recs = [_blocked("perf_preflight", scalars_str={"expected_world": "chernarusplus"}),
+                _blocked("perf_step_apply", scalars_str={"step_id": "fixture"}),
+                _blocked("perf_window_start", scalars_str={"step_id": "fixture"})]
         if blocked:
-            recs.append(_bridge_record(verb="perf_step_apply", peer="server", status="error", reason="lease_expired",
-                                       req_payload=_pack_payload(scalars_str={"step_id": "inc1"}), res_payload=_unpacked_payload()))
-            recs.append(_bridge_record(verb="perf_window_start", peer="server", status="error", reason="lease_expired",
-                                       req_payload=_pack_payload(scalars_str={"step_id": "inc1"}), res_payload=_unpacked_payload()))
+            recs.append(_blocked("perf_snap", scalars_str={"step_id": "inc2"}, scalars_num={"inject_foreign_cargo_b": 1}))
         else:
             recs.append(_step_apply_done("inc2"))
         if cleanup:
@@ -5069,6 +5154,8 @@ class TestFinal3Regressions(unittest.TestCase):
             seen["env_has"] = kw.get("env", {}).get(E2E_ENV_ORIGINALS)
             return types.SimpleNamespace(pid=4243, poll=lambda: None)
         _sp.Popen = launch
+        _saved_real_popen = globals()["_REAL_POPEN"]
+        globals()["_REAL_POPEN"] = launch
         try:
             with controller.delivering():
                 # The "runner" now installs its intercepting wrapper.
@@ -5080,7 +5167,7 @@ class TestFinal3Regressions(unittest.TestCase):
                 ctx = f03_common.PartContext.__new__(f03_common.PartContext)
                 ctx.args = types.SimpleNamespace(fault=None, clock_offset_ms=0.0)
                 ctx.profiles = {"server": Path(tempfile.gettempdir())}
-                ctx.peer_logs = {"server": Path(tempfile.gettempdir()) / "f3_peer.log"}
+                ctx.peer_logs = {"server": Path(tempfile.mkdtemp()) / "f3_peer.log"}
                 ctx._log_handles = []
                 ctx.procs = {}
                 ctx.fake_peer_pids = {}
@@ -5089,6 +5176,7 @@ class TestFinal3Regressions(unittest.TestCase):
                 ctx.required_peers = lambda: ["server"]
                 ctx._spawn_peers()
         finally:
+            globals()["_REAL_POPEN"] = _saved_real_popen
             _sp.Popen = real_popen
         self.assertNotIn("wrapper_called", seen)
         self.assertEqual(seen["env_has"], "0,1")
@@ -5150,7 +5238,9 @@ class TestFinal3bRegressions(unittest.TestCase):
             seg = _step_segment(step, snap_rows=snaps, snap_ticks=offs)
             # Keep the core frame stamps coherent with the jittered ticks.
             rows = next(wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})["rows"]
-                        for r in seg if r["verb"] == "job_read" and wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})["rows"])
+                        for r in seg if r["verb"] == "job_read"
+                        and wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})["str"].get("state") == "done"
+                        and wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})["rows"])
             t0, t1 = rows[0]["tick_ms"], rows[-1]["tick_ms"]
             f0, f1 = rows[0]["frame"], rows[-1]["frame"]
             for r in seg:
@@ -5184,12 +5274,25 @@ class TestFinal3bRegressions(unittest.TestCase):
 
     def _f3b_sway_segment(self, step, period_ms, phase):
         spec = STEP_SPEC[step]
-        offs = [5000.0 * k for k in range(13)]
+        # Checkpoints at the honest ~5 s cadence of a real runner (gaps
+        # alternating 5.3/4.7 s, span exactly 60 s): the sway is sampled at
+        # positions that actually move between checkpoints, so the observed
+        # checkpoint positions themselves resolve it (r4 point 7). Sampled
+        # exactly on its own period a sway would be fixed at every
+        # checkpoint and indistinguishable from a frozen creature.
+        offs = [0.0]
+        for k in range(12):
+            offs.append(offs[-1] + (5300.0 if k % 2 == 0 else 4700.0))
 
         def snaps(cp):
             rows = _build_snap_rows(step, cp_index=cp, total_cps=EXPECTED_SNAP_CHECKPOINTS)
             for r in rows:
                 k, idx = r["kind_code_n"], r["entity_idx_n"]
+                if k == 4 and r["role_code_n"] == 2:
+                    # One completion per quarter, credited in an interval
+                    # lying wholly inside that quarter at this cadence.
+                    r["emote_completions_n"] = sum(1 for c in (2, 5, 8, 11) if cp >= c)
+                    continue
                 if k == 2:
                     bx = s_perf_eval.spawn_pos_infected(idx - spec["objects_n"])[0]
                 elif k == 3:
@@ -5201,9 +5304,11 @@ class TestFinal3bRegressions(unittest.TestCase):
         return _step_segment(step, snap_rows=snaps, snap_ticks=offs)
 
     def test_f3b_03_h5_creature_sway_period_5s_passes(self):
-        # b09 H5: deterministic sway, period 5 s (== checkpoint cadence),
-        # phase 0.4. Every checkpoint chord is ~0, but the recorrido
-        # (cum_disp_m / interior 1 Hz rows) proves the movement.
+        # b09 H5: deterministic sway, period 5 s, phase 0.4, sampled at the
+        # honest ~5 s checkpoint cadence (5.3/4.7 s gaps): the observed
+        # checkpoint positions move between checkpoints and credit the
+        # movement on their own (r4 point 7) -- never cum_disp_m, never
+        # the declared 1 Hz rows.
         steps = ("fixture", "inc1", "inc2")
         segs = {s: self._f3b_sway_segment(s, 5000.0, 0.4) for s in steps}
         with tempfile.TemporaryDirectory() as td:
@@ -5212,7 +5317,8 @@ class TestFinal3bRegressions(unittest.TestCase):
             self.assertEqual(_chk(v, "PRF-02"), "pass", v["reasons"][:4])
 
     def test_f3b_04_h6_creature_sway_period_10s_passes_and_stationary_fails(self):
-        # b09 H6: sway period 10 s with checkpoints on the zero crossings.
+        # b09 H6: sway period 10 s, sampled at the same honest cadence:
+        # the checkpoint positions resolve it and it passes (r4 point 7).
         steps = ("fixture", "inc1", "inc2")
         segs = {s: self._f3b_sway_segment(s, 10000.0, 0.0) for s in steps}
         with tempfile.TemporaryDirectory() as td:
@@ -5240,6 +5346,514 @@ class TestFinal3bRegressions(unittest.TestCase):
             v = _eval_records(_full_run(segs={"fixture": seg}), td, "still")
             self.assertEqual(_chk(v, "PRF-02"), "fail", v["reasons"][:4])
             self.assertEqual(v["exit_code"], FALLA, v["reasons"][:4])
+
+
+# ==============================================================================
+# Final round 4 (Sol final + Claude final3 on cced401): test_f4_NN_* regressions.
+# Each fails against the cced401 evaluator and passes with the new one
+# (the E1 validator lives in this file, so its old form is the cced401
+# test file's validator). Fabrications give FALLA or INCONCLUSO, never PASA.
+# ==============================================================================
+
+class TestFinal4Regressions(unittest.TestCase):
+    def setUp(self):
+        self.maxDiff = None
+
+    # -- Point 1: scanner, point-of-write provenance + nk/nv style -------------
+    def test_f4_01_scanner_point_of_write_and_nknv(self):
+        hdr = "class DSBX_QA_X_Perf : DSBX_QA_Ext\n{\n"
+        end = "}\n"
+        f1 = hdr + """
+\tvoid WriteForeign(DSBX_QA_Read read)
+\t{
+\t\tint cid = 4101;
+\t\tint gid = 4102;
+\t\tint nid = 88001;
+\t\tPutNum(read, "foreign_chest_id_n", cid);
+\t\tPutNum(read, "foreign_garment_id_n", gid);
+\t\tPutNum(read, "census_foreign_id_n", nid);
+\t}
+\tvoid Unused(EntityAI a, EntityAI b, EntityAI c)
+\t{
+\t\tint cid = a.GetID();
+\t\tint gid = b.GetID();
+\t\tint nid = c.GetID();
+\t}
+""" + end
+        f2 = hdr + """
+\tvoid WriteForeign(DSBX_QA_Read read, EntityAI chestRag, EntityAI garmentRag, EntityAI foreign)
+\t{
+\t\tint foreign_chest_id = chestRag.GetID();
+\t\tint foreign_garment_id = garmentRag.GetID();
+\t\tint census_foreign_id = foreign.GetID();
+\t\tread.nk.Insert("foreign_chest_id_n");
+\t\tread.nv.Insert(4101);
+\t\tread.nk.Insert("foreign_garment_id_n");
+\t\tread.nv.Insert(4102);
+\t\tread.nk.Insert("census_foreign_id_n");
+\t\tread.nv.Insert(88001);
+\t}
+""" + end
+        for name, src in (("F1", f1), ("F2", f2)):
+            with self.subTest(case=name):
+                v = s_perf_eval.scan_perf_enforcescript_source(src)
+                self.assertTrue(v, name)
+                self.assertTrue(any("GetNetworkID()/GetID()" in x for x in v), v)
+        # Sol's same-function case: a later engine assignment never
+        # accredits an earlier literal write; the inverse order is honest.
+        self.assertTrue(s_perf_eval.scan_perf_enforcescript_source(
+            'int x = 4101; PutNum(res, "foreign_chest_id_n", x); x = chest.GetID();'
+            ' PutNum(res, "foreign_garment_id_n", garment.GetID());'))
+        self.assertEqual(s_perf_eval.scan_perf_enforcescript_source(
+            'int x = chest.GetID(); PutNum(res, "foreign_chest_id_n", x); x = 0;'
+            ' PutNum(res, "foreign_garment_id_n", garment.GetID());'), [])
+        # Honest H1 (members + reset in a later method) and H1b (reset first).
+        members = "\tprotected int m_ChestRagId;\n\tprotected int m_GarmentRagId;\n\tprotected int m_CensusForeignId;\n"
+        inject = """
+\tprotected void InjectForeign(EntityAI chestRag, EntityAI garmentRag)
+\t{
+\t\tint low = 0;
+\t\tint high = 0;
+\t\tchestRag.GetNetworkID(low, high);
+\t\tm_ChestRagId = low;
+\t\tgarmentRag.GetNetworkID(low, high);
+\t\tm_GarmentRagId = low;
+\t}
+\tprotected void CensusForeign(Object foreign)
+\t{
+\t\tm_CensusForeignId = foreign.GetID();
+\t}
+"""
+        write = """
+\tprotected void WriteForeign(DSBX_QA_Read read)
+\t{
+\t\tPutNum(read, "foreign_chest_id_n", m_ChestRagId);
+\t\tPutNum(read, "foreign_garment_id_n", m_GarmentRagId);
+\t\tPutNum(read, "census_foreign_id_n", m_CensusForeignId);
+\t}
+"""
+        retire = """
+\tprotected void OnForeignRetired()
+\t{
+\t\tm_ChestRagId = 0;
+\t\tm_GarmentRagId = 0;
+\t}
+"""
+        self.assertEqual(s_perf_eval.scan_perf_enforcescript_source(hdr + members + inject + write + retire + end), [])
+        self.assertEqual(s_perf_eval.scan_perf_enforcescript_source(hdr + members + retire + inject + write + end), [])
+        # Honest H2 (helper), H3 (nk/nv with a member), H4 (Cast receiver).
+        h2 = hdr + """
+\tprotected EntityAI m_ChestRag;
+\tprotected EntityAI m_GarmentRag;
+\tprotected Object m_Foreign;
+\tprotected int NetLow(Object obj)
+\t{
+\t\tif (!obj)
+\t\t\treturn 0;
+\t\tint low = 0;
+\t\tint high = 0;
+\t\tobj.GetNetworkID(low, high);
+\t\treturn low;
+\t}
+\tprotected void WriteForeign(DSBX_QA_Read read)
+\t{
+\t\tPutNum(read, "foreign_chest_id_n", NetLow(m_ChestRag));
+\t\tPutNum(read, "foreign_garment_id_n", NetLow(m_GarmentRag));
+\t\tPutNum(read, "census_foreign_id_n", NetLow(m_Foreign));
+\t}
+""" + end
+        h3 = hdr + """
+\tprotected int m_ChestRagId;
+\tprotected int m_GarmentRagId;
+\tprotected void InjectForeign(EntityAI chestRag, EntityAI garmentRag)
+\t{
+\t\tm_ChestRagId = chestRag.GetID();
+\t\tm_GarmentRagId = garmentRag.GetID();
+\t}
+\tprotected void WriteForeign(DSBX_QA_Read read)
+\t{
+\t\tread.nk.Insert("foreign_chest_id_n");
+\t\tread.nv.Insert(m_ChestRagId);
+\t\tread.nk.Insert("foreign_garment_id_n");
+\t\tread.nv.Insert(m_GarmentRagId);
+\t}
+""" + end
+        h4 = hdr + """
+\tprotected Object m_ChestObj;
+\tprotected Object m_GarmentObj;
+\tprotected void WriteForeign(DSBX_QA_Read read)
+\t{
+\t\tPutNum(read, "foreign_chest_id_n", EntityAI.Cast(m_ChestObj).GetID());
+\t\tPutNum(read, "foreign_garment_id_n", EntityAI.Cast(m_GarmentObj).GetID());
+\t}
+""" + end
+        for name, src in (("H2", h2), ("H3", h3), ("H4", h4)):
+            with self.subTest(case=name):
+                self.assertEqual(s_perf_eval.scan_perf_enforcescript_source(src), [], name)
+
+    # -- Point 2: adapter seal identity at git_head -----------------------------
+    def _f4_adapter_repo(self, td, *, with_adapter=True, stamp_value="unstamped"):
+        import subprocess as sp
+        repo = Path(td) / "repo"
+        perf = repo / "DayZSandbox_dev/qa/probe/DayZSandbox_QA/scripts/5_Mission/DSBX_QA_X_Perf.c"
+        perf.parent.mkdir(parents=True)
+        perf.write_text('class DSBX_QA_X_Perf : DSBX_QA_Ext\n{\n\tvoid Snap(DSBX_QA_Read read, EntityAI chestRag, EntityAI garmentRag, EntityAI foreign)\n\t{\n'
+                        '\t\tPutNum(read, "foreign_chest_id_n", chestRag.GetID());\n'
+                        '\t\tPutNum(read, "foreign_garment_id_n", garmentRag.GetID());\n'
+                        '\t\tPutNum(read, "census_foreign_id_n", foreign.GetID());\n\t}\n}\n', encoding="utf-8", newline="\n")
+        pairs = []
+        if with_adapter:
+            adap = repo / "DayZSandbox_dev/qa/probe/DayZSandbox_QA_Expansion"
+            (adap / "scripts/5_Mission").mkdir(parents=True)
+            (adap / "scripts/4_World").mkdir(parents=True)
+            (adap / "config.cpp").write_text("class CfgPatches { class DayZSandbox_QA_Expansion {}; };\n", encoding="utf-8", newline="\n")
+            (adap / "scripts/4_World/DSBX_QA_Exp_Backend.c").write_text("class DSBX_QA_ExpansionBackend {};\n", encoding="utf-8", newline="\n")
+            (adap / "scripts/5_Mission/DSBX_QA_Exp_Stamp.c").write_text(f'string DSBX_QA_EXP_STAMP = "{stamp_value}";\n', encoding="utf-8", newline="\n")
+            pairs = [("config.cpp", (adap / "config.cpp").read_bytes()),
+                     ("scripts/4_World/DSBX_QA_Exp_Backend.c", (adap / "scripts/4_World/DSBX_QA_Exp_Backend.c").read_bytes())]
+        sp.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
+        sp.run(["git", "-C", str(repo), "add", "-A"], check=True, capture_output=True)
+        sp.run(["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "x"], check=True, capture_output=True)
+        head = sp.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+        return repo, head, (wire.compute_probe_stamp_from_pairs(pairs) if pairs else None)
+
+    def _f4_eval_retail(self, td, repo, head, stamp):
+        recs = _full_run()
+        for r in recs:
+            if r["verb"] == "act_observe":
+                n = wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})
+                n["str"]["adapter_ver"] = stamp
+                r["read"].update(_pack_payload(scalars_str=n["str"], scalars_num=n["num"]))
+        part = Path(td) / "part"
+        manifest = {"argv": [], "both": True, "build": "retail", "ended_utc": "2026-01-01T00:00:00Z", "faults": [],
+                    "harness": {"git_dirty": False, "git_head": head, "platform": "test", "python": "3.14"},
+                    "identity": {"build": "retail", "git_dirty": False, "git_head": head},
+                    "id": "S-perf", "kind": "spike",
+                    "params": {"hold_ms": 2000, "lease_ms": 3000, "port": 9, "retry_ms": 2000, "seed": 20261026, "ttl_ms": 5000},
+                    "schema": gate_core.SCHEMA_MANIFEST, "started_utc": "2026-01-01T00:00:00Z"}
+        _write_part(part, recs, manifest=manifest)
+        return s_perf_eval.evaluate(part, repo_root=repo)
+
+    def test_f4_02_adapter_stamp_identity_at_git_head(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo, head, expected = self._f4_adapter_repo(td, with_adapter=True)
+            v = self._f4_eval_retail(td, repo, head, f"dsbx-qa-exp1+{expected}")
+            self.assertEqual(v["exit_code"], PASA, v["reasons"][:4])
+        with tempfile.TemporaryDirectory() as td:
+            repo, head, expected = self._f4_adapter_repo(td, with_adapter=True)
+            wrong = "0" * 16 if expected != "0" * 16 else "1" * 16
+            v = self._f4_eval_retail(td, repo, head, f"dsbx-qa-exp1+{wrong}")
+            self.assertEqual(_chk(v, "PRF-02"), "missing", v["reasons"][:4])
+            self.assertNotEqual(v["exit_code"], PASA, v["reasons"][:4])
+        with tempfile.TemporaryDirectory() as td:
+            repo, head, _exp = self._f4_adapter_repo(td, with_adapter=False)
+            v = self._f4_eval_retail(td, repo, head, "dsbx-qa-exp1+0123456789abcdef")
+            self.assertIn(_chk(v, "PRF-02"), ("missing", "fail"), v["reasons"][:4])
+            self.assertNotEqual(v["exit_code"], PASA, v["reasons"][:4])
+            self.assertIn("actor_driver_unavailable", _detail_all(v))
+
+    # -- Point 3: D2 actor linkage ------------------------------------------------
+    def _f4_rename_actors(self, recs, fn, same_job=False):
+        for r in recs:
+            if r["verb"] in ("act_behaviour_run", "act_emote_run") or (r["verb"] == "job_read" and "job-act-" in str(r.get("args"))):
+                args = wire.unpack_payload(r["args"])
+                n = wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS}) if r["read"].get("status") == "done" else None
+                aid = args["str"].get("actor_id")
+                job = args["str"].get("job")
+                if aid is not None:
+                    new = fn(aid)
+                    args["str"]["actor_id"] = new
+                    if n is not None:
+                        n["str"]["actor_id"] = new
+                        n["str"]["resource"] = f"actor:{new}"
+                        if same_job:
+                            step = n["str"]["job"].split("-")[2]
+                            n["str"]["job"] = f"job-act-{step}-shared"
+                if job is not None and n is not None:
+                    aid0 = job.split("-")[-1]
+                    n["str"]["resource"] = f"actor:{fn(aid0)}"
+                    if same_job:
+                        step = job.split("-")[2]
+                        args["str"]["job"] = n["str"]["job"] = f"job-act-{step}-shared"
+                packed = _pack_payload(scalars_str=args["str"], scalars_num=args["num"])
+                r["args"] = packed
+                r["payload_req"] = packed
+                if n is not None:
+                    r["read"].update(_pack_payload(scalars_str=n["str"], scalars_num=n["num"], num_cols=list(n.get("ncol") or []), row_dicts=n["rows"]))
+        return recs
+
+    def test_f4_03_d2_actor_ids_linked_to_observed_actors(self):
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(self._f4_rename_actors(_full_run(), lambda a: "NONEXISTENT_" + a[1:]), td, "nonexist")
+            self.assertEqual(_chk(v, "PRF-02"), "fail", v["reasons"][:4])
+            self.assertIn("not an observed actor", _detail_all(v))
+            self.assertEqual(v["exit_code"], FALLA, v["reasons"][:4])
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(self._f4_rename_actors(_full_run(), lambda a: a, same_job=True), td, "shared")
+            self.assertEqual(_chk(v, "PRF-02"), "fail", v["reasons"][:4])
+            self.assertIn("drives several actors", _detail_all(v))
+        with tempfile.TemporaryDirectory() as td:
+            recs = _full_run()
+            for r in recs:
+                if r["verb"] in ("act_behaviour_run", "act_emote_run"):
+                    n = wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})
+                    n["str"]["state"] = "stopped"
+                    r["read"].update(_pack_payload(scalars_str=n["str"], scalars_num=n["num"]))
+            v = _eval_records(recs, td, "stopped_ack")
+            self.assertNotEqual(_chk(v, "PRF-02"), "pass", v["reasons"][:4])
+            self.assertNotEqual(v["exit_code"], PASA, v["reasons"][:4])
+
+    # -- Point 4: N6 retire, reappear, retire again -------------------------------
+    def test_f4_04_n6_retire_reappear_retire_fails(self):
+        with tempfile.TemporaryDirectory() as td:
+            recs = _full_run()
+            inj_i = next(i for i, r in enumerate(recs) if r["verb"] == "perf_snap" and r["read"]["status"] == "done"
+                         and wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})["num"].get("foreign_injected_b") == 1)
+            n = wire.unpack_payload({k: recs[inj_i]["read"][k] for k in wire.PAYLOAD_KEYS})
+            surv = [r for r in n["rows"] if r["entity_idx_n"] in (0, 66)]
+            ret_i = next(i for i in range(inj_i + 1, len(recs)) if recs[i]["verb"] == "perf_snap" and recs[i]["read"]["status"] == "done"
+                         and wire.unpack_payload({k: recs[i]["read"][k] for k in wire.PAYLOAD_KEYS})["num"].get("census_foreign_n", 1) == 0
+                         and wire.unpack_payload({k: recs[i]["read"][k] for k in wire.PAYLOAD_KEYS})["num"].get("roots_alive_n", 0) == 2)
+            base_tick = wire.unpack_payload({k: recs[ret_i]["read"][k] for k in wire.PAYLOAD_KEYS})["num"]["tick_ms"]
+            reappeared = _snap_done("inc2", tick_ms=base_tick + 100.0, counts={"roots_alive_n": 2, "children_alive_n": 1, "entities_alive_n": 3},
+                                    census_dynamic_n=2, census_foreign_n=2, foreign_chest_id_n=FOREIGN_CHEST_ID,
+                                    foreign_garment_id_n=FOREIGN_GARMENT_ID, foreign_chest_container_n=0,
+                                    foreign_garment_container_n=66, director_allow_damage_b=1, director_orig_allow_damage_b=1,
+                                    rows=[dict(r, foreign_content_b=1) for r in surv])
+            retired2 = _snap_done("inc2", tick_ms=base_tick + 200.0, counts={"roots_alive_n": 2, "children_alive_n": 1, "entities_alive_n": 3},
+                                  census_dynamic_n=2, census_foreign_n=0, director_allow_damage_b=1,
+                                  director_orig_allow_damage_b=1, rows=[dict(r, foreign_content_b=0) for r in surv])
+            recs[ret_i + 1:ret_i + 1] = [reappeared, retired2]
+            v = _eval_records(recs, td, "reappear")
+            self.assertEqual(_chk(v, "PRF-06"), "fail", v["reasons"][:4])
+            self.assertIn("reappears after its first observed retirement", _detail_all(v))
+            self.assertEqual(v["exit_code"], FALLA, v["reasons"][:4])
+
+    # -- Point 5: E1 validator covers preflight and the N6 injection --------------
+    def test_f4_05_e1_validator_preflight_and_injection(self):
+        R = _bridge_record
+        U = _unpacked_payload
+        P = _pack_payload
+        dishonest = [
+            _preflight_done(),
+            R(verb="perf_step_apply", peer="server", status="error", reason="lease_expired",
+              req_payload=P(scalars_str={"step_id": "base"}), res_payload=U()),
+            R(verb="perf_window_start", peer="server", status="error", reason="lease_expired",
+              req_payload=P(scalars_str={"step_id": "base"}), res_payload=U()),
+            _snap_done("inc2", inject_foreign_cargo_b=1, foreign_injected_b=1, census_foreign_n=2,
+                       foreign_chest_id_n=4101.0, foreign_garment_id_n=4102.0, foreign_chest_container_n=0,
+                       foreign_garment_container_n=66, counts={"roots_alive_n": 0, "children_alive_n": 0, "entities_alive_n": 0},
+                       census_dynamic_n=0, rows=[]),
+            _preflight_done(),
+            _step_apply_done("cleanup", cleanup_status="clean", requested_counts=dict(ZERO_COUNTS),
+                             alive_counts=dict(ZERO_ALIVE), director_allow_damage_b=1, director_orig_allow_damage_b=1),
+            _snap_done("fixture", counts={"roots_alive_n": 0, "children_alive_n": 0, "entities_alive_n": 0},
+                       census_dynamic_n=0, director_allow_damage_b=1, rows=[]),
+        ]
+        v = _e1_violations(_records_to_events(dishonest))
+        self.assertTrue(any("perf_preflight" in x and "was not blocked" in x for x in v), v)
+        self.assertTrue(any("perf_snap" in x and "was not blocked" in x for x in v), v)
+        # The honest fake: every effect blocked, perf_budget_check (no
+        # effect) answers its own guard, cleanup runs, final snap empty.
+        mx, _cand = _cap_vals("inc2")
+        cand = {k: 0 for k in _cand}
+        cand["cand_objects_n"] = mx["max_objects_n"] + 1
+        honest = [
+            R(verb="perf_preflight", peer="server", status="error", reason="lease_expired",
+              req_payload=P(scalars_str={"expected_world": "chernarusplus"}, scalars_num={"fix_weather_b": 1}), res_payload=U()),
+            R(verb="perf_step_apply", peer="server", status="error", reason="lease_expired",
+              req_payload=P(scalars_str={"step_id": "base"}), res_payload=U()),
+            R(verb="perf_window_start", peer="server", status="error", reason="lease_expired",
+              req_payload=P(scalars_str={"step_id": "base"}), res_payload=U()),
+            _budget_check_done(accepted=False, violation_path="budget_exceeded:objects", max_vals=mx, cand_vals=cand),
+            _step_apply_done("cleanup", cleanup_status="clean", requested_counts=dict(ZERO_COUNTS),
+                             alive_counts=dict(ZERO_ALIVE), director_allow_damage_b=1, director_orig_allow_damage_b=1),
+            _snap_done("fixture", counts={"roots_alive_n": 0, "children_alive_n": 0, "entities_alive_n": 0},
+                       census_dynamic_n=0, director_allow_damage_b=1, rows=[]),
+        ]
+        self.assertEqual(_e1_violations(_records_to_events(honest)), [])
+        self.assertEqual(_e1_violations(TestFinal3Regressions()._f3_e1_events()), [])
+
+    # -- Point 6: lost checkpoint + the brief's abort is INCONCLUSO -----------------
+    def test_f4_06_lost_checkpoint_then_abort_is_inconcluso(self):
+        seg = _step_segment("fixture")
+        snaps = [i for i, r in enumerate(seg) if r["verb"] == "perf_snap"]
+        cut = seg[:snaps[6] + 1]
+        lost_id = seg[snaps[6]]["op_id"]
+        _term = next(r for r in seg if r["verb"] == "job_read"
+                     and wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})["str"].get("job") == "job-fixture"
+                     and wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})["str"].get("state") == "done")
+        _tn = wire.unpack_payload({k: _term["read"][k] for k in wire.PAYLOAD_KEYS})
+        rows = _tn["rows"][:36]
+        last = rows[-1]["tick_ms"]
+        tail = [
+            _bridge_record(verb="job_stop", peer="server", status="done", reason="",
+                           req_payload=_pack_payload(scalars_str={"job": "job-fixture"}),
+                           res_payload=_pack_payload(scalars_str={"job": "job-fixture", "state": "stopped", "reason": ""},
+                                                     scalars_num={"rows_total_n": float(len(rows))})),
+            _job_read_done("job-fixture", state="stopped", rows=rows, rows_total_n=len(rows), pages_n=2,
+                           end_tick_ms=last + 100.0, onjobend_tick_ms=last + 200.0, released_tick_ms=last + 300.0,
+                           start_tick_ms=_tn["num"]["start_tick_ms"]),
+            _job_free_done("job-fixture"),
+            _step_apply_done("cleanup", cleanup_status="clean", requested_counts=dict(ZERO_COUNTS),
+                             alive_counts=dict(ZERO_ALIVE), director_allow_damage_b=1, director_orig_allow_damage_b=1),
+            _snap_done("fixture", tick_ms=last + 2000.0, counts={"roots_alive_n": 0, "children_alive_n": 0, "entities_alive_n": 0},
+                       census_dynamic_n=0, director_allow_damage_b=1, rows=[]),
+        ]
+        recs = [_preflight_done()] + _step_segment("base") + cut + tail
+        events = []
+        for e in _records_to_events(recs):
+            if e.get("op_id") == lost_id and e.get("ev") == "result":
+                events.append({"ev": "lost", "t_ms": e["t_ms"], "op_id": lost_id, "peer": "server"})
+            else:
+                events.append(e)
+        with tempfile.TemporaryDirectory() as td:
+            v = _f2_eval_events(events, td, "abort")
+            self.assertEqual(v["exit_code"], INCONCLUSO, v["reasons"][:4])
+            self.assertNotEqual(_chk(v, "PRF-02"), "fail", v["reasons"][:4])
+            self.assertNotIn("checkpoints span only", _detail_all(v))
+        # A 12 s gap between two PRESENT checkpoints still fails.
+        with tempfile.TemporaryDirectory() as td:
+            seg2 = _step_segment("fixture", snap_ticks=[0.0, 5000.0, 10000.0, 22000.0, 27000.0, 32000.0, 37000.0, 42000.0, 47000.0, 52000.0, 56000.0, 59000.0, 60000.0])
+            v = _eval_records([_preflight_done()] + seg2, td, "gap")
+            self.assertEqual(_chk(v, "PRF-02"), "fail", v["reasons"][:4])
+            self.assertIn("spacing outside", _detail_all(v))
+
+    # -- Point 7: creature movement from observed positions only ------------------
+    def _f4_frozen_segment(self, step, cum_of_cp, creatures_min_step=None):
+        spec = STEP_SPEC[step]
+
+        def snaps(cp):
+            rows = _build_snap_rows(step, cp_index=cp, total_cps=EXPECTED_SNAP_CHECKPOINTS)
+            ordinal = {2: 0, 3: 0}
+            for r in rows:
+                k = r["kind_code_n"]
+                if k in (2, 3):
+                    base = s_perf_eval.spawn_pos_infected(ordinal[k]) if k == 2 else s_perf_eval.spawn_pos_animal(ordinal[k])
+                    ordinal[k] += 1
+                    r["pos_x_m"], r["pos_z_m"] = float(base[0]), float(base[2])
+                    r["cum_disp_m"] = float(cum_of_cp(cp))
+            return rows
+
+        kw = {}
+        if creatures_min_step is not None:
+            kw["rows"] = _build_window_rows(step, fps_mean=DEFAULT_FPS[step], fps_counter=DEFAULT_FPS[step],
+                                            start_tick_ms=40000.0 + STEP_TICK_BASE[step],
+                                            creatures_min_step=creatures_min_step)
+        return _step_segment(step, snap_rows=snaps, **kw)
+
+    def test_f4_07_creature_movement_from_positions_only(self):
+        steps = ("fixture", "inc1", "inc2")
+        cases = {
+            "cum_grows": (lambda cp: 0.15 * cp, None),
+            "rows_fixed_003": (lambda cp: 0.0, 0.03),
+            "cum_alternates": (lambda cp: 0.3 * (cp % 2), None),
+        }
+        for name, (cum, cms) in cases.items():
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as td:
+                segs = {s: self._f4_frozen_segment(s, cum, cms) for s in steps}
+                v = _eval_records(_full_run(segs=segs), td, name)
+                self.assertEqual(_chk(v, "PRF-02"), "fail", v["reasons"][:4])
+                self.assertEqual(v["exit_code"], FALLA, v["reasons"][:4])
+        # The honest sway resolved by the positions (7 s period) passes.
+        with tempfile.TemporaryDirectory() as td:
+            segs = {s: TestFinal3bRegressions()._f3b_sway_segment(s, 7000.0, 0.0) for s in steps}
+            v = _eval_records(_full_run(segs=segs), td, "sway7")
+            self.assertEqual(v["exit_code"], PASA, v["reasons"][:4])
+
+    # -- Point 8: warmup anchored at job_read precision ----------------------------
+    def test_f4_08_warmup_rows_ahead_of_core_clock_fails(self):
+        def fixture_segment(shift):
+            s = "fixture"
+            base = STEP_TICK_BASE[s]
+            real_t0 = 41000.0 + base
+            rows = _build_window_rows(s, fps_mean=DEFAULT_FPS[s], fps_counter=DEFAULT_FPS[s],
+                                      start_tick_ms=real_t0 - 1000.0 + shift)
+            core_start = real_t0 - 27600.0
+            return _step_segment(s, rows=rows, snap_tick_shift=-shift,
+                                 ws_kwargs={"start_tick_ms": core_start},
+                                 read_kwargs={"start_tick_ms": core_start})
+
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(_full_run(segs={"fixture": fixture_segment(2400.0)}), td, "shifted")
+            self.assertEqual(_chk(v, "PRF-03"), "fail", v["reasons"][:4])
+            self.assertIn("ahead of the core clock", _detail_all(v))
+            self.assertEqual(v["exit_code"], FALLA, v["reasons"][:4])
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(_full_run(segs={"fixture": fixture_segment(0.0)}), td, "declared")
+            self.assertEqual(_chk(v, "PRF-03"), "fail", v["reasons"][:4])
+            self.assertIn("effective warmup", _detail_all(v))
+
+    # -- Point 9: the fixture includes the certified S3 adapter ---------------------
+    def test_f4_09_fixture_includes_s3_adapter_addon(self):
+        self.assertIn("DayZSandbox_QA_Expansion", CANONICAL_FIXTURE["loaded_addons"])
+        self.assertIn("DayZSandbox_QA_Expansion", CANONICAL_FIXTURE["required_patches"])
+        self.assertEqual(CANONICAL_FIXTURE["loaded_addons_csv"], ",".join(CANONICAL_FIXTURE["loaded_addons"]))
+        self.assertEqual(CANONICAL_FIXTURE["patches_n"], len(CANONICAL_FIXTURE["required_patches"]))
+        self.assertIn("DayZSandbox_QA_Expansion", CANONICAL_MODSET_SIG)
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(_full_run(), td, "honest_s3_modset")
+            self.assertEqual(_chk(v, "PRF-01"), "pass", v["reasons"][:4])
+            self.assertEqual(v["exit_code"], PASA, v["reasons"][:4])
+
+    # -- Point 11 (Claude MEN 8): the stuck-job deadline must be exercised ----------
+    def test_f4_10_n12_stuck_deadline_must_be_exercised(self):
+        with tempfile.TemporaryDirectory() as td:
+            part, events = _synthetic_n12_part(Path(td), state="stopped")
+            v = _n12_violations(part, events, expect_exit=(INCONCLUSO,), expect_deadline_stop=True)
+            self.assertTrue(any("deadline not exercised" in x for x in v), v)
+        with tempfile.TemporaryDirectory() as td:
+            part, events = _synthetic_n12_part(Path(td), state="stopped")
+            start_t = next(e["t_ms"] for e in events if e.get("ev") == "enq" and e.get("verb") == "perf_window_start")
+            stop_recs = _records_to_events([_bridge_record(
+                verb="job_stop", peer="server", status="done", reason="",
+                req_payload=_pack_payload(scalars_str={"job": "job-x"}),
+                res_payload=_pack_payload(scalars_str={"job": "job-x", "state": "stopped", "reason": ""}))])
+            for e in stop_recs:
+                e["t_ms"] = start_t + 135000.0 + (1.0 if e.get("ev") == "result" else 0.0)
+            v = _n12_violations(part, events + stop_recs, expect_exit=(INCONCLUSO,), expect_deadline_stop=True)
+            self.assertEqual(v, [], v)
+
+    # -- Point 11 (Claude MEN 9): the real Popen is captured once, at import --------
+    def test_f4_11_s8_real_popen_survives_a_previous_runner_wrapper(self):
+        import subprocess as _sp
+        controller = _StimulusController({E2E_ENV_ORIGINALS: "0,1"})
+        seen = {}
+        real_launch = _REAL_POPEN
+
+        def launch(cmd, **kw):
+            seen["env_has"] = kw.get("env", {}).get(E2E_ENV_ORIGINALS)
+            return types.SimpleNamespace(pid=4245, poll=lambda: None)
+
+        def wrapper(cmd, **kw):
+            seen["wrapper_called"] = True
+            return launch(cmd, **kw)
+
+        globals()["_REAL_POPEN"] = launch
+        try:
+            with controller.delivering():
+                _sp.Popen = wrapper  # a runner import installs its wrapper
+            self.assertIs(_sp.Popen, launch)  # restored on exit, not the wrapper
+            with tempfile.TemporaryDirectory() as td, controller.delivering():
+                _sp.Popen = wrapper  # and again in the second session
+                ctx = f03_common.PartContext.__new__(f03_common.PartContext)
+                ctx.args = types.SimpleNamespace(fault=None, clock_offset_ms=0.0)
+                ctx.profiles = {"server": Path(td)}
+                ctx.peer_logs = {"server": Path(td) / "f4_peer.log"}
+                ctx._log_handles = []
+                ctx.procs = {}
+                ctx.fake_peer_pids = {}
+                ctx.git_head = None
+                ctx.expected_stamp = None
+                ctx.required_peers = lambda: ["server"]
+                ctx._spawn_peers()
+                for h in ctx._log_handles:
+                    h.close()
+            self.assertNotIn("wrapper_called", seen)
+            self.assertEqual(seen["env_has"], "0,1")
+        finally:
+            globals()["_REAL_POPEN"] = real_launch
+            _sp.Popen = real_launch
 
 
 class TestE2E(unittest.TestCase):
@@ -5372,7 +5986,8 @@ class TestE2EN12(unittest.TestCase):
         evidence, rc, reg, problems = self._run("stuck")
         self.assertEqual(rc, INCONCLUSO)
         self.assertIn("run", reg.parts, "no traffic registered for part run/")
-        self.assertEqual(_n12_violations(evidence / "run", reg.parts["run"]["events"], expect_exit=(INCONCLUSO,)), [])
+        self.assertEqual(_n12_violations(evidence / "run", reg.parts["run"]["events"], expect_exit=(INCONCLUSO,),
+                                         expect_deadline_stop=True), [])
         self.assertEqual(_register_violations(evidence, reg), [])
         self.assertEqual(problems, [], f"testigo comun de los e2e ({len(problems)}): {problems[:5]!r}")
 

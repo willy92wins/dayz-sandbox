@@ -10,19 +10,21 @@
     "DayZExpansion_AI",
     "DayZExpansion_AI_Scripts",
     "DayZExpansion_Core_Scripts",
-    "DayZSandbox_QA"
+    "DayZSandbox_QA",
+    "DayZSandbox_QA_Expansion"
   ],
-  "loaded_addons_csv": "DayZExpansion_AI,DayZExpansion_AI_Scripts,DayZExpansion_Core_Scripts,DayZSandbox_QA",
+  "loaded_addons_csv": "DayZExpansion_AI,DayZExpansion_AI_Scripts,DayZExpansion_Core_Scripts,DayZSandbox_QA,DayZSandbox_QA_Expansion",
   "required_patches": [
     "DZ_Data",
     "DZ_Characters",
     "DayZExpansion_AI",
     "DayZExpansion_AI_Scripts",
     "DayZExpansion_Core_Scripts",
-    "DayZSandbox_QA"
+    "DayZSandbox_QA",
+    "DayZSandbox_QA_Expansion"
   ],
-  "patches_n": 6,
-  "modset_sig": "world=chernarusplus;addons=DayZExpansion_AI,DayZExpansion_AI_Scripts,DayZExpansion_Core_Scripts,DayZSandbox_QA;patches_n=6",
+  "patches_n": 7,
+  "modset_sig": "world=chernarusplus;addons=DayZExpansion_AI,DayZExpansion_AI_Scripts,DayZExpansion_Core_Scripts,DayZSandbox_QA,DayZSandbox_QA_Expansion;patches_n=7",
   "required_classes": {
     "object": "SeaChest",
     "infected": "ZmbM_CitizenASkinny_Base",
