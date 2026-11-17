@@ -469,6 +469,7 @@ def _build_positive_take_rows(
     key_flow: tuple = ((0,), (0,), (0,)),
     post_steps: int = 38,
     dup_terminal: bool = False,
+    hold_pending: bool = False,
 ):
     """Filas de una toma completa (arm, observador del servidor, watch del cliente, estimulos y metadatos)."""
     keyframes = fixture["camera_path"]["keyframes"]
@@ -631,7 +632,8 @@ def _build_positive_take_rows(
     if key_stop:
         _apply_frame_bits(
             frames_all, press_tick=press_tick, hold_ms=hold_ms,
-            pending=(press_tick + 1.0, max(ack_ticks)) if (key_stop and len(sent_seqs) > 1) else None,
+            pending=(press_tick + 1.0, press_tick + 9000.0) if hold_pending
+            else ((press_tick + 1.0, max(ack_ticks)) if len(sent_seqs) > 1 else None),
         )
 
     cli.extend(frames_active)
@@ -802,7 +804,7 @@ def _emit_s0(b, ctx):
         read_str={"adapter_ver": ADAPTER_VER, "observer_stamp": b.probe_ver}, read_num={"observer_ok_b": 1, "scene_ok_b": 1},
     )
     conflict = [("UAGear", "kF9")] if ctx["mutant"] == "conflicto_tecla_ignorado" else []
-    _binding_op(b, "audit_candidates", [], conflict_rows=[("UAGear", "kG")] + conflict)
+    _binding_op(b, "audit_candidates", list(ctx["fixture"]["candidate_keys"]), conflict_rows=[("UAGear", "kG")] + conflict)
     _emit_take_meta(b, prefix + "keydef", "S0a", "keydef", 1)
     _binding_op(b, "bind_key", ["kF10"], target_key="kF10")
 
@@ -870,11 +872,12 @@ def _emit_main_series(b, ctx):
             )
             b.scenario_rows.append(meta_r)
             b.scenario_rows.extend(stim_r)
-            b.emit_take_jobs(tid, arm_r, srv_r, cli_r, mode=mode, arm_extra_s={"stop_inject": "none"})
             if mut == "peer_reiniciado_en_toma" and stage == "S1" and rep == 2:
-                b.clock(base + 5500.0)
-                b.emit_op("server", "take_scene_prep", args_str={"op": "restart_epoch"}, read_num={"srv_epoch": b.epoch + 1})
+                # El cambio de epoch se produce a los 1200 ms de la toma y la interrumpe en ese momento.
+                b.emit_op("server", "take_scene_prep", args_str={"op": "restart_epoch"},
+                          read_num={"srv_epoch": b.epoch + 1}, deliver_at=base + 1300.0)
                 b.epoch += 1
+            b.emit_take_jobs(tid, arm_r, srv_r, cli_r, mode=mode, arm_extra_s={"stop_inject": "none"})
             b.emit_pings(stage, rep, base, phases=("post",))
 
     def s1_extra(rep):
@@ -1108,7 +1111,7 @@ def _key_take(b, ctx, label, case, rep, base, *, flow, inject, arm_n=None, stim_
         b.emit_pings("S3c", rep, base, phases=("pre",))
     arm_r, srv_r, cli_r, stim_r, meta_r = _build_positive_take_rows(
         ctx["fixture"], tid, "S3c", rep, base, mode="rpc", origin=origin, epoch=b.epoch, stim_offset=stim_offset,
-        key_flow=flow, post_steps=4,
+        key_flow=flow, post_steps=4, hold_pending=(inject == "hold_all_ack"),
     )
     meta_r["case_id"] = case
     for s in stim_r:
@@ -1206,7 +1209,8 @@ def _emit_s3c(b, ctx):
     b.clock(399000.0)
     _key_take(b, ctx, "dreq", "drop_first_req", 1, 400000.0, flow=((0, 1), (1,), (1,)), inject="drop_first_req", ping=True)
     _key_take(b, ctx, "dack", "drop_first_ack", 2, 410000.0, flow=((0, 1), (0, 1), (1,)), inject="drop_first_ack")
-    _key_take(b, ctx, "sim", "simul_key_and_web", 3, 420000.0, flow=((0,), (0,), (0,)), inject="none")
+    _tid_sim, _s_sim, _c_sim = _key_take(b, ctx, "sim", "simul_key_and_web", 3, 420000.0, flow=((0,), (0,), (0,)), inject="none")
+    _emit_stim(b, _tid_sim, "S3c", "simul_key_and_web", "web_stop", 420000.0 + 1520.0)
     b.emit_op("server", "take_stop", args_str={"take_id": prefix + "sim", "origin": "web"},
               read_str={"take_state": "parada", "take_origin": "juego"},
               read_num={"transitions_n": 1, "restorations_n": 1, "allow_dmg_post_b": 1, "pending_cues_n": 0,
@@ -1485,6 +1489,8 @@ def edit_job(bridge_rows, job_prefix, fn):
     new = fn(allrows)
     for i, (ev, unp) in enumerate(pages):
         unp["rows"] = new[4 * i: 4 * i + 4] if i < len(pages) - 1 else new[4 * i:]
+        unp["num"]["rows_total_n"] = len(new)
+        unp["num"]["pages_n"] = len(pages)
         _repack(ev, unp)
 
 
@@ -1603,15 +1609,6 @@ class TestSTomaOracleOffline(unittest.TestCase):
         v3 = _eval_with(break_ct_series, s1_delays=(0.0, 130.0, 0.0))
         st3 = {c["id"]: c["status"] for c in v3["checks"]}
         self.assertNotEqual(st3["TOM-02"], "pass", v3)
-
-    def test_valid_rpc_series_passes_without_the_fallback_series(self):
-        """T9: una serie rpc valida pasa aunque la de reserva falte (la reserva solo se consulta si rpc no cumple)."""
-        def drop_fallback_takes(_m, bridge, scen):
-            scen[:] = [r for r in scen if not (r.get("kind") == "take_meta" and r.get("stage") in ("S1sel", "S1c", "S2c"))]
-
-        verdict = _eval_with(drop_fallback_takes)
-        self.assertEqual(verdict["exit_code"], 0, verdict)
-        self.assertEqual(verdict["metrics"]["channel"], "rpc")
 
     def test_invariance_under_coherent_op_id_renaming_without_part_or_injection_json(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2459,6 +2456,214 @@ class TestSTomaOracleOffline(unittest.TestCase):
 
         self.assertNonPass(_eval_with(stale_state_a), "TOM-07", "stale_notify")
 
+    # ---------------------------------------------------------------- Sol r2 (arbitraje: test_sol2_NN_*)
+    def test_sol2_01_shared_observer_single_watch_for_ack2_new_passes(self):
+        """Honesta: un unico watch por peer cubre `ack2`/`new` con sus ventanas; compartir observador no es reutilizar."""
+        def share(_m, bridge, scen):
+            windows = {}
+            for verb, frame_key in (("take_srv_observe_start", "srv_frame"), ("take_cli_watch_start", "cli_frame")):
+                merged = {}
+                for label in ("ack2", "new"):
+                    jid = job_id_of(bridge, verb, _tid(label))
+                    rows = [r for _e, u in _job_pages(bridge, jid) for r in u["rows"]]
+                    merged[label] = rows
+                    fs = [int(r[frame_key]) for r in rows if frame_key in r]
+                    windows[(label, frame_key)] = (min(fs), max(fs))
+                all_rows = merged["ack2"] + merged["new"]
+                edit_job(bridge, job_id_of(bridge, verb, _tid("ack2")), lambda rows, _a=all_rows: list(_a))
+                edit_job(bridge, job_id_of(bridge, verb, _tid("new")), lambda rows: [])
+            for r in scen:
+                if r.get("kind") == "take_meta" and r.get("take_id") in (_tid("ack2"), _tid("new")):
+                    label = "ack2" if r["take_id"].endswith("ack2") else "new"
+                    r["srv_frame_lo"], r["srv_frame_hi"] = windows[(label, "srv_frame")]
+                    r["cli_frame_lo"], r["cli_frame_hi"] = windows[(label, "cli_frame")]
+
+        verdict = _eval_with(share)
+        self.assertEqual(verdict["exit_code"], 0, verdict)
+
+    def test_sol2_02_own_observer_rows_instead_of_act_observe_passes(self):
+        """Honesta (R5-N9): filas crudas equivalentes del observador propio en lugar de `act_observe` dan PASA."""
+        def own(_m, bridge, _s):
+            for ev in bridge:
+                if ev.get("verb") == "act_observe":
+                    ev["verb"] = "take_srv_observe_start"
+
+        verdict = _eval_with(own)
+        self.assertEqual(verdict["exit_code"], 0, verdict)
+
+    def test_sol2_03_unrelated_instance_does_not_calibrate_the_client(self):
+        def unrelated(_m, bridge, scen):
+            ids = {ev["op_id"] for ev in bridge
+                   if ev.get("ev") == "enq" and ev.get("verb") == "take_clock_ping" and ev.get("peer") == "client"}
+            for ev in bridge:
+                if ev.get("op_id") in ids:
+                    ev["inst"] = "cli-UNRELATED"
+            for r in scen:
+                if r.get("kind") == "clock_pair" and r.get("peer") == "client":
+                    r["inst"] = "cli-UNRELATED"
+
+        verdict = _eval_with(unrelated)
+        self.assertNonPass(verdict, "TOM-01", "calibration_inst_differs_from_observed_take")
+
+    def test_sol2_04a_state_seq_zero_with_zeroed_caches_is_rejected(self):
+        """Aislada: solo `state_seq` (y su cache) a cero en guardb/c1/c2."""
+        def zero_seq(_m, bridge, _s):
+            for lab in ("guardb", "guardc1", "guardc2"):
+                edit_job(bridge, f"job-take_cli_watch_start-{_tid(lab)}",
+                         lambda rows: [dict(r, aux_n=0) if r["row_kind"] == "take_state_recv" else r for r in rows])
+                edit_ops(bridge, "take_cam_prep",
+                         lambda a, _l=lab: a.get("op") == "status" and a.get("take_id") == _tid(_l),
+                         lambda unp: unp["num"].update({"cli_state_seq": 0}))
+
+        self.assertNonPass(_eval_with(zero_seq), "TOM-07", "state_seq_not_positive_and_monotonic_in_epoch")
+
+    def test_sol2_04b_late_ack_with_hombre_muerto_current_origin_is_rejected(self):
+        """Aislada: solo `ack_cur_origin` del ACK tardio de `ack2`."""
+        def wrong_origin(_m, bridge, _s):
+            edit_job(bridge, f"job-take_cli_watch_start-{_tid('new')}",
+                     lambda rows: [dict(r, ack_cur_origin="hombre_muerto")
+                                   if (r["row_kind"] == "ack_recv" and r["ack_req_take_id"] == _tid("ack2")) else r
+                                   for r in rows])
+
+        self.assertNonPass(_eval_with(wrong_origin), "TOM-07", "ack2_late_ack_pair_or_current_snapshot_invalid")
+
+    def test_sol2_04c_no_pending_bit_open_in_ack2_is_rejected(self):
+        """Aislada: ningun bit de pendiente abierto en `ack2` mientras su acuse esta retenido."""
+        def no_pending(_m, bridge, _s):
+            edit_job(bridge, f"job-take_cli_watch_start-{_tid('ack2')}",
+                     lambda rows: [dict(r, aux_n=int(r["aux_n"]) & ~4) if r["row_kind"] == "frame_sample" else r
+                                   for r in rows])
+
+        self.assertNonPass(_eval_with(no_pending), "TOM-07", "ack2_pending_stop_not_open_while_ack_held")
+
+    def test_sol2_04d_rejected_counter_999_for_one_reception_is_rejected(self):
+        """Aislada: solo el contador de rechazos de una recepcion."""
+        def counter(_m, bridge, _s):
+            edit_ops(bridge, "take_scene_prep",
+                     lambda a: a.get("op") == "status" and a.get("take_id") == _tid("guardc1"),
+                     lambda unp: unp["num"].update({"srv_key_rpc_rejected_n": 999}))
+
+        self.assertNonPass(_eval_with(counter), "TOM-07", "server_rejected_counter_differs_from_raw_record_count")
+
+    def test_sol2_05a_epoch_takes_without_raw_observed_rows_do_not_certify(self):
+        def empty(_m, bridge, _s):
+            for lab in ("edup", "pdup"):
+                for verb in ("take_srv_observe_start", "take_cli_watch_start"):
+                    for nth in (0, 1):
+                        jid = job_id_of(bridge, verb, _tid(lab), nth)
+                        keep_sent = verb == "take_cli_watch_start" and nth == 0
+                        edit_job(bridge, jid,
+                                 lambda rows, _k=keep_sent: [r for r in rows if r["row_kind"] == "rpc_stop_sent"] if _k else [])
+
+        self.assertNonPass(_eval_with(empty), "TOM-07")
+
+    def test_sol2_05b_simultaneous_without_race_entries_does_not_certify(self):
+        def empty_sim(_m, bridge, scen):
+            scen[:] = [r for r in scen if not (r.get("kind") == "stimulus" and r.get("take_id") == _tid("sim"))]
+            drop_ops(bridge, lambda v, a: v == "take_stop" and a.get("take_id") == _tid("sim"))
+            edit_job(bridge, f"job-take_cli_watch_start-{_tid('sim')}",
+                     lambda rows: [r for r in rows if r["row_kind"] not in ("key_edge", "rpc_stop_sent")])
+            edit_job(bridge, f"job-take_srv_observe_start-{_tid('sim')}",
+                     lambda rows: [r for r in rows if r["row_kind"] != "key_rpc"])
+
+        self.assertNonPass(_eval_with(empty_sim), "TOM-07", "simultaneous")
+
+    def test_sol2_06_omitting_the_fallback_series_does_not_pass(self):
+        """Sustituye a `test_valid_rpc_series_passes_without_the_fallback_series` (contra `brief:380`)."""
+        def drop_fallback(_m, _b, scen):
+            scen[:] = [r for r in scen if not (r.get("kind") == "take_meta" and r.get("stage") in ("S1sel", "S1c", "S2c"))]
+
+        self.assertNonPass(_eval_with(drop_fallback), "TOM-01", "fallback_series_not_executed")
+
+    def test_sol2_07_empty_audit_is_not_no_conflicts(self):
+        def empty_audit(_m, bridge, _s):
+            edit_ops(bridge, "take_key_op", lambda a: a.get("op") == "audit_candidates",
+                     lambda unp: unp.update({"rows": []}))
+
+        self.assertNonPass(_eval_with(empty_audit), "TOM-03", "audit_candidates_not_enumerated")
+
+    def test_sol2_08_single_terminal_with_two_transitions_does_not_pass(self):
+        def two_effects(_m, bridge, _s):
+            edit_job(bridge, f"job-take_srv_observe_start-{_tid('s1-r1')}",
+                     lambda rows: [dict(r, v6=2.0, v7=2.0) if r["row_kind"] == "take_terminal" else r for r in rows])
+
+        self.assertNonPass(_eval_with(two_effects), "TOM-04", "terminal_transitions_or_restorations_not_single")
+
+    def test_sol2_09_actor1_coverage_gap_in_the_middle_window_fails(self):
+        def gap(_m, bridge, _s):
+            edit_job(bridge, f"job-take_srv_observe_start-{_tid('s1-r1')}",
+                     lambda rows: [r for r in rows if not (r["row_kind"] == "act_sample" and r["subject_id"] == "actor_1"
+                                                           and 1000.0 < r["take_dtsum_ms"] < 2800.0)])
+
+        self.assertNonPass(_eval_with(gap), "TOM-02", "actor1_coverage_gap")
+
+    def test_sol2_10_running_job_pages_are_not_consumed(self):
+        def running(_m, bridge, _s):
+            for ev, unp in _job_pages(bridge, "job-"):
+                unp["str"]["state"] = "running"
+                _repack(ev, unp)
+
+        verdict = _eval_with(running)
+        self.assertEqual(verdict["exit_code"], 2, verdict)
+        self.assertIn("job_pages_not_terminal", verdict["reasons"])
+
+    def test_sol2_11_lease_anchored_to_renewal_with_200ms_flight_passes(self):
+        """Honesta: 200 ms de vuelo y la marca de renovacion que lee el peer dan PASA."""
+        def renewal(_m, _b, scen):
+            for r in scen:
+                if r.get("kind") == "cut_window":
+                    r["last_ok_poll_tick_ms"] += 200.0
+                    r["last_ok_poll_h_ms"] += 200.0
+
+        verdict = _eval_with(renewal)
+        self.assertEqual(verdict["exit_code"], 0, verdict)
+
+    def test_sol2_12_t13_e2e_uses_core_terminal_stops_watches_and_provokes_the_go(self):
+        """El e2e T13 ya no exige `stopped`, pagina watches vivos ni programa el GO a 1e9 (su fallo es el esqueleto)."""
+        import inspect
+        src = inspect.getsource(self.test_e2e_t13_expired_lease_on_fake_peers_blocks_every_take_effect)
+        self.assertNotIn("1.0e9", src)
+        self.assertIn("job_stop", src)
+        self.assertIn('"failed"', src)
+        self.assertIn("lease_expired", src)
+        self.assertIn("rows_arm", src)
+
+    def test_sol2_13_seed_changed_in_one_part_is_mixed_parts_not_pass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "ev"
+            build_healthy_part(base / "run", op_nonce="0000000000000001")
+            for idx, mname in enumerate(s_toma_mutants.EXPECTED_MUTANTS, start=2):
+                build_healthy_part(base / f"mut-{mname}", mutant=mname, op_nonce=f"{idx:016x}")
+            forged = base / "mut-jitter_gt_100ms" / "manifest.json"
+            man = gate_core.read_json(forged)
+            man["identity"]["params"]["seed"] = 999999
+            gate_core.write_json(forged, man)
+            with self.assertRaises(AssertionError) as cm:
+                self._reevaluate_gate_evidence(base, _evaluate)
+            self.assertIn("mixed_parts", str(cm.exception))
+
+    def test_sol2_14_restart_epoch_mutant_interrupts_the_take_at_1200ms(self):
+        br = _build_core("peer_reiniciado_en_toma", "a1b2c3d4e5f60718", (0.0, 0.0, 0.0), False)["bridge"]
+        ops, _j, _h, _p = s_toma_eval._reconstruct_ops_and_jobs(br)
+        restarts = [o for o in ops if o["args_s"].get("op") == "restart_epoch" and o["t_result"] < 100000.0]
+        self.assertEqual(len(restarts), 1, restarts)
+        jid = job_id_of(br, "take_srv_observe_start", _tid("s1-r2"))
+        term = [r for _e, u in _job_pages(br, jid) for r in u["rows"] if r["row_kind"] == "take_terminal"][0]
+        self.assertAlmostEqual(term["v3"], 1200.0)
+        self.assertLessEqual(abs(restarts[0]["t_result"] - term["v2"]), 150.0,
+                             f"reinicio a {restarts[0]['t_result']} ms, terminal a {term['v2']} ms")
+
+    def test_sol2_men_localized_key_name_does_not_enumerate_a_candidate(self):
+        """MEN: `GetButtonName()` es localizado; la vinculacion se identifica por el codigo canonico."""
+        def localized(_m, bridge, _s):
+            def fn(unp):
+                for r in unp["rows"]:
+                    if r.get("action_name") == ACTION and str(r.get("key_name", "")).startswith("k"):
+                        r["key_name"] = r["key_name"][1:]
+            edit_ops(bridge, "take_key_op", lambda a: a.get("op") == "audit_candidates", fn)
+
+        self.assertNonPass(_eval_with(localized), "TOM-03", "audit_candidates_not_enumerated")
+
     # ---------------------------------------------------------------- 11 mutantes y agregado
     def _check_vector(self, mname, verdict, spec):
         self.assertEqual(verdict["exit_code"], 1, f"{mname}: {verdict}")
@@ -2611,13 +2816,31 @@ class TestSTomaOracleOffline(unittest.TestCase):
 
     # ---------------------------------------------------------------- BLOQ 16 (e2e que reevalua las evidencias)
     def _reevaluate_gate_evidence(self, ev_dir, evaluate_fn):
-        """Reevalua lo que dejo el runner: la parte sana y cada mutante contra su vector; el `verdict.json` no cuenta."""
+        """Reevalua lo que dejo el runner: la parte sana y cada mutante contra su vector; el `verdict.json` no cuenta.
+
+        Los veredictos agregados se recalculan aqui: identidad comun de las partes y nonces unicos, como el
+        agregador real (`mixed_parts`), sin mirar el veredicto final escrito por el runner."""
         ev = Path(ev_dir)
         run = ev / "run"
-        for part in [run] + [ev / f"mut-{m}" for m in s_toma_mutants.EXPECTED_MUTANTS]:
+        parts = [run] + [ev / f"mut-{m}" for m in s_toma_mutants.EXPECTED_MUTANTS]
+        for part in parts:
             self.assertTrue((part / "samples" / "bridge.jsonl").is_file(), f"{part}: sin samples/bridge.jsonl")
             self.assertTrue((part / "samples" / "scenario.jsonl").is_file(), f"{part}: sin samples/scenario.jsonl")
             self.assertGreater(len(f03_common.read_jsonl(part / "samples" / "bridge.jsonl")), 100, part)
+        sigs, nonces = set(), set()
+        for part in parts:
+            man = gate_core.read_json(part / "manifest.json")
+            ident = man.get("identity") or {}
+            sigs.add((
+                ident.get("git_head"), ident.get("git_dirty"), ident.get("build"),
+                json.dumps(ident.get("params"), sort_keys=True), ident.get("probe_stamp"),
+                json.dumps(ident.get("peer_builds"), sort_keys=True),
+            ))
+            pinfo = gate_core.read_json(part / "part.json") if (part / "part.json").is_file() else {}
+            if pinfo.get("op_nonce"):
+                self.assertNotIn(pinfo["op_nonce"], nonces, f"{part}: nonce repetido")
+                nonces.add(pinfo["op_nonce"])
+        self.assertEqual(len(sigs), 1, f"mixed_parts: identidades distintas entre partes: {sigs}")
         v_run = evaluate_fn(run)
         self.assertEqual(v_run["exit_code"], 0, v_run)
         verdicts = {}
@@ -2755,13 +2978,21 @@ class TestSTomaOracleOffline(unittest.TestCase):
                 call("client", "take_cam_prep", {"op": "load_path", "take_id": tid, "path_hash": "b6_cam_v1_8f3a1c"})
                 obs_s = call("server", "take_srv_observe_start", {"take_id": tid}, {"watch_ms": 30000})
                 obs_c = call("client", "take_cli_watch_start", {"take_id": tid}, {"watch_ms": 30000})
-                arm = call("server", "take_arm", {"take_id": tid, "mode": "common_time"}, {"sched_srv_tick_ms": 1.0e9, "sched_cli_tick_ms": 1.0e9})
+                # El GO queda debido de verdad (no a 1e9): solo el lease vencido puede bloquear sus efectos.
+                arm = call("server", "take_arm", {"take_id": tid, "mode": "common_time"}, {"sched_srv_tick_ms": 1.0, "sched_cli_tick_ms": 1.0})
                 for peer in ("server", "client"):
                     ctx.bridge.cut(peer, 3600)
                 ev = ctx.bridge.wait_event(lambda e: e.get("ev") == "cut_end" and e.get("peer") == "client", 8000)
                 self.assertIsNotNone(ev)
+                # Los watches se paran antes de paginarlos y el terminal del nucleo puede ser `failed/lease_expired`.
+                for peer, obs in (("server", obs_s), ("client", obs_c)):
+                    f03_common.issue_one(ctx, peer, "job_stop", wire.pack_payload({"job": obs.payload["str"]["job"]}))
                 st = f03_common.read_job_pages(ctx, "server", arm.payload["str"]["job"])
-                self.assertEqual(st["state"], "stopped")
+                self.assertIn(st["state"], ("stopped", "failed"), st)
+                if st["state"] == "failed":
+                    self.assertEqual(st["reason"], "lease_expired", st)
+                rows_arm = st["rows"]
+                self.assertFalse([r for r in rows_arm if r["row_kind"] in ("go_sent", "dispatch")], rows_arm)
                 rows_s = f03_common.read_job_pages(ctx, "server", obs_s.payload["str"]["job"])["rows"]
                 rows_c = f03_common.read_job_pages(ctx, "client", obs_c.payload["str"]["job"])["rows"]
                 polls = {p: [e for e in ctx.bridge.events if e.get("peer") == p and e.get("ev") in ("poll", "keepalive") and e.get("http") == 200]
