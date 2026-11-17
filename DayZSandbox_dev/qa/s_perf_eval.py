@@ -143,10 +143,14 @@ EXPECTED ``samples/`` SCHEMA AND ENFORCE API PROVENANCE
         ``children_alive_n``, ``entities_alive_n``, ``census_dynamic_n``,
         ``census_foreign_n``, ``director_orig_allow_damage_b``,
         ``director_allow_damage_b``, ``foreign_injected_b``, ``tick_ms``,
-        ``frame``, ``avg_fps_now``, and (N6, Sol r1 BLOQ 11) ``foreign_sig_n``: a numeric
-        signature of the engine identities of the foreign items. It is > 0 on the injection
-        snapshot, identical on the snapshot after the partial cleanup iff the SAME two Rag
-        survived (destruction or substitution change it) and 0 once they are retired.
+        ``frame``, ``avg_fps_now``, and (N6) the foreign-item identities observed separately:
+        ``foreign_chest_id_n`` / ``foreign_garment_id_n`` (engine identities of the two Rag,
+        from ``GetID()``/``GetNetworkID``), ``foreign_chest_container_n`` /
+        ``foreign_garment_container_n`` (``entity_idx_n`` of the SeaChest and of the actor
+        whose garment holds each item), and ``foreign_sig_n`` which MUST equal
+        ``foreign_chest_id_n * 10000 + foreign_garment_id_n``. The ids are > 0 and distinct
+        on injection, identical after partial cleanup iff the SAME two Rag survived, and
+        all zero once they are retired. A bare ``foreign_sig_n`` assertion is not evidence.
         Checkpoint rows are bound to the window by SERVER time (``tick_ms``), their identities
         (``entity_idx_n``) are unique per snapshot and stable across snapshots, and the
         per-category counts of the headers must equal the reconstruction from the rows.
@@ -655,6 +659,10 @@ def _merge_core_events(raw: list[Any]) -> tuple[list[dict[str, Any]], list[str]]
                     "read_ms": rec["result_ms"],
                     "ack": {"status": "ok", "reason": ""},
                     "read": read,
+                    "frame_recv": body.get("frame_recv"),
+                    "frame_done": body.get("frame_done"),
+                    "recv_ms": body.get("recv_ms"),
+                    "done_ms": body.get("done_ms"),
                 }
             )
         else:
@@ -943,6 +951,17 @@ def _interp(points: list[tuple[float, float]], t: float) -> float:
     return points[-1][1]
 
 
+def _counter_upper(points: list[tuple[float, float]], a: float, b: float) -> float:
+    """Max completions of a discrete counter that could fall in (a, b], given only its
+    values at checkpoints: events between checkpoints are ambiguously located, so a
+    quarter is only proven short when even this upper bound is below the minimum."""
+    before = [v for t, v in points if t <= a]
+    c_at_a_min = before[-1] if before else 0.0
+    after = [v for t, v in points if t >= b]
+    c_at_b_max = after[0] if after else points[-1][1]
+    return c_at_b_max - c_at_a_min
+
+
 def _path_len(pts: list[tuple[float, float, float]], a: float, b: float) -> float:
     """Horizontal path length of an entity between server times `a` and `b`, with the
     positions at the boundaries interpolated from the surrounding checkpoints."""
@@ -1037,6 +1056,58 @@ def _cp_rows_violations(spec: dict[str, int], cp_idx: int, cp: dict[str, Any]) -
     return out
 
 
+def _cp_geometry_violations(spec: dict[str, int], cp_idx: int, cp: dict[str, Any]) -> list[str]:
+    """Geometry of the certified profile, contrasted with the OBSERVED positions of this
+    checkpoint (Sol r2 BLOQ 12): spawn regime per kind, group separation, regime limits."""
+    out: list[str] = []
+    rows = cp["rows"]
+    tag = f"cp={cp_idx}"
+    ordinals: dict[int, int] = {}
+    pts_by_kind: dict[int, list[tuple[float, float]]] = {}
+    for r in rows:
+        kind = int(r["kind_code_n"])
+        ordinal = ordinals.get(kind, 0)
+        ordinals[kind] = ordinal + 1
+        x, z = float(r["pos_x_m"]), float(r["pos_z_m"])
+        pts_by_kind.setdefault(kind, []).append((x, z))
+        if _dist_xz((x, z), (CENTER_POS[0], CENTER_POS[2])) > CLEAR_RADIUS_M + 1e-6:
+            out.append(f"{tag}: geometry entity {r['entity_idx_n']} at ({x:.1f}, {z:.1f}) outside the {CLEAR_RADIUS_M:.0f} m clear radius")
+            break
+        if _dist_xz((x, z), (DIRECTOR_POS[0], DIRECTOR_POS[2])) >= MAX_DIRECTOR_DIST_M:
+            out.append(f"{tag}: geometry entity {r['entity_idx_n']} at ({x:.1f}, {z:.1f}) is >= {MAX_DIRECTOR_DIST_M:.0f} m from the director")
+            break
+        base = None
+        if kind == 1:
+            base = spawn_pos_object(ordinal)
+            if _dist_xz((x, z), (base[0], base[2])) > 0.5:
+                out.append(f"{tag}: geometry object {r['entity_idx_n']} is not at its spawn position ({base[0]:.1f}, {base[2]:.1f})")
+                break
+        elif kind in (2, 3):
+            base = spawn_pos_infected(ordinal) if kind == 2 else spawn_pos_animal(ordinal)
+            if _dist_xz((x, z), (base[0], base[2])) > CREATURE_SWAY_RADIUS_M + 0.5:
+                out.append(f"{tag}: geometry creature {r['entity_idx_n']} is outside its {CREATURE_SWAY_RADIUS_M} m sway regime around ({base[0]:.1f}, {base[2]:.1f})")
+                break
+        elif kind == 4:
+            base = spawn_pos_actor(ordinal)
+            if int(r["role_code_n"]) == 1:
+                if abs(x - base[0]) > ROAM_SQUARE_RADIUS_M + 0.5 or abs(z - base[2]) > ROAM_SQUARE_RADIUS_M + 0.5:
+                    out.append(f"{tag}: geometry roam actor {r['entity_idx_n']} is outside its {ROAM_SQUARE_RADIUS_M} m patrol square around ({base[0]:.1f}, {base[2]:.1f})")
+                    break
+            elif _dist_xz((x, z), (base[0], base[2])) > 0.5:
+                out.append(f"{tag}: geometry emote actor {r['entity_idx_n']} is not at its spawn position ({base[0]:.1f}, {base[2]:.1f})")
+                break
+    else:
+        kinds = sorted(pts_by_kind)
+        sep_min = None
+        for i, ka in enumerate(kinds):
+            for kb in kinds[i + 1:]:
+                d = min(_dist_xz(p, q) for p in pts_by_kind[ka] for q in pts_by_kind[kb])
+                sep_min = d if sep_min is None else min(sep_min, d)
+        if sep_min is not None and sep_min < MIN_GROUP_SEP_M - 1e-9:
+            out.append(f"{tag}: geometry group separation {sep_min:.2f} m < {MIN_GROUP_SEP_M} m between groups")
+    return out
+
+
 def _cp_activity_violations(
     step_id: str, spec: dict[str, int], cps: list[dict[str, Any]], t0: float, t_end: float
 ) -> list[str]:
@@ -1110,15 +1181,15 @@ def _cp_activity_violations(
                 break
             comp = [(t, float(r["emote_completions_n"])) for t, r in pts]
             for q, (a, b) in enumerate(bounds, start=1):
-                q_comp = _interp(comp, b) - _interp(comp, a)
+                q_comp = _counter_upper(comp, a, b)
                 if q_comp < EMOTE_QUARTER_MIN_COMPLETIONS - 1e-9:
-                    out.append(f"step {step_id}: emote actor {e_idx} Q{q} completions={q_comp:.1f} < {EMOTE_QUARTER_MIN_COMPLETIONS}")
+                    out.append(f"step {step_id}: emote actor {e_idx} Q{q} completions={q_comp:.1f} < {EMOTE_QUARTER_MIN_COMPLETIONS} (upper bound from checkpoints)")
                     break
             if out:
                 break
-            tot_comp = _interp(comp, t_end) - _interp(comp, t0)
+            tot_comp = _counter_upper(comp, t0, t_end)
             if tot_comp < EMOTE_TOTAL_MIN_COMPLETIONS - 1e-9:
-                out.append(f"step {step_id}: emote actor {e_idx} total completions={tot_comp:.1f} < {EMOTE_TOTAL_MIN_COMPLETIONS}")
+                out.append(f"step {step_id}: emote actor {e_idx} total completions={tot_comp:.1f} < {EMOTE_TOTAL_MIN_COMPLETIONS} (upper bound from checkpoints)")
                 break
         elif kind in (2, 3):
             creature_seen += 1
@@ -1196,6 +1267,37 @@ def n5_stimulus_matches(reason: str, req_num: dict[str, Any], cap: dict[str, int
     for k in N5_MAX_KEYS:
         if k not in req_num or int(req_num[k]) != expect[k]:
             return f"{k}={req_num.get(k)} != {expect[k]} (cap of the certified step)"
+    # The candidate itself must be the exact brief §6 stimulus: only its category is
+    # non-zero (or, for the combined guards, exactly the candidate at cap).
+    zero_cand = {
+        "cand_objects_n": 0, "cand_infected_n": 0, "cand_animals_n": 0, "cand_actors_n": 0,
+        "cand_wardrobe_total_n": 0, "cand_wardrobe_max_per_actor_n": 0, "cand_extra_children_n": 0,
+    }
+    full_cand = {
+        "cand_objects_n": cap["objects_n"], "cand_infected_n": cap["infected_n"],
+        "cand_animals_n": cap["animals_n"], "cand_actors_n": cap["actors_n"],
+        "cand_wardrobe_total_n": cap["children_n"],
+        "cand_wardrobe_max_per_actor_n": cap["wardrobe_per_actor_n"], "cand_extra_children_n": 0,
+    }
+    expect_cand = dict(zero_cand)
+    if reason == "budget_exceeded:objects":
+        expect_cand["cand_objects_n"] = cap["objects_n"] + 1
+    elif reason == "budget_exceeded:infected":
+        expect_cand["cand_infected_n"] = cap["infected_n"] + 1
+    elif reason == "budget_exceeded:animals":
+        expect_cand["cand_animals_n"] = cap["animals_n"] + 1
+    elif reason == "budget_exceeded:actors":
+        expect_cand["cand_actors_n"] = cap["actors_n"] + 1
+    elif reason == "budget_exceeded:wardrobe_per_actor":
+        expect_cand.update(cand_actors_n=1, cand_wardrobe_total_n=cap["wardrobe_per_actor_n"] + 1,
+                           cand_wardrobe_max_per_actor_n=cap["wardrobe_per_actor_n"] + 1)
+    elif reason == "budget_exceeded:children_total":
+        expect_cand["cand_extra_children_n"] = cap["children_n"] + 1
+    elif reason in ("budget_exceeded:combined_roots", "budget_exceeded:combined_entities"):
+        expect_cand = dict(full_cand)
+    for k, v in expect_cand.items():
+        if int(req_num.get(k, -1)) != v:
+            return f"candidate {k}={req_num.get(k)} != {v} (exact N5 stimulus for {reason})"
     excess = _budget_guard_excess(req_num)
     over = sorted(r for r, v in excess.items() if v > 0)
     if over != [reason]:
@@ -1388,6 +1490,10 @@ def evaluate(
                 "ack_ms": ack_f,
                 "read_ms": read_f,
                 "req": req_payload,
+                "core_frame_recv": rec.get("frame_recv"),
+                "core_frame_done": rec.get("frame_done"),
+                "core_recv_ms": rec.get("recv_ms"),
+                "core_done_ms": rec.get("done_ms"),
                 "status": res_env["status"],
                 "reason": res_env["reason"],
                 "ack_status": res_env["ack_status"],
@@ -1710,6 +1816,12 @@ def evaluate(
                         "idx": sop["idx"],
                         "tick_ms": float(p_num.get("tick_ms", 0.0)),
                         "h_ms": _mid_h_ms(sop),
+                        "h_lo": float(sop["ack_ms"]),
+                        "h_hi": float(sop["read_ms"]),
+                        "core_frame_recv": sop.get("core_frame_recv"),
+                        "core_frame_done": sop.get("core_frame_done"),
+                        "core_recv_ms": sop.get("core_recv_ms"),
+                        "core_done_ms": sop.get("core_done_ms"),
                         "frame": int(p_num.get("frame", 0)),
                         "pages_expected": pages_n,
                         "pages_seen": {page_n},
@@ -2004,6 +2116,33 @@ def evaluate(
         rel_diff_fps = abs(fps_window_mean - fps_frame_counter) / fps_frame_counter
         dtsum_drift = abs(span_dtsum_ms - span_tick_ms) / span_tick_ms
 
+        # Independent core frame counter (Sol r2 BLOQ 1): frame_recv/frame_done/recv_ms/done_ms
+        # come from the core's result body, not from the extension's rows. Contrast them, but
+        # report the extension's own FPS disagreement first (its motive stays primary).
+        core_viols: list[str] = []
+        core_cps = [c for c in (w_info["inst"]["cps"] if w_info["inst"] is not None else [])
+                    if _is_finite_number(c.get("core_frame_done") or c.get("core_frame_recv"))]
+        if len(core_cps) >= 2:
+            cf0, cf1 = core_cps[0], core_cps[-1]
+            cspan = cf1["tick_ms"] - cf0["tick_ms"]
+            if cspan > 0:
+                core_fps = (float(cf1.get("core_frame_done") or cf1.get("core_frame_recv"))
+                            - float(cf0.get("core_frame_done") or cf0.get("core_frame_recv"))) / (cspan / 1000.0)
+                if core_fps <= 0 or abs(core_fps - fps_frame_counter) / fps_frame_counter > FPS_REL_TOL \
+                        or abs(core_fps - fps_window_mean) / fps_window_mean > FPS_REL_TOL:
+                    core_viols.append(
+                        f"step {step_id}: core frame counter {core_fps:.2f} FPS disagrees with window rows "
+                        f"(counter={fps_frame_counter:.2f}, mean={fps_window_mean:.2f})")
+            for c in core_cps:
+                pf = c.get("frame")
+                lo_f, hi_f = c.get("core_frame_recv"), c.get("core_frame_done")
+                if _is_finite_number(pf) and _is_finite_number(lo_f) and _is_finite_number(hi_f):
+                    if float(pf) < float(lo_f) - 2 or float(pf) > float(hi_f) + 2:
+                        core_viols.append(
+                            f"step {step_id}: snapshot frame {pf} outside core frame range "
+                            f"[{lo_f}, {hi_f}] at tick {c['tick_ms']:.0f} (core frame counter contradicts the rows)")
+                        break
+
         # Harness clock (Sol r1 BLOQ 2): the interval is the one the core credited, anchored to the
         # measured window: first and last checkpoint of THIS window, with the harness instants
         # taken from the bridge's deliver/result events and the server ticks from the snapshots.
@@ -2019,7 +2158,17 @@ def evaluate(
                 and c1["tick_ms"] > c0["tick_ms"]
             ):
                 tick_span = c1["tick_ms"] - c0["tick_ms"]
-                h_drift = abs((c1["h_ms"] - c0["h_ms"]) - tick_span) / tick_span
+                lo = (c1.get("h_lo", c1["h_ms"]) - c0.get("h_hi", c0["h_ms"]) - tick_span) / tick_span
+                hi = (c1.get("h_hi", c1["h_ms"]) - c0.get("h_lo", c0["h_ms"]) - tick_span) / tick_span
+                d_lo, d_hi = min(lo, hi), max(lo, hi)
+                max_abs = max(abs(d_lo), abs(d_hi))
+                min_abs = 0.0 if d_lo <= 0.0 <= d_hi else min(abs(d_lo), abs(d_hi))
+                if max_abs <= HARNESS_DRIFT_TOL:
+                    h_drift = max_abs
+                elif min_abs > HARNESS_DRIFT_TOL:
+                    h_drift = min_abs
+                else:
+                    h_drift = None  # transport uncertainty: drift unresolved -> missing, never fail
 
         info = {
             "fps_window_mean_raw": fps_window_mean,
@@ -2034,7 +2183,7 @@ def evaluate(
         w_info["fps"] = info
         step_fps_all.setdefault(step_id, []).append(info)
 
-        step_failed_04 = False
+        step_failed_04 = bool(core_viols)
         if rel_diff_fps > FPS_REL_TOL:
             prf04_violations.append(
                 f"step {step_id}: FPS disagreement {rel_diff_fps:.4f} > {FPS_REL_TOL} (mean={fps_window_mean:.2f}, counter={fps_frame_counter:.2f})"
@@ -2046,6 +2195,7 @@ def evaluate(
         if h_drift is not None and h_drift > HARNESS_DRIFT_TOL:
             prf04_violations.append(f"step {step_id}: harness clock drift {h_drift:.4f} > {HARNESS_DRIFT_TOL}")
             step_failed_04 = True
+        prf04_violations.extend(core_viols)
 
         if not step_failed_04 and h_drift is not None:
             w_info["ok04"] = True
@@ -2219,15 +2369,42 @@ def evaluate(
                 and anchored
             ):
                 iv.extend(_cp_activity_violations(step_id, spec, cps, t0, t_end))
+            # Geometry is judged after activity so an activity violation keeps its own motive
+            for cp_idx, cp in enumerate(cps):
+                if any(c not in r or not _is_finite_number(r[c]) for r in cp["rows"] for c in SNAP_NCOL):
+                    continue
+                geo = _cp_geometry_violations(spec, cp_idx, cp)
+                if geo:
+                    iv.extend(f"step {step_id} {v}" for v in geo)
+                    break
 
-        # Actor driving must be evidenced through the certified S3 adapter (Sol r1 BLOQ 13): the
-        # profile exports the S3 regime, so a step with actors needs act_* orders that reached them.
+        # Actor driving must be evidenced through the certified S3 adapter (Sol r1 BLOQ 13, Sol r2
+        # BLOQ 2): observation is not driving. A driving order is act_behaviour_run / act_emote_run
+        # (or the synthetic act_drive) done, naming its actor, with its concrete parameters;
+        # act_observe (S3 brief: a query, world_actors_n is only a census) never drives.
+        def _is_driving(a: dict[str, Any]) -> bool:
+            if a["status"] != "done" or a["verb"] == "act_observe":
+                return False
+            if a["verb"] not in ("act_behaviour_run", "act_emote_run", "act_drive"):
+                return False
+            rs = a["req"]["str"]
+            if not any(rs.get(k) for k in ("actor", "actor_id", "actor_idx")):
+                return False
+            if a["verb"] == "act_behaviour_run" and rs.get("mode") not in ("ROAM", "LOOP"):
+                return False
+            if a["verb"] == "act_emote_run" and not (rs.get("emote_key") or rs.get("emote")):
+                return False
+            if _is_finite_number(a["payload"]["num"].get("world_actors_n")) and int(a["payload"]["num"]["world_actors_n"]) == 0:
+                return False
+            return True
+
         acts_ok = True
         if spec["actors_n"] > 0 and not iv and full_window:
-            if not any(a["status"] == "done" for a in inst["acts"]):
+            if not any(_is_driving(a) for a in inst["acts"]):
                 acts_ok = False
                 reasons.append(
-                    f"PRF-02 technical: actor_driver_unavailable: no act_* order of the S3 adapter drove the actors of step {step_id!r}"
+                    f"PRF-02 technical: actor_driver_unavailable: no driving act_* order of the S3 adapter "
+                    f"(act_behaviour_run/act_emote_run, not act_observe) drove the actors of step {step_id!r}"
                 )
 
         prf02_violations.extend(iv)
@@ -2308,7 +2485,7 @@ def evaluate(
                     req_str = bop["req"]["str"]
                     if req_str.get("expected_modset_sig", canonical_modset_sig) != canonical_modset_sig:
                         continue
-                    if (
+                    _cand_at_cap = (
                         int(req_num.get("cand_objects_n", -1)) == cap_spec["objects_n"]
                         and int(req_num.get("cand_infected_n", -1)) == cap_spec["infected_n"]
                         and int(req_num.get("cand_animals_n", -1)) == cap_spec["animals_n"]
@@ -2316,9 +2493,22 @@ def evaluate(
                         and int(req_num.get("cand_wardrobe_max_per_actor_n", -1)) == cap_spec["wardrobe_per_actor_n"]
                         and int(req_num.get("cand_wardrobe_total_n", -1)) == cap_spec["children_n"]
                         and int(req_num.get("cand_extra_children_n", -1)) == 0
-                        and int(req_num.get("max_combined_roots_n", -1)) == cap_spec["roots_n"]
-                        and int(req_num.get("max_combined_entities_n", -1)) == cap_spec["entities_n"]
-                    ):
+                    )
+                    _max_expect = {
+                        "max_objects_n": cap_spec["objects_n"], "max_infected_n": cap_spec["infected_n"],
+                        "max_animals_n": cap_spec["animals_n"], "max_actors_n": cap_spec["actors_n"],
+                        "max_wardrobe_per_actor_n": cap_spec["wardrobe_per_actor_n"],
+                        "max_children_n": cap_spec["children_n"],
+                        "max_combined_roots_n": cap_spec["roots_n"],
+                        "max_combined_entities_n": cap_spec["entities_n"],
+                    }
+                    _bad_max = [k for k, v in _max_expect.items() if int(req_num.get(k, -1)) != v]
+                    if _cand_at_cap and _bad_max and bop["status"] == "done":
+                        prf05_violations.append(
+                            f"op {bop['op_id']}: budget_at_cap tops do not match the certified cap: "
+                            + ", ".join(f"{k}={req_num.get(k)} != {_max_expect[k]}" for k in _bad_max)
+                        )
+                    if _cand_at_cap and not _bad_max:
                         if bop["status"] == "done":
                             bp_str = bop["payload"]["str"]
                             bp_num = bop["payload"]["num"]
@@ -2499,10 +2689,69 @@ def evaluate(
                 f"op {op['op_id']}: N4 area_not_clear stimulus is not the canonical preflight request (world/seal/centre/radius)"
             )
 
+    # Assemble paginated snapshots (15 rows/page, brief §3.2) before judging any of them:
+    # a snapshot is the union of its pages, validated as a whole (Sol r2 BLOQ 4).
+    snap_ops_asm: list[dict[str, Any]] = []
+    for _sop in sorted(all_snap_ops, key=lambda o: o["idx"]):
+        _num = _sop["payload"]["num"]
+        _page = int(_num.get("page_n", _sop["req"]["num"].get("page_n", 0)))
+        _pages = int(_num.get("pages_n", _sop["req"]["num"].get("pages_n", 1)))
+        if _page == 0 or _pages <= 1 or not snap_ops_asm:
+            _asm = dict(_sop)
+            _asm["payload"] = {**_sop["payload"], "rows": list(_sop["payload"]["rows"])}
+            _asm["pages_seen"] = {_page}
+            _asm["pages_expected"] = max(_pages, 1)
+            snap_ops_asm.append(_asm)
+        else:
+            _cur = snap_ops_asm[-1]
+            if (
+                _cur["pages_expected"] == _pages
+                and _page not in _cur["pages_seen"]
+                and abs(float(_cur["payload"]["num"].get("tick_ms", -1)) - float(_num.get("tick_ms", -2))) < 1e-9
+            ):
+                _cur["payload"]["rows"].extend(_sop["payload"]["rows"])
+                _cur["pages_seen"].add(_page)
+            else:
+                _asm = dict(_sop)
+                _asm["payload"] = {**_sop["payload"], "rows": list(_sop["payload"]["rows"])}
+                _asm["pages_seen"] = {_page}
+                _asm["pages_expected"] = max(_pages, 1)
+                snap_ops_asm.append(_asm)
+
+    def _snap_coherence(snap_op: dict[str, Any], label: str) -> None:
+        """Rows, categories, roots, children, entities and the independent census of one
+        snapshot phase must agree with each other (Sol r2 BLOQ 11)."""
+        num = snap_op["payload"]["num"]
+        rows = snap_op["payload"]["rows"]
+        roots = int(num.get("roots_alive_n", -1))
+        children = int(num.get("children_alive_n", -1))
+        entities = int(num.get("entities_alive_n", -1))
+        dyn = int(num.get("census_dynamic_n", -1))
+        cats = [int(num.get(k, 0)) for k in ("objects_alive_n", "infected_alive_n", "animals_alive_n", "actors_alive_n")]
+        bad = (
+            roots < 0 or children < 0 or entities < 0
+            or roots + children != entities
+            or (any(k in num for k in ("objects_alive_n", "infected_alive_n", "animals_alive_n", "actors_alive_n")) and sum(cats) != roots)
+            or len(rows) != roots
+            or dyn not in (roots, entities)
+        )
+        if bad:
+            prf06_violations.append(
+                f"op {snap_op['op_id']}: {label}: snapshot counts incoherent (roots_alive_n={roots}, "
+                f"children_alive_n={children}, entities_alive_n={entities}, census_dynamic_n={dyn}, "
+                f"category_sum={sum(cats)}, rows={len(rows)})"
+            )
+
+    def _snap_pages_ok(snap_op: dict[str, Any], label: str) -> None:
+        if snap_op.get("pages_seen", {0}) != set(range(snap_op.get("pages_expected", 1))):
+            prf06_violations.append(
+                f"op {snap_op['op_id']}: {label}: paginated snapshot incomplete (pages {sorted(snap_op.get('pages_seen', []))} of {snap_op.get('pages_expected')})"
+            )
+
     # 6. Pre/Post N1-N5 census invariance BEFORE N6 (S-perf brief §6, N10)
     foreign_inject_ops = [
         op
-        for op in all_snap_ops
+        for op in snap_ops_asm
         if op["peer"] == "server"
         and int(op["req"]["num"].get("inject_foreign_cargo_b", op["payload"]["num"].get("foreign_injected_b", 0))) == 1
     ]
@@ -2522,10 +2771,11 @@ def evaluate(
             prf06_violations.append("N1-N5 negative battery did not finish before N6 foreign cargo injection")
         clean_snaps = [
             op
-            for op in all_snap_ops
+            for op in snap_ops_asm
             if op["peer"] == "server"
             and op["status"] == "done"
             and int(op["payload"]["num"].get("foreign_injected_b", 0)) == 0
+            and int(op["payload"]["num"].get("census_foreign_n", 0)) == 0
         ]
         snaps_before = [op for op in clean_snaps if op["idx"] < first_neg_idx]
         snaps_after = [op for op in clean_snaps if last_neg_idx < op["idx"] < first_n6_idx]
@@ -2560,6 +2810,36 @@ def evaluate(
     )
     if n4_canonical and pre_idx is not None and not n4_valid:
         prf06_violations.append("N4 area_not_clear rejection lies outside the pre/post census invariance window")
+    # The foreign entity of N4 must be OBSERVED (identity + census) before and after the
+    # rejection by the test that prepared it (Sol r2 BLOQ 8); a bare rejected/area_not_clear
+    # with every foreign census at zero credits a label without its stimulus.
+    if n4_canonical:
+        _fobs = [
+            op for op in snap_ops_asm
+            if op["peer"] == "server" and op["status"] == "done"
+            and int(op["payload"]["num"].get("census_foreign_n", 0)) > 0
+            and _is_finite_number(op["payload"]["num"].get("census_foreign_id_n"))
+            and float(op["payload"]["num"]["census_foreign_id_n"]) > 0
+            and int(op["payload"]["num"].get("foreign_injected_b", 0)) == 0
+        ]
+        _obs_ok = False
+        for _n4 in n4_canonical:
+            _before = [o for o in _fobs if o["idx"] < _n4["idx"]]
+            _after = [o for o in _fobs if o["idx"] > _n4["idx"]]
+            if _before and _after:
+                _b, _a = _before[-1]["payload"]["num"], _after[0]["payload"]["num"]
+                _obs_ok = (
+                    _b.get("census_foreign_id_n") == _a.get("census_foreign_id_n")
+                    and _b.get("census_foreign_n") == _a.get("census_foreign_n")
+                )
+            if _obs_ok:
+                break
+        if not _obs_ok:
+            n4_valid = False
+            prf06_violations.append(
+                "N4 area_not_clear rejection has no observed foreign entity (census_foreign_n/census_foreign_id_n) "
+                "before and after it: the foreign stimulus was never observed"
+            )
 
     # 7. N6 (foreign cargo in SeaChest + equipped garment, preserving the actor ancestor), identities and closure
     n6_valid = False
@@ -2569,6 +2849,8 @@ def evaluate(
         if inj_op["status"] != "done":
             prf06_violations.append(f"op {inj_op['op_id']}: perf_snap(inject_foreign_cargo_b=1) failed")
         else:
+            _snap_pages_ok(inj_op, "N6 injection snapshot")
+            _snap_coherence(inj_op, "N6 injection snapshot")
             inj_num = inj_op["payload"]["num"]
             inj_rows = inj_op["payload"]["rows"]
             inj_sig = inj_num.get("foreign_sig_n")
@@ -2593,6 +2875,27 @@ def evaluate(
             if len(pre_foreign) != 2 or {k for k, _, _, _ in pre_foreign.values()} != {1, 4}:
                 prf06_violations.append(
                     f"op {inj_op['op_id']}: N6 injection snap must mark exactly the SeaChest and the actor with foreign_content_b=1"
+                )
+            # Separate observed identities per item and container (Sol r2 BLOQ 3): the signature
+            # must be DERIVED from them, so a constant signature cannot substitute for them.
+            inj_chest_id = inj_num.get("foreign_chest_id_n")
+            inj_garment_id = inj_num.get("foreign_garment_id_n")
+            _by_kind = {kind: idx for idx, (kind, *_rest) in pre_foreign.items()}
+            inj_ids_ok = (
+                _is_finite_number(inj_chest_id) and _is_finite_number(inj_garment_id)
+                and float(inj_chest_id) > 0 and float(inj_garment_id) > 0
+                and float(inj_chest_id) != float(inj_garment_id)
+                and int(inj_num.get("foreign_chest_container_n", -1)) == _by_kind.get(1, -2)
+                and int(inj_num.get("foreign_garment_container_n", -1)) == _by_kind.get(4, -2)
+                and _is_finite_number(inj_sig)
+                and float(inj_sig) == float(inj_chest_id) * 10000.0 + float(inj_garment_id)
+            )
+            if not inj_ids_ok:
+                prf06_violations.append(
+                    f"op {inj_op['op_id']}: N6 foreign identities are not independently observed per item/container "
+                    f"(foreign_chest_id_n={inj_chest_id}, foreign_garment_id_n={inj_garment_id}, "
+                    f"containers={inj_num.get('foreign_chest_container_n')}/{inj_num.get('foreign_garment_container_n')}, "
+                    f"foreign_sig_n={inj_sig} must equal chest_id*10000+garment_id)"
                 )
 
             def _same_survivors(snap_op: dict[str, Any], label: str, *, foreign_flag: int) -> None:
@@ -2660,7 +2963,7 @@ def evaluate(
 
                     mid_snaps = [
                         s
-                        for s in all_snap_ops
+                        for s in snap_ops_asm
                         if s["peer"] == "server"
                         and s["status"] == "done"
                         and s["idx"] > c1["idx"]
@@ -2680,15 +2983,54 @@ def evaluate(
                             prf06_violations.append(
                                 f"op {cs['op_id']}: cleanup_snap counts mismatch (roots={cs_num.get('roots_alive_n')}, children={cs_num.get('children_alive_n')}, foreign={cs_num.get('census_foreign_n')}; the two Rag must survive)"
                             )
-                        if _is_finite_number(inj_sig) and cs_num.get("foreign_sig_n") != inj_sig:
+                        if (
+                            cs_num.get("foreign_chest_id_n") != inj_chest_id
+                            or cs_num.get("foreign_garment_id_n") != inj_garment_id
+                            or cs_num.get("foreign_chest_container_n") != inj_num.get("foreign_chest_container_n")
+                            or cs_num.get("foreign_garment_container_n") != inj_num.get("foreign_garment_container_n")
+                            or cs_num.get("foreign_sig_n") != inj_sig
+                            or (_is_finite_number(cs_num.get("foreign_chest_id_n")) and _is_finite_number(cs_num.get("foreign_garment_id_n"))
+                                and float(cs_num.get("foreign_sig_n", -1)) != float(cs_num["foreign_chest_id_n"]) * 10000.0 + float(cs_num["foreign_garment_id_n"]))
+                        ):
                             prf06_violations.append(
-                                f"op {cs['op_id']}: the foreign content was destroyed or substituted by cleanup (foreign_sig_n {cs_num.get('foreign_sig_n')} != {inj_sig})"
+                                f"op {cs['op_id']}: the foreign content was destroyed or substituted by cleanup (foreign_sig_n {cs_num.get('foreign_sig_n')} != {inj_sig}, "
+                                f"foreign ids {cs_num.get('foreign_chest_id_n')}/{cs_num.get('foreign_garment_id_n')} != {inj_chest_id}/{inj_garment_id})"
                             )
                         if cs_num.get("director_allow_damage_b") != cs_num.get("director_orig_allow_damage_b"):
                             prf06_violations.append(
                                 f"op {cs['op_id']}: cleanup_snap director_allow_damage_b not restored to original"
                             )
                         _same_survivors(cs, "cleanup_snap", foreign_flag=1)
+                        # EVERY snapshot of each phase is judged (Sol r2 BLOQ 10): a later
+                        # selection cannot erase a substitution observed in between.
+                        for _ms in mid_snaps:
+                            _snap_pages_ok(_ms, "N6 phase snapshot")
+                            _snap_coherence(_ms, "N6 phase snapshot")
+                            _mn = _ms["payload"]["num"]
+                            if int(_mn.get("census_foreign_n", 0)) > 0:
+                                if _ms is not cs and _ms is not mid_snaps[-1]:
+                                    _same_survivors(_ms, "N6 phase snapshot", foreign_flag=1)
+                                if _ms is mid_snaps[-1]:
+                                    pass  # the retirement check below judges the last snapshot
+                                elif (
+                                    _mn.get("foreign_chest_id_n") != inj_chest_id
+                                    or _mn.get("foreign_garment_id_n") != inj_garment_id
+                                    or _mn.get("foreign_sig_n") != inj_sig
+                                ):
+                                    prf06_violations.append(
+                                        f"op {_ms['op_id']}: the foreign content was destroyed or substituted between snapshots "
+                                        f"(foreign_sig_n {_mn.get('foreign_sig_n')} != {inj_sig}, foreign ids "
+                                        f"{_mn.get('foreign_chest_id_n')}/{_mn.get('foreign_garment_id_n')} != {inj_chest_id}/{inj_garment_id})"
+                                    )
+                            else:
+                                if _ms is not mid_snaps[-1]:
+                                    _same_survivors(_ms, "N6 phase snapshot", foreign_flag=0)
+                                if float(_mn.get("foreign_sig_n", 0) or 0) != 0 or float(_mn.get("foreign_chest_id_n", 0) or 0) != 0 \
+                                        or float(_mn.get("foreign_garment_id_n", 0) or 0) != 0:
+                                    prf06_violations.append(
+                                        f"op {_ms['op_id']}: N6 phase snapshot claims retired foreign census but foreign identities remain "
+                                        f"(foreign_sig_n={_mn.get('foreign_sig_n')})"
+                                    )
 
                     # Bench closure (N10): retirement of BOTH foreign items confirmed, closing
                     # cleanup, and a raw final snapshot with 0 entities. All of it is required.
@@ -2707,9 +3049,11 @@ def evaluate(
                             if (
                                 int(cf_num.get("census_foreign_n", -1)) != N6_RETIRED_CENSUS
                                 or float(cf_num.get("foreign_sig_n", 0) or 0) != 0
+                                or float(cf_num.get("foreign_chest_id_n", 0) or 0) != 0
+                                or float(cf_num.get("foreign_garment_id_n", 0) or 0) != 0
                             ):
                                 prf06_violations.append(
-                                    f"op {conf['op_id']}: retirement not confirmed: census_foreign_n={cf_num.get('census_foreign_n')}, foreign_sig_n={cf_num.get('foreign_sig_n')}"
+                                    f"op {conf['op_id']}: retirement not confirmed: census_foreign_n={cf_num.get('census_foreign_n')}, foreign_sig_n={cf_num.get('foreign_sig_n')}, foreign ids {cf_num.get('foreign_chest_id_n')}/{cf_num.get('foreign_garment_id_n')}"
                                 )
                             _same_survivors(conf, "retirement confirmation", foreign_flag=0)
                         c2_str = c2["payload"]["str"]
@@ -2724,15 +3068,17 @@ def evaluate(
                             prf06_violations.append(f"op {c2['op_id']}: bench closure cleanup did not leave 0 entities")
                         snaps_after_c2 = [
                             s
-                            for s in all_snap_ops
+                            for s in snap_ops_asm
                             if s["peer"] == "server" and s["status"] == "done" and s["idx"] > c2["idx"]
                         ]
                         if not snaps_after_c2:
                             prf06_violations.append("N6 closure: missing the raw final snapshot with 0 entities after the closing cleanup")
                         else:
+                            _snap_coherence(snaps_after_c2[-1], "final_snap after bench closure")
                             fs = snaps_after_c2[-1]["payload"]
                             if (
                                 int(fs["num"].get("roots_alive_n", -1)) != 0
+                                or int(fs["num"].get("children_alive_n", -1)) != 0
                                 or int(fs["num"].get("entities_alive_n", -1)) != 0
                                 or int(fs["num"].get("census_dynamic_n", -1)) != 0
                                 or int(fs["num"].get("census_foreign_n", -1)) != 0

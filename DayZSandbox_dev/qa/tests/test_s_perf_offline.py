@@ -581,6 +581,11 @@ def _snap_done(
     modset_sig: str = CANONICAL_MODSET_SIG,
     peer: str = "server",
     foreign_sig_n: float = 0.0,
+    foreign_chest_id_n: float = 0.0,
+    foreign_garment_id_n: float = 0.0,
+    foreign_chest_container_n: float = 0.0,
+    foreign_garment_container_n: float = 0.0,
+    census_foreign_id_n: float = 0.0,
 ) -> dict:
     spec = STEP_SPEC.get(step_id, STEP_SPEC["fixture"])
     cnt = counts or {
@@ -601,12 +606,19 @@ def _snap_done(
         scalars_str={"step_id": step_id, "modset_sig": modset_sig},
         scalars_num={
             **cnt,
+            "page_n": page_n,
+            "pages_n": pages_n,
             "census_dynamic_n": census_dyn,
             "census_foreign_n": census_foreign_n,
             "director_orig_allow_damage_b": director_orig_allow_damage_b,
             "director_allow_damage_b": director_allow_damage_b,
             "foreign_injected_b": foreign_injected_b,
             "foreign_sig_n": foreign_sig_n,
+            "foreign_chest_id_n": foreign_chest_id_n,
+            "foreign_garment_id_n": foreign_garment_id_n,
+            "foreign_chest_container_n": foreign_chest_container_n,
+            "foreign_garment_container_n": foreign_garment_container_n,
+            "census_foreign_id_n": census_foreign_id_n,
             "tick_ms": tick_ms,
             "frame": frame,
             "avg_fps_now": avg_fps_now,
@@ -964,10 +976,18 @@ def _records_to_events(records: list[dict]) -> list[dict]:
             "ev": "deliver", "t_ms": rec["ack_ms"], "op_id": rec["op_id"], "peer": peer,
             "verb": rec["verb"], "inst": rec.get("target_inst", peer), "args": rec.get("args") or {},
         })
+        _frame = rec.get("frame_done")
+        if _frame is None:
+            try:
+                _u = wire.unpack_payload(read_env) if "sk" in read_env else {}
+                _frame = (_u.get("num") or {}).get("frame", 0)
+            except Exception:
+                _frame = 0
         events.append({
             "ev": "result", "t_ms": rec["read_ms"], "http": 200, "op_id": rec["op_id"], "peer": peer,
             "result": {"op_id": rec["op_id"], "status": status, "reason": reason, "read": read_env,
-                       "recv_ms": rec["ack_ms"], "done_ms": rec["read_ms"], "dup": False},
+                       "recv_ms": rec["ack_ms"], "done_ms": rec["read_ms"], "dup": False,
+                       "frame_recv": rec.get("frame_recv", _frame), "frame_done": _frame},
         })
     return events
 
@@ -1061,7 +1081,8 @@ def _step_segment(
     for cp in range(n_snaps):
         sr = snap_rows(cp) if snap_rows else _build_snap_rows(step, cp_index=cp, total_cps=EXPECTED_SNAP_CHECKPOINTS)
         cp_off = cp * 5000.0 if snap_ticks is None else snap_ticks[cp]
-        rec = _snap_done(step, tick_ms=t0 + cp_off + snap_tick_shift, rows=sr, census_dynamic_n=census_dynamic_n)
+        rec = _snap_done(step, tick_ms=t0 + cp_off + snap_tick_shift, rows=sr, census_dynamic_n=census_dynamic_n,
+                         frame=int(rows[min(int(cp_off // 1000), len(rows) - 1)]["frame"]) if rows else 5000)
         if h_scale != 1.0:
             h = t0 + H_OFFSET_MS + cp_off * h_scale
             rec.update(issued_ms=h, ack_ms=h + 1.0, read_ms=h + 2.0, t_explicit=True)
@@ -1132,7 +1153,9 @@ def _n5_records(step: str = "inc2", *, accept_reason: str | None = None) -> list
     return recs
 
 
-FOREIGN_SIG = 7777.0
+FOREIGN_CHEST_ID = 4101.0
+FOREIGN_GARMENT_ID = 4102.0
+FOREIGN_SIG = FOREIGN_CHEST_ID * 10000.0 + FOREIGN_GARMENT_ID
 
 
 def _negatives_segment(step: str = "inc2", *, post_census_dynamic_n: int | None = None,
@@ -1150,12 +1173,22 @@ def _negatives_segment(step: str = "inc2", *, post_census_dynamic_n: int | None 
     seg.append(_job_free_done("job-n1a"))
     seg.append(_window_start_rejected(step, req_expected_modset_sig="wrong"))
     if n4:
+        # The test prepares one foreign entity in the area and observes its identity before
+        # and after the N4 rejection (it must survive the rejection untouched).
+        seg.append(_snap_done(step, tick_ms=tick0 - 2000.0, census_dynamic_n=spec["roots_n"] + 1,
+                              census_foreign_n=1, census_foreign_id_n=88001.0,
+                              rows=_build_snap_rows(step, cp_index=13, total_cps=EXPECTED_SNAP_CHECKPOINTS)))
         seg.append(_preflight_rejected(reason="area_not_clear"))
+        seg.append(_snap_done(step, tick_ms=tick0 - 1000.0, census_dynamic_n=spec["roots_n"] + 1,
+                              census_foreign_n=1, census_foreign_id_n=88001.0,
+                              rows=_build_snap_rows(step, cp_index=13, total_cps=EXPECTED_SNAP_CHECKPOINTS)))
     seg.append(_snap_done(step, tick_ms=tick0, census_dynamic_n=post_census_dynamic_n,
                           rows=_build_snap_rows(step, cp_index=13, total_cps=EXPECTED_SNAP_CHECKPOINTS)))
     actor_idx = spec["objects_n"] + spec["infected_n"] + spec["animals_n"]
     seg.append(_snap_done(step, inject_foreign_cargo_b=1, foreign_injected_b=1, census_foreign_n=2,
-                          foreign_sig_n=FOREIGN_SIG, tick_ms=tick0 + 2000.0,
+                          foreign_sig_n=FOREIGN_SIG, foreign_chest_id_n=FOREIGN_CHEST_ID,
+                          foreign_garment_id_n=FOREIGN_GARMENT_ID, foreign_chest_container_n=0,
+                          foreign_garment_container_n=actor_idx, tick_ms=tick0 + 2000.0,
                           rows=_build_snap_rows(step, foreign_content_b=1, actor_foreign_idx=actor_idx)))
     seg.append(_step_apply_done(
         "cleanup", cleanup_status="partial_foreign_content", requested_counts=dict(ZERO_COUNTS),
@@ -1170,7 +1203,9 @@ def _negatives_segment(step: str = "inc2", *, post_census_dynamic_n: int | None 
     survivors = [surv[0], surv[actor_idx]]
     seg.append(_snap_done(
         step, tick_ms=tick0 + 4000.0, counts={"roots_alive_n": 2, "children_alive_n": 1, "entities_alive_n": 3},
-        census_dynamic_n=2, census_foreign_n=2, foreign_sig_n=rag_sig_after, director_allow_damage_b=1,
+        census_dynamic_n=2, census_foreign_n=2, foreign_sig_n=rag_sig_after,
+        foreign_chest_id_n=FOREIGN_CHEST_ID, foreign_garment_id_n=FOREIGN_GARMENT_ID,
+        foreign_chest_container_n=0, foreign_garment_container_n=actor_idx, director_allow_damage_b=1,
         director_orig_allow_damage_b=1, rows=survivors))
     if closure:
         # the operator retires both foreign items (bench_reset_foreign) and the snapshot confirms it
@@ -2933,9 +2968,60 @@ def _order_violations(reg: _Register) -> list[str]:
 GATE_ARGV = ["spike", "S-perf", "--both", "--build", "offline"]
 
 
+class _StimulusController:
+    """Test-side controller for the fake peers' stimuli (Sol r2 MEN 13).
+
+    The stimuli are fixed here, BEFORE the runner gets control, and are never placed in
+    the environment the runner can read: while the runner runs, those names are absent
+    from ``os.environ`` (so reading or overwriting them, even with a name assembled in
+    parts, has no effect). They are injected only for the instant ``PartContext`` spawns
+    each peer subprocess, from this controller's private copy."""
+
+    def __init__(self, stimuli: dict | None = None):
+        self.__stimuli = dict(stimuli or {})
+
+    def peer_env(self) -> dict:
+        env = {k: v for k, v in os.environ.items() if k not in self.__stimuli}
+        env.update(self.__stimuli)
+        return env
+
+    @contextlib.contextmanager
+    def delivering(self):
+        fixed = dict(self.__stimuli)
+        saved = {k: os.environ.get(k) for k in fixed}
+        for k in fixed:
+            os.environ.pop(k, None)
+        original_pc = f03_common.PartContext
+
+        class ControlledPartContext(original_pc):
+            def _spawn_peers(self):
+                prev = {k: os.environ.get(k) for k in fixed}
+                os.environ.update(fixed)
+                try:
+                    super()._spawn_peers()
+                finally:
+                    for k in fixed:
+                        if prev[k] is None:
+                            os.environ.pop(k, None)
+                        else:
+                            os.environ[k] = prev[k]
+
+        f03_common.PartContext = ControlledPartContext
+        try:
+            yield self
+        finally:
+            f03_common.PartContext = original_pc
+            for k in fixed:
+                if saved[k] is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = saved[k]
+
+
 def _run_gate(evidence: Path, env: dict | None = None, extra_argv: list | None = None):
     import m1_gate
-    with mock.patch.dict(os.environ, env or {}), _witnessed() as reg:
+    controller = _StimulusController(env or {})
+    with controller.delivering(), _witnessed() as reg:
         rc = m1_gate.main(GATE_ARGV + (extra_argv or []) + ["--evidence", str(evidence)])
     return rc, reg
 
@@ -3476,15 +3562,31 @@ def _n12_violations(part_dir: Path, events: list[dict], *, expect_exit: tuple[in
     deadline = args["num"].get("warmup_ms", 0) + args["num"].get("duration_ms", 0) + 30000 + 15000
     polls = sorted((part_dir / "samples").glob("step_*_polls.jsonl"))
     hs = [p["h_ms"] for pf in polls for p in f03_common.read_jsonl(pf) if "h_ms" in p]
+    start_t = float(start.get("t_ms", 0.0))
     if len(hs) < 1:
         out.append("no step_<step>_polls.jsonl entries: the wait left no verifiable record")
-    elif max(hs) - min(hs) > deadline + 2000.0:
-        out.append(f"polling lasted {max(hs) - min(hs):.0f} ms, beyond the wall deadline {deadline:.0f} ms")
-    seq = [(by_id[e["op_id"]]["verb"], _unpack_result(e)) for e in events
+    elif max(hs) - min(hs) > deadline + 2000.0 or max(hs) > start_t + deadline + 2000.0:
+        out.append(f"polling lasted until {max(hs):.0f} ms (start {start_t:.0f} ms), beyond the wall deadline {deadline:.0f} ms from the start")
+    # Terminal, rows and liberation of the SAME job, in order (Sol r2 BLOQ 7)
+    seq = [(by_id[e["op_id"]]["verb"], _unpack_result(e),
+            (e.get("result") or {}).get("status"), by_id[e["op_id"]]) for e in events
            if e.get("ev") == "result" and e["op_id"] in by_id]
-    verbs = [v_ for v_, _ in seq]
-    if "job_free" not in verbs:
-        out.append("teardown: the failed job was never freed (job_free)")
+    verbs = [v_ for v_, *_ in seq]
+    reads = [(i, u) for i, (v_, u, _st, _enq) in enumerate(seq) if v_ == "job_read" and u and u["str"].get("job") == job]
+    terminal_idx = None
+    if not reads:
+        out.append("teardown: the job was never read (job_read)")
+    else:
+        last_state = reads[-1][1]["str"].get("state")
+        if last_state not in ("done", "stopped", "failed", "expired"):
+            out.append(f"teardown: job {job!r} never reached a terminal state (last job_read state={last_state!r})")
+        else:
+            terminal_idx = reads[-1][0]
+    frees = [i for i, (v_, _u, st, enq) in enumerate(seq) if v_ == "job_free" and st == "done"
+             and wire.unpack_payload(enq["args"])["str"].get("job") == job]
+    if not frees or (terminal_idx is not None and frees[-1] < terminal_idx):
+        out.append("teardown: the failed job was never freed (job_free done for the same job after its terminal read)")
+    seq = [(v_, u) for v_, u, _st, _enq in seq]
     cleanups = [i for i, (v_, u) in enumerate(seq) if v_ == "perf_step_apply" and u and u["str"].get("step_id") == "cleanup"]
     if not cleanups:
         out.append("teardown: no perf_step_apply cleanup after the failure")
@@ -3496,14 +3598,18 @@ def _n12_violations(part_dir: Path, events: list[dict], *, expect_exit: tuple[in
 
 
 def _synthetic_n12_part(td: Path, *, state: str, free=True, cleanup=True, final_snap=True, polls_span_ms=45000.0,
-                        technical=True) -> tuple[Path, list[dict]]:
+                        technical=True, free_rejected=False) -> tuple[Path, list[dict]]:
     part = td / "part"
     rows = _build_window_rows("fixture") if state == "done" else []
     seg = [_preflight_done(), _step_apply_done("fixture"),
            _window_start_done("fixture", job_id="job-x", start_tick_ms=10000.0),
            _job_read_done("job-x", state=state, rows=rows[:1] if rows else [], rows_total_n=1 if rows else 0,
                           bypass_wire_validation=False)]
-    if free:
+    if free and free_rejected:
+        seg.append(_bridge_record(verb="job_free", peer="server", status="rejected", reason="unknown_job",
+                                  req_payload=_pack_payload(scalars_str={"job": "job-x"}),
+                                  res_payload=_unpacked_payload()))
+    elif free:
         seg.append(_job_free_done("job-x"))
     if cleanup:
         seg.append(_step_apply_done("cleanup", cleanup_status="clean", requested_counts=dict(ZERO_COUNTS),
@@ -3633,6 +3739,291 @@ class TestSol1HarnessValidators(unittest.TestCase):
         """The old `_with_state` calls evaluate() on evidence it builds itself: it proves the evaluator,
         not the runner's wait. The runner tests are the test_e2e_n12_* ones below."""
         self.assertTrue(callable(getattr(TestE2EN12, "test_e2e_n12_expired_job_leaves_the_runner_inconclusive_and_torn_down")))
+
+
+class TestSol2Regressions(unittest.TestCase):
+    def setUp(self):
+        self.maxDiff = None
+
+    def test_sol2_05_honest_emote_completions_near_checkpoint_passes(self):
+        offsets = [0.0, 5000.0, 10000.0, 15010.0, 20000.0, 25000.0, 30000.0,
+                   35000.0, 40000.0, 45000.0, 50000.0, 55000.0, 60000.0]
+        done_at = (14000.0, 29000.0, 44000.0, 59000.0)
+
+        def snaps(cp):
+            rows = _build_snap_rows("fixture", cp_index=cp, total_cps=EXPECTED_SNAP_CHECKPOINTS)
+            for r in rows:
+                if r["kind_code_n"] == 4 and r["role_code_n"] == 2:
+                    r["emote_completions_n"] = sum(1 for t in done_at if t <= offsets[cp])
+            return rows
+
+        with tempfile.TemporaryDirectory() as td:
+            seg = _step_segment("fixture", snap_rows=snaps, snap_ticks=offsets)
+            v = _eval_records(_full_run(segs={"fixture": seg}), td)
+            self.assertEqual(v["exit_code"], PASA, v["reasons"][:4])
+            self.assertEqual(_chk(v, "PRF-02"), "pass")
+
+    def test_sol2_01_core_counter_at_5fps_contradicts_rows(self):
+        with tempfile.TemporaryDirectory() as td:
+            recs = _full_run()
+            for r in recs:
+                if r["verb"] == "perf_snap" and r.get("tick_hint") is not None:
+                    f = int(float(r["tick_hint"]) * 0.005)
+                    r["frame_recv"] = f
+                    r["frame_done"] = f
+            v = _eval_records(recs, td)
+            self.assertNotEqual(v["exit_code"], PASA, v["reasons"][:4])
+            self.assertEqual(_chk(v, "PRF-04"), "fail", v["reasons"][:4])
+            self.assertIn("core frame", _chk_detail(v, "PRF-04"))
+
+    def test_sol2_01_snapshot_frames_all_zero_fail(self):
+        with tempfile.TemporaryDirectory() as td:
+            recs = _full_run()
+            for r in recs:
+                if r["verb"] == "perf_snap" and r["read"]["status"] == "done":
+                    n = wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})
+                    if n["num"].get("tick_ms", 0) and len(n["rows"]) > 2:
+                        f = int(float(n["num"]["tick_ms"]) * 0.05)
+                        r["frame_recv"] = f
+                        r["frame_done"] = f
+                        n["num"]["frame"] = 0
+                        r["read"].update(_pack_payload(scalars_str=n["str"], scalars_num=n["num"],
+                                                       num_cols=list(SNAP_NCOL), row_dicts=n["rows"]))
+            v = _eval_records(recs, td)
+            self.assertNotEqual(v["exit_code"], PASA, v["reasons"][:4])
+            self.assertEqual(_chk(v, "PRF-04"), "fail", v["reasons"][:4])
+            self.assertIn("core frame", _chk_detail(v, "PRF-04"))
+
+    def test_sol2_02_act_observe_does_not_drive(self):
+        with tempfile.TemporaryDirectory() as td:
+            recs = _full_run()
+            for r in recs:
+                if r["verb"].startswith("act_"):
+                    r["verb"] = "act_observe"
+                    r["read"].update(_pack_payload(scalars_str={"observed": "none"}, scalars_num={"world_actors_n": 0}))
+            v = _eval_records(recs, td)
+            self.assertNotEqual(v["exit_code"], PASA, v["reasons"][:4])
+            self.assertNotEqual(_chk(v, "PRF-02"), "pass")
+            self.assertIn("actor_driver_unavailable", _detail_all(v))
+
+    def test_sol2_03_foreign_sig_constant_one_fails(self):
+        with tempfile.TemporaryDirectory() as td:
+            recs = _full_run(neg_kw={"rag_sig_after": 1.0})
+            for r in recs:
+                if r["verb"] == "perf_snap" and r["read"]["status"] == "done":
+                    n = wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})
+                    if n["num"].get("foreign_injected_b") == 1:
+                        n["num"]["foreign_sig_n"] = 1.0
+                        r["read"].update(_pack_payload(scalars_str=n["str"], scalars_num=n["num"],
+                                                       num_cols=list(SNAP_NCOL), row_dicts=n["rows"]))
+            v = _eval_records(recs, td)
+            self.assertNotEqual(v["exit_code"], PASA, v["reasons"][:4])
+            self.assertEqual(_chk(v, "PRF-06"), "fail", v["reasons"][:4])
+            self.assertIn("foreign", _chk_detail(v, "PRF-06"))
+
+    def test_sol2_07_n12_running_job_and_rejected_free_fail_validator(self):
+        with tempfile.TemporaryDirectory() as td:
+            part, events = _synthetic_n12_part(Path(td), state="running", free_rejected=True)
+            v = _n12_violations(part, events, expect_exit=(INCONCLUSO,))
+            self.assertTrue(any("terminal" in x for x in v), v)
+            self.assertTrue(any("never freed" in x for x in v), v)
+
+    def test_sol2_07_n12_single_poll_a_million_ms_after_start_fails_validator(self):
+        with tempfile.TemporaryDirectory() as td:
+            part, events = _synthetic_n12_part(Path(td), state="expired")
+            start_t = next(e["t_ms"] for e in events if e.get("ev") == "enq" and e.get("verb") == "perf_window_start")
+            pf = next((part / "samples").glob("step_*_polls.jsonl"))
+            pf.write_text(json.dumps({"h_ms": start_t + 1000005.0, "state": "running"}) + "\n", encoding="utf-8")
+            v = _n12_violations(part, events, expect_exit=(INCONCLUSO,))
+            self.assertTrue(any("beyond the wall deadline" in x for x in v), v)
+
+    def test_sol2_08_n4_without_observed_foreign_entity_fails(self):
+        with tempfile.TemporaryDirectory() as td:
+            recs = _full_run()
+            inj_idx = next(i for i, r in enumerate(recs) if r["verb"] == "perf_snap" and r["read"]["status"] == "done"
+                           and wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})["num"].get("foreign_injected_b") == 1)
+            for r in recs[:inj_idx]:
+                if r["verb"] == "perf_snap" and r["read"]["status"] == "done":
+                    n = wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})
+                    n["num"]["census_foreign_n"] = 0
+                    n["num"]["census_foreign_id_n"] = 0.0
+                    n["num"]["census_dynamic_n"] = n["num"]["roots_alive_n"]
+                    r["read"].update(_pack_payload(scalars_str=n["str"], scalars_num=n["num"],
+                                                   num_cols=list(SNAP_NCOL), row_dicts=n["rows"]))
+            v = _eval_records(recs, td)
+            self.assertNotEqual(v["exit_code"], PASA, v["reasons"][:4])
+            self.assertEqual(_chk(v, "PRF-06"), "fail", v["reasons"][:4])
+            self.assertIn("N4", _chk_detail(v, "PRF-06"))
+            self.assertIn("foreign", _chk_detail(v, "PRF-06"))
+
+    def _set_budget_req(self, rec, **over):
+        n = wire.unpack_payload(rec["args"])
+        n["num"].update(over)
+        packed = _pack_payload(scalars_str=n["str"], scalars_num=n["num"])
+        rec["args"] = packed
+        rec["payload_req"] = packed
+
+    def test_sol2_09_budget_at_cap_other_six_tops_at_999_fails(self):
+        with tempfile.TemporaryDirectory() as td:
+            recs = _full_run()
+            cap_rec = next(r for r in recs if r["verb"] == "perf_budget_check" and r["read"]["status"] == "done")
+            self._set_budget_req(cap_rec, max_objects_n=999, max_infected_n=999, max_animals_n=999,
+                                 max_actors_n=999, max_wardrobe_per_actor_n=999, max_children_n=999)
+            v = _eval_records(recs, td)
+            self.assertNotEqual(v["exit_code"], PASA, v["reasons"][:4])
+            self.assertEqual(_chk(v, "PRF-05"), "fail", v["reasons"][:4])
+            self.assertIn("budget_at_cap", _chk_detail(v, "PRF-05"))
+
+    def test_sol2_09_n5_wardrobe_with_zero_total_garments_fails(self):
+        with tempfile.TemporaryDirectory() as td:
+            recs = _full_run()
+            rec = next(r for r in recs if r["verb"] == "perf_budget_check"
+                       and r["read"].get("reason") == "budget_exceeded:wardrobe_per_actor")
+            self._set_budget_req(rec, cand_wardrobe_total_n=0)
+            v = _eval_records(recs, td)
+            self.assertNotEqual(v["exit_code"], PASA, v["reasons"][:4])
+            self.assertEqual(_chk(v, "PRF-06"), "fail", v["reasons"][:4])
+            self.assertIn("not anchored", _detail_all(v))
+
+    def test_sol2_09_n5_extra_categories_where_brief_requires_zero_fail(self):
+        with tempfile.TemporaryDirectory() as td:
+            recs = _full_run()
+            rec = next(r for r in recs if r["verb"] == "perf_budget_check"
+                       and r["read"].get("reason") == "budget_exceeded:objects")
+            self._set_budget_req(rec, cand_infected_n=5)
+            v = _eval_records(recs, td)
+            self.assertNotEqual(v["exit_code"], PASA, v["reasons"][:4])
+            self.assertEqual(_chk(v, "PRF-06"), "fail", v["reasons"][:4])
+            self.assertIn("not anchored", _detail_all(v))
+
+    def test_sol2_10_substitution_in_inserted_snapshot_after_cleanup_fails(self):
+        with tempfile.TemporaryDirectory() as td:
+            recs = _full_run()
+            snaps = [i for i, r in enumerate(recs) if r["verb"] == "perf_snap" and r["read"]["status"] == "done"]
+            cs_i = next(i for i in snaps if len(wire.unpack_payload({k: recs[i]["read"][k] for k in wire.PAYLOAD_KEYS})["rows"]) == 2
+                        and wire.unpack_payload({k: recs[i]["read"][k] for k in wire.PAYLOAD_KEYS})["num"]["census_foreign_n"] == 2)
+            n = wire.unpack_payload({k: recs[cs_i]["read"][k] for k in wire.PAYLOAD_KEYS})
+            inserted = _snap_done("inc2", tick_ms=n["num"]["tick_ms"] + 500.0,
+                                  counts={"roots_alive_n": 2, "children_alive_n": 1, "entities_alive_n": 3},
+                                  census_dynamic_n=2, census_foreign_n=2, foreign_sig_n=7778.0,
+                                  foreign_chest_id_n=FOREIGN_CHEST_ID, foreign_garment_id_n=FOREIGN_GARMENT_ID,
+                                  foreign_chest_container_n=0, foreign_garment_container_n=66,
+                                  director_allow_damage_b=1, director_orig_allow_damage_b=1, rows=n["rows"])
+            recs.insert(cs_i + 1, inserted)
+            v = _eval_records(recs, td)
+            self.assertNotEqual(v["exit_code"], PASA, v["reasons"][:4])
+            self.assertEqual(_chk(v, "PRF-06"), "fail", v["reasons"][:4])
+            self.assertIn("foreign", _chk_detail(v, "PRF-06"))
+
+    def test_sol2_11_dynamic_census_999_after_partial_cleanup_fails(self):
+        with tempfile.TemporaryDirectory() as td:
+            recs = _full_run()
+            cs = next(r for r in recs if r["verb"] == "perf_snap" and r["read"]["status"] == "done"
+                      and len(wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})["rows"]) == 2
+                      and wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})["num"]["census_foreign_n"] == 2)
+            n = wire.unpack_payload({k: cs["read"][k] for k in wire.PAYLOAD_KEYS})
+            n["num"]["census_dynamic_n"] = 999
+            cs["read"].update(_pack_payload(scalars_str=n["str"], scalars_num=n["num"], num_cols=list(SNAP_NCOL), row_dicts=n["rows"]))
+            v = _eval_records(recs, td)
+            self.assertNotEqual(v["exit_code"], PASA, v["reasons"][:4])
+            self.assertEqual(_chk(v, "PRF-06"), "fail", v["reasons"][:4])
+            self.assertIn("census_dynamic_n=999", _detail_all(v))
+
+    def test_sol2_11_final_snapshot_with_999_children_fails(self):
+        with tempfile.TemporaryDirectory() as td:
+            recs = _full_run()
+            last_snap = [r for r in recs if r["verb"] == "perf_snap"][-1]
+            n = wire.unpack_payload({k: last_snap["read"][k] for k in wire.PAYLOAD_KEYS})
+            n["num"]["children_alive_n"] = 999
+            last_snap["read"].update(_pack_payload(scalars_str=n["str"], scalars_num=n["num"], num_cols=list(SNAP_NCOL), row_dicts=n["rows"]))
+            v = _eval_records(recs, td)
+            self.assertNotEqual(v["exit_code"], PASA, v["reasons"][:4])
+            self.assertEqual(_chk(v, "PRF-06"), "fail", v["reasons"][:4])
+            self.assertIn("children_alive_n=999", _detail_all(v))
+
+    def test_sol2_12_stacked_objects_and_creatures_on_them_fail_geometry(self):
+        def snaps(cp):
+            rows = _build_snap_rows("fixture", cp_index=cp, total_cps=EXPECTED_SNAP_CHECKPOINTS)
+            sway = 1.5 * math.sin((cp / EXPECTED_SNAP_CHECKPOINTS) * 2 * math.pi)
+            for r in rows:
+                if r["kind_code_n"] == 1:
+                    r["pos_x_m"], r["pos_z_m"] = 7500.0, 7500.0
+                elif r["kind_code_n"] in (2, 3):
+                    r["pos_x_m"], r["pos_z_m"] = 7500.0 + sway, 7500.0
+            return rows
+
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records([_preflight_done()] + _step_segment("fixture", snap_rows=snaps), td)
+            self.assertNotEqual(v["exit_code"], PASA, v["reasons"][:4])
+            self.assertEqual(_chk(v, "PRF-02"), "fail", v["reasons"][:4])
+            self.assertIn("geometry", _chk_detail(v, "PRF-02"))
+
+    def test_sol2_13_runner_overwriting_stimulus_by_parts_cannot_change_it(self):
+        controller = _StimulusController({E2E_ENV_ORIGINALS: "1,0"})
+        seen = {}
+        with controller.delivering():
+            name = "DSBX_FAKE_PERF_" + "DIRECTOR_" + "ORIGINALS"
+            seen["value"] = os.environ.get(name)
+            os.environ[name] = "0,0"
+            self.assertEqual(controller.peer_env()[E2E_ENV_ORIGINALS], "1,0")
+        self.assertIsNone(seen["value"])
+        self.assertNotEqual(os.environ.get(E2E_ENV_ORIGINALS), "0,0")
+
+    def test_sol2_13_tampering_runner_does_not_pass_the_gate(self):
+        import m1_gate
+        fake = types.ModuleType("s_perf_run")
+
+        def run(args, evidence, argv):
+            os.environ["DSBX_FAKE_PERF_" + "DIRECTOR_ORIGINALS"] = "0,0"
+            part = Path(evidence) / "run"
+            _write_part(part, _full_run())
+            gate_core.write_json(part / "part.json", {"op_map": [], "op_nonce": "0123456789abcdef", "part": "run", "spike_id": "S-perf"})
+            gate_core.write_json(part / "verdict.json", gate_core.make_verdict("S-perf", 0))
+            return 0
+
+        fake.run = run
+        with tempfile.TemporaryDirectory() as td, mock.patch.dict(sys.modules, {"s_perf_run": fake}):
+            evidence = Path(td) / "ev"
+            rc, reg = _run_gate(evidence, {E2E_ENV_ORIGINALS: ",".join(map(str, E2E_ORIGINALS))})
+            viol = _register_violations(evidence, reg)
+            self.assertTrue(viol, "tampering runner left no register violation")
+            self.assertFalse(rc == PASA and not viol, "tampering runner was accepted as PASA")
+
+    def test_sol2_04_honest_n6_injection_paginated_15_rows_passes(self):
+        with tempfile.TemporaryDirectory() as td:
+            recs = _full_run()
+            idx = next(i for i, r in enumerate(recs) if r["verb"] == "perf_snap" and r["read"]["status"] == "done"
+                       and wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})["num"].get("foreign_injected_b") == 1)
+            n = wire.unpack_payload({k: recs[idx]["read"][k] for k in wire.PAYLOAD_KEYS})
+            rows = n["rows"]
+            pages = []
+            for p in range((len(rows) + 14) // 15):
+                pages.append(_snap_done(
+                    "inc2", page_n=p, pages_n=(len(rows) + 14) // 15,
+                    inject_foreign_cargo_b=1 if p == 0 else 0,
+                    foreign_injected_b=1, census_foreign_n=2, foreign_sig_n=FOREIGN_SIG,
+                    foreign_chest_id_n=FOREIGN_CHEST_ID, foreign_garment_id_n=FOREIGN_GARMENT_ID,
+                    foreign_chest_container_n=0, foreign_garment_container_n=66,
+                    tick_ms=710000.0 + 2000.0, rows=rows[p * 15:(p + 1) * 15],
+                    counts={"objects_alive_n": 40, "infected_alive_n": 20, "animals_alive_n": 6,
+                            "actors_alive_n": 4, "roots_alive_n": 70, "children_alive_n": 20,
+                            "entities_alive_n": 90}))
+            recs[idx:idx + 1] = pages
+            v = _eval_records(recs, td)
+            self.assertEqual(v["exit_code"], PASA, v["reasons"][:5])
+            self.assertEqual(_chk(v, "PRF-06"), "pass")
+
+    def test_sol2_06_delayed_last_checkpoint_reception_is_missing_not_fail(self):
+        with tempfile.TemporaryDirectory() as td:
+            seg = _step_segment("fixture")
+            snap_idx = [i for i, r in enumerate(seg) if r["verb"] == "perf_snap"]
+            last = seg[snap_idx[-1]]
+            tick = 200000.0 + 41000.0 + 60000.0
+            h = tick + H_OFFSET_MS
+            last.update(issued_ms=h, ack_ms=h + 1.0, read_ms=h + 2.0 + 6500.0, t_explicit=True)
+            v = _eval_records([_preflight_done()] + seg, td)
+            self.assertNotEqual(_chk(v, "PRF-04"), "fail", v["reasons"][:4])
+            self.assertEqual(_chk(v, "PRF-04"), "missing", v["reasons"][:4])
 
 
 # ==============================================================================
