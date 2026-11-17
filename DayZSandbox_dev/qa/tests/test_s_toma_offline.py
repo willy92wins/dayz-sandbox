@@ -1065,7 +1065,7 @@ def _emit_s3b(b, ctx):
         mk = _Mk(base, tid)
         Rk = base + 1500.0
         pair_tid = prior if case == "guard_a" else tid
-        attempts = [Rk] if case == "guard_a" else [Rk, Rk + 250.0, Rk + 500.0, Rk + 750.0]
+        attempts = [Rk] if case == "guard_a" else [Rk + 250.0 * n for n in range(7)]
         decision = "repeat_terminal" if case == "guard_a" else "rejected"
         req_epoch = 7 if case == "guard_b" else b.epoch
 
@@ -1107,7 +1107,7 @@ def _emit_s3b(b, ctx):
 
         if case != "guard_a":
             for _r in cli:
-                if _r["row_kind"] == "frame_sample" and press <= float(_r["cli_tick_ms"]) <= Rk + 750.0:
+                if _r["row_kind"] == "frame_sample" and press <= float(_r["cli_tick_ms"]):
                     _r["aux_n"] = int(_r["aux_n"]) | 4
         _emit_take_meta(b, tid, "S3b", case, rep, contemp_yaw_ref_deg=10.0, allow_dmg_pre_b=1, h_start_ms=base)
         _emit_stim(b, tid, "S3b", case, "key_press", press, key="kF9")
@@ -3159,6 +3159,45 @@ class TestSTomaOracleOffline(unittest.TestCase):
                          lambda rows: [dict(r, state_or_origin="ZombieTest_NoExiste") if r["row_kind"] == "melee_hit" else r for r in rows])
         self.assertNonPass(_eval_with(ammo), "TOM-04", "melee_only_blocked_or_dummy_light")
 
+    def test_f2b_01_c12_web_stop_order_required_in_s1c_too(self):
+        # Sin orden take_stop cruda en S1c (serie no consumida por TOM-02 con canal rpc): nunca PASA.
+        def drop(_m, bridge, _s):
+            drop_ops(bridge, lambda v, a: v == "take_stop" and "-s1c-" in a.get("take_id", ""))
+        self.assertNonPass(_eval_with(drop), "TOM-02", "S1c_r1_missing_raw_web_take_stop_order")
+
+    def test_f2b_02_c8_rejected_pending_and_retries_sustained(self):
+        # Conducta de la sana vieja: el pendiente se cerraba a los ~750 ms sin acuse ni ventana vencida.
+        def close_early(_m, bridge, _s):
+            for lab in ("guardb", "guardc1", "guardc2"):
+                def fn(rows):
+                    press = min(float(r["cli_tick_ms"]) for r in rows
+                                if r["row_kind"] == "key_edge" and r["detail"] == "press_accepted")
+                    return [dict(r, aux_n=int(r["aux_n"]) & ~4)
+                            if r["row_kind"] == "frame_sample" and float(r["cli_tick_ms"]) > press + 760.0 else r
+                            for r in rows]
+                edit_job(bridge, f"job-take_cli_watch_start-{_tid(lab)}", fn)
+        self.assertNonPass(_eval_with(close_early), "TOM-07", "rejected_pair_pending_closed_without_ack_or_window")
+
+    def test_f2b_03_honest_web_stop_at_2860ms_passes(self):
+        # Parada web de S1 r1 a 2860 ms (3000 +/- 150 del brief): evidencia coherente, debe dar PASA.
+        orig = _build_positive_take_rows
+
+        def patched(fixture, take_id, stage, rep, base, **kw):
+            if take_id.endswith("s1-r1"):
+                kw["stim_offset"] = 2860.0
+                kw["post_steps"] = 42
+            return orig(fixture, take_id, stage, rep, base, **kw)
+
+        globals()["_build_positive_take_rows"] = patched
+        _CORE_CACHE.clear()
+        try:
+            verdict = _healthy_verdict()
+        finally:
+            globals()["_build_positive_take_rows"] = orig
+            _CORE_CACHE.clear()
+        self.assertEqual(verdict["exit_code"], 0, verdict)
+        checks_by_id = {c["id"]: c["status"] for c in verdict["checks"]}
+        self.assertEqual(checks_by_id.get("TOM-02"), "pass", verdict)
 
     # ---------------------------------------------------------------- 11 mutantes y agregado
     def _check_vector(self, mname, verdict, spec):

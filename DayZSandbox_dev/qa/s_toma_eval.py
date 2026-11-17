@@ -1546,14 +1546,25 @@ def _evaluate_stop_repetition(stage_name, rep_idx, tslice, bundle, expected_orig
 
     cli_tick_at_t0_lo = t0_h - cli_cal["theta_hi"]
     cli_tick_at_t0_hi = t0_h - cli_cal["theta_lo"]
-    bracketing = [
-        r for r in frame_samples
-        if (cli_tick_at_t0_lo - 40.0) <= float(r["cli_tick_ms"]) <= (cli_tick_at_t0_hi + 40.0)
-    ]
-    if not bracketing:
+    # El estimulo es t0: la emision de la orden anotada en h_ms (brief S1). Se mide exactamente ese instante,
+    # proyectado por intervalos a take_dtsum interpolando entre los frames que lo rodean; el frame vecino
+    # mas cercano no es el estimulo (a 2860 ms el frame anterior cae a 2840 y rechazaba a un honesto).
+    def _dtsum_at(_tick):
+        if _tick < float(frame_samples[0]["cli_tick_ms"]) or _tick > float(frame_samples[-1]["cli_tick_ms"]):
+            return None
+        for _a, _b in zip(frame_samples, frame_samples[1:]):
+            _ta, _tb = float(_a["cli_tick_ms"]), float(_b["cli_tick_ms"])
+            if _ta <= _tick <= _tb:
+                if _tb == _ta:
+                    return float(_a["take_dtsum_ms"])
+                _w = (_tick - _ta) / (_tb - _ta)
+                return float(_a["take_dtsum_ms"]) + _w * (float(_b["take_dtsum_ms"]) - float(_a["take_dtsum_ms"]))
+        return float(frame_samples[-1]["take_dtsum_ms"])
+
+    dtsum_lo = _dtsum_at(cli_tick_at_t0_lo)
+    dtsum_hi = _dtsum_at(cli_tick_at_t0_hi)
+    if dtsum_lo is None or dtsum_hi is None:
         return "fail", f"{pref}_stimulus_outside_take_trace"
-    dtsum_lo = min(float(r["take_dtsum_ms"]) for r in bracketing)
-    dtsum_hi = max(float(r["take_dtsum_ms"]) for r in bracketing)
     if dtsum_hi < 2850.0 or dtsum_lo > 3150.0:
         return "fail", f"{pref}_stimulus_not_at_3000_pm_150ms"
 
@@ -1692,6 +1703,24 @@ def _eval_tom_02(bundle, ops, fixture, channel="rpc"):
                 and abs(float(_rop["t_result"]) - float(_trow.get("v2", -1e9))) <= 150.0
                 for _rop in _restarts):
             return _chk("TOM-02", "fail", reason="restart_epoch_without_causal_interrupted_take")
+    # La parada web contratada en S1 y S1c (brief S1 y S1sel) existe como orden take_stop cruda enlazada a su
+    # terminal en AMBAS series, no solo en la que el canal seleccionado consume en TOM-02 (C12 completo).
+    for _ws in ("S1", "S1c"):
+        for _wk in _stage_keys(bundle, _ws):
+            _wts = _get_take_slice(_wk, bundle, ops)
+            _wrep = int(_wts["meta"].get("rep", 0))
+            _wops = [op for op in ops if op["verb"] == "take_stop" and op["status"] == "ok"
+                     and op["args_s"].get("take_id") == _wk[1] and op["args_s"].get("origin") == "web"]
+            if not _wops:
+                return _chk("TOM-02", "fail", reason=f"{_ws}_r{_wrep}_missing_raw_web_take_stop_order")
+            _wst, _wterm = _take_terminal(_wts, bundle)
+            if _wst == "missing":
+                # Sin canal certificado por TOM-01, ninguna serie puede sustituir a la otra: la parada web
+                # contratada debe existir y ser enlazable en las dos.
+                if channel is None:
+                    return _chk("TOM-02", "fail", reason=f"{_ws}_r{_wrep}_web_stop_terminal_missing_no_certified_channel")
+            elif _wst == "ok" and any(int(op["read_n"].get("srv_frame", -1)) != int(_wterm.get("v1", -2)) for op in _wops):
+                return _chk("TOM-02", "fail", reason=f"{_ws}_r{_wrep}_web_take_stop_order_not_linked_to_terminal_frame")
     if channel == "common_time":
         plan = (("S1c", "web"), ("S2c", "juego"))
     else:
@@ -2638,7 +2667,7 @@ def evaluate(part_dir, *, repo_root=None, sources=None):
     ch = channel or "rpc"
     checks = [
         tom01,
-        _eval_tom_02(bundle, ops, fixture, channel=ch),
+        _eval_tom_02(bundle, ops, fixture, channel=channel),
         _eval_tom_03(bundle, ops, hellos, fixture, ctx),
         _eval_tom_04(bundle, ops, channel=ch, fixture=fixture),
         _eval_tom_05(bundle, ops, fixture, channel=ch),
@@ -3316,6 +3345,16 @@ def _tom07_rejection_case(bundle, ops, rej, case_id, prior_key):
                                if r.get("row_kind") == "take_state_recv" and float(r.get("cli_tick_ms", 0.0)) > _press_t)
             if _st_after and not any(_frame_bits(r)[2] for r in _frames_r if float(r.get("cli_tick_ms", 0.0)) > _st_after[0]):
                 return "fail", f"{pref}_rejected_pair_pending_closed_by_take_state"
+            # #33: el pendiente de un par rechazado solo se cierra con su acuse (que no existe), al vencer la ventana
+            # o con un epoch nuevo; TAKE_STATE nunca lo cierra. Debe seguir abierto en cada frame tras la pulsacion
+            # y los reintentos cada 250 ms deben sostenerse mientras el watch observa (C8 completo).
+            _frames_ge = [r for r in _frames_r if float(r.get("cli_tick_ms", 0.0)) >= _press_t]
+            if _frames_ge and any(not _frame_bits(r)[2] for r in _frames_ge):
+                return "fail", f"{pref}_rejected_pair_pending_closed_without_ack_or_window"
+            if _frames_r and _sent_sorted:
+                _last_frame_t = max(float(r.get("cli_tick_ms", 0.0)) for r in _frames_r)
+                if _last_frame_t - float(_sent_sorted[-1].get("cli_tick_ms", 0.0)) > 350.0:
+                    return "fail", f"{pref}_rejected_pair_retries_not_sustained_until_window_or_ack"
     # Marca cruda del rechazo en el servidor, proyectada a h_ms por intervalos (T5).
     rej_tick = min(float(r.get("srv_tick_ms", 0.0)) for r in pair_rows)
     rej_lo_h, _rej_hi_h = _project_interval(rej_tick, rej_tick, srv_cal)
