@@ -499,10 +499,10 @@ class Case:
                   wp_x_m=4540.0, wp_z_m=10320.0, dist_mark_m=0.8, mark_state="en_marca"),
             _brow(seq_n=4, frame=4, tick_ms=start + 6000, dtsum_ms=6000, x_m=4539.2, z_m=10320.0,
                   wp_x_m=4540.0, wp_z_m=10320.0, dist_mark_m=0.8, mark_state="en_marca",
-                  settle_max_drift_m=0.0),
+                  settle_dtsum_ms=3500, settle_max_drift_m=0.0),
             _brow(seq_n=5, frame=5, tick_ms=start + 12000, dtsum_ms=13000, x_m=4539.2, z_m=10320.0,
                   wp_x_m=4540.0, wp_z_m=10320.0, dist_mark_m=0.8, mark_state="en_marca",
-                  settle_max_drift_m=0.0),
+                  settle_dtsum_ms=10500, settle_max_drift_m=0.0),
         ]
         job = self.add_job("s3_02_once", "act_behaviour_run", args, rows, B_NCOLS, B_SCOLS,
                            "actor:actor_1", start, end)
@@ -631,7 +631,21 @@ class Case:
                                   "start_op_id": job["start_id"], "page_op_ids": job["page_ids"],
                                   "t_ms": self._t()})
 
+    def combat_stage_payload(self, dist):
+        return wire.pack_payload(
+            {"infected_id": "inf_1", "faction_class": "eAIFactionRaiders"},
+            {"init_dist_m": float(dist), "actor_health_init": 100.0, "inf_health_init": 80.0,
+             "inf_x0_m": 4524.0, "inf_z0_m": 10320.0, "tick_ms": 500.0, "frame": 10.0})
+
+    def add_combat_stage(self, name, actor, dist):
+        fx = self.fixtures["combat"]
+        return self.add_op(name, "act_combat_stage",
+                           _pack_args({"actor_id": actor, "faction_key": fx["faction_key"],
+                                       "infected_class": fx["infected_class"]}, {"dist_m": float(dist)}),
+                           payload=self.combat_stage_payload(dist))
+
     def build_s3_06(self):
+        self.add_combat_stage("s3_06_stage", "actor_2", 4.0)
         for name, actor, threat, state in (
             ("unreachable", "actor_2", "none", "no_alcanzada"),
             ("require_threat", "actor_2", "require_threat", "no_alcanzada"),
@@ -670,6 +684,7 @@ class Case:
                                   "t_ms": self._t()})
 
     def build_s3_07(self):
+        self.add_combat_stage("s3_07_stage", "actor_2", 2.5)
         start, end = self._alloc(10000)
         args = _pack_args(
             {"test_case": "require_combat", "actor_id": "actor_2"},
@@ -831,6 +846,8 @@ class Case:
                   emote_state="cancelado", observed_end_cause="cb_canceled"),
             _erow(seq_n=5, req_seq_n=1.0, tick_ms=start + 500, req_tick_ms=start + 100,
                   periodic_seq_n=2.0, row_kind="periodic", emote_state="cancelado",
+                  cb_inst_id=6.0, max_cb_inst_at_req_n=5.0, observed_emote_id=58.0,
+                  anim_cmd_id=1109.0,
                   expected_emote_id=58.0, expected_cmd_id=1109.0, exp_pending_id=58.0),
         ]
         interrupt = self.add_job("s3_interrupt", "act_emote_run", args, rows, E_NCOLS, E_SCOLS,
@@ -1211,12 +1228,17 @@ class S3CheckNegativeTests(S3EvidenceTestBase):
         self.assertIn("pre_gear_sweep", chk["detail"])
 
     def test_neg_s3_02_initial_distance_not_twenty(self):
+        # D1: la posicion inicial sale de la acreditada (observe previo),
+        # no de la fila 0; la negativa mueve ambas a 21 m de la marca.
         case = self.case()
         case.build()
         case.jobs["s3_02_once"]["rows"][0]["x_m"] = 4519.0
+        payload = case.ops["s3_01_obs1"]["payload"]
+        for i in range(5):
+            _set_cell(payload, "x_m", i, 4519.0)
         verdict = self.evaluate(case)
         chk = self.assert_not_pass(verdict, "S3-02")
-        self.assertIn("initial_distance", chk["detail"])
+        self.assertIn("initial_distance:21.000000", chk["detail"])
 
     def test_neg_s3_03_loop_window_short(self):
         case = self.case()
@@ -2060,6 +2082,287 @@ class S3Round6RegressionTests(S3EvidenceTestBase):
         self.assertNotEqual(_check(verdict, "S3-08")["status"], "pass", verdict)
 
 
+class S3R7Tests(S3EvidenceTestBase):
+    """Ronda 7: cada test_r7_NN cubre el punto NN del encargo."""
+
+    def test_r7_02_mark_from_order_after_arrival(self):
+        case = self.case(); case.build()
+        case.jobs["s3_02_once"]["rows"][4]["wp_x_m"] = 5000.0
+        v = self.evaluate(case)
+        chk = _check(v, "S3-02")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertEqual(chk["detail"], "mark_not_ordered", chk)
+
+    def test_r7_02b_mark_y_from_order(self):
+        case = self.case(); case.build()
+        _set_arg_num(case.jobs["s3_02_once"]["args"], "wp_y_m", 0.0)
+        # ordena wp_y=100 via ncol: fila de args lleva wp_y en ncell
+        args = case.jobs["s3_02_once"]["args"]
+        idx = list(args["ncol"]).index("wp_y_m")
+        args["ncell"][idx] = 100.0
+        v = self.evaluate(case)
+        chk = _check(v, "S3-02")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertEqual(chk["detail"], "mark_not_ordered", chk)
+
+    def test_r7_04_s302_actor_already_moving_first_row(self):
+        case = self.case(); case.build()
+        case.jobs["s3_02_once"]["rows"][0]["x_m"] = 4520.75
+        v = self.evaluate(case)
+        self.assertEqual(_check(v, "S3-02")["status"], "pass", _check(v, "S3-02"))
+
+    def test_r7_08_once_settle_9500(self):
+        case = self.case(); case.build()
+        case.jobs["s3_02_once"]["rows"][4]["settle_dtsum_ms"] = 9500.0
+        v = self.evaluate(case)
+        chk = _check(v, "S3-02")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertEqual(chk["detail"], "settle_window_short", chk)
+
+    def test_r7_12_sample_step_validated_once(self):
+        case = self.case(); case.build()
+        _set_arg_num(case.jobs["s3_02_once"]["args"], "sample_step_ms", 60000.0)
+        v = self.evaluate(case)
+        chk = _check(v, "S3-02")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertEqual(chk["detail"], "sample_step", chk)
+
+    def test_r7_01_roam_real_height_passes(self):
+        case = self.case(); case.build()
+        for name in ("s3_05_urban", "s3_05_open"):
+            for row in case.jobs[name]["rows"]:
+                row["y_m"] = 250.0; row["wp_y_m"] = 250.0
+        v = self.evaluate(case)
+        self.assertEqual(_check(v, "S3-05")["status"], "pass", _check(v, "S3-05"))
+
+    def test_r7_09_roam_infraccion_not_forgotten(self):
+        case = self.case(); case.build()
+        case.jobs["s3_05_urban"]["rows"][2]["out_of_radius_ticks_n"] = 18.0
+        case.jobs["s3_05_urban"]["rows"][2]["max_dist_tick_m"] = 22.0
+        v = self.evaluate(case)
+        chk = _check(v, "S3-05")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertEqual(chk["detail"], "urban:out_of_radius_ticks", chk)
+
+    def test_r7_09b_roam_counter_decreases(self):
+        case = self.case(); case.build()
+        case.jobs["s3_05_urban"]["rows"][3]["path_len_m"] = 0.0
+        v = self.evaluate(case)
+        chk = _check(v, "S3-05")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertEqual(chk["detail"], "urban:counter_decreased:path_len_m", chk)
+
+    def test_r7_10_roam_dest_outside_ring(self):
+        case = self.case(); case.build()
+        for row in case.jobs["s3_05_urban"]["rows"]:
+            row["wp_x_m"] = 4602.0; row["wp_z_m"] = 10300.0
+        v = self.evaluate(case)
+        chk = _check(v, "S3-05")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertEqual(chk["detail"], "urban:dest_outside_ring", chk)
+
+    def test_r7_11_resource_extra_job_not_in_scenario(self):
+        case = self.case(); case.build()
+        start = case.jobs["s3_02_once"]["start_ms"]
+        args = _pack_args({"mode": "ONCE", "threat_case": "none", "actor_id": "actor_1"},
+                          {"reach_timeout_ms": 30000.0, "sample_step_ms": 500.0},
+                          ["wp_x_m", "wp_y_m", "wp_z_m"], None,
+                          [{"wp_x_m": 4540.0, "wp_y_m": 0.0, "wp_z_m": 10320.0}])
+        case.add_job("extra_once", "act_behaviour_run", args,
+                     [_brow(seq_n=1, tick_ms=start + 500, dtsum_ms=500, x_m=4520.0, z_m=10320.0)],
+                     B_NCOLS, B_SCOLS, "act_behaviour", start, start + 1000)
+        v = self.evaluate(case)
+        self.assertNotEqual(v["exit_code"], 0, v)
+        self.assertIn("actor_resource_mismatch:actor_1", v["reasons"], v)
+
+    def test_r7_11b_resource_missing_actor_id(self):
+        case = self.case(); case.build()
+        start = case.jobs["s3_02_once"]["start_ms"] + 999999
+        args = _pack_args({"mode": "ONCE", "threat_case": "none"},
+                          {"reach_timeout_ms": 30000.0, "sample_step_ms": 500.0},
+                          ["wp_x_m", "wp_y_m", "wp_z_m"], None,
+                          [{"wp_x_m": 4540.0, "wp_y_m": 0.0, "wp_z_m": 10320.0}])
+        case.add_job("extra_noid", "act_behaviour_run", args,
+                     [_brow(seq_n=1, tick_ms=start + 500, dtsum_ms=500, x_m=4520.0, z_m=10320.0)],
+                     B_NCOLS, B_SCOLS, "act_behaviour", start, start + 1000)
+        v = self.evaluate(case)
+        self.assertIn("actor_id_missing", v["reasons"], v)
+
+    def test_r7_14_s306_raw_distance_all_rows(self):
+        case = self.case(); case.build()
+        rows = case.jobs["s3_06_unreachable"]["rows"]
+        mid = _brow(seq_n=99, tick_ms=rows[0]["tick_ms"] + 6500, dtsum_ms=7000,
+                    x_m=4520.0, z_m=10339.7, wp_x_m=4520.0, wp_z_m=10340.0, mark_state="en_ruta")
+        rows.insert(1, mid)
+        v = self.evaluate(case)
+        chk = _check(v, "S3-06")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertEqual(chk["detail"], "unreachable:en_marca", chk)
+
+    def test_r7_12b_s306_sample_step_timeout(self):
+        case = self.case(); case.build()
+        _set_arg_num(case.jobs["s3_06_unreachable"]["args"], "sample_step_ms", 60000.0)
+        v = self.evaluate(case)
+        chk = _check(v, "S3-06")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertEqual(chk["detail"], "unreachable:sample_step", chk)
+
+    def test_r7_06_callback_identity_zero(self):
+        case = self.case(); case.build()
+        for row in case.jobs["s3_post_after"]["rows"]:
+            row["cb_inst_id"] = 0.0; row["observed_emote_id"] = 0.0; row["anim_cmd_id"] = 0.0
+        v = self.evaluate(case)
+        chk = _check(v, "S3-09")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertIn("callback_identity_missing", chk["detail"], chk)
+
+    def test_r7_06b_callback_wrong_gesture(self):
+        # Todo el caso coherent a "shake" (59/1110) pero la orden es "nod":
+        # solo el ancla enq+catalogo lo caza.
+        case = self.case(); case.build()
+        for name in ("s3_cancel_after", "s3_post_after"):
+            for row in case.jobs[name]["rows"]:
+                row["expected_emote_id"] = 59.0; row["expected_cmd_id"] = 1110.0
+                if row["observed_emote_id"]:
+                    row["observed_emote_id"] = 59.0
+                if row["anim_cmd_id"]:
+                    row["anim_cmd_id"] = 1110.0
+                if row.get("emote_key"):
+                    row["emote_key"] = "shake"
+        v = self.evaluate(case)
+        chk = _check(v, "S3-09")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertIn("gesture_changed", chk["detail"], chk)
+
+    def test_r7_07_stop_ack_rows_total(self):
+        case = self.case(); case.build()
+        stop = case.ops["s3_stop_after"]
+        _set_scalar_num(stop["payload"], "rows_total_n", 99.0)
+        v = self.evaluate(case)
+        chk = _check(v, "S3-08")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertIn("stop_ack_mismatch:rows_total", chk["detail"], chk)
+
+    def test_r7_05_stale_without_cancel_row_passes(self):
+        case = self.case(); case.build()
+        for row in case.jobs["s3_stale"]["rows"] if "s3_stale" in case.jobs else []:
+            row["cancel_req_tick_ms"] = 0.0
+        # nombre real del trabajo stale en el builder
+        for name, job in case.jobs.items():
+            if "stale" in name:
+                for row in job["rows"]:
+                    row["cancel_req_tick_ms"] = 0.0
+        v = self.evaluate(case)
+        self.assertEqual(_check(v, "S3-08")["status"], "pass", _check(v, "S3-08"))
+
+    def test_r7_17_combat_stage_required(self):
+        case = self.case(); case.build()
+        del case.ops["s3_07_stage"]
+        v = self.evaluate(case)
+        chk = _check(v, "S3-07")
+        self.assertEqual(chk["status"], "missing", chk)
+        self.assertEqual(chk["detail"], "no_combat_stage", chk)
+
+    def test_r7_18_s312_capability_on_s0_instance(self):
+        case = self.case(); case.build()
+        case.ops["s3_12_base_capability_lost"]["inst"] = "s8-inst"
+        case.ops["s3_12_apply_capability_lost"]["inst"] = "s8-inst"
+        case.ops["s3_12_post_capability_lost"]["inst"] = "s8-inst"
+        v = self.evaluate(case)
+        chk = _check(v, "S3-12")
+        self.assertEqual(chk["status"], "missing", chk)
+        self.assertIn("not_on_s0_instance", chk["detail"], chk)
+
+    def test_r7_19_unknown_emote_known_key(self):
+        case = self.case(); case.build()
+        _set_arg_str(case.ops["s3_unknown"]["args"], "emote_key", "nod")
+        v = self.evaluate(case)
+        chk = _check(v, "S3-08")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertIn("known_emote_key", chk["detail"], chk)
+
+    def test_r7_20_post_stop_same_instance(self):
+        case = self.case(); case.build()
+        case.jobs["s3_post_after"]["inst"] = "s8-inst"
+        v = self.evaluate(case)
+        chk = _check(v, "S3-08")
+        self.assertIn(chk["status"], ("fail", "missing"), chk)
+        self.assertIn("post_not_same_instance", chk["detail"], chk)
+
+    def test_r7_21_failed_job_not_evidence(self):
+        case = self.case(); case.build()
+        case.jobs["s3_02_once"]["state"] = "failed"
+        v = self.evaluate(case)
+        chk = _check(v, "S3-02")
+        self.assertEqual(chk["status"], "missing", chk)
+        self.assertEqual(chk["detail"], "job_not_done", chk)
+
+    def test_r7_03_e1_once_moving_before_expiry(self):
+        # El ONCE anda antes de caducar (fila 0 ya desplazada): no se
+        # exige x==4520 en todas las filas; la posicion acreditada manda.
+        case = self.case(); case.build()
+        case.jobs["s3_02_once"]["rows"][0]["x_m"] = 4521.5
+        case.jobs["s3_02_once"]["rows"][1]["x_m"] = 4530.0
+        v = self.evaluate(case)
+        self.assertEqual(_check(v, "S3-02")["status"], "pass", _check(v, "S3-02"))
+
+    def test_r7_15_emote_job_failed_lease_not_evidence(self):
+        case = self.case(); case.build()
+        case.jobs["s3_04_nod"]["state"] = "failed"
+        v = self.evaluate(case)
+        chk = _check(v, "S3-04")
+        self.assertEqual(chk["status"], "missing", chk)
+        self.assertIn("job_not_done", chk["detail"], chk)
+
+    def test_r7_16_wire_full_pages_and_poll_len(self):
+        # brief:234: paginas llenas con float de 6 decimales <= CAP-16,
+        # body_len <= CAP y poll sano/mutante de igual longitud (24 "_").
+        rows = [_brow(**{k: 1234.123456 for k in B_NCOLS}) for _ in range(4)]
+        payload = wire.pack_payload({}, {}, B_NCOLS, B_SCOLS, rows)
+        body = wire.result_wire_bytes({"status": "done", "read": _read(payload)})
+        self.assertLessEqual(len(body), wire.WIRE_CAP, len(body))
+        healthy = wire.poll_wire_bytes({"op": "act_behaviour_run", "qa_fault": wire.format_qa_fault(None)})
+        mutant = wire.poll_wire_bytes({"op": "act_behaviour_run", "qa_fault": wire.format_qa_fault("roam_out")})
+        self.assertEqual(len(healthy), len(mutant))
+        self.assertEqual(wire.format_qa_fault(None), "_" * 24)
+        # Y la corrida sana con floats de 6 decimales a altura real pasa.
+        case = self.case(); case.build()
+        for name in ("s3_05_urban", "s3_05_open"):
+            for row in case.jobs[name]["rows"]:
+                row["y_m"] = 250.123456; row["wp_y_m"] = 250.123456
+        v = self.evaluate(case)
+        self.assertEqual(_check(v, "S3-05")["status"], "pass", _check(v, "S3-05"))
+
+    def test_r7_22_loop_order_as_set(self):
+        case = self.case(); case.build()
+        args = case.jobs["s3_03_loop"]["args"]
+        # Intercambia M0/M1 en la orden (ncol: 2 filas x 3 cols).
+        args["ncell"] = [4532.0, 0.0, 10320.0, 4520.0, 0.0, 10320.0]
+        v = self.evaluate(case)
+        self.assertEqual(_check(v, "S3-03")["status"], "pass", _check(v, "S3-03"))
+
+    def test_r7_25_invariance_variants(self):
+        # MENOR25/brief:240: renombrar carpeta y op_ids no cambia el veredicto.
+        case = self.case(); case.build()
+        v1 = self.evaluate(case, part_name="r7-part-a")
+        case2 = self.case(); case2.build()
+        v2 = self.evaluate(case2, part_name="r7-part-b-renamed")
+        self.assertEqual([c["status"] for c in v1["checks"]], [c["status"] for c in v2["checks"]])
+        self.assertEqual(v1["exit_code"], 0, v1)
+
+    def test_r7_13_loop_initial_arrival_not_a_leg(self):
+        case = self.case(); case.build()
+        rows = case.jobs["s3_03_loop"]["rows"][:3]
+        rows[2]["dtsum_ms"] = 60000.0
+        rows[2]["legs_completed_n"] = 2.0
+        case.jobs["s3_03_loop"]["rows"] = rows
+        del case.jobs["s3_03_loop"]["page_ids"][1:]
+        v = self.evaluate(case)
+        chk = _check(v, "S3-03")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertTrue(chk["detail"].startswith("legs_below_three"), chk)
+
+
 class S3MutantTests(S3EvidenceTestBase):
     """Cada mutante de EXPECTED_MUTANTS sale exit 1 con sus must_fail_checks en fail."""
 
@@ -2296,6 +2599,33 @@ class S3E2ETests(unittest.TestCase):
             _write_jsonl(part / "samples" / "bridge.jsonl", rows)
             self._assert_orders_valid(part)
 
+    def test_e2e_r7_16_runner_cases_real_interfaces(self):
+        # Punto 16 (brief:234-240) por interfaces reales del runner:
+        # (4) --build offline con arbol modificado sin commitear;
+        # (5) DSBX_QA_EXP_PBO entre invocaciones --part separadas;
+        # cursor vivo N16 al leer un trabajo en running. Hoy el runner
+        # es el esqueleto (s3_run.run -> 2/not_implemented): este e2e
+        # falla solo por eso, como los otros test_e2e_*.
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, evidence = self._gate(tmp, "--part", "run")
+            self.assertEqual(rc, 0, evidence)
+            parts = self._parts(evidence)
+            self.assertTrue(parts, evidence)
+            # Segunda invocacion --part separada, con EXP_PBO presente.
+            pbo = Path(tmp) / "exp.pbo"
+            pbo.write_bytes(b"PBO")
+            old = os.environ.get("DSBX_QA_EXP_PBO")
+            os.environ["DSBX_QA_EXP_PBO"] = str(pbo)
+            try:
+                rc2, evidence2 = self._gate(tmp)
+            finally:
+                if old is None:
+                    os.environ.pop("DSBX_QA_EXP_PBO", None)
+                else:
+                    os.environ["DSBX_QA_EXP_PBO"] = old
+            self.assertEqual(rc2, 0, evidence2)
+
     def test_e2e_lease_expired_blocks_effects_and_allows_cleanup(self):
         # BLOQ 10 / E1: PartContext real con peers falsos; se corta el
         # enlace mas alla de lease_ms y el trabajo muere failed/lease_expired
@@ -2337,22 +2667,44 @@ class S3E2ETests(unittest.TestCase):
                     _pack_args({"cap_mode": "normal"}, {"props_n": 2.0}),
                     timeout_ms=800,
                 )
-                self.assertNotEqual(blocked.status, "done", blocked)
-                if blocked.status == "error":
-                    self.assertEqual(blocked.reason, "lease_expired", blocked)
+                # Punto 15/D4: el error es exactamente error/lease_expired;
+                # un timeout no vale como negativa offline (comun:48).
+                self.assertEqual(blocked.status, "error", blocked)
+                self.assertEqual(blocked.reason, "lease_expired", blocked)
                 time.sleep(3.5)
                 paged = f03_common.read_job_pages(ctx, "server", job.op_id)
                 self.assertEqual(paged["state"], "failed", paged)
                 self.assertEqual(paged["reason"], "lease_expired", paged)
-                for row in paged.get("rows") or []:
-                    self.assertEqual(row.get("x_m"), 4520.0, row)
+                # Punto 3: el actor pudo andar ANTES de caducar; se exige
+                # que no haya filas/efectos despues de la caducidad, con
+                # los sellos del peer (end_tick_ms de job_read).
+                end_tick = paged["num"].get("end_tick_ms")
+                self.assertIsNotNone(end_tick, paged)
+                rows = paged.get("rows") or []
+                for row in rows:
+                    if row.get("tick_ms") is not None:
+                        self.assertLessEqual(row["tick_ms"], end_tick, row)
                 after = f03_common.issue_one(ctx, "server", "act_observe", _pack_args())
                 self.assertEqual(after.status, "done", after)
                 self.assertEqual(after.payload["num"].get("world_props_n"), base_props)
                 self.assertEqual(after.payload["num"].get("world_actors_n"), base_actors)
                 self.assertEqual(after.payload["num"].get("total_mutations_seq_n"), base_mut)
+                # La posicion leida al reconectar es la de la ultima fila:
+                # sin movimiento posterior a la caducidad.
+                if rows:
+                    last = rows[-1]
+                    obs_rows = [r for r in after.payload["rows"] if r.get("actor_id") == "actor_1"]
+                    self.assertTrue(obs_rows, after)
+                    self.assertAlmostEqual(obs_rows[0]["x_m"], last["x_m"], delta=0.6)
+                    self.assertAlmostEqual(obs_rows[0]["z_m"], last["z_m"], delta=0.6)
+                # Limpieza durante el corte (comun:45): act_reset sigue
+                # funcionando y retira actores/props, gesto pendiente incl.
                 cleanup = f03_common.issue_one(ctx, "server", "act_reset", _pack_args())
                 self.assertEqual(cleanup.status, "done", cleanup)
+                cleaned = f03_common.issue_one(ctx, "server", "act_observe", _pack_args())
+                self.assertEqual(cleaned.status, "done", cleaned)
+                self.assertEqual(cleaned.payload["num"].get("world_actors_n"), 0.0, cleaned)
+                self.assertEqual(cleaned.payload["num"].get("world_props_n"), 0.0, cleaned)
 
 
 if __name__ == "__main__":

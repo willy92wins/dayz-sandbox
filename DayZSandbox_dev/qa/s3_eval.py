@@ -810,6 +810,63 @@ def _ordered_marks(job):
     return out
 
 
+def _ordered_marks3(job):
+    """Marca ordenada M: las 3 coordenadas salen de args.ncol del enq (D1)."""
+    xs = _arg_col_values(job["args"], "wp_x_m")
+    ys = _arg_col_values(job["args"], "wp_y_m")
+    zs = _arg_col_values(job["args"], "wp_z_m")
+    if xs is None or ys is None or zs is None or not xs or not (len(xs) == len(ys) == len(zs)):
+        return None
+    out = []
+    for x, y, z in zip(xs, ys, zs):
+        if any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in (x, y, z)):
+            return None
+        out.append((float(x), float(y), float(z)))
+    return out
+
+
+def _job_not_done(job):
+    """MEN19: failed/expired (y stopped salvo stop pedido) no es evidencia."""
+    state = job["meta"]["str"].get("state")
+    return state != "done"
+
+
+def _accredited_xz(idx, job, actor_id, fixture_xz=None):
+    """(x,z) inicial acreditada: act_observe previo o colocacion de la fixture.
+
+    D1: nunca se toma de la fila 0 si el actor ya anda; el ancla horizontal
+    es la del observe previo al trabajo o la fixture (centro/origen).
+    Devuelve None si no hay fuente acreditada.
+    """
+    # act_observe done con fila del actor, anterior en el bridge al start.
+    for op_id, enq in idx["enq"].items():
+        if enq.get("verb") != "act_observe":
+            continue
+        payload, _err = _done_payload(idx, op_id)
+        if payload is None:
+            continue
+        for row in payload["rows"]:
+            if _text(row, "actor_id") == actor_id:
+                x, z = _num(row, "x_m"), _num(row, "z_m")
+                if x is not None and z is not None:
+                    return (x, z)
+    # act_scene_apply: colocacion (x_m,z_m) del actor en sus filas.
+    for op_id, enq in idx["enq"].items():
+        if enq.get("verb") != "act_scene_apply":
+            continue
+        args = enq.get("args") or {}
+        aids = _arg_col_values(args, "actor_id")
+        xs = _arg_col_values(args, "x_m")
+        zs = _arg_col_values(args, "z_m")
+        if aids and xs and zs and actor_id in aids:
+            i = aids.index(actor_id)
+            if isinstance(xs[i], (int, float)) and isinstance(zs[i], (int, float)):
+                return (float(xs[i]), float(zs[i]))
+    if fixture_xz is not None:
+        return fixture_xz
+    return None
+
+
 def _eval_s3_02(scen_rows, idx, fixtures=None):
     rows = [r for r in scen_rows if r.get("check") == "S3-02" and r.get("kind") == "once_reachable"]
     if len(rows) != 1:
@@ -826,6 +883,11 @@ def _eval_s3_02(scen_rows, idx, fixtures=None):
         return _fail("S3-02", "reach_timeout")
     if _arg_num(args, "settle_window_ms") != 10000.0:
         return _fail("S3-02", "settle_window")
+    # brief:131-136: sample_step_ms contractual de ONCE = 500 (punto 12).
+    if _arg_num(args, "sample_step_ms") != 500.0:
+        return _fail("S3-02", "sample_step")
+    if _job_not_done(job):
+        return _miss("S3-02", "job_not_done")
     jrows = job["rows"]
     if len(jrows) < 2:
         return _fail("S3-02", "too_few_rows")
@@ -834,36 +896,49 @@ def _eval_s3_02(scen_rows, idx, fixtures=None):
         return _miss("S3-02", "missing_dtsum")
     if not inc:
         return _fail("S3-02", "dtsum_not_growing")
-    marks = _ordered_marks(job)
-    if marks is None or len(marks) != 1:
+    marks3 = _ordered_marks3(job)
+    if marks3 is None or len(marks3) != 1:
         return _miss("S3-02", "ordered_mark_missing")
-    wx, wz = marks[0]
+    wx, wy, wz = marks3[0]
+    fixture_xz = None
     if fixtures is not None:
-        point = ((fixtures.get("marks") or {}).get("points") or {}).get("once_reachable") or {}
+        points = (fixtures.get("marks") or {}).get("points") or {}
+        point = points.get("once_reachable") or {}
         fx, fz = point.get("x_m"), point.get("z_m")
         if not isinstance(fx, (int, float)) or not isinstance(fz, (int, float)):
             return _miss("S3-02", "fixture_mark_missing")
         if (wx, wz) != (float(fx), float(fz)):
             return _fail("S3-02", "ordered_mark_mismatch")
-    x0 = _num(jrows[0], "x_m")
-    z0 = _num(jrows[0], "z_m")
-    if None in (x0, z0):
+        opoint = points.get("once_origin") or {}
+        if isinstance(opoint.get("x_m"), (int, float)) and isinstance(opoint.get("z_m"), (int, float)):
+            fixture_xz = (float(opoint["x_m"]), float(opoint["z_m"]))
+    # D1/brief:166: distancia inicial en el plano (x,z) desde la posicion
+    # inicial acreditada, no desde la fila 0 (el actor puede ya andar).
+    actor_id = _arg_str(args, "actor_id") or rows[0].get("actor_id")
+    init_xz = _accredited_xz(idx, job, actor_id, fixture_xz)
+    if init_xz is None:
         return _miss("S3-02", "missing_initial_position")
+    x0, z0 = init_xz
     d0 = _dist(x0, z0, wx, wz)
     if not (19.9 <= d0 <= 20.1):
         return _fail("S3-02", f"initial_distance:{d0:.6f}")
     start_meta = _num(job["meta"]["num"], "start_tick_ms")
+    # La marca ordenada (3 coords) se exige en TODAS las filas, tambien tras
+    # la llegada; el wp_y_m de la sonda nunca decide solo (D1).
+    for row in jrows:
+        mx, my_r, mz = _mark3(row)
+        if None in (mx, my_r, mz):
+            return _miss("S3-02", "missing_mark_position")
+        if (mx, my_r, mz) != (wx, wy, wz):
+            return _fail("S3-02", "mark_not_ordered")
     reach = None
     for pos, row in enumerate(jrows):
         x = _num(row, "x_m")
+        y = _num(row, "y_m")
         z = _num(row, "z_m")
-        mx = _num(row, "wp_x_m")
-        mz = _num(row, "wp_z_m")
-        if None in (x, z, mx, mz):
+        if None in (x, y, z):
             return _miss("S3-02", "missing_mark_position")
-        if (mx, mz) != (wx, wz):
-            return _fail("S3-02", "mark_not_ordered")
-        dm = _dist3(x, _num(row, "y_m") or 0.0, z, wx, _num(row, "wp_y_m") or 0.0, wz)
+        dm = _dist3(x, y, z, wx, wy, wz)
         if _boundary(dm):
             return _miss("S3-02", "quantization_boundary")
         if dm < 1.5:
@@ -901,15 +976,18 @@ def _eval_s3_02(scen_rows, idx, fixtures=None):
         settle_last_dtsum = t
     if settle_last_dtsum is None or reach_dtsum is None:
         return _miss("S3-02", "missing_settle_tick")
-    # P_settle cae entre la muestra previa (fuera) y la primera dentro: la
-    # ventana integrada se cuenta desde esa cota, no desde la muestra.
-    settle_ref = reach_dtsum
-    if reach > 0:
-        prev_dtsum = _num(jrows[reach - 1], "dtsum_ms")
-        if prev_dtsum is not None:
-            settle_ref = prev_dtsum
-    if settle_last_dtsum - settle_ref < 10000.0:
+    # brief:85: P_settle es el primer instante acreditado dentro (<1.5 m).
+    # Solo se conoce entre muestras: no se certifica desde la previa (fuera).
+    # La ventana cruda desde P_settle y el settle_dtsum_ms de la sonda
+    # tienen que concordar y cubrir >=10000 ms.
+    raw_window = settle_last_dtsum - reach_dtsum
+    probe_settle = _num(jrows[-1], "settle_dtsum_ms")
+    if probe_settle is None:
+        return _miss("S3-02", "missing_settle_dtsum")
+    if probe_settle < 10000.0 or raw_window < 10000.0:
         return _fail("S3-02", "settle_window_short")
+    if abs(probe_settle - raw_window) > 500.0:
+        return _fail("S3-02", "settle_dtsum_mismatch")
     reported = _num(jrows[-1], "settle_max_drift_m")
     if reported is None:
         return _miss("S3-02", "missing_settle_drift")
@@ -998,9 +1076,13 @@ def _eval_s3_03(scen_rows, idx, fixtures=None):
     last_dtsum = _num(lrows[-1], "dtsum_ms")
     if last_dtsum is None or last_dtsum < 60000.0:
         return _fail("S3-03", "loop_window_short")
-    marks = _ordered_marks(loop)
-    if marks is None or len(marks) != 2:
+    if _job_not_done(hold) or _job_not_done(loop):
+        return _miss("S3-03", "job_not_done")
+    marks3 = _ordered_marks3(loop)
+    if marks3 is None or len(marks3) != 2:
         return _miss("S3-03", "ordered_marks_missing")
+    marks = [(x, z) for x, _y, z in marks3]
+    mark_by_xz = {(x, z): (x, y, z) for x, y, z in marks3}
     if fixtures is not None:
         points = (fixtures.get("marks") or {}).get("points") or {}
         expected = []
@@ -1009,35 +1091,50 @@ def _eval_s3_03(scen_rows, idx, fixtures=None):
             if not isinstance(p.get("x_m"), (int, float)) or not isinstance(p.get("z_m"), (int, float)):
                 return _miss("S3-03", "fixture_mark_missing")
             expected.append((float(p["x_m"]), float(p["z_m"])))
-        if marks != expected:
+        # MENOR23: el par ordenado se compara como conjunto {M0,M1}.
+        if set(marks) != set(expected):
             return _fail("S3-03", "ordered_marks_mismatch")
     mark_set = set(marks)
     prev_pos = None
     path_sum = 0.0
     arrivals = 0
     last_arrival_wp = None
+    departed = False
     for row in lrows:
         x = _num(row, "x_m")
+        y = _num(row, "y_m")
         z = _num(row, "z_m")
-        mx = _num(row, "wp_x_m")
-        mz = _num(row, "wp_z_m")
-        if None in (x, z, mx, mz):
+        mx, my_r, mz = _mark3(row)
+        if None in (x, y, z, mx, my_r, mz):
             return _miss("S3-03", "missing_loop_columns")
         if (mx, mz) not in mark_set:
             return _fail("S3-03", "mark_not_ordered")
+        if (mx, my_r, mz) != mark_by_xz[(mx, mz)]:
+            return _fail("S3-03", "mark_not_ordered")
         if prev_pos is not None:
-            path_sum += _dist3(prev_pos[0], prev_pos[1], prev_pos[2], x, _num(row, "y_m") or 0.0, z)
-        dm = _dist3(x, _num(row, "y_m") or 0.0, z, mx, _num(row, "wp_y_m") or 0.0, mz)
+            path_sum += _dist3(prev_pos[0], prev_pos[1], prev_pos[2], x, y, z)
+        # Salida acreditada: >=1.5 m de la ultima marca de llegada.
+        if last_arrival_wp is not None:
+            lx, ly, lz = mark_by_xz[last_arrival_wp]
+            if _dist3(x, y, z, lx, ly, lz) >= 1.5:
+                departed = True
+        om = mark_by_xz[(mx, mz)]
+        dm = _dist3(x, y, z, om[0], om[1], om[2])
         if _boundary(dm):
             return _miss("S3-03", "quantization_boundary")
         if dm < 1.5:
             wp_key = (mx, mz)
             if wp_key != last_arrival_wp:
-                if last_arrival_wp is not None and wp_key == last_arrival_wp:
-                    return _fail("S3-03", "legs_not_alternating")
-                arrivals += 1
+                # Punto 13: la llegada inicial a la marca donde ya esta
+                # el actor no cuenta como tramo (sin salida previa).
+                if last_arrival_wp is not None and departed:
+                    arrivals += 1
                 last_arrival_wp = wp_key
-        prev_pos = (x, _num(row, "y_m") or 0.0, z)
+                departed = False
+        prev_pos = (x, y, z)
+    reported_legs = _num(lrows[-1], "legs_completed_n")
+    if reported_legs is not None and reported_legs < 3.0:
+        return _fail("S3-03", f"legs_below_three:{int(reported_legs)}")
     if arrivals < 3:
         return _fail("S3-03", f"legs_below_three:{arrivals}")
     if path_sum < 30.0:
@@ -1082,6 +1179,8 @@ def _eval_s3_04(scen_rows, idx, fixtures):
         job, err = _job(idx, by_key[key][0].get("start_op_id"), by_key[key][0].get("page_op_ids"))
         if job is None:
             return _miss("S3-04", err)
+        if _job_not_done(job):
+            return _miss("S3-04", f"{key}:job_not_done")
         args = job["args"]
         if _arg_str(args, "emote_key") != key:
             return _fail("S3-04", f"{key}:arg_key")
@@ -1215,28 +1314,37 @@ def _roam_aggregate(job, center):
     last_dtsum = _num(rows[-1], "dtsum_ms")
     if last_dtsum is None or last_dtsum < 600000.0:
         return None, "window_short"
-    cx, cz = center
+    cx, cy, cz = center
     prev_pos = None
     path_sum = 0.0
     arrivals = 0
     last_arrival_wp = None
     observed_max = 0.0
+    dests = set()
     for row in rows:
         x = _num(row, "x_m")
+        y = _num(row, "y_m")
         z = _num(row, "z_m")
         mx = _num(row, "wp_x_m")
         mz = _num(row, "wp_z_m")
-        if None in (x, z, mx, mz):
+        if None in (x, y, z, mx, mz):
             return None, "missing_position"
-        dc = _dist3(cx, 0.0, cz, x, _num(row, "y_m") or 0.0, z)
+        # D1/brief:88: d_tick = vector.Distance(pos, P0), 3D con la altura
+        # real acreditada de P0 (nunca y=0).
+        dc = _dist3(cx, cy, cz, x, y, z)
         if _boundary(dc):
             return None, "quantization_boundary"
         if dc > 15.0:
             return None, "outside_radius"
         observed_max = max(observed_max, dc)
+        # Punto 10/brief:88: destinos en el anillo [0.35r, 0.75r] de P0.
+        dring = _dist(mx, mz, cx, cz)
+        if dring < 5.25 - 1e-9 or dring > 11.25 + 1e-9:
+            return None, "dest_outside_ring"
+        dests.add((mx, mz))
         if prev_pos is not None:
-            path_sum += _dist3(prev_pos[0], prev_pos[1], prev_pos[2], x, _num(row, "y_m") or 0.0, z)
-        dm = _dist3(x, _num(row, "y_m") or 0.0, z, mx, _num(row, "wp_y_m") or 0.0, mz)
+            path_sum += _dist3(prev_pos[0], prev_pos[1], prev_pos[2], x, y, z)
+        dm = _dist3(x, y, z, mx, _num(row, "wp_y_m") if _num(row, "wp_y_m") is not None else y, mz)
         if _boundary(dm):
             return None, "quantization_boundary"
         if dm < 1.5:
@@ -1244,7 +1352,7 @@ def _roam_aggregate(job, center):
             if wp_key != last_arrival_wp:
                 arrivals += 1
                 last_arrival_wp = wp_key
-        prev_pos = (x, _num(row, "y_m") or 0.0, z)
+        prev_pos = (x, y, z)
     if path_sum < 40.0:
         return None, f"path_below_forty:{path_sum:.6f}"
     if arrivals < 4:
@@ -1289,7 +1397,33 @@ def _eval_s3_05(scen_rows, idx, fixtures):
             return _fail("S3-05", f"{name}:duration")
         if _arg_num(args, "sample_step_ms") != 5000.0:
             return _fail("S3-05", f"{name}:sample_step")
-        center = (float(centers[name]["x_m"]), float(centers[name]["z_m"]))
+        if _job_not_done(job):
+            return _miss("S3-05", f"{name}:job_not_done")
+        # Punto 9: una infraccion en cualquier fila no se olvida, y los
+        # contadores acumulativos son no decrecientes entre filas.
+        mono_cols = ("out_of_radius_ticks_n", "max_dist_tick_m", "path_len_m",
+                     "dest_reached_n", "ticks_checked_n")
+        prev_mono = {}
+        for row in job["rows"]:
+            o = _num(row, "out_of_radius_ticks_n")
+            m = _num(row, "max_dist_tick_m")
+            if o is not None and o > 0.0:
+                return _fail("S3-05", f"{name}:out_of_radius_ticks")
+            if m is not None and m > 15.0 and not _boundary(m):
+                return _fail("S3-05", f"{name}:max_dist_tick")
+            for col in mono_cols:
+                v = _num(row, col)
+                if v is None:
+                    continue
+                if col in prev_mono and v < prev_mono[col] - 1e-9:
+                    return _fail("S3-05", f"{name}:counter_decreased:{col}")
+                prev_mono[col] = v
+        first_y = _num(job["rows"][0], "y_m") if job["rows"] else None
+        if first_y is None:
+            return _miss("S3-05", f"{name}:missing_initial_position")
+        # P0: horizontal anclada al centro de la fixture, altura real de la
+        # primera posicion acreditada del actor (D1; nunca y=0).
+        center = (float(centers[name]["x_m"]), first_y, float(centers[name]["z_m"]))
         agg, aerr = _roam_aggregate(job, center)
         if agg is None:
             if aerr == "quantization_boundary":
@@ -1303,6 +1437,12 @@ def _eval_s3_05(scen_rows, idx, fixtures):
             return _miss("S3-05", f"{name}:missing_tick_columns")
         if ticks_checked <= 0.0:
             return _miss("S3-05", f"{name}:ticks_not_checked")
+        # MENOR21: ticks_checked cubre las muestras y max_dist no va por
+        # debajo del maximo observado por el evaluador.
+        if ticks_checked < len(job["rows"]):
+            return _miss("S3-05", f"{name}:ticks_not_checked")
+        if max_tick + 1e-6 < agg["max_dist_tick_m"]:
+            return _fail("S3-05", f"{name}:max_dist_below_observed")
         if _boundary(max_tick):
             return _miss("S3-05", f"{name}:quantization_boundary")
         if out_ticks > 0.0:
@@ -1310,6 +1450,12 @@ def _eval_s3_05(scen_rows, idx, fixtures):
         if max_tick > 15.0:
             return _fail("S3-05", f"{name}:max_dist_tick")
         buildings = agg.get("buildings_near_n")
+        # D2: buildings_near_min=3 urbano se queda. Derivacion: brief:169
+        # fija campo abierto como <3 edificios; brief:149 pide una "zona
+        # con edificios", cuyo complemento es >=3 (fila 13 de la tabla del
+        # brief: localizaciones globales con <3 son campo abierto). Si se
+        # mide <3 en urbano, sigue siendo missing (precondicion no
+        # acreditada); la fixture se acreditara en una diag real.
         point = centers[name]
         lo = point.get("buildings_near_min")
         hi = point.get("buildings_near_max")
@@ -1325,6 +1471,47 @@ def _eval_s3_05(scen_rows, idx, fixtures):
                 return _miss("S3-05", "urban:too_many_buildings")
         aggs[name] = agg
     return _pass("S3-05")
+
+
+def _combat_stage_check(idx, job, fixtures, expected_dist):
+    """MEN11/brief:133,147: act_combat_stage done, mismo actor/instancia,
+    args de la fixture, y filas atadas a su read (infected_id/faction)."""
+    combat = (fixtures or {}).get("combat") or {}
+    actor = _arg_str(job["args"], "actor_id")
+    found = None
+    for op_id, enq in idx["enq"].items():
+        if enq.get("verb") != "act_combat_stage":
+            continue
+        if enq.get("inst") != job.get("inst"):
+            continue
+        a = enq.get("args") or {}
+        if _arg_str(a, "actor_id") != actor:
+            continue
+        if _arg_str(a, "faction_key") != combat.get("faction_key"):
+            continue
+        if _arg_str(a, "infected_class") != combat.get("infected_class"):
+            continue
+        if expected_dist is not None and _arg_num(a, "dist_m") != float(expected_dist):
+            continue
+        payload, _err = _done_payload(idx, op_id)
+        if payload is None:
+            continue
+        found = payload
+        break
+    if found is None:
+        return None, "no_combat_stage"
+    inf_id = found["str"].get("infected_id")
+    faction = found["str"].get("faction_class")
+    if not inf_id or not faction:
+        return None, "combat_stage_read"
+    for row in job["rows"]:
+        rid = _text(row, "infected_id")
+        rfc = _text(row, "faction_class")
+        if rid not in (None, "") and rid != inf_id:
+            return False, "combat_stage_mismatch"
+        if rfc not in (None, "") and rfc != faction:
+            return False, "combat_stage_mismatch"
+    return True, ""
 
 
 def _eval_s3_06(scen_rows, idx, fixtures=None):
@@ -1353,13 +1540,42 @@ def _eval_s3_06(scen_rows, idx, fixtures=None):
             return _miss("S3-06", "missing_dtsum")
         if not inc:
             return _fail("S3-06", f"{name}:dtsum_not_growing")
+        # brief:131-136/punto 12: paso contractual ONCE = 500; la
+        # tolerancia del timeout sale solo de ese paso validado.
+        if _arg_num(args, "sample_step_ms") != 500.0:
+            return _fail("S3-06", f"{name}:sample_step")
+        if _job_not_done(job):
+            return _miss("S3-06", f"{name}:job_not_done")
+        if threat:
+            sok, serr = _combat_stage_check(idx, job, fixtures, ((fixtures or {}).get("combat") or {}).get("dist_s2_m", 4.0))
+            if sok is None:
+                return _miss("S3-06", f"require_threat:{serr}")
+            if not sok:
+                return _fail("S3-06", f"require_threat:{serr}")
         for row in jrows:
             if _text(row, "mark_state") == "en_marca":
                 return _fail("S3-06", f"{name}:en_marca")
-        marks = _ordered_marks(job)
-        if marks is None or len(marks) != 1:
+        marks3 = _ordered_marks3(job)
+        if marks3 is None or len(marks3) != 1:
             return _miss("S3-06", f"{name}:ordered_mark_missing")
-        mx_order, mz_order = marks[0]
+        mx_order, my_order, mz_order = marks3[0]
+        # Punto 14: distancia cruda (posicion cruda vs marca ordenada) en
+        # TODAS las filas; <1.5 m en cualquiera es fail aunque la sonda
+        # no diga en_marca.
+        for row in jrows:
+            mx_r, my_r, mz_r = _mark3(row)
+            if None in (mx_r, my_r, mz_r):
+                return _miss("S3-06", f"{name}:missing_mark_position")
+            if (mx_r, my_r, mz_r) != (mx_order, my_order, mz_order):
+                return _fail("S3-06", f"{name}:mark_not_ordered")
+            x, y, z = _pos3(row)
+            if None in (x, y, z):
+                return _miss("S3-06", f"{name}:missing_position")
+            dm = _dist3(x, y, z, mx_order, my_order, mz_order)
+            if _boundary(dm):
+                return _miss("S3-06", f"{name}:quantization_boundary")
+            if dm < 1.5:
+                return _fail("S3-06", f"{name}:en_marca")
         if fixtures is not None:
             points = (fixtures.get("marks") or {}).get("points") or {}
             pname = "threat_mark" if threat else "once_unreachable"
@@ -1376,7 +1592,7 @@ def _eval_s3_06(scen_rows, idx, fixtures=None):
         lz = _num(last, "z_m")
         if lx is None or lz is None:
             return _miss("S3-06", f"{name}:missing_position")
-        final_dist = _dist3(lx, _num(last, "y_m") or 0.0, lz, mx_order, _num(last, "wp_y_m") or 0.0, mz_order)
+        final_dist = _dist3(lx, _num(last, "y_m") or 0.0, lz, mx_order, my_order, mz_order)
         if _boundary(final_dist):
             return _miss("S3-06", f"{name}:quantization_boundary")
         if final_dist < 1.5:
@@ -1385,7 +1601,7 @@ def _eval_s3_06(scen_rows, idx, fixtures=None):
         last_tick = _num(last, "tick_ms")
         if start_meta is None or last_tick is None:
             return _miss("S3-06", f"{name}:missing_ticks")
-        step_ms = _arg_num(args, "sample_step_ms") or 500.0
+        step_ms = 500.0  # paso ya validado arriba
         if last_tick - start_meta > 15000.0 + step_ms:
             return _fail("S3-06", f"{name}:timeout_exceeded")
         if threat:
@@ -1412,7 +1628,7 @@ def _eval_s3_06(scen_rows, idx, fixtures=None):
     return _pass("S3-06")
 
 
-def _eval_s3_07(scen_rows, idx):
+def _eval_s3_07(scen_rows, idx, fixtures=None):
     rows = [r for r in scen_rows if r.get("check") == "S3-07" and r.get("kind") == "require_combat"]
     if len(rows) != 1:
         return _miss("S3-07", "no_scenario")
@@ -1426,9 +1642,17 @@ def _eval_s3_07(scen_rows, idx):
         return _fail("S3-07", "combat_wait")
     if _arg_num(args, "start_timeout_ms") != 5000.0:
         return _fail("S3-07", "start_timeout")
-    step = _arg_num(args, "sample_step_ms")
-    if step is None:
-        step = 250.0
+    # brief:139-143/punto 12: paso de gestos = 250, validado.
+    if _arg_num(args, "sample_step_ms") != 250.0:
+        return _fail("S3-07", "sample_step")
+    step = 250.0
+    if _job_not_done(job):
+        return _miss("S3-07", "job_not_done")
+    sok, serr = _combat_stage_check(idx, job, fixtures, ((fixtures or {}).get("combat") or {}).get("dist_s5_m", 2.5))
+    if sok is None:
+        return _miss("S3-07", serr)
+    if not sok:
+        return _fail("S3-07", serr)
     jrows = job["rows"]
     if not jrows:
         return _fail("S3-07", "empty")
@@ -1556,6 +1780,17 @@ def _stop_check(idx, srow, job, kind=None):
         return False, "stop_status:" + str(body.get("status"))
     if body.get("reason") not in ("", None):
         return False, "stop_reason:" + str(body.get("reason"))
+    # Punto 7: el acuse (DSBX_QA_Probe.c:1656) se contrasta con TODAS las
+    # paginas: job, estado y rows_total_n estables y coincidentes.
+    ack = _unpack_read(body)
+    if ack is not None:
+        if ack["str"].get("job") not in (None, job.get("start_id")):
+            return False, "stop_ack_mismatch:job"
+        if ack["str"].get("state") not in (None, "stopped"):
+            return False, "stop_ack_mismatch:state"
+        ack_total = ack["num"].get("rows_total_n")
+        if ack_total is not None and float(ack_total) != float(len(job["rows"])):
+            return False, "stop_ack_mismatch:rows_total"
     state = job["meta"]["str"].get("state")
     if state in ("failed", "expired"):
         return None, "job_failed_or_expired"
@@ -1624,6 +1859,9 @@ def _case_link_check(idx, srow, case, kind):
             return None, "no_post_stop_watch"
         if _arg_str(post["args"], "test_case") != "post_stop_watch":
             return False, "post_test_case_mismatch"
+        # MEN14: post_stop_watch en la misma instancia/peer que el detenido.
+        if post.get("inst") != job.get("inst") or post.get("peer") != job.get("peer"):
+            return False, "post_not_same_instance"
         if arg_actor is not None and _arg_str(post["args"], "actor_id") != arg_actor:
             return False, "post_actor_mismatch"
         end_tick = _num(job["meta"]["num"], "end_tick_ms")
@@ -1638,8 +1876,14 @@ def _case_link_check(idx, srow, case, kind):
     return True, ""
 
 
-def _identity_check(rows, kind):
-    """El callback/gesto/comando iniciado se conserva en cancel/limpieza/post."""
+def _identity_check(rows, kind, expected=None):
+    """Identidad del callback anclada al enq y al catalogo (punto 6).
+
+    expected=(emote_id, cmd_id) del emote_key ordenado. Las filas de
+    OnFinish, limpieza y seguimiento del callback iniciado llevan
+    cb_inst_id>0 igual al iniciado y observed/anim iguales a los
+    esperados; un 0 o ausente nunca certifica un fin.
+    """
     started = None
     for row in rows:
         cb = _num(row, "cb_inst_id")
@@ -1649,27 +1893,51 @@ def _identity_check(rows, kind):
         acmd = _num(row, "anim_cmd_id")
         ecmd = _num(row, "expected_cmd_id")
         ofc = _num(row, "on_finish_called_b")
-        if None in (cb, mx, exp, ecmd):
+        if expected is not None:
+            eid, cid = expected
+            if exp is not None and exp not in (0.0,) and exp != float(eid):
+                return False, "gesture_changed"
+            if ecmd is not None and ecmd not in (0.0,) and ecmd != float(cid):
+                return False, "gesture_changed"
+        if started is None:
+            if cb is not None and mx is not None and cb > mx and cb > 0.0:
+                # El gesto iniciado tiene que ser el del catalogo.
+                if expected is not None:
+                    if exp != float(expected[0]) or ecmd != float(expected[1]):
+                        return False, "gesture_changed"
+                    if obs is not None and obs != float(expected[0]):
+                        return False, "observed_changed"
+                    if acmd is not None and acmd != float(expected[1]):
+                        return False, "anim_cmd_changed"
+                started = (cb, exp, ecmd)
+                continue
+            if ofc == 1.0 and cb is not None and mx is not None and 0.0 < cb <= mx:
+                return False, "stale_callback_finish"
             continue
-        if started is None and cb > mx and cb > 0.0:
-            started = (cb, exp, ecmd)
-            if obs is not None and obs > 0.0 and obs != exp:
-                return False, "observed_changed"
-            if acmd is not None and acmd != 0.0 and acmd != ecmd:
-                return False, "anim_cmd_changed"
-            continue
-        if started is not None:
+        # Ya iniciado: filas de fin/limpieza/seguimiento exigen identidad.
+        state = _text(row, "emote_state")
+        cleanup = _num(row, "cleanup_tick_ms")
+        # Un "terminado" espurio lo juzga la rama del caso (detail
+        # terminated); aqui se exige identidad en fin/cancel/limpieza/post.
+        is_finish_row = (state != "terminado"
+                         and (ofc == 1.0 or (cleanup is not None and cleanup > 0.0)
+                              or state == "cancelado"))
+        if is_finish_row:
+            if not cb or cb != started[0]:
+                return False, "callback_identity_missing"
+            eid = float(expected[0]) if expected is not None else started[1]
+            cid = float(expected[1]) if expected is not None else started[2]
+            if obs is None or obs == 0.0 or obs != eid:
+                return False, "callback_identity_missing"
+            if acmd is None or acmd == 0.0 or acmd != cid:
+                return False, "callback_identity_missing"
+        else:
             if cb is not None and cb > 0.0 and cb != started[0]:
                 return False, "callback_changed"
-            if (exp not in (None, 0.0) and exp != started[1]) or (ecmd not in (None, 0.0) and ecmd != started[2]):
-                return False, "gesture_changed"
-            if obs is not None and obs > 0.0 and obs != started[1]:
+            if obs is not None and obs > 0.0 and started[1] is not None and obs != started[1]:
                 return False, "observed_changed"
-            if acmd is not None and acmd != 0.0 and acmd != started[2]:
+            if acmd is not None and acmd != 0.0 and started[2] is not None and acmd != started[2]:
                 return False, "anim_cmd_changed"
-        else:
-            if ofc == 1.0 and cb is not None and 0.0 < cb <= mx:
-                return False, "stale_callback_finish"
     return True, ""
 
 
@@ -1681,6 +1949,16 @@ def _eval_s3_08(scen_rows, idx):
     unknown = [r for r in rows if r.get("kind") == "unknown_emote"]
     if len(unknown) != 1:
         return _miss("S3-08", "no_unknown_emote")
+    # MEN13: el unknown_emote exige verbo act_emote_run y un emote_key
+    # fuera del catalogo s3_emotes.json (brief:138).
+    u_enq = idx["enq"].get(unknown[0].get("op_id") or "")
+    if u_enq is None:
+        return _miss("S3-08", "unknown_emote:no_enq")
+    if u_enq.get("verb") != "act_emote_run":
+        return _fail("S3-08", "unknown_emote:verb")
+    u_key = _arg_str(u_enq.get("args") or {}, "emote_key")
+    if not isinstance(u_key, str) or u_key in APPROVED_EMOTES:
+        return _fail("S3-08", "unknown_emote:known_emote_key")
     ok, derr = _is_rejected(idx, unknown[0].get("op_id"), "unknown_emote")
     if ok is None:
         return _miss("S3-08", derr)
@@ -1706,7 +1984,9 @@ def _eval_s3_08(scen_rows, idx):
             return _miss("S3-08", f"{kind}:{lerr}")
         if not link_ok:
             return _fail("S3-08", f"{kind}:{lerr}")
-        id_ok, ierr = _identity_check(case["rows"], kind)
+        _ekey = _arg_str(case["job"]["args"], "emote_key")
+        _exp = APPROVED_EMOTES.get(_ekey) if isinstance(_ekey, str) else None
+        id_ok, ierr = _identity_check(case["rows"], kind, _exp)
         if not id_ok:
             return _fail("S3-08", f"{kind}:{ierr}")
         jrows = case["rows"]
@@ -1715,17 +1995,22 @@ def _eval_s3_08(scen_rows, idx):
         cancel_pos, _cleanup_pos, cerr = _cancel_positions(jrows)
         if cerr:
             return _miss("S3-08", f"{kind}:{cerr}")
-        if cancel_pos is None:
+        # Punto 5/brief:145,172: stale_callback_isolation no pide fila de
+        # cancelacion; un honesto que cierra done tras el evento ajeno pasa.
+        if cancel_pos is None and kind != "stale_callback_isolation":
             return _miss("S3-08", f"{kind}:no_cancel_row")
         if kind in ("cancel_before_start", "never_starts") and cancel_pos == 0:
             return _miss("S3-08", f"{kind}:no_pre_cancel_rows")
-        cancel_tick = _num(jrows[cancel_pos], "cancel_req_tick_ms")
+        cancel_tick = _num(jrows[cancel_pos], "cancel_req_tick_ms") if cancel_pos is not None else None
         req_pos = _first_pos(jrows, "req_tick_ms")
-        if req_pos is None:
-            return _miss("S3-08", f"{kind}:no_request")
-        req_tick = _num(jrows[req_pos], "req_tick_ms")
-        if None in (cancel_tick, req_tick):
-            return _miss("S3-08", f"{kind}:missing_ticks")
+        if kind == "stale_callback_isolation":
+            req_tick = _num(jrows[req_pos], "req_tick_ms") if req_pos is not None else 0.0
+        else:
+            if req_pos is None:
+                return _miss("S3-08", f"{kind}:no_request")
+            req_tick = _num(jrows[req_pos], "req_tick_ms")
+            if None in (cancel_tick, req_tick):
+                return _miss("S3-08", f"{kind}:missing_ticks")
 
         if kind == "cancel_before_start":
             for row in jrows[:cancel_pos]:
@@ -1879,7 +2164,9 @@ def _eval_s3_09(scen_rows, idx):
             return _miss("S3-09", f"{kind}:{lerr}")
         if not link_ok:
             return _fail("S3-09", f"{kind}:{lerr}")
-        id_ok, ierr = _identity_check(case["rows"], kind)
+        _ekey = _arg_str(case["job"]["args"], "emote_key")
+        _exp = APPROVED_EMOTES.get(_ekey) if isinstance(_ekey, str) else None
+        id_ok, ierr = _identity_check(case["rows"], kind, _exp)
         if not id_ok:
             return _fail("S3-09", f"{kind}:{ierr}")
         jrows = case["rows"]
@@ -2090,10 +2377,29 @@ def _eval_s3_12(scen_rows, idx):
             enq = idx["enq"].get(op) if isinstance(op, str) else None
             if enq is not None and isinstance(enq.get("inst"), str):
                 s8_inst = enq["inst"]
+    # MEN12: S7 (capability_lost) va en la instancia de S0, con Expansion.
+    s0_inst = None
+    for row in scen_rows:
+        if row.get("check") == "S3-00" and row.get("kind") == "handshake" and row.get("phase") == "S0_handshake":
+            op = row.get("observe_op_id")
+            enq = idx["enq"].get(op) if isinstance(op, str) else None
+            if enq is not None and isinstance(enq.get("inst"), str):
+                s0_inst = enq["inst"]
     pairs = [("capability_lost", lost_rows[0])]
     if noexp_rows:
         pairs.append(("no_expansion", noexp_rows[0]))
     for kind, srow in pairs:
+        if kind == "capability_lost":
+            for key in ("baseline_observe_op_id", "apply_op_id", "post_observe_op_id"):
+                op = srow.get(key)
+                enq = idx["enq"].get(op) if isinstance(op, str) else None
+                if enq is None:
+                    return _miss("S3-12", "capability_lost:no_enq")
+                if s0_inst is None or enq.get("inst") != s0_inst:
+                    return _miss("S3-12", "capability_lost:not_on_s0_instance")
+            cbase, _cerr = _done_payload(idx, srow.get("baseline_observe_op_id"))
+            if cbase is not None and _num(cbase["num"], "backend_available_b") != 1.0:
+                return _miss("S3-12", "capability_lost:no_expansion_on_s0")
         if kind == "no_expansion":
             for key in ("baseline_observe_op_id", "apply_op_id", "post_observe_op_id"):
                 op = srow.get(key)
@@ -2158,33 +2464,50 @@ def _eval_s3_12(scen_rows, idx):
 
 
 def _actor_resource_checks(scen_rows, idx):
-    """Devuelve (hay_solape, motivo). El actor sale de args.actor_id del enq."""
-    seen = set()
+    """Devuelve (hay_solape, motivo). El actor sale de args.actor_id del enq.
+
+    Punto 11: se descubren TODOS los act_*_run desde los enq del bridge
+    (no desde scenario); brief:115,117 hace actor_id obligatorio.
+    """
     intervals = []
+    scen_actor_by_start = {}
     for row in scen_rows:
-        scen_actor = row.get("actor_id")
-        for sid_key, page_key in (("start_op_id", "page_op_ids"),
-                                  ("post_watch_start_op_id", "post_watch_page_op_ids")):
+        for sid_key in ("start_op_id", "post_watch_start_op_id"):
             sid = row.get(sid_key)
-            pids = row.get(page_key)
-            if not isinstance(sid, str) or not pids or sid in seen:
+            if isinstance(sid, str) and isinstance(row.get("actor_id"), str):
+                scen_actor_by_start[sid] = row["actor_id"]
+    for start_id, enq in idx["enq"].items():
+        if enq.get("verb") not in ("act_behaviour_run", "act_emote_run"):
+            continue
+        # Paginas job_read de este trabajo, descubiertas del bridge.
+        pages = []
+        for pid, penq in idx["enq"].items():
+            if penq.get("verb") != "job_read":
                 continue
-            seen.add(sid)
-            job, err = _job(idx, sid, pids)
-            if job is None:
-                continue
-            actor = _arg_str(job["args"], "actor_id")
-            if not isinstance(actor, str) or not actor:
-                continue
-            if isinstance(scen_actor, str) and scen_actor and actor != scen_actor:
-                return False, f"actor_arg_mismatch:{scen_actor}"
-            if job["resource"] != f"actor:{actor}":
-                return False, f"actor_resource_mismatch:{actor}"
-            start = _num(job["meta"]["num"], "start_tick_ms")
-            end = _num(job["meta"]["num"], "end_tick_ms")
-            if start is None or end is None or end <= 0.0:
-                continue
-            intervals.append((f"actor:{actor}", start, end))
+            pargs = penq.get("args") or {}
+            if _arg_str(pargs, "job") == start_id:
+                pn = _arg_int(pargs, "page_n")
+                if pn is not None:
+                    pages.append((pn, pid))
+        if not pages:
+            continue
+        pages.sort()
+        job, err = _job(idx, start_id, [pid for _pn, pid in pages])
+        if job is None:
+            continue
+        actor = _arg_str(job["args"], "actor_id")
+        if not isinstance(actor, str) or not actor:
+            return False, "actor_id_missing"
+        scen_actor = scen_actor_by_start.get(start_id)
+        if scen_actor and actor != scen_actor:
+            return False, f"actor_arg_mismatch:{scen_actor}"
+        if job["resource"] != f"actor:{actor}":
+            return False, f"actor_resource_mismatch:{actor}"
+        start = _num(job["meta"]["num"], "start_tick_ms")
+        end = _num(job["meta"]["num"], "end_tick_ms")
+        if start is None or end is None or end <= 0.0:
+            continue
+        intervals.append((f"actor:{actor}", start, end))
     for i in range(len(intervals)):
         for j in range(i + 1, len(intervals)):
             r1, s1, e1 = intervals[i]
@@ -2345,7 +2668,7 @@ def evaluate(part_dir, *, repo_root: Path | None = None, fixtures_dir: Path | No
         _eval_s3_04(scen_rows, idx, fixtures),
         _eval_s3_05(scen_rows, idx, fixtures),
         _eval_s3_06(scen_rows, idx, fixtures),
-        _eval_s3_07(scen_rows, idx),
+        _eval_s3_07(scen_rows, idx, fixtures),
         _eval_s3_08(scen_rows, idx),
         _eval_s3_09(scen_rows, idx),
         _eval_s3_10(fixtures, fixtures_path),
