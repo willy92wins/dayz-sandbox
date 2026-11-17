@@ -134,6 +134,15 @@ def _sf(tick):
 def _cf(tick):
     """Frame del cliente (~88 ms por frame)."""
     return int(float(tick) // 88.0)
+
+
+_SEQ = {"n": 0}
+
+
+def _next_seq():
+    """`state_seq` por epoch (T6): +1 en cada transicion observada de la corrida."""
+    _SEQ["n"] += 1
+    return _SEQ["n"]
 class _SyntheticTraceBuilder:
     """Construye una carpeta de parte sintética completa y válida para S-toma (puente, escenario y manifiesto)."""
 
@@ -499,7 +508,8 @@ def _build_positive_take_rows(
     so_term = f"parada:{term_origin}"
     allow_during = 0
     allow_post = 0 if no_restore else allow_dmg_pre_b
-    seq0 = 1
+    seq_rod = _next_seq()
+    seq_par = _next_seq()
 
     def S(tick, kind, subj="", so="", frame=None, **v):
         f = _sf(tick) if frame is None else frame
@@ -538,6 +548,17 @@ def _build_positive_take_rows(
         srv.append(S(disp_tick + dt_, "act_sample", "actor_1", "rodando", v1=target1[0] + dx_, v2=target1[1], v3=target1[2], v4=sp_))
     srv.append(S(stop_tick - 16.0, "act_sample", "actor_1", "rodando", frame=stop_f, v1=target1[0] + 0.5, v2=target1[1],
                  v3=target1[2], v4=0.1))
+    # `actor_1` por frame: una muestra por frame del servidor desde el despacho hasta la parada.
+    _move_start = disp_tick + actor1_lag_ms
+    for _f1 in range(disp_f, stop_f + 1):
+        _t1 = _f1 * 50.0 + 20.0
+        if _t1 <= _move_start:
+            _pos1, _sp1 = list(mark1), 0.0
+        else:
+            _u1 = min(1.0, (_t1 - _move_start) / 2500.0)
+            _pos1 = [mark1[i] + (target1[i] - mark1[i]) * _u1 for i in range(3)]
+            _sp1 = 1.5 if _u1 < 1.0 else 0.0
+        srv.append(S(_t1, "act_sample", "actor_1", "rodando", frame=_f1, v1=_pos1[0], v2=_pos1[1], v3=_pos1[2], v4=_sp1))
     for k_, off_ in ((1, 60.0), (2, 110.0)):
         srv.append(S(stop_tick + off_, "act_sample", "actor_1", so_term, frame=stop_f + k_, v1=mark1[0] + 3.0, v2=mark1[1],
                      v3=mark1[2], v4=0.0))
@@ -561,6 +582,8 @@ def _build_positive_take_rows(
                      v2=mark2[1], v3=mark2[2], v5=1, v6=1000 if late_gesture else 1051, v7=1 if late_gesture else 13,
                      v8=11, v9=1 if pend else 0, v10=1 if pend else 0, v11=0))
 
+    srv.append(S(go_send_tick - 50.0, "director_sample", "director", "pre_go", frame=_sf(go_send_tick - 50.0),
+                 v1=1.0, v2=1, v3=allow_dmg_pre_b, v4=0))
     srv.append(S(disp_tick - 50.0, "director_sample", "director", "pre_go", frame=disp_f - 1, v1=1.0, v2=1,
                  v3=allow_dmg_pre_b, v4=0))
     for f_ in range(disp_f, stop_f + 10):
@@ -597,7 +620,7 @@ def _build_positive_take_rows(
         C(go_deliv_tick - 4.0 - cam_advance_ms, "frame_sample", "pre_cam", cam_yaw_deg=10.0),
         C(go_deliv_tick, "go_deliver", "delivered", aux_n=disp_f),
         C(go_deliv_tick + 10.0, "take_state_recv", "dir_main", ack_cur_epoch_n=epoch, ack_cur_take_id=take_id,
-          ack_cur_state="rodando", ack_cur_origin=mode, aux_n=seq0 + 1),
+          ack_cur_state="rodando", ack_cur_origin=mode, aux_n=seq_rod),
     ]
 
     frames_active = []
@@ -652,11 +675,11 @@ def _build_positive_take_rows(
                 C(press_tick + 250.0 * sq_ + 25.0, "ack_recv", "stop_ack", frame=f_last + 1, ack_req_epoch_n=epoch,
                   ack_req_take_id=take_id, ack_req_state="parada", ack_req_origin="juego",
                   ack_resp_class="first_terminal" if first_ else "repeat_terminal", ack_cur_epoch_n=epoch,
-                  ack_cur_take_id=take_id, ack_cur_state="parada", ack_cur_origin="juego", aux_n=seq0 + 2)
+                  ack_cur_take_id=take_id, ack_cur_state="parada", ack_cur_origin="juego", aux_n=seq_par)
             )
     cli.append(
         C(stop_tick + 30.0, "take_state_recv", "dir_main", frame=f_last + 1, ack_cur_epoch_n=epoch,
-          ack_cur_take_id=take_id, ack_cur_state="parada", ack_cur_origin=term_origin, aux_n=seq0 + 2)
+          ack_cur_take_id=take_id, ack_cur_state="parada", ack_cur_origin=term_origin, aux_n=seq_par)
     )
     cli.extend(released)
 
@@ -675,7 +698,7 @@ def _build_positive_take_rows(
     meta = {
         "allow_dmg_pre_b": allow_dmg_pre_b, "case_id": f"{stage}_r{rep}", "contemp_yaw_ref_deg": 10.0,
         "go_delay_ms": go_delay_ms, "h_start_ms": base, "kind": "take_meta", "mode": mode, "rep": rep,
-        "srv_epoch": epoch, "stage": stage, "take_id": take_id,
+        "seq_rod": seq_rod, "srv_epoch": epoch, "stage": stage, "take_id": take_id,
     }
     return arm_rows, srv, cli, stimuli, meta
 class _Mk:
@@ -685,6 +708,13 @@ class _Mk:
         self.base = float(base)
         self.tid = take_id
         self.lastf = _cf(base)
+        self._seq_cache: dict = {}
+
+    def seq_for(self, state, origin, epoch=1, tid=None):
+        key = (state, origin, self.tid if tid is None else tid, epoch)
+        if key not in self._seq_cache:
+            self._seq_cache[key] = _next_seq()
+        return self._seq_cache[key]
 
     def S(self, tick, kind, subj=None, so="", **v):
         return _make_srv_row(_sf(tick), tick, tick - self.base, tick - self.base, kind,
@@ -726,7 +756,9 @@ class _Mk:
             t += step
         return out
 
-    def state_recv(self, tick, state, origin, seq, epoch=1, director="dir_main", tid=None):
+    def state_recv(self, tick, state, origin, seq=None, epoch=1, director="dir_main", tid=None):
+        if seq is None:
+            seq = self.seq_for(state, origin, epoch=epoch, tid=tid)
         return self.C(tick, "take_state_recv", director, ack_cur_epoch_n=epoch,
                       ack_cur_take_id=self.tid if tid is None else tid, ack_cur_state=state, ack_cur_origin=origin,
                       aux_n=seq)
@@ -815,7 +847,9 @@ def _emit_s0(b, ctx):
     _binding_op(b, "audit_candidates", ["kF9"], conflict_rows=[("UAGear", "kG")] + conflict)
     _emit_take_meta(b, prefix + "keydef", "S0a", "keydef", 1)
     _kd_mk = _Mk(400.0, prefix + "keydef")
-    b.emit_take_jobs(prefix + "keydef", _kd_mk.arm(500.0), _kd_mk.directors(550.0, 800.0, step=250.0), [], skip_cli=True)
+    _kd_srv = _kd_mk.directors(550.0, 800.0, step=250.0) + _kd_mk.terminal(900.0, "parada:juego", dtsum=500.0)
+    _kd_cli = [_kd_mk.fs(350.0), _kd_mk.fs(450.0), _kd_mk.C(600.0, "key_edge", "press_accepted", aux_n=1)]
+    b.emit_take_jobs(prefix + "keydef", _kd_mk.arm(500.0), _kd_srv, _kd_cli)
     _binding_op(b, "bind_key", ["kF10"], target_key="kF10")
 
     b.clock(900.0)
@@ -892,10 +926,12 @@ def _emit_main_series(b, ctx):
                 b.epoch += 1
             if origin == "web" and stage in ("S1", "S1c"):
                 _term = [r for r in srv_r if r["row_kind"] == "take_terminal"][0]
+                # La orden web entra en su t0 (20 ms antes del terminal) y su sobre cubre el frame terminal.
                 b.emit_op("server", "take_stop", args_str={"take_id": tid, "origin": "web"},
                           read_str={"take_state": "parada", "take_origin": "web"},
                           read_num={"srv_frame": int(_term["v1"]), "srv_tick_ms": float(_term["v2"]),
-                                    "transitions_n": 1, "restorations_n": 1})
+                                    "transitions_n": 1, "restorations_n": 1},
+                          deliver_at=float(_term["v2"]) - 20.0, frame=int(_term["v1"]))
             b.emit_pings(stage, rep, base, phases=("post",))
 
     def s1_extra(rep):
@@ -930,7 +966,7 @@ def _emit_main_series(b, ctx):
         return kw
 
     series("S2", "s2", [140000.0, 150000.0, 160000.0], "rpc", "juego", extra=s2_extra)
-    series("S2c", "s2c", [170000.0, 180000.0, 190000.0], "common_time", "juego")
+    series("S2c", "s2c", [170000.0, 180000.0, 190000.0], "common_time", "juego", reset=True)
 def _cut_begin(b, L):
     """Ultimo keepalive 200 de cada peer exactamente en L y corte real del puente de los dos peers."""
     b.clock(L)
@@ -961,10 +997,32 @@ def _cut_windows(b, tid, stage, case, L):
 
 def _emit_s3a(b, ctx):
     prefix = ctx["prefix"]
-    b.clock(195000.0)
+    # Los armados rechazados van en su tiempo de escenario (195 s); el reloj del puente trae la
+    # deriva del conteo de ordenes de las series, que no es tiempo de escenario.
+    b.t_ms = 195000.0
     for err in ("cam_not_ready", "actor_incapable", "no_director"):
         b.emit_op("server", "take_arm", args_str={"mode": "rpc", "take_id": f"{prefix}err-{err}"}, status="error",
                   reason=err, read_str={"err": err})
+    # Observador de segmento de los armados rechazados: filas crudas quietas que cubren el intento y su plazo.
+    _obs_base = float(_sf(b.t_ms) * 50)
+    _obs_srv, _obs_cli = [], []
+    _t_obs = _obs_base
+    while _t_obs <= _obs_base + 1580.0:
+        _obs_srv.append(_make_srv_row(_sf(_t_obs), _t_obs, _t_obs - _obs_base, _t_obs - _obs_base, "act_sample", "actor_1", "rodando",
+                                      v1=102.0, v2=10.0, v3=104.0, v4=0.0))
+        _obs_srv.append(_make_srv_row(_sf(_t_obs), _t_obs, _t_obs - _obs_base, _t_obs - _obs_base, "act_sample", "actor_2", "rodando",
+                                      v1=104.0, v2=10.0, v3=104.0, v5=0, v6=0, v7=0, v8=10, v9=0, v10=2, v11=0))
+        _t_obs += 50.0
+    _t_obs = _obs_base + 10.0
+    _f_obs = _cf(_t_obs)
+    while _t_obs <= _obs_base + 1580.0:
+        _obs_cli.append(_make_cli_row(_f_obs, _t_obs, _t_obs - _obs_base, _t_obs - _obs_base, "frame_sample", "",
+                                      sandbox_cam_active_b=0, hud_hidden_b=0, quickbar_hide_flag_b=0,
+                                      quickbar_widget_visible_b=1, cam_yaw_deg=10.0))
+        _f_obs += 1
+        _t_obs += 88.0
+    b.emit_job_with_pages("server", "take_srv_observe_start", prefix + "s3aobs", SRV_NCOL, SRV_SCOL, _obs_srv)
+    b.emit_job_with_pages("client", "take_cli_watch_start", prefix + "s3aobs", CLI_NCOL, CLI_SCOL, _obs_cli)
 
     # Rama 1 de conn_drop (sin efectos): GO debido a los 3400 ms del ultimo poll 200; el lease ya vencio.
     L = 210000.0
@@ -993,7 +1051,8 @@ def _emit_s3a(b, ctx):
     _cut_windows(b, tid, "S3a", "conn_drop_after_effects", L)
     _cut_begin(b, L)
     arm = mk.arm(L + 1500.0)
-    srv = mk.directors(L + 1500.0, L + 3000.0, step=500.0, allow=0)
+    srv = [mk.S(L + 1400.0, "director_sample", "director", "pre_go", v1=1.0, v2=1, v3=1, v4=0)]
+    srv += mk.directors(L + 1500.0, L + 3000.0, step=500.0, allow=0)
     srv += mk.terminal(L + 3010.0, "parada:hombre_muerto", lease_age=3010.0, allow_post=1, dtsum=1510.0)
     srv.append(mk.S(L + 3100.0, "rpc_emit", "TAKE_STATE", "blocked_lease", v1=3100.0, v2=0))
     srv += mk.directors(L + 3100.0, L + 3300.0, step=200.0, allow=1, so="parada:hombre_muerto")
@@ -1065,10 +1124,12 @@ def _emit_s3b(b, ctx):
         mk = _Mk(base, tid)
         Rk = base + 1500.0
         pair_tid = prior if case == "guard_a" else tid
-        attempts = [Rk] if case == "guard_a" else [Rk + 250.0 * n for n in range(7)]
+        attempts = [Rk] if case in ("guard_a", "guard_b") else [Rk + 250.0 * n for n in range(7)]
         decision = "repeat_terminal" if case == "guard_a" else "rejected"
-        req_epoch = 7 if case == "guard_b" else b.epoch
+        # El caso (b) del contrato es un epoch VIEJO en cache: el epoch nuevo del TAKE_STATE lo cancela (#33).
+        req_epoch = (b.epoch - 1) if case == "guard_b" else b.epoch
 
+        _gseq_r = _next_seq(); _gseq_p = _next_seq()
         b.emit_pings("S3b", rep, base, phases=("pre",))
         arm = mk.arm(base + 100.0)
         srv = mk.directors(base + 150.0, base + 3000.0, step=500.0, allow=0)
@@ -1094,20 +1155,22 @@ def _emit_s3b(b, ctx):
         if case == "guard_a":
             cli.append(mk.C(Rk + 30.0, "ack_recv", "repeat_ack", ack_req_epoch_n=b.epoch, ack_req_take_id=prior,
                             ack_req_state="parada", ack_req_origin="web", ack_resp_class="repeat_terminal",
-                            ack_cur_epoch_n=b.epoch, ack_cur_take_id=tid, ack_cur_state="rodando", ack_cur_origin="rpc", aux_n=20 + 10 * i))
+                            ack_cur_epoch_n=b.epoch, ack_cur_take_id=tid, ack_cur_state="rodando", ack_cur_origin="rpc", aux_n=_gseq_r))
         t = base + 120.0
-        cli.append(mk.state_recv(t, "rodando", "rpc", 20 + 10 * i, epoch=b.epoch))
+        cli.append(mk.state_recv(t, "rodando", "rpc", _gseq_r, epoch=b.epoch))
         for k in range(1, 6):
-            cli.append(mk.state_recv(base + 120.0 + 500.0 * k, "rodando", "rpc", 20 + 10 * i, epoch=b.epoch))
+            cli.append(mk.state_recv(base + 120.0 + 500.0 * k, "rodando", "rpc", _gseq_r, epoch=b.epoch))
         t = Rk + 60.0
         while t <= base + 3200.0:
             cli.append(mk.fs(t, active=0, yaw=14.5 if t >= Rk + 120.0 else 10.0))
             t += 90.0
-        cli.append(mk.state_recv(base + 3050.0, "parada", "web", 21 + 10 * i, epoch=b.epoch))
+        cli.append(mk.state_recv(base + 3050.0, "parada", "web", _gseq_p, epoch=b.epoch))
 
         if case != "guard_a":
+            # En (b) el pendiente se cierra al ver el epoch nuevo (#33): primer TAKE_STATE tras la pulsacion.
+            _pend_hi = (base + 1620.0) if case == "guard_b" else float("inf")
             for _r in cli:
-                if _r["row_kind"] == "frame_sample" and press <= float(_r["cli_tick_ms"]):
+                if _r["row_kind"] == "frame_sample" and press <= float(_r["cli_tick_ms"]) < _pend_hi:
                     _r["aux_n"] = int(_r["aux_n"]) | 4
         _emit_take_meta(b, tid, "S3b", case, rep, contemp_yaw_ref_deg=10.0, allow_dmg_pre_b=1, h_start_ms=base)
         _emit_stim(b, tid, "S3b", case, "key_press", press, key="kF9")
@@ -1125,7 +1188,7 @@ def _emit_s3b(b, ctx):
         if case in ("guard_c1", "guard_c2"):
             reg, snd, pay = "qa-uid-dir-other", "qa-uid-real-0001", "dir_main" if case == "guard_c1" else "dir_other"
         _srv_status_op(b, tid, epoch=b.epoch, rejected=0 if case == "guard_a" else len(attempts), reg=reg, sender=snd, payload=pay)
-        _cli_status_op(b, tid, epoch=b.epoch, seq=20 + 10 * i)
+        _cli_status_op(b, tid, epoch=b.epoch, seq=_gseq_r)
         b.emit_pings("S3b", rep, base, phases=("post",))
 def _key_take(b, ctx, label, case, rep, base, *, flow, inject, arm_n=None, stim_offset=1500.0, origin="juego", ping=False):
     """Toma de S3c con parada por tecla (un `_build_positive_take_rows` corto) y sus ordenes crudas."""
@@ -1156,10 +1219,11 @@ def _emit_cut_case(b, ctx, case, label, rep, L, kind):
     _cut_windows(b, tid, "S3c", case, L)
     _cut_begin(b, L)
     arm = mk.arm(L - 900.0)
-    srv = mk.directors(L - 800.0, L + (1500.0 if kind == "before" else 2800.0), step=500.0, allow=0)
+    srv = [mk.S(L - 975.0, "director_sample", "director", "pre_go", v1=1.0, v2=1, v3=1, v4=0)]
+    srv += mk.directors(L - 800.0, L + (1500.0 if kind == "before" else 2800.0), step=500.0, allow=0)
     cli = [mk.fs(L - 950.0), mk.C(L - 895.0, "go_recv", "rpc_go", aux_n=_sf(L - 900.0)),
            mk.C(L - 890.0, "go_deliver", "delivered", aux_n=_sf(L - 900.0)),
-           mk.state_recv(L - 880.0, "rodando", "rpc", 2, epoch=b.epoch)]
+           mk.state_recv(L - 880.0, "rodando", "rpc", epoch=b.epoch)]
     t = L - 880.0
     last_active = L + (1500.0 if kind == "before" else 3020.0)
     press = L + 1500.0
@@ -1181,7 +1245,8 @@ def _emit_cut_case(b, ctx, case, label, rep, L, kind):
         cli.append(mk.C(press + 20.0, "cli_safety_exit", "key_press", aux_n=mk.lastf + 1, take_dt=2520.0))
         cli.append(mk.C(press + 45.0, "ack_recv", "stop_ack", ack_req_epoch_n=b.epoch, ack_req_take_id=tid,
                         ack_req_state="parada", ack_req_origin="juego", ack_resp_class="first_terminal",
-                        ack_cur_epoch_n=b.epoch, ack_cur_take_id=tid, ack_cur_state="parada", ack_cur_origin="juego", aux_n=3))
+                        ack_cur_epoch_n=b.epoch, ack_cur_take_id=tid, ack_cur_state="parada", ack_cur_origin="juego",
+                        aux_n=mk.seq_for("parada", "juego", epoch=b.epoch)))
         t = press + 40.0
         while t <= L + 3450.0:
             cli.append(mk.fs(t, active=0))
@@ -1208,11 +1273,14 @@ def _emit_cut_case(b, ctx, case, label, rep, L, kind):
         b.clock(L + 3600.0)
         _srv_status_op(b, tid, state="parada", origin="hombre_muerto", epoch=b.epoch, transitions=1,
                        term_frame=_sf(L + 3010.0), term_lease=3010.0)
-        _cli_status_op(b, tid, state="parada", origin="hombre_muerto", epoch=b.epoch, seq=3, cam_active=0)
+        _cli_status_op(b, tid, state="parada", origin="hombre_muerto", epoch=b.epoch,
+                       seq=mk.seq_for("rodando", "rpc", epoch=b.epoch), cam_active=0)
 
 
 def _plain_take(b, ctx, label, case, rep, base, *, retry_sent=(), state_epoch=None, gen_status=False, ack_for=None):
-    """Toma armada sin parada (se queda rodando): armado, observadores y, si procede, reintentos de parada en vuelo."""
+    """Toma de epoch armada y rodando al cerrar su ventana de observacion: armado, observadores y
+    reintentos en vuelo si procede. Su `take_arm` no esta en done (T1: done exige la transicion
+    terminal); el trabajo se cierra como `stopped` al agotar la observacion, sin terminal de toma."""
     prefix = ctx["prefix"]
     tid = prefix + label
     mk = _Mk(base, tid)
@@ -1220,10 +1288,10 @@ def _plain_take(b, ctx, label, case, rep, base, *, retry_sent=(), state_epoch=No
     _emit_take_meta(b, tid, "S3c", case, rep, contemp_yaw_ref_deg=10.0, allow_dmg_pre_b=1, h_start_ms=base)
     arm = mk.arm(base + 100.0)
     srv = mk.directors(base + 150.0, base + 2000.0, step=500.0, allow=0)
-    cli = [mk.state_recv(base + 120.0, "rodando", "rpc", 2, epoch=ep)]
+    cli = [mk.state_recv(base + 120.0, "rodando", "rpc", epoch=ep)]
     for n, off in enumerate(retry_sent):
         cli.append(mk.C(base + off, "rpc_stop_sent", tid, aux_n=n))
-    b.emit_take_jobs(tid, arm, srv, cli, arm_extra_s={"stop_inject": "none"})
+    b.emit_take_jobs(tid, arm, srv, cli, arm_extra_s={"stop_inject": "none"}, arm_state="stopped")
     return tid, mk
 
 
@@ -1235,10 +1303,13 @@ def _emit_s3c(b, ctx):
     _key_take(b, ctx, "dack", "drop_first_ack", 2, 410000.0, flow=((0, 1), (0, 1), (1,)), inject="drop_first_ack")
     _tid_sim, _s_sim, _c_sim = _key_take(b, ctx, "sim", "simul_key_and_web", 3, 420000.0, flow=((0,), (0,), (0,)), inject="none")
     _emit_stim(b, _tid_sim, "S3c", "simul_key_and_web", "web_stop", 420000.0 + 1520.0)
+    _term_sim = [r for r in _s_sim if r["row_kind"] == "take_terminal"][0]
+    # Carrera cruda: la orden entra antes de la transicion y se procesa despues de ella, sin efectos.
     b.emit_op("server", "take_stop", args_str={"take_id": prefix + "sim", "origin": "web"},
               read_str={"take_state": "parada", "take_origin": "juego"},
               read_num={"transitions_n": 1, "restorations_n": 1, "allow_dmg_post_b": 1, "pending_cues_n": 0,
-                        "exp_emote_req_id_n": 0, "future_cues_fired_n": 0})
+                        "exp_emote_req_id_n": 0, "future_cues_fired_n": 0},
+              deliver_at=420000.0 + 1520.0, frame=int(_term_sim["v1"]))
 
     # GO retenido liberado tras pulsar la tecla
     base = 425000.0
@@ -1269,10 +1340,9 @@ def _emit_s3c(b, ctx):
     meta_r["case_id"] = "stale_notify_take_b"
     b.scenario_rows.append(meta_r)
     b.emit_take_jobs(prefix + "stb", arm_r, srv_r, cli_r)
-    b.clock(base_b + 900.0)
     b.emit_op("client", "take_cam_prep", args_str={"op": "deliver_stale_msg", "take_id": tid_a},
-              read_num={"sandbox_cam_active_b": 1, "stale_msg_ignored_n": 4})
-    _cli_status_op(b, prefix + "stb", epoch=b.epoch, seq=2)
+              read_num={"sandbox_cam_active_b": 1, "stale_msg_ignored_n": 4}, deliver_at=base_b + 900.0)
+    _cli_status_op(b, prefix + "stb", epoch=b.epoch, seq=meta_r["seq_rod"])
 
     # ack2 (acuse retenido) y new
     base_a2 = 440000.0
@@ -1285,13 +1355,13 @@ def _emit_s3c(b, ctx):
     cli_r.append(_make_cli_row(_cf(base_new + 800.0), base_new + 800.0, 800.0, 700.0, "ack_recv", "late_ack_from_ack2",
                                ack_req_epoch_n=b.epoch, ack_req_take_id=prefix + "ack2", ack_req_state="parada",
                                ack_req_origin="juego", ack_resp_class="first_terminal", ack_cur_epoch_n=b.epoch,
-                               ack_cur_take_id=prefix + "new", ack_cur_state="rodando", ack_cur_origin="rpc", aux_n=2))
+                               ack_cur_take_id=prefix + "new", ack_cur_state="rodando", ack_cur_origin="rpc", aux_n=meta_r["seq_rod"]))
     b.scenario_rows.append(meta_r)
     b.emit_take_jobs(prefix + "new", arm_r, srv_r, cli_r)
     b.clock(base_new + 900.0)
     b.emit_op("server", "take_scene_prep", args_str={"op": "release_held_ack", "take_id": prefix + "ack2"},
               read_num={"held_acks_n": 0, "ack_sent_n": 1})
-    _cli_status_op(b, prefix + "new", epoch=b.epoch, seq=2)
+    _cli_status_op(b, prefix + "new", epoch=b.epoch, seq=meta_r["seq_rod"])
 
     # reinicio de epoch logico con reintento en vuelo y el MISMO take_id completo en el epoch nuevo
     base = 450000.0
@@ -1341,6 +1411,7 @@ def _build_core(mutant, op_nonce, s1_delays, no_reset_b6):
     fixture = gate_core.read_json(fixture_path)
     fixture_sha = hashlib.sha256(fixture_path.read_bytes()).hexdigest()
 
+    _SEQ["n"] = 0
     b = _SyntheticTraceBuilder(fixture, git_head, probe_stamp, op_nonce=op_nonce)
     ctx = {"fixture": fixture, "prefix": "1a2b3c4d-", "mutant": mutant, "s1_delays": tuple(s1_delays),
            "no_reset_b6": bool(no_reset_b6)}
@@ -1619,7 +1690,14 @@ class TestSTomaOracleOffline(unittest.TestCase):
                          lambda rows: [r for r in rows if r["row_kind"] != "take_terminal"])
 
         v_ct_broken = _eval_with(break_ct_series)
-        self.assertEqual(v_ct_broken["exit_code"], 0, v_ct_broken)
+        # La ejecucion de la replica se acredita en TOM-01 (Sol 4/T9): sin terminal no hay PASA,
+        # pero TOM-02/04/05 siguen consumiendo solo el canal seleccionado (rpc).
+        _st_ct = {c["id"]: c["status"] for c in v_ct_broken["checks"]}
+        self.assertNotEqual(_st_ct["TOM-01"], "pass", v_ct_broken)
+        for _cid in ("TOM-04", "TOM-05"):
+            self.assertEqual(_st_ct[_cid], "pass", (_cid, v_ct_broken))
+        # TOM-02 no consume la replica: cae solo porque sin canal certificado no hay serie que la sustituya.
+        self.assertIn("no_certified_channel", _verdict_checks(v_ct_broken)["TOM-02"]["detail"], v_ct_broken)
         v_rpc_broken = _eval_with(break_rpc_series)
         self.assertNonPass(v_rpc_broken)
         st = {c["id"]: c["status"] for c in v_rpc_broken["checks"]}
@@ -3066,7 +3144,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
                 seen["n"] += 1
                 if i in (1, 2):
                     unp["num"]["world_props_n"] = 5
-            assert edit_ops(bridge, "act_observe", lambda a: True, fn) == 6
+            assert edit_ops(bridge, "act_observe", lambda a: True, fn) == 9
         self.assertNonPass(_eval_with(extra), "TOM-05", "b6_extra_entity_survives_reset")
 
     def test_f2_28_c12_web_stop_without_raw_order_fails(self):
@@ -3198,6 +3276,587 @@ class TestSTomaOracleOffline(unittest.TestCase):
         self.assertEqual(verdict["exit_code"], 0, verdict)
         checks_by_id = {c["id"]: c["status"] for c in verdict["checks"]}
         self.assertEqual(checks_by_id.get("TOM-02"), "pass", verdict)
+
+    # ---------------------------------------------------------------- ronda final3 (f3)
+    @staticmethod
+    def _f3_shift_clocks(d_srv, d_cli):
+        """Desplaza coherentemente el reloj de tick de cada peer (script 20): pings, filas y escenario."""
+        def d_of(peer):
+            return d_srv if peer == "server" else d_cli
+
+        def mutate(m, bridge, scen):
+            ops = {}
+            for ev in bridge:
+                if ev.get("ev") == "enq":
+                    ops[ev["op_id"]] = (ev.get("verb"), wire.unpack_payload(ev["args"])["str"])
+            for ev in bridge:
+                kind, peer = ev.get("ev"), ev.get("peer")
+                if kind in ("poll", "keepalive") and isinstance(ev.get("tick_s"), (int, float)) and peer in ("server", "client"):
+                    ev["tick_s"] = round(float(ev["tick_s"]) + d_of(peer) / 1000.0, 6)
+                if kind != "result" or peer not in ("server", "client"):
+                    continue
+                res = ev.get("result") or {}
+                for k in ("recv_ms", "done_ms"):
+                    if isinstance(res.get(k), (int, float)):
+                        res[k] = round(float(res[k]) + d_of(peer), 3)
+                unp = _read_unp(ev)
+                if unp is None:
+                    continue
+                verb, args = ops.get(ev.get("op_id"), (None, {}))
+                num, job = unp["num"], unp["str"].get("job", "")
+                jverb = None
+                if verb == "job_read":
+                    for v in ("take_arm", "take_srv_observe_start", "take_cli_watch_start"):
+                        if job.startswith(f"job-{v}-"):
+                            jverb = v
+                if verb == "take_clock_ping":
+                    for k in ("peer_tick_ms", "dtsum_ms", "last_ok_poll_ms"):
+                        if k in num:
+                            num[k] = float(num[k]) + d_of(peer)
+                elif verb == "take_stop":
+                    for k in ("srv_tick_ms", "dtsum_ms"):
+                        if k in num:
+                            num[k] = float(num[k]) + d_srv
+                elif verb in ("take_scene_prep", "take_cam_prep") and args.get("op") == "status":
+                    for k in ("last_ok_poll_ms", "term_tick_ms", "cli_state_recv_tick_ms"):
+                        if k in num and float(num[k]) != 0.0:
+                            num[k] = float(num[k]) + d_of(peer)
+                elif jverb is not None:
+                    dj = d_srv if jverb in ("take_arm", "take_srv_observe_start") else d_cli
+                    for k in ("end_tick_ms", "onjobend_tick_ms", "released_tick_ms"):
+                        if k in num and float(num[k]) > 0.0:
+                            num[k] = float(num[k]) + dj
+                    for r in unp["rows"]:
+                        if jverb in ("take_arm", "take_srv_observe_start"):
+                            r["srv_tick_ms"] = float(r["srv_tick_ms"]) + d_srv
+                            r["dtsum_ms"] = float(r["dtsum_ms"]) + d_srv
+                            rk = r.get("row_kind")
+                            if rk in ("arm_ready", "go_sent"):
+                                if rk == "go_sent":
+                                    r["v2"] = float(r["v2"]) + d_srv
+                                if float(r.get("v5", 0.0)) != 0.0:
+                                    r["v5"] = float(r["v5"]) + d_srv
+                                if float(r.get("v6", 0.0)) != 0.0:
+                                    r["v6"] = float(r["v6"]) + d_cli
+                            elif rk == "dispatch":
+                                r["v2"] = float(r["v2"]) + d_srv
+                            elif rk in ("take_terminal", "cleanup_done"):
+                                r["v2"] = float(r["v2"]) + d_srv
+                        else:
+                            r["cli_tick_ms"] = float(r["cli_tick_ms"]) + d_cli
+                            r["dtsum_ms"] = float(r["dtsum_ms"]) + d_cli
+                else:
+                    continue
+                _repack(ev, unp)
+            for r in scen:
+                k = r.get("kind")
+                if k == "clock_pair":
+                    r["peer_tick_ms"] = float(r["peer_tick_ms"]) + d_of(r.get("peer"))
+                elif k == "cut_window":
+                    for f in ("last_ok_poll_tick_ms", "reconnect_poll_tick_ms"):
+                        if r.get(f) is not None:
+                            r[f] = float(r[f]) + d_of(r.get("peer"))
+                elif k == "key_rejection":
+                    r["srv_tick_ms"] = float(r["srv_tick_ms"]) + d_srv
+                    r["cli_tick_ms"] = float(r["cli_tick_ms"]) + d_cli
+        return mutate
+
+    @staticmethod
+    def _f3_compose(*fns):
+        def mutate(m, bridge, scen):
+            for f in fns:
+                if f is not None:
+                    f(m, bridge, scen)
+        return mutate
+
+    def test_f3_20_clock_shift_invariance_passes(self):
+        for ds, dc in ((250000.0, 7777.0), (-300.0, -1500.0), (0.0, -1500.0), (500000.0, 1000000.0)):
+            with self.subTest(d_srv=ds, d_cli=dc):
+                self.assertEqual(_eval_with(self._f3_shift_clocks(ds, dc))["exit_code"], 0)
+
+    def test_f3_21_frozen_look_with_advanced_client_clock_fails(self):
+        def frozen(_m, bridge, _s):
+            for lab in ("guarda", "guardb", "guardc1", "guardc2", "cutnk", "cutaf", "cdrop2"):
+                def fn(rows):
+                    frames = sorted([r for r in rows if r["row_kind"] == "frame_sample"], key=lambda r: int(r["cli_frame"]))
+                    fa = next((i for i, r in enumerate(frames) if int(r["sandbox_cam_active_b"]) == 1), 0)
+                    for r in frames[fa:]:
+                        if int(r["sandbox_cam_active_b"]) == 0:
+                            r["cam_yaw_deg"] = 14.5
+                    return rows
+                edit_job(bridge, f"job-take_cli_watch_start-{_tid(lab)}", fn)
+        self.assertNonPass(_eval_with(self._f3_compose(self._f3_shift_clocks(250000.0, 7777.0), frozen)), "TOM-07",
+                           "missing_look_response_after_lease")
+
+    def test_f3_22a_honest_state_after_reconnect_with_shifted_server_passes(self):
+        L = 220000.0
+
+        def honest(_m, bridge, _s):
+            cut_end = [r["t_ms"] for r in bridge if r.get("ev") == "cut_end" and r.get("peer") == "server"
+                       and L < r["t_ms"] < L + 5000.0][0]
+            recon = min(r["t_ms"] for r in bridge if r.get("peer") == "server" and r.get("ev") in ("poll", "keepalive")
+                        and r["t_ms"] > cut_end)
+            t_cli = recon + 50.0
+
+            def fn(rows):
+                rows.append(_make_cli_row(_cf(recon + 50.0), t_cli, t_cli - L, 0.0, "take_state_recv", "dir_main",
+                                          ack_cur_epoch_n=1, ack_cur_take_id=_tid("cdrop2"), ack_cur_state="parada",
+                                          ack_cur_origin="hombre_muerto", aux_n=3))
+                return rows
+            edit_job(bridge, f"job-take_cli_watch_start-{_tid('cdrop2')}", fn)
+        v = _eval_with(self._f3_compose(self._f3_shift_clocks(400.0, 0.0), honest))
+        self.assertEqual(_verdict_checks(v)["TOM-06"]["status"], "pass", v)
+
+    def test_f3_22b_gesture_after_late_key_with_shifted_server_fails(self):
+        L = 480000.0
+
+        def gesture(_m, bridge, _s):
+            t = L + 3500.0 - 1000.0
+
+            def fn(rows):
+                rows.append(_make_srv_row(_sf(L + 3500.0), t, t, 4500.0, "act_sample", "actor_2", "parada:hombre_muerto",
+                                          v1=104.0, v2=10.0, v3=104.0, v5=1, v6=1050, v7=44, v8=12, v9=0, v10=0, v11=0))
+                return rows
+            edit_job(bridge, f"job-take_srv_observe_start-{_tid('cutaf')}", fn)
+        self.assertNonPass(_eval_with(self._f3_compose(self._f3_shift_clocks(-1000.0, 0.0), gesture)), "TOM-07",
+                           "cut_after_new_effects_after_late_key_in_raw_rows")
+
+    def test_f3_23_held_poll_1000ms_passes(self):
+        def held(_m, bridge, _s):
+            cut_idx = [i for i, r in enumerate(bridge) if r.get("ev") == "cut_start"]
+            drop = set()
+            for ci in cut_idx:
+                peer = bridge[ci]["peer"]
+                prev = [i for i in range(ci) if bridge[i].get("peer") == peer and bridge[i].get("ev") in ("poll", "keepalive")]
+                last = prev[-1]
+                Lv = float(bridge[last]["t_ms"])
+                for i in prev[:-1]:
+                    if float(bridge[i]["t_ms"]) > Lv - 1000.0:
+                        drop.add(i)
+                r = bridge[last]
+                r["ev"] = "poll"
+                r["held_ms"] = 1000.0
+                r["tick_s"] = round((Lv - 1000.0) / 1000.0, 4)
+                r.setdefault("op_ids", [])
+            bridge[:] = [r for i, r in enumerate(bridge) if i not in drop]
+        self.assertEqual(_eval_with(held)["exit_code"], 0)
+
+    def test_f3_24_protection_at_arm_passes(self):
+        def protect(_m, bridge, _s):
+            for rep, pre in ((1, 1), (2, 0), (3, 1)):
+                lab = f"s1-r{rep}"
+                disp = {}
+
+                def fix_arm(rows):
+                    d = [r for r in rows if r["row_kind"] == "dispatch"][0]
+                    disp["tick"], disp["frame"] = float(d["srv_tick_ms"]), int(d["v1"])
+                    for r in rows:
+                        if r["row_kind"] == "arm_ready":
+                            r["srv_tick_ms"] = disp["tick"] - 200.0
+                            r["srv_frame"] = disp["frame"] - 4
+                            r["dtsum_ms"] = -50.0
+                            r["take_dtsum_ms"] = -200.0
+                    return rows
+                edit_job(bridge, f"job-take_arm-{_tid(lab)}", fix_arm)
+
+                def fix_obs(rows, disp=disp, pre=pre):
+                    out = [r for r in rows if not (r["row_kind"] == "director_sample" and int(r["srv_frame"]) < disp["frame"])]
+                    base = disp["tick"]
+                    out.append(_make_srv_row(disp["frame"] - 5, base - 230.0, -80.0, -230.0, "director_sample", "director",
+                                             "pre_go", v1=1.0, v2=1, v3=pre, v4=0))
+                    for k in (4, 3, 2, 1):
+                        t = -50.0 * k + 20.0
+                        out.append(_make_srv_row(disp["frame"] - k, base + t, t + 150.0, t, "director_sample", "director",
+                                                 "armada", v1=1.0, v2=1, v3=0, v4=0))
+                    return out
+                edit_job(bridge, f"job-take_srv_observe_start-{_tid(lab)}", fix_obs)
+        v = _eval_with(protect)
+        self.assertEqual(_verdict_checks(v)["TOM-04"]["status"], "pass", v)
+
+    @staticmethod
+    def _f3_move_web_order(tid_label, offset_ms):
+        def mutate(_m, bridge, _s):
+            ops = {}
+            for ev in bridge:
+                if ev.get("ev") == "enq" and ev.get("verb") == "take_stop":
+                    ops[ev["op_id"]] = wire.unpack_payload(ev["args"])["str"].get("take_id", "")
+            tid = _tid(tid_label)
+            oid = [o for o, t in ops.items() if t == tid][0]
+            res = [ev for ev in bridge if ev.get("ev") == "result" and ev.get("op_id") == oid][0]
+            _num = _read_unp(res)["num"]
+            if "srv_tick_ms" in _num:
+                term_tick = float(_num["srv_tick_ms"])
+            else:
+                term_tick = float([r for _e, u in _job_pages(bridge, f"job-take_srv_observe_start-{tid}")
+                                   for r in u["rows"] if r["row_kind"] == "take_terminal"][0]["v2"])
+            t = term_tick + offset_ms
+            for ev in bridge:
+                if ev.get("op_id") == oid or (ev.get("ev") == "poll" and oid in (ev.get("op_ids") or [])):
+                    k = ev.get("ev")
+                    ev["t_ms"] = round(t + {"enq": -2.0, "poll": 0.0, "deliver": 0.0, "result": 1.0}[k], 3)
+                    if k == "poll":
+                        ev["tick_s"] = round(t / 1000.0, 4)
+                        ev["frame"] = _sf(t)
+                        ev["now_ms"] = ev["t_ms"]
+                    if k == "result":
+                        ev["result"]["recv_ms"] = round(t, 3)
+                        ev["result"]["done_ms"] = round(t + 1.0, 3)
+                        ev["result"]["frame_recv"] = _sf(t)
+                        ev["result"]["frame_done"] = _sf(t) + 1
+            bridge.sort(key=lambda r: r["t_ms"])
+        return mutate
+
+    def test_f3_25_web_order_1100ms_before_terminal_fails(self):
+        mut = self._f3_compose(*[self._f3_move_web_order(lab, -1100.0) for lab in ("s1-r1", "s1-r2", "s1-r3")])
+        self.assertNonPass(_eval_with(mut), "TOM-02")
+
+    def test_f3_26_web_order_after_terminal_is_not_a_race(self):
+        self.assertNonPass(_eval_with(self._f3_move_web_order("sim", 2000.0)), "TOM-07",
+                           "simultaneous_key_and_web_not_temporally_correlated")
+
+    def test_f3_27_stale_notify_releases_b_camera_without_reactivation_fails(self):
+        def rel(_m, bridge, _s):
+            def fn(rows):
+                for r in rows:
+                    if r["row_kind"] == "frame_sample" and float(r["cli_tick_ms"]) > 435960.0 \
+                            and int(r["sandbox_cam_active_b"]) == 1:
+                        r.update(sandbox_cam_active_b=0, hud_hidden_b=0, quickbar_hide_flag_b=0,
+                                 quickbar_widget_visible_b=1, cam_yaw_deg=10.0)
+                return rows
+            edit_job(bridge, f"job-take_cli_watch_start-{_tid('stb')}", fn)
+        self.assertNonPass(_eval_with(rel), "TOM-07", "stale_notify_released_camera_of_take_b_in_raw_frames")
+
+    def test_f3_28_ui_negative_late_effect_frames_fail(self):
+        def late(_m, bridge, _s):
+            def fn(rows):
+                frames = [r for r in rows if r["row_kind"] == "frame_sample"]
+                last = max(frames, key=lambda r: int(r["cli_frame"]))
+                f0, t0 = int(last["cli_frame"]), float(last["cli_tick_ms"])
+                for k in (1, 2, 3):
+                    rows.append(_make_cli_row(f0 + k, t0 + 100.0 * k, t0 + 100.0 * k - 241000.0,
+                                              t0 + 100.0 * k - 241000.0, "frame_sample", "", sandbox_cam_active_b=0,
+                                              hud_hidden_b=0, quickbar_hide_flag_b=0, quickbar_widget_visible_b=1,
+                                              cam_yaw_deg=10.0, aux_n=4))
+                return rows
+            edit_job(bridge, f"job-take_cli_watch_start-{_tid('nokeys')}", fn)
+        self.assertNonPass(_eval_with(late), "TOM-07", "s3b_ui_negative_effect_after_key_in_raw_frames")
+
+    def test_f3_29_rejected_arm_rolling_under_segment_observer_fails(self):
+        def rolled(_m, bridge, _s):
+            fix = gate_core.read_json(QA_DIR / "fixtures" / "s_toma_fixture.json")
+            b2 = _SyntheticTraceBuilder(fix, "x", "y", op_nonce="feedfacecafe2901")
+            b2.srv_inst, b2.cli_inst = "srv-inst-1", "cli-inst-2"
+            b2.t_ms = 195000.0 + 1500.0
+            tid = _tid("s3aobs")
+            srv, cli = [], []
+            t = 195000.0 + 20.0
+            while t <= 195000.0 + 1600.0:
+                srv.append(_make_srv_row(_sf(t), t, t - 195000.0, t - 195000.0, "act_sample", "actor_1", "rodando",
+                                         v1=102.0 + 0.0015 * (t - 195000.0), v2=10.0, v3=104.0, v4=1.5))
+                srv.append(_make_srv_row(_sf(t), t, t - 195000.0, t - 195000.0, "act_sample", "actor_2", "rodando",
+                                         v1=104.0, v2=10.0, v3=104.0, v5=1, v6=1051, v7=13, v8=30, v9=0, v10=2, v11=0))
+                t += 50.0
+            t = 195000.0 + 30.0
+            f = _cf(t)
+            while t <= 195000.0 + 1600.0:
+                cli.append(_make_cli_row(f, t, t - 195000.0, t - 195000.0, "frame_sample", "", sandbox_cam_active_b=1,
+                                         hud_hidden_b=1, quickbar_hide_flag_b=1, quickbar_widget_visible_b=0, cam_yaw_deg=35.0))
+                f += 1
+                t += 88.0
+            b2.emit_job_with_pages("server", "take_srv_observe_start", tid, SRV_NCOL, SRV_SCOL, srv)
+            b2.emit_job_with_pages("client", "take_cli_watch_start", tid, CLI_NCOL, CLI_SCOL, cli)
+            order = {id(r): i for i, r in enumerate(bridge)}
+            order.update({id(r): len(bridge) + i for i, r in enumerate(b2.bridge_rows)})
+            bridge[:] = sorted(bridge + b2.bridge_rows, key=lambda r: (r["t_ms"], order[id(r)]))
+        self.assertNonPass(_eval_with(rolled), "TOM-06", "rejected_arm_rolled_in_raw_rows")
+
+    def test_f3_30_take_clock_drift_14pct_fails(self):
+        def drift_all(_m, bridge, _s):
+            for lab in ("s1-r1", "s1-r2", "s1-r3"):
+                arm_rows = [r for _e, u in _job_pages(bridge, f"job-take_arm-{_tid(lab)}") for r in u["rows"]]
+                disp = float([r for r in arm_rows if r["row_kind"] == "dispatch"][0]["srv_tick_ms"])
+
+                def drift(r, disp=disp):
+                    t = float(r["srv_tick_ms"]) - disp
+                    if t > 0:
+                        r["take_dtsum_ms"] = round(t * 1.14, 3)
+                        r["dtsum_ms"] = round(float(r["dtsum_ms"]) + 0.14 * t, 3)
+                    if r["row_kind"] == "take_terminal":
+                        r["v3"] = round((float(r["v2"]) - disp) * 1.14, 3)
+                    return r
+                edit_job(bridge, f"job-take_arm-{_tid(lab)}", lambda rows: [drift(r) for r in rows])
+                edit_job(bridge, f"job-take_srv_observe_start-{_tid(lab)}", lambda rows: [drift(r) for r in rows])
+        self.assertNonPass(_eval_with(drift_all), "TOM-02", "take_dtsum_differs_from_raw_dtsum_or_tick")
+
+    def test_f3_31_old_epoch_cancelled_by_newer_epoch_passes(self):
+        BASE, RK = 260000.0, 261500.0
+        PRESS, FIRST = RK - 10.0, 260000.0 + 1620.0
+        tid = _tid("guardb")
+
+        def mut(_m, bridge, _s):
+            def srv(rows):
+                out = []
+                for r in rows:
+                    if r["row_kind"] == "key_rpc":
+                        if int(r["v2"]) != 0:
+                            continue
+                        r["v1"] = 0.0
+                    out.append(r)
+                return out
+
+            def cli(rows):
+                out = []
+                for r in rows:
+                    if r["row_kind"] == "rpc_stop_sent" and int(r["aux_n"]) != 0:
+                        continue
+                    if r["row_kind"] == "frame_sample":
+                        t = float(r["cli_tick_ms"])
+                        bits = int(r["aux_n"]) & ~4
+                        if PRESS <= t < FIRST:
+                            bits |= 4
+                        r["aux_n"] = bits
+                    out.append(r)
+                return out
+            edit_job(bridge, f"job-take_srv_observe_start-{tid}", srv)
+            edit_job(bridge, f"job-take_cli_watch_start-{tid}", cli)
+
+            def st(unp):
+                unp["num"]["srv_key_rpc_rejected_n"] = 1
+                unp["num"]["srv_key_rpc_recv_n"] = 1
+            edit_ops(bridge, "take_scene_prep", lambda a: a.get("op") == "status" and a.get("take_id") == tid, st)
+        v = _eval_with(mut)
+        self.assertEqual(_verdict_checks(v)["TOM-07"]["status"], "pass", v)
+
+    def test_f3_32_new_take_natural_end_passes(self):
+        BASE2, tid = 495000.0, _tid("pdup")
+
+        def mut(_m, bridge, _s):
+            pages = _job_pages(bridge, f"job-take_srv_observe_start-{tid}")
+            job_new = sorted({u["str"]["job"] for _e, u in pages})[-1]
+            mk = _Mk(BASE2, tid)
+            end = BASE2 + 4600.0
+
+            def fn(rows):
+                rows += mk.directors(BASE2 + 2500.0, BASE2 + 4500.0, step=500.0, allow=0)
+                rows += mk.terminal(end, "terminada:fin", lease_age=120.0, allow_post=1, dtsum=4500.0)
+                rows += mk.directors(end + 100.0, end + 300.0, step=100.0, allow=1, so="terminada:fin")
+                return rows
+            edit_job(bridge, job_new, fn)
+        v = _eval_with(mut)
+        self.assertEqual(_verdict_checks(v)["TOM-07"]["status"], "pass", v)
+
+    def test_f3_33_abort_test_order_stops_pass(self):
+        def mut(_m, bridge, _s):
+            for lab in ("s3a1", "s3a2", "s3a3"):
+                tid = _tid(lab)
+
+                def fn(rows):
+                    for r in rows:
+                        if r["row_kind"] in ("take_terminal", "cleanup_done") and r["state_or_origin"] == "parada:web":
+                            r["state_or_origin"] = "parada:abort_test"
+                    return rows
+                edit_job(bridge, f"job-take_srv_observe_start-{tid}", fn)
+                for ev in bridge:
+                    if ev.get("ev") in ("enq", "deliver") and ev.get("verb") == "take_stop":
+                        a = wire.unpack_payload(ev["args"])
+                        if a["str"].get("take_id") == tid:
+                            a["str"]["origin"] = "abort_test"
+                            ev["args"] = wire.pack_payload(scalars_str=a["str"], scalars_num=a["num"])
+
+                def rd(unp):
+                    unp["str"]["take_origin"] = "abort_test"
+                edit_ops(bridge, "take_stop", lambda a, tid=tid: a.get("take_id") == tid, rd)
+        v = _eval_with(mut)
+        self.assertEqual(_verdict_checks(v)["TOM-02"]["status"], "pass", v)
+        self.assertEqual(_verdict_checks(v)["TOM-06"]["status"], "pass", v)
+
+    def test_f3_34_c1_retries_continue_into_c2_passes(self):
+        RK_C1, BASE_C2 = 271500.0, 280000.0
+        C1, C2 = _tid("guardc1"), _tid("guardc2")
+
+        def mut(_m, bridge, _s):
+            ns = [n for n in range(7, 80) if BASE_C2 + 100.0 <= RK_C1 + 250.0 * n <= BASE_C2 + 3000.0]
+            mk = _Mk(BASE_C2, C2)
+
+            def srv(rows):
+                for n in ns:
+                    rows.append(mk.S(RK_C1 + 250.0 * n + 10.0, "key_rpc", C1, "rejected", v1=1, v2=n, v3=1))
+                return rows
+
+            def cli(rows):
+                for n in ns:
+                    rows.append(mk.C(RK_C1 + 250.0 * n - 5.0, "rpc_stop_sent", C1, aux_n=n))
+                return rows
+            edit_job(bridge, f"job-take_srv_observe_start-{C2}", srv)
+            edit_job(bridge, f"job-take_cli_watch_start-{C2}", cli)
+        v = _eval_with(mut)
+        self.assertEqual(_verdict_checks(v)["TOM-07"]["status"], "pass", v)
+
+    def test_f3_35_rejected_pending_never_open_fails(self):
+        def mut(_m, bridge, _s):
+            for lab in ("guardb", "guardc1", "guardc2"):
+                def fn(rows):
+                    out = []
+                    for r in rows:
+                        if r["row_kind"] == "rpc_stop_sent" and int(r["aux_n"]) >= 2:
+                            continue
+                        if r["row_kind"] == "frame_sample":
+                            r["aux_n"] = int(r["aux_n"]) & ~4
+                        out.append(r)
+                    return out
+                edit_job(bridge, f"job-take_cli_watch_start-{_tid(lab)}", fn)
+                edit_job(bridge, f"job-take_srv_observe_start-{_tid(lab)}",
+                         lambda rows: [r for r in rows if not (r["row_kind"] == "key_rpc" and int(r["v2"]) >= 2)])
+
+                def st(unp):
+                    unp["num"]["srv_key_rpc_rejected_n"] = 2
+                    unp["num"]["srv_key_rpc_recv_n"] = 2
+                edit_ops(bridge, "take_scene_prep",
+                         lambda a, lab=lab: a.get("op") == "status" and a.get("take_id") == _tid(lab), st)
+        self.assertNonPass(_eval_with(mut), "TOM-07", "rejected_pair_pending_not_open")
+
+    def test_f3_37_state_seq_reset_per_take_fails(self):
+        def mut(_m, bridge, _s):
+            def fn(rows):
+                return [dict(r, aux_n=1) if r["row_kind"] == "take_state_recv" else r for r in rows]
+            edit_job(bridge, f"job-take_cli_watch_start-{_tid('sim')}", fn)
+        self.assertNonPass(_eval_with(mut), "TOM-07", "state_seq")
+
+    def test_f3_38_gutted_common_time_replica_missing(self):
+        def gut(_m, bridge, _s):
+            for lab in [f"{s}-r{r}" for s in ("s1c", "s2c") for r in (1, 2, 3)]:
+                edit_job(bridge, f"job-take_arm-{_tid(lab)}",
+                         lambda rows: [r for r in rows if r["row_kind"] in ("arm_ready", "go_sent", "dispatch")])
+
+                def srv(rows):
+                    ds = [r for r in rows if r["row_kind"] == "director_sample"][:1]
+                    return ds + [r for r in rows if r["row_kind"] in ("take_terminal", "cleanup_done")]
+                edit_job(bridge, f"job-take_srv_observe_start-{_tid(lab)}", srv)
+                edit_job(bridge, f"job-take_cli_watch_start-{_tid(lab)}",
+                         lambda rows: [r for r in rows if r["row_kind"] == "frame_sample"][:1])
+        v = _eval_with(gut)
+        self.assertIn(_verdict_checks(v)["TOM-01"]["status"], ("fail", "missing"), v)
+
+    def test_f3_38_s1c_isolated_negative(self):
+        def mut(_m, bridge, _s):
+            edit_job(bridge, f"job-take_srv_observe_start-{_tid('s1c-r1')}",
+                     lambda rows: [r for r in rows if r["row_kind"] != "take_terminal"])
+        v = _eval_with(mut, s1_delays=(0.0, 130.0, 0.0))
+        chk = _verdict_checks(v)["TOM-01"]
+        self.assertEqual(chk["status"], "missing", v)
+        self.assertEqual(chk["detail"], "S1c_r1_fallback_take_without_terminal", v)
+
+    def test_f3_38_s2c_isolated_negative(self):
+        def mut(_m, bridge, _s):
+            edit_job(bridge, f"job-take_srv_observe_start-{_tid('s2c-r1')}",
+                     lambda rows: [r for r in rows if r["row_kind"] != "take_terminal"])
+        v = _eval_with(mut, s1_delays=(0.0, 130.0, 0.0))
+        chk = _verdict_checks(v)["TOM-01"]
+        self.assertEqual(chk["status"], "missing", v)
+        self.assertEqual(chk["detail"], "S2c_r1_fallback_take_without_terminal", v)
+
+    def test_f3_04_sol4_actor2_execution_removed_fails(self):
+        def mut(_m, bridge, _s):
+            for lab in [f"{s}-r{r}" for s in ("s1sel", "s1c", "s2c") for r in (1, 2, 3)]:
+                edit_job(bridge, f"job-take_arm-{_tid(lab)}",
+                         lambda rows: [r for r in rows if not (r["row_kind"] == "dispatch" and r["subject_id"] == "actor_2")])
+                edit_job(bridge, f"job-take_srv_observe_start-{_tid(lab)}",
+                         lambda rows: [r for r in rows if not (r["row_kind"] == "act_sample" and r["subject_id"] == "actor_2")])
+        v = _eval_with(mut)
+        self.assertIn(_verdict_checks(v)["TOM-01"]["status"], ("fail", "missing"), v)
+
+    def test_f3_39_deadman_retained_with_declared_prior_zero_fails(self):
+        def mut(_m, bridge, scen):
+            for lab, case, L in (("cutnk", "cut_nokey", 460000.0), ("cutaf", "cut_after", 480000.0)):
+                mk = _Mk(L - 1000.0, _tid(lab))
+
+                def fn(rows, mk=mk, L=L):
+                    rows.append(mk.S(L - 950.0, "director_sample", "director", "pre_go", v1=1.0, v2=1, v3=1, v4=0))
+                    for r in rows:
+                        if r["row_kind"] == "take_terminal":
+                            r["v8"] = 0.0
+                        if r["row_kind"] == "cleanup_done":
+                            r["v3"] = 0.0
+                        if r["row_kind"] == "director_sample" and r["state_or_origin"].startswith("parada"):
+                            r["v3"] = 0.0
+                    return rows
+                edit_job(bridge, f"job-take_srv_observe_start-{_tid(lab)}", fn)
+                for r in scen:
+                    if r.get("kind") == "take_meta" and r.get("case_id") == case:
+                        r["allow_dmg_pre_b"] = 0
+        self.assertNonPass(_eval_with(mut), "TOM-07", "deadman_allow_dmg_not_restored")
+
+    def test_f3_40_melee_hit_at_1_5m_passes(self):
+        def mut(_m, bridge, _s):
+            for lab in ("s1-r1", "s1-r2", "s1-r3"):
+                def fn(rows):
+                    for r in rows:
+                        if r["row_kind"] == "melee_hit":
+                            r["v4"] = 1.5
+                    return rows
+                edit_job(bridge, f"job-take_srv_observe_start-{_tid(lab)}", fn)
+        v = _eval_with(mut)
+        self.assertEqual(_verdict_checks(v)["TOM-04"]["status"], "pass", v)
+
+    def test_f3_42_declared_look_reference_does_not_decide(self):
+        def mut(_m, bridge, scen):
+            for lab in ("s1-r1", "s1-r2", "s1-r3"):
+                def fn(rows):
+                    for r in rows:
+                        if r["row_kind"] == "frame_sample" and int(r["sandbox_cam_active_b"]) == 0:
+                            r["cam_yaw_deg"] = 10.0
+                    return rows
+                edit_job(bridge, f"job-take_cli_watch_start-{_tid(lab)}", fn)
+            for r in scen:
+                if r.get("kind") == "take_meta" and r.get("take_id", "")[9:] in ("s1-r1", "s1-r2", "s1-r3"):
+                    r["contemp_yaw_ref_deg"] = 5.5
+        self.assertNonPass(_eval_with(mut), "TOM-02")
+
+    def test_f3_43_audit_without_invented_csv_passes(self):
+        def mut(_m, bridge, _s):
+            def fn(unp):
+                unp["str"].pop("unbound_keys_csv", None)
+                unp["str"].pop("free_keys_csv", None)
+            edit_ops(bridge, "take_key_op", lambda a: a.get("op") == "audit_candidates", fn)
+        self.assertEqual(_eval_with(mut)["exit_code"], 0)
+
+    def test_f3_15_retail_without_pbo_hash_matches_aggregator(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # El helper equivale al agregador sobre un arbol completo: sana PASA y cada mutante su vector.
+            ok = Path(tmp) / "ok"
+            build_healthy_part(ok / "run", op_nonce="0000000000000001")
+            for idx, mname in enumerate(s_toma_mutants.EXPECTED_MUTANTS, start=2):
+                build_healthy_part(ok / f"mut-{mname}", mutant=mname, op_nonce=f"{idx:016x}")
+            self._reevaluate_gate_evidence(ok, _evaluate)
+            base = Path(tmp) / "ev"
+            build_healthy_part(base / "run", op_nonce="0000000000000001")
+            for idx, mname in enumerate(s_toma_mutants.EXPECTED_MUTANTS, start=2):
+                build_healthy_part(base / f"mut-{mname}", mutant=mname, op_nonce=f"{idx:016x}")
+            for part in [base / "run"] + [base / f"mut-{m}" for m in s_toma_mutants.EXPECTED_MUTANTS]:
+                man_p = part / "manifest.json"
+                man = gate_core.read_json(man_p)
+                man["build"] = "retail"
+                man["identity"]["build"] = "retail"
+                man["identity"]["git_dirty"] = False
+                man["identity"]["pbo_sha256"] = None
+                gate_core.write_json(man_p, man)
+                gate_core.write_json(part / "verdict.json", _evaluate(part))
+            agg = f03_common.aggregate_spike(base, "S-toma")
+            self.assertEqual(agg["exit_code"], 2, agg)
+            self.assertIn("mixed_parts", agg["reasons"], agg)
+            with self.assertRaises(AssertionError) as cm:
+                self._reevaluate_gate_evidence(base, _evaluate)
+            self.assertIn("mixed_parts", str(cm.exception))
+
+    def test_f3_16_no_pulse_shift_ge_eps_is_missing(self):
+        def mut(_m, _b, scen):
+            for r in scen:
+                if r.get("kind") == "run_meta":
+                    r["no_pulse_shift_deg"] = 1.0
+        v = _eval_with(mut)
+        chk = _verdict_checks(v)["TOM-02"]
+        self.assertEqual(chk["status"], "missing", v)
+        self.assertIn("no_pulse_shift", chk["detail"], v)
 
     # ---------------------------------------------------------------- 11 mutantes y agregado
     def _check_vector(self, mname, verdict, spec):
@@ -3367,6 +4026,16 @@ class TestSTomaOracleOffline(unittest.TestCase):
             man = gate_core.read_json(part / "manifest.json")
             ident = man.get("identity") or {}
             self.assertEqual(ident.get("build"), man.get("build"), f"mixed_parts: build de identidad != manifiesto en {part}")
+            # Condiciones completas del consumidor comun (f03_common regla 2): identidad presente con
+            # `git_head`, y en retail/diag arbol limpio y hash de PBO (y de producto si aplica).
+            self.assertIsInstance(man.get("identity"), dict, f"mixed_parts: sin identidad en {part}")
+            self.assertTrue(isinstance(ident.get("git_head"), str) and ident["git_head"].strip(),
+                            f"mixed_parts: sin git_head en {part}")
+            if ident.get("build") in ("retail", "diag"):
+                self.assertIs(ident.get("git_dirty"), False, f"git_dirty: arbol sucio en {part}")
+                self.assertTrue(ident.get("pbo_sha256"), f"mixed_parts: sin hash de PBO en {part}")
+                if "S-toma" in getattr(gate_core, "PRODUCT_PBO_SPIKES", ()):
+                    self.assertTrue(ident.get("product_pbo_sha256"), f"mixed_parts: sin hash de producto en {part}")
             sigs.add((
                 ident.get("git_head"), ident.get("git_dirty"), ident.get("build"),
                 json.dumps(ident.get("params"), sort_keys=True), ident.get("probe_stamp"),
