@@ -346,6 +346,228 @@ def _probe_budget_identity_params() -> dict[str, int]:
     return {pname: int(getattr(f03_common, cname)) for pname, cname in _D12_PROBE_BUDGET}
 
 
+def _independent_patch_surface(
+    samples_256: list[list[float]],
+    roi_px: list[int] | tuple[int, int, int, int],
+    x_m: float,
+    z_m: float,
+) -> float | None:
+    """Bilineal de las muestras certificadas calculado a mano.
+
+    Deliberadamente NO usa ``s_mapa_eval.interpolate_patch_surface``: los
+    valores esperados del constructor sano no pueden salir del mismo helper que
+    se esta probando.
+    """
+    if not isinstance(samples_256, list) or len(samples_256) != 256:
+        return None
+    if not isinstance(roi_px, (list, tuple)) or len(roi_px) != 4:
+        return None
+    u = float(x_m) / 3.75
+    v = (15360.0 - float(z_m)) / 3.75
+    cu = u - float(roi_px[0])
+    cv = v - float(roi_px[1])
+    if cu < 0.0 or cu > 15.0 or cv < 0.0 or cv > 15.0:
+        return None
+    c0 = min(int(math.floor(cu)), 15)
+    r0 = min(int(math.floor(cv)), 15)
+    c1 = c0 + 1 if c0 < 15 else 15
+    r1 = r0 + 1 if r0 < 15 else 15
+    fx = cu - float(c0)
+    fy = cv - float(r0)
+
+    def _v(rr: int, cc: int) -> float:
+        return float(samples_256[rr * 16 + cc][0])
+
+    a = _v(r0, c0)
+    b = _v(r0, c1)
+    c = _v(r1, c0)
+    d = _v(r1, c1)
+    return (
+        a * (1.0 - fx) * (1.0 - fy)
+        + b * fx * (1.0 - fy)
+        + c * (1.0 - fx) * fy
+        + d * fx * fy
+    )
+
+
+def _make_coast_step_fixture(base_fx: dict, land_y: float, col9_y: float | None = None) -> dict:
+    """Copia la fixture con V1 convertida en un escalon de costa de ``land_y``.
+
+    ``col9_y`` permite variar la celda de transicion en el eje x: con un valor
+    distinto de ``land_y`` el bilineal depende de ``x`` y ``z``, y un
+    interpolador que ignore la posicion deja de reproducir el terreno.
+    """
+    fx = copy.deepcopy(base_fx)
+    if col9_y is None:
+        col9_y = land_y
+    v1 = next(p for p in fx["verification_points"] if p["point_id"] == "V1")
+    v1["certified_y_m"] = float(land_y)
+    patch = fx["certifying_capture"]["patches"]["V1"]
+    samples = patch["samples_256"]
+    for r in range(16):
+        for c in range(16):
+            if r < 8:
+                y = float(col9_y) if c == 9 else float(land_y)
+                samples[r * 16 + c] = [y, 0.0]
+            else:
+                samples[r * 16 + c] = [0.0, 1.0]
+    for idx, op_entry in enumerate(patch["patch_row_ops"]):
+        r = idx // 2
+        chunk = idx % 2
+        ncell = op_entry["result"]["read"]["ncell"]
+        for k in range(8):
+            c = chunk * 8 + k
+            if r < 8:
+                y = float(col9_y) if c == 9 else float(land_y)
+                ncell[2 * k] = y
+                ncell[2 * k + 1] = 0.0
+            else:
+                ncell[2 * k] = 0.0
+                ncell[2 * k + 1] = 1.0
+    loc = patch["feature_locate_op"]["result"]["read"]
+    loc["nv"][4] = float(land_y)
+    loc["nv"][6] = float(land_y)
+    loc["ncell"][2] = float(land_y)
+    loc["ncell"][6] = 0.0
+    return fx
+
+
+def _write_frozen_fixture(
+    custom_fx: dict,
+    tmp_dir: Path,
+    name: str,
+    git_head: str,
+    probe_stamp: str,
+) -> Path:
+    """Materializa una fixture congelada alternativa para recongelados en test.
+
+    El evaluador contrasta ``samples/`` con su propia ``FROZEN_FIXTURE_PATH``;
+    un cambio de muestras (p.ej. un acantilado) exige apuntar esa constante al
+    mismo bloque, con los sellos que el runner re-materializa.
+    """
+    stamped = _compute_stamped_fixture(custom_fx, cert_git_head=git_head, cert_probe_stamp=probe_stamp)
+    path = Path(tmp_dir) / name
+    gate_core.write_json(path, stamped)
+    return path
+
+
+def _op_id_for(rows: list[dict], verb: str, pid: str, mode: str | None = None, which: int = 0) -> str:
+    hits: list[str] = []
+    for row in rows:
+        if row.get("ev") != "enq" or row.get("verb") != verb:
+            continue
+        ua = wire.unpack_payload(row["args"])
+        if ua["str"].get("point_id") == pid and (mode is None or ua["str"].get("mode_id") == mode):
+            hits.append(row["op_id"])
+    return hits[which]
+
+
+def _clone_op_with_read(pdir: Path, step: str, orig_oid: str, new_oid: str, mutate_read) -> None:
+    """Clona enq/poll/result de ``orig_oid`` con lectura alterada y lo lista en el paso."""
+    rows = f03_common.read_jsonl(pdir / "samples" / "bridge.jsonl")
+    idxs = [
+        i
+        for i, r in enumerate(rows)
+        if r.get("op_id") == orig_oid or (r.get("ev") == "poll" and orig_oid in (r.get("op_ids") or []))
+    ]
+    clones: list[dict] = []
+    for i in idxs:
+        r = copy.deepcopy(rows[i])
+        r["t_ms"] = round(float(r["t_ms"]) - 0.6, 3)
+        if r.get("ev") == "enq":
+            r["op_id"] = new_oid
+        elif r.get("ev") == "poll":
+            r["op_ids"] = [new_oid]
+            r["now_ms"] = r["t_ms"]
+        elif r.get("ev") == "result":
+            r["op_id"] = new_oid
+            r["result"]["op_id"] = new_oid
+            u = wire.unpack_payload(r["result"]["read"])
+            mutate_read(u)
+            _repack_read(r["result"], u)
+        clones.append(r)
+    first = min(idxs)
+    rows[first:first] = clones
+    _write_jsonl(pdir / "samples" / "bridge.jsonl", rows)
+    sc = f03_common.read_jsonl(pdir / "samples" / "scenario.jsonl")
+    for srow in sc:
+        if srow["step"] == step:
+            pos = srow["op_ids"].index(orig_oid)
+            srow["op_ids"].insert(pos, new_oid)
+    _write_jsonl(pdir / "samples" / "scenario.jsonl", sc)
+
+
+class _LeaseMapExt(fake_peer.FakeExt):
+    """Extension minima de map_place_ground para probar la guarda de lease.
+
+    Es local al test: ``fake_ext_map.py`` sigue siendo esqueleto hasta que Muse
+    implemente el spike, pero el contrato de E1 ya queda fijado aqui.
+    """
+
+    def __init__(self) -> None:
+        self.peer = None
+        self.spawns_n = 0
+        self.cleanup_n = 0
+
+    def init(self, peer, jobs) -> None:
+        self.peer = peer
+
+    def handles(self, verb: str, role: str) -> bool:
+        return role == "server" and verb == "map_place_ground"
+
+    def on_start_op(self, op, args_unpacked, raw_args):
+        seq_pre = self.spawns_n
+        valid = bool(self.peer.lease_valid())
+        if valid:
+            self.spawns_n += 1
+            seq_post = self.spawns_n
+            obs_class = "Barrel_Green"
+            ent_id = 1
+            decision = "placed"
+            reject = ""
+        else:
+            seq_post = seq_pre
+            obs_class = ""
+            ent_id = 0
+            decision = "rejected"
+            reject = "lease_expired"
+        self.cleanup_n += 1
+        pid = args_unpacked["str"].get("point_id", "")
+        req_x = float(args_unpacked["num"].get("req_x_m", 0.0))
+        req_z = float(args_unpacked["num"].get("req_z_m", 0.0))
+        payload = wire.pack_payload(
+            scalars_str={
+                "point_id": pid,
+                "decision_id": decision,
+                "reject_reason_id": reject,
+                "hit_class_id": "",
+                "obs_class_id": obs_class,
+            },
+            scalars_num={
+                "req_x_m": req_x,
+                "req_z_m": req_z,
+                "terrain_y_m": 12.5,
+                "road_y_m": 12.5,
+                "ray_hit_b": 0.0,
+                "hit_y_m": 0.0,
+                "seq_pre_n": float(seq_pre),
+                "seq_post_n": float(seq_post),
+                "ent_id_n": float(ent_id),
+                "obs_x_m": req_x,
+                "obs_y_m": 13.0 if valid else 0.0,
+                "obs_z_m": req_z,
+                "bbox_min_y_m": -0.5 if valid else 0.0,
+                "bbox_max_y_m": 0.5 if valid else 0.0,
+                "obs_surf_y_m": 12.5 if valid else 0.0,
+                "pre_count_n": 0.0,
+                "post_count_n": 0.0,
+                "tick_ms": 10.0,
+                "frame": 1.0,
+            },
+        )
+        return ("done" if valid else "rejected", reject, payload)
+
+
 def _build_synthetic_part(
     part_dir: Path,
     *,
@@ -843,8 +1065,17 @@ def _build_synthetic_part(
         obs_z = req_z - 0.0125
         # Terreno bueno: la superficie que se lee en la posicion observada es la
         # interpolacion de las muestras certificadas del parche (en V1/V2 el
-        # escalon de costa da 3,0/2,5 m, no la altura del lado de tierra).
-        obs_surf_y = s_mapa_eval.interpolate_patch_surface(
+        # escalon de costa da 3,0/2,5 m en la posicion pedida, no la altura del
+        # lado de tierra).  El calculo es independiente del helper bajo prueba.
+        terrain_y = _independent_patch_surface(
+            cert_cap["patches"][vid]["samples_256"],
+            p_info["roi_px"],
+            req_x,
+            req_z,
+        )
+        if terrain_y is None:
+            terrain_y = surf_y
+        obs_surf_y = _independent_patch_surface(
             cert_cap["patches"][vid]["samples_256"],
             p_info["roi_px"],
             obs_x,
@@ -870,8 +1101,8 @@ def _build_synthetic_part(
             scalars_num={
                 "req_x_m": req_x,
                 "req_z_m": req_z,
-                "terrain_y_m": surf_y,
-                "road_y_m": surf_y,
+                "terrain_y_m": terrain_y,
+                "road_y_m": terrain_y,
                 "ray_hit_b": 0.0,
                 "hit_y_m": 0.0,
                 "seq_pre_n": float(seq_pre),
@@ -900,8 +1131,11 @@ def _build_synthetic_part(
     pg_surf_y = 12.5
     pg_bbox_min_y = -0.5
     pg_bbox_max_y = 0.5
-    pg_obs_x = pg_x + 0.0125
-    pg_obs_z = pg_z - 0.0125
+    # La pose observada sale de la proyeccion (A, b) de la fixture, no de la
+    # pedida copiada (brief §6 Paso 4): el runner no puede hacer eco de req.
+    pg_obs_x, pg_obs_z = s_mapa_eval.apply_affine_2d(
+        a_ok, b_ok, float(pg_info["u_px"]), float(pg_info["v_px"])
+    )
     pg_obs_y = pg_surf_y - pg_bbox_min_y + contact_offset_y_m
     step4_op_id = _emit_op(
         "map_place_ground",
@@ -927,9 +1161,9 @@ def _build_synthetic_part(
                 "seq_pre_n": float(seq_pre),
                 "seq_post_n": float(seq_post),
                 "ent_id_n": float(ent_id_for_valid_spawns),
-                "obs_x_m": pg_x,
+                "obs_x_m": pg_obs_x,
                 "obs_y_m": pg_obs_y,
-                "obs_z_m": pg_z,
+                "obs_z_m": pg_obs_z,
                 "bbox_min_y_m": pg_bbox_min_y,
                 "bbox_max_y_m": pg_bbox_max_y,
                 "obs_surf_y_m": pg_surf_y,
@@ -1363,6 +1597,16 @@ class SMapaOracleOfflineTests(unittest.TestCase):
                 self.assertGreaterEqual(dist, 500.0)
         for vp in ver:
             self.assertGreaterEqual(abs(vp["certified_z_m"] - 7680.0), 1500.0)
+
+        # Claude MENOR 4: el disco de 10 m que MAP-02/MAP-03 admiten alrededor
+        # de cada rasgo V tiene que caber dentro de la ventana del parche; si un
+        # recongelado elige una ventana que no lo cubre, falla aqui y no en el gate.
+        for vp in ver:
+            x0, z0, x1, z1 = vp["world_roi_m"]
+            self.assertGreaterEqual(vp["certified_x_m"] - 10.0, x0, vp["point_id"])
+            self.assertLessEqual(vp["certified_x_m"] + 10.0, x1, vp["point_id"])
+            self.assertGreaterEqual(vp["certified_z_m"] - 10.0, z0, vp["point_id"])
+            self.assertLessEqual(vp["certified_z_m"] + 10.0, z1, vp["point_id"])
 
         # Comprobar que los hashes estaticos en qa/fixtures/s_mapa_puntos.json coinciden con el calculo real
         cert_git_head = fx["certifying_capture"]["certifying_git_head"]
@@ -2871,6 +3115,395 @@ class SMapaOracleOfflineTests(unittest.TestCase):
                     spec = s_mapa_mutants.EXPECTED_MUTANTS[mutant]
                     for must in spec["must_fail_checks"]:
                         self.assertEqual(new_by[must], "fail", f"{pname}/{must}")
+
+    # =========================================================================
+    # Ronda 5 del oraculo: reproducciones de Sol y Claude sobre 723d08c.
+    # Cada test_r5_NN_* falla con el evaluador de 723d08c y pasa con el actual.
+    # =========================================================================
+    def test_r5_01_contact_needs_independent_surface(self) -> None:
+        """Sol 1 / Claude 1: el contacto no se acredita solo contra obs_surf_y_m."""
+        old_eval = _load_s_mapa_eval_at_commit("723d08c", "s_mapa_eval_old_r5_01")
+        with tempfile.TemporaryDirectory() as tmp:
+            # Negativa de Sol: obs_y=4,88, bbox_min=-0,5, obs_surf=4,38, base
+            # 1,4 m sobre la superficie interpolada (2,98) y contacto declarado 0.
+            p_float = Path(tmp) / "r5_01_tautological_float"
+            _build_synthetic_part(p_float, git_head=self.real_git_head, probe_stamp=self.real_probe_stamp)
+            rows = f03_common.read_jsonl(p_float / "samples" / "bridge.jsonl")
+            for _row, res, u in _iter_done_reads(rows):
+                if u["str"].get("point_id") == "V1" and u["str"].get("decision_id") == "placed":
+                    u["num"]["obs_y_m"] = 4.88
+                    u["num"]["obs_surf_y_m"] = 4.38
+                    _repack_read(res, u)
+                    break
+            _write_jsonl(p_float / "samples" / "bridge.jsonl", rows)
+            v_float = s_mapa_eval.evaluate(p_float, repo_root=REPO_ROOT)
+            self.assertEqual(v_float["exit_code"], 1, v_float)
+            failed = [c["id"] for c in v_float["checks"] if c["status"] != "pass"]
+            self.assertEqual(failed, ["MAP-03"], v_float)
+            c3 = next(c for c in v_float["checks"] if c["id"] == "MAP-03")
+            self.assertIn("contact_vs_independent_surface:V1:1.400000", c3["detail"])
+            self.assertEqual(old_eval.evaluate(p_float, repo_root=REPO_ROOT)["exit_code"], 0)
+
+            # Honesto de Claude: acantilado de 14 m con terreno interpolado 7,0
+            # en la pedida y base sobre la superficie interpolada.
+            cliff = _make_coast_step_fixture(gate_core.read_json(FIXTURE_PATH), 14.0)
+            p_cliff = Path(tmp) / "r5_01_honest_cliff"
+            _build_synthetic_part(
+                p_cliff,
+                git_head=self.real_git_head,
+                probe_stamp=self.real_probe_stamp,
+                custom_fixture=cliff,
+            )
+            frozen_cliff = _write_frozen_fixture(
+                cliff, Path(tmp), "frozen_r5_01.json", self.real_git_head, self.real_probe_stamp
+            )
+            with mock.patch.object(s_mapa_eval, "FROZEN_FIXTURE_PATH", frozen_cliff):
+                v_cliff = s_mapa_eval.evaluate(p_cliff, repo_root=REPO_ROOT)
+            self.assertEqual(v_cliff["exit_code"], 0, v_cliff)
+            self.assertTrue(all(c["status"] == "pass" for c in v_cliff["checks"]), v_cliff)
+            with mock.patch.object(old_eval, "FROZEN_FIXTURE_PATH", frozen_cliff):
+                v_old = old_eval.evaluate(p_cliff, repo_root=REPO_ROOT)
+            self.assertEqual(v_old["exit_code"], 1, v_old)
+            old_c3 = next(c for c in v_old["checks"] if c["id"] == "MAP-03")
+            self.assertIn("terrain_witness_mismatch:V1", old_c3["detail"])
+
+    def test_r5_02_poll_must_come_from_enq_instance(self) -> None:
+        """Sol 2: una entrega no se acredita con polls de otra instancia admitida."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "r5_02_two_instances"
+            _build_synthetic_part(pdir, git_head=self.real_git_head, probe_stamp=self.real_probe_stamp)
+            rows = f03_common.read_jsonl(pdir / "samples" / "bridge.jsonl")
+            hello = next(r for r in rows if r.get("ev") == "hello" and r.get("peer") == "server")
+            second = copy.deepcopy(hello)
+            second["inst"] = "srv-map-2"
+            second["args"]["inst"] = "srv-map-2"
+            second["t_ms"] = 9.0
+            rows.insert(1, second)
+            target = next(r["op_id"] for r in rows if r.get("ev") == "enq" and r.get("verb") == "map_place_ground")
+            for row in rows:
+                if row.get("ev") == "poll" and target in (row.get("op_ids") or []):
+                    row["inst"] = "srv-map-2"
+            _write_jsonl(pdir / "samples" / "bridge.jsonl", rows)
+            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(v["exit_code"], 1, v)
+            self.assertTrue(v["reasons"][0].startswith("poll_instance_mismatch:"), v)
+            for c in v["checks"]:
+                self.assertEqual(c["status"], "fail")
+                self.assertEqual(c["detail"], v["reasons"][0])
+
+            # Control: una sola instancia sana pasa.
+            p_ok = Path(tmp) / "r5_02_healthy"
+            _build_synthetic_part(p_ok, git_head=self.real_git_head, probe_stamp=self.real_probe_stamp)
+            self.assertEqual(s_mapa_eval.evaluate(p_ok, repo_root=REPO_ROOT)["exit_code"], 0)
+
+    def test_r5_03_positive_elevated_readings_rejected(self) -> None:
+        """Sol 3: una positiva tambien cumple el predicado de rechazo por elevacion."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "r5_03_positive_elevated"
+            _build_synthetic_part(pdir, git_head=self.real_git_head, probe_stamp=self.real_probe_stamp)
+            rows = f03_common.read_jsonl(pdir / "samples" / "bridge.jsonl")
+            for _row, res, u in _iter_done_reads(rows):
+                if u["str"].get("point_id") == "V1" and u["str"].get("decision_id") == "placed":
+                    u["num"]["road_y_m"] = 13.0
+                    u["num"]["ray_hit_b"] = 1.0
+                    u["num"]["hit_y_m"] = 13.0
+                    u["str"]["hit_class_id"] = "Land_House_2W01"
+                    _repack_read(res, u)
+                    break
+            _write_jsonl(pdir / "samples" / "bridge.jsonl", rows)
+            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(v["exit_code"], 1, v)
+            failed = [c["id"] for c in v["checks"] if c["status"] != "pass"]
+            self.assertEqual(failed, ["MAP-03"], v)
+            c3 = next(c for c in v["checks"] if c["id"] == "MAP-03")
+            self.assertEqual(c3["detail"], "positive_elevated_surface:V1")
+
+    def test_r5_04_all_attempts_are_judged(self) -> None:
+        """Claude 2: un reintento sano no oculta un intento fallido ni un paso duplicado."""
+        old_eval = _load_s_mapa_eval_at_commit("723d08c", "s_mapa_eval_old_r5_04")
+        cases = [
+            ("retry_map03", "verify_and_place_V1_V3", "map_place_ground", "V1", None, 0, "duplicate_step_op:verify_and_place_V1_V3:V1"),
+            ("retry_map04", "neg_inverted_axis", "map_feature_locate", "V1", "verify", 1, "duplicate_step_op:neg_inverted_axis:V1"),
+            ("retry_map02", "calibrate_C1_C3", "map_feature_locate", "C2", "calibrate", 0, "duplicate_step_op:calibrate_C1_C3:C2"),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            for idx, (name, step, verb, pid, mode, which, detail) in enumerate(cases):
+                pdir = Path(tmp) / f"r5_04_{name}"
+                _build_synthetic_part(pdir, git_head=self.real_git_head, probe_stamp=self.real_probe_stamp)
+                rows = f03_common.read_jsonl(pdir / "samples" / "bridge.jsonl")
+                oid = _op_id_for(rows, verb, pid, mode, which)
+                if name == "retry_map03":
+                    def mutate(u, _pid=pid):
+                        u["num"]["obs_y_m"] = float(u["num"]["obs_y_m"]) + 0.5
+                elif name == "retry_map04":
+                    def mutate(u):
+                        u["str"]["decision_id"] = "verified"
+                        u["str"]["reject_reason_id"] = ""
+                else:
+                    def mutate(u):
+                        u["str"]["decision_id"] = "rejected"
+                        u["str"]["reject_reason_id"] = "feature_not_found"
+                        u["num"]["srv_feature_found_b"] = 0.0
+                _clone_op_with_read(pdir, step, oid, oid + "9", mutate)
+                v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+                self.assertNotEqual(v["exit_code"], 0, v)
+                self.assertIn(detail, v["reasons"][0], v)
+                self.assertEqual(old_eval.evaluate(pdir, repo_root=REPO_ROOT)["exit_code"], 0, name)
+
+            # Paso duplicado en scenario.jsonl: el primer renglon no puede pisarse.
+            pdup = Path(tmp) / "r5_04_dup_step"
+            _build_synthetic_part(pdup, git_head=self.real_git_head, probe_stamp=self.real_probe_stamp)
+            sc = f03_common.read_jsonl(pdup / "samples" / "scenario.jsonl")
+            target = next(s for s in sc if s["step"] == "verify_and_place_V1_V3")
+            sc.insert(sc.index(target), copy.deepcopy(target))
+            _write_jsonl(pdup / "samples" / "scenario.jsonl", sc)
+            v_dup = s_mapa_eval.evaluate(pdup, repo_root=REPO_ROOT)
+            self.assertNotEqual(v_dup["exit_code"], 0, v_dup)
+            self.assertIn("duplicate_step:verify_and_place_V1_V3", v_dup["reasons"][0], v_dup)
+            self.assertEqual(old_eval.evaluate(pdup, repo_root=REPO_ROOT)["exit_code"], 0)
+
+    def test_r5_05_lease_guard_blocks_creation_and_cleanup_runs(self) -> None:
+        """Sol 4 / E1: lease caducado no instancia y la limpieza corre igual."""
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "dsbx_qa.json"
+            cfg.write_bytes(b'{"key":"k","retry_ms":200,"url":"http://127.0.0.1:9/"}\n')
+            srv = fake_peer.Peer(str(cfg), "server", 59999, 60.0, None)
+            ext = _LeaseMapExt()
+            ext.init(srv, srv.job_mgr)
+            srv.exts.append(ext)
+            args = wire.pack_payload(
+                scalars_str={"point_id": "P_GROUND", "class_id": "Barrel_Green"},
+                scalars_num={"req_x_m": 6720.0, "req_z_m": 2660.0},
+            )
+
+            def _op(op_id: str) -> dict:
+                return {
+                    "args": args,
+                    "inst": srv.inst,
+                    "issued_ms": 0.0,
+                    "op_id": op_id,
+                    "ttl_ms": 5000,
+                    "verb": "map_place_ground",
+                }
+
+            try:
+                # Lease vigente: crea y limpia su propio objeto.
+                srv.last_ok_ms = srv.local_ms()
+                bucket_ok: list[dict] = []
+                srv._start_op(_op("lease-ok"), 10.0, time.monotonic(), bucket_ok)
+                self.assertEqual(len(bucket_ok), 1)
+                self.assertEqual(bucket_ok[0]["status"], "done", bucket_ok[0])
+                u_ok = wire.unpack_payload(bucket_ok[0]["read"])
+                self.assertEqual(u_ok["str"].get("decision_id"), "placed")
+                self.assertEqual(u_ok["str"].get("obs_class_id"), "Barrel_Green")
+                self.assertEqual(u_ok["num"].get("seq_post_n"), u_ok["num"].get("seq_pre_n") + 1)
+                self.assertEqual(ext.spawns_n, 1)
+                self.assertEqual(ext.cleanup_n, 1)
+
+                # Lease caducado en el peer falso: no instancia nada; la limpieza corre.
+                srv.last_ok_ms = srv.local_ms() - float(srv.lease_ms) - 1000.0
+                bucket_exp: list[dict] = []
+                srv._start_op(_op("lease-expired"), 11.0, time.monotonic(), bucket_exp)
+                self.assertEqual(len(bucket_exp), 1)
+                self.assertEqual(bucket_exp[0]["status"], "rejected", bucket_exp[0])
+                self.assertEqual(bucket_exp[0]["reason"], "lease_expired")
+                self.assertEqual(ext.spawns_n, 1, "no se instancia nada con lease caducado")
+                self.assertEqual(ext.cleanup_n, 2, "la limpieza corre tambien sin lease")
+            finally:
+                srv.shutdown()
+
+    def test_r5_06_interpolation_independent_expected_values(self) -> None:
+        """Sol 5: valores esperados a mano, celda asimetrica, bordes y terreno del constructor."""
+        base = gate_core.read_json(FIXTURE_PATH)
+        old_eval = _load_s_mapa_eval_at_commit("723d08c", "s_mapa_eval_old_r5_06")
+        roi = [100, 200, 115, 215]
+        samples = [
+            [5.0 + 2.0 * float(c) + 3.0 * float(r) + 0.5 * float(c) * float(r), 0.0]
+            for r in range(16)
+            for c in range(16)
+        ]
+        for cu, cv in ((0.0, 0.0), (0.25, 0.75), (3.5, 9.25), (7.0, 0.5), (14.5, 14.5), (15.0, 15.0)):
+            x = 3.75 * (float(roi[0]) + cu)
+            z = 15360.0 - 3.75 * (float(roi[1]) + cv)
+            expected = 5.0 + 2.0 * cu + 3.0 * cv + 0.5 * cu * cv
+            got = s_mapa_eval.interpolate_patch_surface(samples, roi, x, z)
+            self.assertIsNotNone(got)
+            self.assertAlmostEqual(float(got), expected, places=6, msg=f"cu={cu}, cv={cv}")
+        self.assertIsNone(s_mapa_eval.interpolate_patch_surface(samples, roi, 3.75 * (roi[0] - 0.5), 15000.0))
+        self.assertIsNone(s_mapa_eval.interpolate_patch_surface(samples, roi, 3.75 * (roi[0] + 15.5), 15000.0))
+
+        # Un interpolador que ignore x/z no reproduce el valor de una celda
+        # asimetrica y hace fallar MAP-03 sobre evidencia honesta construida con
+        # el calculo independiente.  El sesgo de +0,5 deja pasar el testigo de
+        # 1,5 m y cae en el contacto independiente de 0,2 m.
+        def _ignore_xz(_samples, _roi, _x, _z):
+            vals = [float(s[0]) for s in _samples]
+            return sum(vals) / float(len(vals)) + 0.3
+
+        x_mid = 3.75 * (float(roi[0]) + 3.5)
+        z_mid = 15360.0 - 3.75 * (float(roi[1]) + 9.25)
+        expected_mid = 5.0 + 2.0 * 3.5 + 3.0 * 9.25 + 0.5 * 3.5 * 9.25
+        with mock.patch.object(s_mapa_eval, "interpolate_patch_surface", _ignore_xz):
+            self.assertNotAlmostEqual(
+                float(s_mapa_eval.interpolate_patch_surface(samples, roi, x_mid, z_mid)),
+                expected_mid,
+                places=6,
+            )
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "r5_06_ignore_xz"
+            _build_synthetic_part(pdir, git_head=self.real_git_head, probe_stamp=self.real_probe_stamp)
+            with mock.patch.object(s_mapa_eval, "interpolate_patch_surface", _ignore_xz):
+                v_bad = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(v_bad["exit_code"], 1, v_bad)
+            bad_c3 = next(c for c in v_bad["checks"] if c["id"] == "MAP-03")
+            self.assertEqual(bad_c3["status"], "fail")
+            self.assertIn("contact_vs_independent_surface", bad_c3["detail"])
+
+            # Celda asimetrica (varia en x y en z) y constructor sano con las
+            # alturas corregidas: V1 pide 7,0 y V2 pide 2,5, no 6,0/5,0.
+            asym = _make_coast_step_fixture(base, 14.0, 20.0)
+            p_asym = Path(tmp) / "r5_06_asymmetric"
+            _build_synthetic_part(
+                p_asym,
+                git_head=self.real_git_head,
+                probe_stamp=self.real_probe_stamp,
+                custom_fixture=asym,
+            )
+            terrain_by_pid: dict[str, float] = {}
+            for _row, _res, u in _iter_done_reads(f03_common.read_jsonl(p_asym / "samples" / "bridge.jsonl")):
+                if u["str"].get("decision_id") == "placed":
+                    terrain_by_pid[u["str"]["point_id"]] = float(u["num"]["terrain_y_m"])
+            self.assertAlmostEqual(terrain_by_pid["V1"], 7.0, places=3)
+            self.assertAlmostEqual(terrain_by_pid["V2"], 2.5, places=3)
+            frozen_asym = _write_frozen_fixture(
+                asym, Path(tmp), "frozen_r5_06.json", self.real_git_head, self.real_probe_stamp
+            )
+            with mock.patch.object(s_mapa_eval, "FROZEN_FIXTURE_PATH", frozen_asym):
+                v_asym = s_mapa_eval.evaluate(p_asym, repo_root=REPO_ROOT)
+            self.assertEqual(v_asym["exit_code"], 0, v_asym)
+            with mock.patch.object(old_eval, "FROZEN_FIXTURE_PATH", frozen_asym):
+                v_old = old_eval.evaluate(p_asym, repo_root=REPO_ROOT)
+            self.assertEqual(v_old["exit_code"], 1, v_old)
+            old_c3 = next(c for c in v_old["checks"] if c["id"] == "MAP-03")
+            self.assertIn("terrain_witness_mismatch:V1", old_c3["detail"])
+
+    def test_r5_07_terrain_witness_uses_interpolated_surface(self) -> None:
+        """Claude MEN: el testigo de terreno no compara con la altura del rasgo."""
+        base = gate_core.read_json(FIXTURE_PATH)
+        old_eval = _load_s_mapa_eval_at_commit("723d08c", "s_mapa_eval_old_r5_07")
+        cliff = _make_coast_step_fixture(base, 14.0)
+        with tempfile.TemporaryDirectory() as tmp:
+            frozen_cliff = _write_frozen_fixture(
+                cliff, Path(tmp), "frozen_r5_07.json", self.real_git_head, self.real_probe_stamp
+            )
+            p_ok = Path(tmp) / "r5_07_honest_terrain"
+            _build_synthetic_part(
+                p_ok,
+                git_head=self.real_git_head,
+                probe_stamp=self.real_probe_stamp,
+                custom_fixture=cliff,
+            )
+            terrain_v1 = None
+            for _row, _res, u in _iter_done_reads(f03_common.read_jsonl(p_ok / "samples" / "bridge.jsonl")):
+                if u["str"].get("point_id") == "V1" and u["str"].get("decision_id") == "placed":
+                    terrain_v1 = float(u["num"]["terrain_y_m"])
+                    break
+            self.assertIsNotNone(terrain_v1)
+            self.assertAlmostEqual(terrain_v1, 7.0, places=3, msg="terrain_y_m debe ser el interpolado en la pedida")
+            with mock.patch.object(s_mapa_eval, "FROZEN_FIXTURE_PATH", frozen_cliff):
+                v_ok = s_mapa_eval.evaluate(p_ok, repo_root=REPO_ROOT)
+            self.assertEqual(v_ok["exit_code"], 0, v_ok)
+            with mock.patch.object(old_eval, "FROZEN_FIXTURE_PATH", frozen_cliff):
+                self.assertEqual(old_eval.evaluate(p_ok, repo_root=REPO_ROOT)["exit_code"], 1)
+
+            # El constructor antiguo (terrain_y_m = srv_y = 14) tapaba el fallo.
+            p_mask = Path(tmp) / "r5_07_masked_terrain"
+            _build_synthetic_part(
+                p_mask,
+                git_head=self.real_git_head,
+                probe_stamp=self.real_probe_stamp,
+                custom_fixture=cliff,
+            )
+            rows = f03_common.read_jsonl(p_mask / "samples" / "bridge.jsonl")
+            for _row, res, u in _iter_done_reads(rows):
+                if u["str"].get("point_id") == "V1" and u["str"].get("decision_id") == "placed":
+                    u["num"]["terrain_y_m"] = 14.0
+                    _repack_read(res, u)
+                    break
+            _write_jsonl(p_mask / "samples" / "bridge.jsonl", rows)
+            with mock.patch.object(s_mapa_eval, "FROZEN_FIXTURE_PATH", frozen_cliff):
+                v_mask = s_mapa_eval.evaluate(p_mask, repo_root=REPO_ROOT)
+            self.assertEqual(v_mask["exit_code"], 1, v_mask)
+            mask_c3 = next(c for c in v_mask["checks"] if c["id"] == "MAP-03")
+            self.assertIn("terrain_witness_mismatch:V1", mask_c3["detail"])
+            with mock.patch.object(old_eval, "FROZEN_FIXTURE_PATH", frozen_cliff):
+                self.assertEqual(old_eval.evaluate(p_mask, repo_root=REPO_ROOT)["exit_code"], 0)
+
+    def test_r5_08_projection_quantization_and_025_negative(self) -> None:
+        """Claude MENOR 5/6: pin de proyeccion con residuo de cuantizacion y negativa de 0,25 m."""
+        old_eval = _load_s_mapa_eval_at_commit("723d08c", "s_mapa_eval_old_r5_08")
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "r5_08_projection_quantized"
+            _build_synthetic_part(pdir, git_head=self.real_git_head, probe_stamp=self.real_probe_stamp)
+            cert = gate_core.read_json(pdir / "samples" / "s_mapa_certifying_capture.json")
+            rows = f03_common.read_jsonl(pdir / "samples" / "bridge.jsonl")
+            locate_oid = _op_id_for(rows, "map_feature_locate", "V1", "verify", 0)
+            place_oid = _op_id_for(rows, "map_place_ground", "V1")
+            for row in rows:
+                if row.get("ev") == "enq" and row.get("op_id") == locate_oid:
+                    u = wire.unpack_payload(row["args"])
+                    u["num"]["req_x_m"] = float(u["num"]["req_x_m"]) + 0.011
+                    _rewrite_args(row, u)
+                elif row.get("ev") == "result" and row.get("op_id") == locate_oid:
+                    u = wire.unpack_payload(row["result"]["read"])
+                    u["num"]["req_x_m"] = float(u["num"]["req_x_m"]) + 0.011
+                    _repack_read(row["result"], u)
+                elif row.get("ev") == "enq" and row.get("op_id") == place_oid:
+                    u = wire.unpack_payload(row["args"])
+                    u["num"]["req_x_m"] = float(u["num"]["req_x_m"]) + 0.011
+                    _rewrite_args(row, u)
+                elif row.get("ev") == "result" and row.get("op_id") == place_oid:
+                    u = wire.unpack_payload(row["result"]["read"])
+                    req_x = float(u["num"]["req_x_m"]) + 0.011
+                    obs_x = req_x + 0.045
+                    obs_z = float(u["num"]["obs_z_m"])
+                    obs_surf = _independent_patch_surface(
+                        cert["patches"]["V1"]["samples_256"],
+                        cert["patches"]["V1"]["roi_px"],
+                        obs_x,
+                        obs_z,
+                    )
+                    self.assertIsNotNone(obs_surf)
+                    u["num"]["req_x_m"] = req_x
+                    u["num"]["obs_x_m"] = obs_x
+                    u["num"]["obs_surf_y_m"] = float(obs_surf)
+                    u["num"]["obs_y_m"] = float(obs_surf) - float(u["num"]["bbox_min_y_m"])
+                    _repack_read(row["result"], u)
+            _write_jsonl(pdir / "samples" / "bridge.jsonl", rows)
+            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(v["exit_code"], 0, v)
+            self.assertTrue(all(c["status"] == "pass" for c in v["checks"]), v)
+            v_old = old_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(v_old["exit_code"], 1, v_old)
+            old_c3 = next(c for c in v_old["checks"] if c["id"] == "MAP-03")
+            self.assertIn("observed_position_vs_projection:V1", old_c3["detail"])
+
+            # Negativa honesta de 0,25 m: por encima del contrato de 0,2 m.
+            p_neg = Path(tmp) / "r5_08_contact_025"
+            _build_synthetic_part(p_neg, git_head=self.real_git_head, probe_stamp=self.real_probe_stamp)
+            rows_neg = f03_common.read_jsonl(p_neg / "samples" / "bridge.jsonl")
+            for _row, res, u in _iter_done_reads(rows_neg):
+                if u["str"].get("point_id") == "V1" and u["str"].get("decision_id") == "placed":
+                    u["num"]["obs_y_m"] = float(u["num"]["obs_y_m"]) + 0.25
+                    _repack_read(res, u)
+                    break
+            _write_jsonl(p_neg / "samples" / "bridge.jsonl", rows_neg)
+            v_neg = s_mapa_eval.evaluate(p_neg, repo_root=REPO_ROOT)
+            self.assertEqual(v_neg["exit_code"], 1, v_neg)
+            failed = [c["id"] for c in v_neg["checks"] if c["status"] != "pass"]
+            self.assertEqual(failed, ["MAP-03"], v_neg)
+            neg_c3 = next(c for c in v_neg["checks"] if c["id"] == "MAP-03")
+            self.assertIn("contact_height_error:V1:0.250000", neg_c3["detail"])
 
     # =========================================================================
     # Tests end-to-end (prefijo test_e2e_): ejercitan la implementacion real

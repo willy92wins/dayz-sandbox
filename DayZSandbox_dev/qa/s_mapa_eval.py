@@ -548,6 +548,66 @@ def interpolate_patch_surface(
     )
 
 
+def patch_surface_witness(
+    samples_256: list[tuple[float, float]] | list[list[float]],
+    roi_px: list[int] | tuple[int, int, int, int],
+    x_m: float,
+    z_m: float,
+) -> tuple[float, float] | None:
+    """Superficie interpolada en ``(x_m, z_m)`` y cota del error de modelo.
+
+    Devuelve ``(valor, eps)`` donde ``eps`` acota la diferencia entre el
+    bilineal entre muestras y un motor que triangula la celda (o cuantiza la
+    posicion en el cable).  La cota no es un umbral fijo: sale de los propios
+    datos certificados de la celda.
+    """
+    if not isinstance(samples_256, list) or len(samples_256) != 256:
+        return None
+    if not isinstance(roi_px, (list, tuple)) or len(roi_px) != 4:
+        return None
+    if not (_is_finite_num(x_m) and _is_finite_num(z_m)):
+        return None
+    value = interpolate_patch_surface(samples_256, roi_px, x_m, z_m)
+    if value is None:
+        return None
+    u = float(x_m) / GRID_STEP_M
+    v = (WORLD_SIZE_M - float(z_m)) / GRID_STEP_M
+    cu = u - float(roi_px[0])
+    cv = v - float(roi_px[1])
+    if cu < 0.0 or cu > 15.0 or cv < 0.0 or cv > 15.0:
+        return None
+    c0 = min(int(math.floor(cu)), 15)
+    r0 = min(int(math.floor(cv)), 15)
+    c1 = c0 + 1 if c0 < 15 else 15
+    r1 = r0 + 1 if r0 < 15 else 15
+    fx = cu - float(c0)
+    fy = cv - float(r0)
+    corners = ((r0, c0), (r0, c1), (r1, c0), (r1, c1))
+    vals: dict[tuple[int, int], float] = {}
+    for rr, cc in corners:
+        cell = samples_256[rr * 16 + cc]
+        if not isinstance(cell, (list, tuple)) or len(cell) != 2:
+            return None
+        if not (_is_finite_num(cell[0]) and _is_finite_num(cell[1])):
+            return None
+        vals[(rr, cc)] = float(cell[0])
+    a = vals[(r0, c0)]
+    b = vals[(r0, c1)]
+    c = vals[(r1, c0)]
+    d = vals[(r1, c1)]
+    # Diferencia entre el plano bilineal y la triangulacion de la celda.  La
+    # cota |a-b-c+d|/4 es demasiado floja en una cima (V3); el peso depende de
+    # la posicion dentro de la celda y del lado de la diagonal que se elija.
+    tri = abs(a - b - c + d)
+    if fx + fy <= 1.0:
+        tri_weight = max(min(fx, fy) * (1.0 - max(fx, fy)), fx * fy)
+    else:
+        tri_weight = max(min(fx, fy) * (1.0 - max(fx, fy)), (1.0 - fx) * (1.0 - fy))
+    grad = max(abs(a - b), abs(a - c), abs(c - d), abs(b - d)) / GRID_STEP_M
+    eps = tri * tri_weight + grad * math.sqrt(2.0) / 128.0
+    return (value, eps)
+
+
 def det_2d(
     p1: tuple[float, float],
     p2: tuple[float, float],
@@ -775,6 +835,8 @@ _ATTRIBUTION_ERROR_PREFIXES = (
     "poll_before_enq:",
     "poll_after_result:",
     "result_before_enq:",
+    "poll_instance_mismatch:",
+    "result_instance_mismatch:",
 )
 
 
@@ -947,6 +1009,20 @@ def _extract_complete_ops(
             "enq_row": enq_row,
             "result_row": res_row,
         }
+
+    # Sol 2: la entrega de una operacion tiene que venir de la instancia
+    # destinataria de su ``enq``.  Que ambas instancias hayan saludado no basta:
+    # el poll y el resultado se contrastan con la instancia de la orden.
+    for oid, res_row in results.items():
+        if oid not in enqs:
+            continue
+        enq_inst = enqs[oid].get("inst")
+        for poll_row in polls_for_op.get(oid, []):
+            if poll_row.get("inst") != enq_inst:
+                return ({}, f"poll_instance_mismatch:{oid}")
+        res_inst = res_row.get("inst")
+        if res_inst is not None and res_inst != enq_inst:
+            return ({}, f"result_instance_mismatch:{oid}")
     return (ops, None)
 
 
@@ -1501,7 +1577,8 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
             return _attribution_failure(ops_err)
         return _inconclusive(ops_err)
 
-    # Indexar pasos de scenario.jsonl
+    # Indexar pasos de scenario.jsonl.  Cada nombre de paso aparece una sola vez:
+    # un renglon repetido pisaria al anterior y ocultaria un intento.
     steps_by_name: dict[str, dict] = {}
     for srow in scenario_rows:
         sname = srow.get("step")
@@ -1513,6 +1590,8 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
                 or not isinstance(srow.get("op_ids"), list)
             ):
                 return _inconclusive("invalid_scenario_step")
+            if sname in steps_by_name:
+                return _inconclusive(f"duplicate_step:{sname}")
             steps_by_name[sname] = srow
 
     required_steps = (
@@ -1531,6 +1610,34 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
         for oid in steps_by_name[req_s]["op_ids"]:
             if not isinstance(oid, str) or oid not in ops:
                 return _inconclusive(f"missing_op_in_bridge:{req_s}")
+
+    # Claude 2: se juzgan todos los intentos.  Cada paso admite exactamente una
+    # orden por verbo y punto, toda orden ``map_*`` del puente pertenece a un
+    # unico paso y ninguna orden queda fuera del guion.  Un reintento que pise
+    # al intento anterior no puede ocultar un fallo.
+    seen_map_op: dict[str, str] = {}
+    for sname, srow in steps_by_name.items():
+        seen_step_keys: set[tuple[str, str]] = set()
+        for oid in srow["op_ids"]:
+            op = ops.get(oid)
+            if op is None:
+                continue
+            verb = op["verb"]
+            if not isinstance(verb, str) or not verb.startswith("map_"):
+                continue
+            if oid in seen_map_op:
+                return _inconclusive(f"unaccounted_map_op:{oid}")
+            seen_map_op[oid] = sname
+            if verb in ("map_feature_locate", "map_place_ground"):
+                pid = op["args"]["str"].get("point_id", "")
+                key = (verb, pid)
+                if key in seen_step_keys:
+                    return _inconclusive(f"duplicate_step_op:{sname}:{pid}")
+                seen_step_keys.add(key)
+    for oid, op in ops.items():
+        verb = op["verb"]
+        if isinstance(verb, str) and verb.startswith("map_") and oid not in seen_map_op:
+            return _inconclusive(f"unaccounted_map_op:{oid}")
 
     # Reconstruir las 128 ordenes grid_row y 192 ordenes patch_row del Paso 1
     step1_op_ids = steps_by_name["world_and_relief_read"]["op_ids"]
@@ -2185,14 +2292,18 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
     cert_box_max_y = float(pg_cert_read["num"]["bbox_max_y_m"])
 
     # N23: contadores exactos (no redondeados), no negativos y continuos durante
-    # toda la sesion, incluidos los rechazos.  Se recorren en orden de emision.
+    # toda la sesion, incluidos los rechazos.  Se recorren en orden de emision y
+    # se juzgan todos los ``map_place_ground`` de la parte, no solo los siete
+    # evaluados: un intento extra con contadores rotos no puede pasar inadvertido.
     counters_ok = True
     counters_detail = "ok"
     prev_post: int | None = None
-    for cpid, cop in sorted(
-        place_positive_ops + place_negative_ops,
-        key=lambda item: float(item[1]["enq_row"].get("t_ms", 0.0)),
-    ):
+    all_place_ops = sorted(
+        (op for op in ops.values() if op.get("verb") == "map_place_ground"),
+        key=lambda op: float(op["enq_row"].get("t_ms", 0.0)),
+    )
+    for cop in all_place_ops:
+        cpid = cop["args"]["str"].get("point_id", cop["op_id"])
         exact_vals: dict[str, int] = {}
         for ck in ("seq_pre_n", "seq_post_n", "ent_id_n", "pre_count_n", "post_count_n"):
             cval = _exact_int(cop["read"]["num"].get(ck))
@@ -2297,6 +2408,28 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
             map03_detail = f"horizontal_req_drift:{pid}:{horiz_req_err:.4f}"
             break
 
+        # Sol 3 / brief:117: las lecturas que exigen rechazo por elevacion
+        # tambien se aplican a las positivas.  Una colocacion "placed" sobre un
+        # puente o un tejado no puede pasar solo porque el contacto sea correcto.
+        elevated = (float(p_num["road_y_m"]) - terrain_y > 0.25) or (
+            float(p_num["ray_hit_b"]) == 1.0 and float(p_num["hit_y_m"]) - terrain_y > 0.25
+        )
+        if elevated:
+            map03_ok = False
+            map03_detail = f"positive_elevated_surface:{pid}"
+            break
+
+        # El contacto declarado se mide en la posicion observada contra la
+        # superficie observada alli (SurfaceY(obs_x, obs_z)); se comprueba antes
+        # del testigo independiente para conservar el detalle historico cuando
+        # la propia sonda reconoce que no toca.
+        contact_err = abs(obs_y + bbox_min_y - obs_surf_y)
+        max_contact_err = max(max_contact_err, contact_err)
+        if not (contact_err < 0.2):
+            map03_ok = False
+            map03_detail = f"contact_height_error:{pid}:{contact_err:.6f}"
+            break
+
         # Testigo independiente de la superficie en las coordenadas que tocan:
         # la superficie observada en (obs_x_m, obs_z_m) se contrasta con el
         # terreno certificado del parche interpolado en esa misma posicion
@@ -2306,11 +2439,18 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
         # altura no es la del terreno en la posicion observada.  Se mantiene la
         # tolerancia de 1,5 m de este testigo: el brief §7 (MAP-03) no fija otra
         # para el contraste de superficie, solo exige contacto vertical < 0,2 m.
-        # El contacto se sigue midiendo contra la superficie observada alli, sin
-        # imponer igualdad vertical entre posiciones distintas (un desplazamiento
-        # de 0,04 m puede cambiar 0,12 m la altura).
         if pid in VER_IDS:
             cert_info = reconstructed_certified[pid]
+            srv_x = float(ver_locate_ops[pid]["read"]["num"]["srv_x_m"])
+            srv_z = float(ver_locate_ops[pid]["read"]["num"]["srv_z_m"])
+            cert_x = reconstructed_certified[pid]["certified_x_m"]
+            cert_z = reconstructed_certified[pid]["certified_z_m"]
+            # MENOR 4: la deriva se juzga antes de interpolar; el motivo real de
+            # un mutante de deriva no puede quedar oculto tras "no disponible".
+            if math.hypot(obs_x - srv_x, obs_z - srv_z) >= 10.0 or math.hypot(obs_x - cert_x, obs_z - cert_z) >= 10.0:
+                map03_ok = False
+                map03_detail = f"verify_placement_drift:{pid}"
+                break
             expected_surf_y = interpolate_patch_surface(
                 cert_cap["patches"][pid]["samples_256"],
                 cert_info["roi_px"],
@@ -2328,18 +2468,48 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
                     f"{obs_surf_y:.3f}!={expected_surf_y:.3f}"
                 )
                 break
-            w_ref = rebuilt_world_features[pid]
-            if abs(terrain_y - float(w_ref["srv_y_m"])) > 5.0:
+            # Sol 1 / Claude 1: el contacto de < 0,2 m se acredita contra una
+            # lectura independiente de la superficie en la posicion observada,
+            # no solo contra ``obs_surf_y_m``, que es un valor de la sonda y
+            # puede ser tautologico (obs_y + bbox_min).  La cota de modelo sale
+            # de la celda certificada, no de un 1,5 fijo.
+            obs_w = patch_surface_witness(
+                cert_cap["patches"][pid]["samples_256"],
+                cert_info["roi_px"],
+                obs_x,
+                obs_z,
+            )
+            if obs_w is None:
+                map03_ok = False
+                map03_detail = f"surface_interpolation_unavailable:{pid}"
+                break
+            indep_surf_y, indep_eps = obs_w
+            indep_contact_err = abs(obs_y + bbox_min_y - indep_surf_y)
+            if indep_contact_err > 0.2 + indep_eps:
+                map03_ok = False
+                map03_detail = (
+                    f"contact_vs_independent_surface:{pid}:{indep_contact_err:.6f}"
+                )
+                break
+            # Claude MEN: el testigo de terreno se contrasta con la superficie
+            # interpolada en la posicion PEDIDA, no con la altura del rasgo (el
+            # lado de tierra del escalon o la cima), que es el mismo error que
+            # reabrio MAP-03.  Tolerancia y cota de modelo de la regla de
+            # contacto.
+            req_w = patch_surface_witness(
+                cert_cap["patches"][pid]["samples_256"],
+                cert_info["roi_px"],
+                req_x,
+                req_z,
+            )
+            if req_w is None:
+                map03_ok = False
+                map03_detail = f"surface_interpolation_unavailable:{pid}"
+                break
+            terr_ref, terr_eps = req_w
+            if abs(terrain_y - terr_ref) > 0.2 + terr_eps:
                 map03_ok = False
                 map03_detail = f"terrain_witness_mismatch:{pid}:{terrain_y:.3f}"
-                break
-            srv_x = float(ver_locate_ops[pid]["read"]["num"]["srv_x_m"])
-            srv_z = float(ver_locate_ops[pid]["read"]["num"]["srv_z_m"])
-            cert_x = reconstructed_certified[pid]["certified_x_m"]
-            cert_z = reconstructed_certified[pid]["certified_z_m"]
-            if math.hypot(obs_x - srv_x, obs_z - srv_z) >= 10.0 or math.hypot(obs_x - cert_x, obs_z - cert_z) >= 10.0:
-                map03_ok = False
-                map03_detail = f"verify_placement_drift:{pid}"
                 break
         else:
             cap_surf = cert_cap["surfaces"]["P_GROUND"]
@@ -2361,9 +2531,22 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
                 map03_ok = False
                 map03_detail = "pground_certified_drift"
                 break
+            # La superficie certificada en la posicion pedida es la lectura
+            # independiente del contacto; el desplazamiento observado se
+            # tolera con la pendiente maxima declarada (g = 1).
+            cap_y = float(cap_surf["terrain_y_m"])
+            pground_contact_err = abs(obs_y + bbox_min_y - cap_y)
+            if pground_contact_err > 0.2 + math.hypot(obs_x - req_x, obs_z - req_z):
+                map03_ok = False
+                map03_detail = (
+                    f"contact_vs_independent_surface:{pid}:{pground_contact_err:.6f}"
+                )
+                break
 
         # La posicion observada tiene que coincidir con la proyeccion independiente
         # del rasgo de imagen (no solo con la peticion, que podria ser un eco).
+        # MENOR 5: el pin de 0,05 m no puede ser mas estricto que la cuantizacion
+        # a 1/64 de N26; se admite el residuo de la pedida frente a la proyeccion.
         if a_ok is not None and b_ok is not None:
             if pid in VER_IDS:
                 u_proj, v_proj = detected_img_features[pid]
@@ -2372,19 +2555,12 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
                 u_proj = float(pground_fix["u_px"])
                 v_proj = float(pground_fix["v_px"])
             x_proj, z_proj = apply_affine_2d(a_ok, b_ok, u_proj, v_proj)
-            if math.hypot(obs_x - x_proj, obs_z - z_proj) > 0.05:
+            req_proj_err = math.hypot(req_x - x_proj, req_z - z_proj)
+            proj_tol = 0.05 + min(req_proj_err, 0.05)
+            if math.hypot(obs_x - x_proj, obs_z - z_proj) > proj_tol:
                 map03_ok = False
                 map03_detail = f"observed_position_vs_projection:{pid}"
                 break
-
-        # El contacto se mide en la posicion observada, contra la superficie
-        # observada alli (SurfaceY(obs_x, obs_z)), no contra la pedida.
-        contact_err = abs(obs_y + bbox_min_y - obs_surf_y)
-        max_contact_err = max(max_contact_err, contact_err)
-        if not (contact_err < 0.2):
-            map03_ok = False
-            map03_detail = f"contact_height_error:{pid}:{contact_err:.6f}"
-            break
 
         seq_posts.append(seq_post)
 
