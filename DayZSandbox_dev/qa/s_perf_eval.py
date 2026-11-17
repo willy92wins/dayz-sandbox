@@ -160,6 +160,9 @@ EXPECTED ``samples/`` SCHEMA AND ENFORCE API PROVENANCE
         Checkpoint rows are bound to the window by SERVER time (``tick_ms``), their identities
         (``entity_idx_n``) are unique per snapshot and stable across snapshots, and the
         per-category counts of the headers must equal the reconstruction from the rows.
+        Geometry convention (contract): within each kind, ``entity_idx_n`` grows with
+        the spawn ordinal, and positions are resolved BY IDENTITY, never by row order,
+        so a snapshot listing rows in any order gives the same verdict.
         The 4 quarters are the temporal quarters of ``[rows[0].tick_ms, rows[-1].tick_ms]``.
       Row columns (``ncol``, 18 numeric columns, ``scol = []``):
       - ``entity_idx_n``: deterministic index within the step
@@ -273,6 +276,11 @@ HARNESS_DRIFT_TOL = 0.05
 # Continuous activity thresholds (S-perf brief Â§5, Â§11, Arbitraje N3 & N5)
 ROAM_MIN_STEP_M = 0.05
 CREATURES_MIN_STEP_M = 0.01
+# The wire carries array<float> (DSBX_QA_Messages.c:50): a threshold value that
+# round-trips through float32 lands slightly below the double literal
+# (float32(0.01) = 0.009999999776482582). Boundary comparisons therefore use a
+# tolerance of 1e-9, far below any clearly-below-minimum negative (Sol 8).
+F32_TOL = 1e-9
 ROAM_QUARTER_MIN_M = 2.0
 ROAM_TOTAL_MIN_M = 15.0
 ROAM_SUBSTEP_MIN_M = 0.15
@@ -769,47 +777,109 @@ def _blank_perf_strings(text: str) -> str:
 
 
 _PERF_ID_FIELDS = ("foreign_chest_id", "foreign_garment_id")
+_PERF_N4_FIELD = "census_foreign_id"
 _PERF_ASSIGN_RE = re.compile(r"(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([^;]+);")
 _PERF_NUMERIC_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$")
-_PERF_GET_ID_RE = re.compile(r"\b(?:GetNetworkID|GetID)\s*\(")
 _PERF_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_PERF_ENGINE_CALL_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*\.(?:GetID|GetNetworkID)\s*\(\s*\)$")
+_PERF_GETNET_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_.]*\.GetNetworkID\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:,[^)]*)?\)")
+_PERF_OWN_DEF_RE = re.compile(r"(?<![A-Za-z0-9_.])(?:int|void|bool|float|string)\s+(GetID|GetNetworkID)\s*\([^;{}]*\)\s*\{")
+_PERF_PUT_RE = re.compile(r"\b\w+\s*\([^;]*?\"(foreign_chest_id_n|foreign_garment_id_n|census_foreign_id_n)\"\s*,\s*([^;]+?)\)\s*;")
 
 
-def _perf_rhs_from_engine_id(rhs: str, assigns: dict[str, list[str]], seen: frozenset) -> bool:
-    rhs = rhs.strip()
-    if _PERF_GET_ID_RE.search(rhs):
-        return True
-    if _PERF_IDENT_RE.match(rhs) and rhs not in seen:
-        return any(_perf_rhs_from_engine_id(r, assigns, seen | {rhs}) for r in assigns.get(rhs, []))
-    return False
+def _perf_expr_provenance(expr: str, prov: dict[str, str]) -> str:
+    """Provenance of one expression under the LAST assignment of each local.
+
+    ``engine`` = exactly ``<recv>.GetID()``/``<recv>.GetNetworkID()`` or a local whose
+    last assignment was engine; ``zero`` = literal 0 (the contractual reset after
+    retirement); ``bad`` = any literal, arithmetic or unknown source."""
+    e = expr.strip()
+    if _PERF_ENGINE_CALL_RE.match(e):
+        return "engine"
+    if _PERF_NUMERIC_RE.match(e):
+        return "zero" if float(e) == 0.0 else "bad"
+    if _PERF_IDENT_RE.match(e):
+        return prov.get(e, "bad")
+    return "bad"
 
 
 def scan_perf_enforcescript_source(text: str) -> list[str]:
     """Static scan of DSBX_QA_X_Perf.c (D1/C12, like PER-10 in s_persist_eval).
 
-    Comments (// and /* */) and string literals are removed first. The fields
-    ``foreign_chest_id`` and ``foreign_garment_id`` (each optionally suffixed
-    ``_n``) must be assigned a value that comes from a ``GetNetworkID(`` or
-    ``GetID(`` call on the observed entity, directly or through a local.
-    Assigning either field from a numeric literal is a violation, and so is
-    the retired ``chest_id * 10000 + garment_id`` signature."""
-    code = _blank_perf_strings(_strip_perf_comments(text))
+    The real engine signature is ``proto void GetNetworkID(out int, out int)``
+    (object.c:819): identities arrive through ``out`` parameters, so
+    ``rag.GetNetworkID(lo, hi); field = lo;`` is honest, as are a direct
+    ``field = rag.GetID();``, a direct payload write
+    ``PutNum(res, "foreign_chest_id_n", rag.GetID())`` and the contractual
+    reset ``field = 0;`` after retirement (0 is the only admitted literal).
+
+    Blocked classes (every reproduced variant): a non-zero literal assigned
+    directly, through a local, or as the payload value behind a decoy local;
+    arithmetic around the engine call (``4101 + 0*GetID()``, ``GetID()+1``);
+    compound ``+=`` on an identity; an extension-defined ``GetID``/
+    ``GetNetworkID``; the retired ``chest_id*10000+garment_id`` signature; and
+    a fixed ``census_foreign_id`` (N4), judged whenever it is assigned.
+
+    Residual risk (orchestrator arbitration): this is a lexical scan, not a
+    dataflow proof. It cannot close arbitrary obfuscation (identities routed
+    through arrays, containers, helper functions in other files, or computed
+    by an engine call whose result is stored and later copied across scopes
+    it cannot see). Those classes are NOT claimed blocked; only the classes
+    above, each covered by a regression, are."""
+    no_comments = _strip_perf_comments(text)
     out: list[str] = []
+    # Payload writes are located BEFORE blanking strings: the wire key is the anchor.
+    payload_writes: dict[str, list[str]] = {}
+    for m in _PERF_PUT_RE.finditer(no_comments):
+        payload_writes.setdefault(m.group(1), []).append(m.group(2).strip())
+    code = _blank_perf_strings(no_comments)
     if re.search(r"\*\s*10000\b", code):
         out.append("DSBX_QA_X_Perf.c: encoded chest_id*10000+garment_id signature is retired (D1)")
-    assigns: dict[str, list[str]] = {}
+    own = _PERF_OWN_DEF_RE.search(code)
+    if own:
+        out.append(f"DSBX_QA_X_Perf.c: extension defines its own {own.group(1)}() instead of the engine GetNetworkID()/GetID()")
+    # Sequential provenance: the LAST assignment of a local wins, so a local
+    # first fed from the engine and later overwritten with a literal (or a
+    # same-named local in another function) no longer accredits the field.
+    prov: dict[str, str] = {}
+    field_prov: dict[str, list[str]] = {}
+    events: list[tuple[int, str, str]] = []
+    for m in _PERF_GETNET_RE.finditer(code):
+        events.append((m.start(), "__out__", m.group(1)))
     for m in _PERF_ASSIGN_RE.finditer(code):
-        assigns.setdefault(m.group(1), []).append(m.group(2).strip())
-    for field in _PERF_ID_FIELDS:
-        rhss = assigns.get(field, []) + assigns.get(field + "_n", [])
-        if not rhss:
-            out.append(f"DSBX_QA_X_Perf.c: {field} is never assigned from GetNetworkID()/GetID() of the observed entity")
+        events.append((m.start(), m.group(1), m.group(2).strip()))
+    for _pos, name, rhs in sorted(events):
+        if name == "__out__":
+            prov[rhs] = "engine"
             continue
-        literal = next((r for r in rhss if _PERF_NUMERIC_RE.match(r)), None)
-        if literal is not None:
-            out.append(f"DSBX_QA_X_Perf.c: {field} assigned numeric literal {literal} instead of GetNetworkID()/GetID()")
-        elif not any(_perf_rhs_from_engine_id(r, assigns, frozenset()) for r in rhss):
-            out.append(f"DSBX_QA_X_Perf.c: {field} does not come from GetNetworkID()/GetID() of the observed entity")
+        p = _perf_expr_provenance(rhs, prov)
+        prov[name] = p
+        base = name[:-2] if name.endswith("_n") else name
+        if base in _PERF_ID_FIELDS or base == _PERF_N4_FIELD:
+            field_prov.setdefault(base, []).append(p)
+    for field in _PERF_ID_FIELDS:
+        wire = field + "_n"
+        if wire in payload_writes:
+            ps = [_perf_expr_provenance(e, prov) for e in payload_writes[wire]]
+            if any(p == "bad" for p in ps) or "engine" not in ps:
+                out.append(f"DSBX_QA_X_Perf.c: {field} does not come from GetNetworkID()/GetID() of the observed entity")
+            continue
+        ps = field_prov.get(field, [])
+        if not ps:
+            out.append(f"DSBX_QA_X_Perf.c: {field} is never assigned from GetNetworkID()/GetID() of the observed entity")
+        elif any(p == "bad" for p in ps) or "engine" not in ps:
+            out.append(f"DSBX_QA_X_Perf.c: {field} assigned numeric literal or non-engine expression instead of GetNetworkID()/GetID() of the observed entity" if any(p == "bad" for p in ps) else f"DSBX_QA_X_Perf.c: {field} does not come from GetNetworkID()/GetID() of the observed entity")
+    # N4 identity: judged whenever the extension assigns it (a fixed census id is a fabrication).
+    n4_ps = field_prov.get(_PERF_N4_FIELD, [])
+    n4_wire = payload_writes.get(_PERF_N4_FIELD + "_n", [])
+    if n4_wire:
+        if any(_perf_expr_provenance(e, prov) == "bad" for e in n4_wire):
+            out.append("DSBX_QA_X_Perf.c: census_foreign_id does not come from GetNetworkID()/GetID() of the observed entity")
+    elif n4_ps and (any(p == "bad" for p in n4_ps) or "engine" not in n4_ps):
+        out.append("DSBX_QA_X_Perf.c: census_foreign_id assigned numeric literal or non-engine expression instead of GetNetworkID()/GetID()")
+    for field in _PERF_ID_FIELDS + (_PERF_N4_FIELD,):
+        if re.search(rf"(?<![A-Za-z0-9_]){field}(?:_n)?\s*\+=", code):
+            out.append(f"DSBX_QA_X_Perf.c: {field} assigned with += instead of GetNetworkID()/GetID()")
     return out
 
 
@@ -1121,17 +1191,6 @@ def _interp(points: list[tuple[float, float]], t: float) -> float:
     return points[-1][1]
 
 
-def _counter_upper(points: list[tuple[float, float]], a: float, b: float) -> float:
-    """Max completions of a discrete counter that could fall in (a, b], given only its
-    values at checkpoints: events between checkpoints are ambiguously located, so a
-    quarter is only proven short when even this upper bound is below the minimum."""
-    before = [v for t, v in points if t <= a]
-    c_at_a_min = before[-1] if before else 0.0
-    after = [v for t, v in points if t >= b]
-    c_at_b_max = after[0] if after else points[-1][1]
-    return c_at_b_max - c_at_a_min
-
-
 def _path_len(pts: list[tuple[float, float, float]], a: float, b: float) -> float:
     """Horizontal path length of an entity between server times `a` and `b`, with the
     positions at the boundaries interpolated from the surrounding checkpoints."""
@@ -1361,10 +1420,13 @@ def _cp_activity_violations(
             if out:
                 break
             comp = [(t, float(r["emote_completions_n"])) for t, r in pts]
-            # Warmup completions never count (S1/C1): the baseline is the counter at a
-            # checkpoint at or before t0, which is required; counters are monotonic;
-            # each increment between two checkpoints is attributed to ONE quarter by
-            # its largest overlap, and a straddling increment is ambiguous (missing).
+            # Warmup/post-window completions never count (S1/C1 + Sol3/Claude1): the
+            # baseline is the counter at a checkpoint at or before t0; counters are
+            # monotonic; each increment between two checkpoints is attributed to ONE
+            # box only if the whole interval lies in that box. The boxes are
+            # [before t0] + Q1..Q4 + [after t_end]: any interval touching two boxes
+            # (even by 1 ms) is ambiguous (missing, never pass), so no overlap
+            # attribution can fabricate a fulfilled quarter from outside the window.
             if any(comp[i][1] < comp[i - 1][1] for i in range(1, len(comp))):
                 out.append(f"step {step_id}: emote actor {e_idx} emote_completions_n is not monotonic (cumulative counter decreased)")
                 break
@@ -1372,19 +1434,21 @@ def _cp_activity_violations(
             if not _base:
                 unresolved = True
                 continue
-            _baseline = _base[-1][1]
+            _boxes = [(float("-inf"), t0)] + list(bounds) + [(t_end, float("inf"))]
             _attributed = [0.0] * 4
-            _ambiguous = [False] * 4
+            _ambiguous = [False] * 6
             _prev_t, _prev_v = _base[-1]
             for _t, _v in comp:
                 if _t <= _base[-1][0]:
                     continue
                 _delta = _v - _prev_v
                 if _delta > 0:
-                    _overlaps = [max(0.0, min(_t, _qb) - max(_prev_t, _qa)) for _qa, _qb in bounds]
-                    _big = [i for i, _o in enumerate(_overlaps) if _o > 100.0]
-                    if len(_big) == 1 and _overlaps[_big[0]] == max(_overlaps):
-                        _attributed[_big[0]] += _delta
+                    _overlaps = [max(0.0, min(_t, _qb) - max(_prev_t, _qa)) for _qa, _qb in _boxes]
+                    _big = [i for i, _o in enumerate(_overlaps) if _o > 1e-9]
+                    if len(_big) == 1 and 1 <= _big[0] <= 4:
+                        _attributed[_big[0] - 1] += _delta
+                    elif len(_big) == 1:
+                        pass  # wholly before t0 or after t_end: never counts
                     else:
                         for _i in _big:
                             _ambiguous[_i] = True
@@ -1393,7 +1457,7 @@ def _cp_activity_violations(
             for _q in range(4):
                 if _attributed[_q] >= EMOTE_QUARTER_MIN_COMPLETIONS - 1e-9:
                     continue
-                if _ambiguous[_q]:
+                if _ambiguous[_q + 1] or _ambiguous[0] or _ambiguous[5]:
                     unresolved = True
                 else:
                     out.append(f"step {step_id}: emote actor {e_idx} Q{_q + 1} completions={_attributed[_q]:.1f} < {EMOTE_QUARTER_MIN_COMPLETIONS} (proven from checkpoints)")
@@ -1403,8 +1467,11 @@ def _cp_activity_violations(
                 break
             if unresolved:
                 continue
-            _tot = comp[-1][1] - _baseline
+            _tot = sum(_attributed)
             if _tot < EMOTE_TOTAL_MIN_COMPLETIONS - 1e-9:
+                if any(_ambiguous):
+                    unresolved = True
+                    continue
                 out.append(f"step {step_id}: emote actor {e_idx} total completions={_tot:.1f} < {EMOTE_TOTAL_MIN_COMPLETIONS} (proven from checkpoints, warmup excluded)")
                 break
         elif kind in (2, 3):
@@ -1412,7 +1479,7 @@ def _cp_activity_violations(
             if any(int(r["ai_agent_b"]) != 1 for _, r in pts):
                 out.append(f"step {step_id}: creature {e_idx} ai_agent_b != 1")
                 break
-            if any(d <= 0.01 for d in subs):
+            if any(d < CREATURES_MIN_STEP_M - F32_TOL for d in subs):
                 out.append(f"step {step_id}: creature {e_idx} stationary during 5 s sub-step (min={min(subs):.4f} m)")
                 break
             for q, (a, b) in enumerate(bounds, start=1):
@@ -1909,11 +1976,13 @@ def evaluate(
     job_reads_by_id: dict[str, list[dict[str, Any]]] = {}
     job_frees_by_id: set[str] = set()
     job_free_idx: dict[str, int] = {}
+    job_stop_idx: dict[str, int] = {}
     job_inst: dict[str, dict[str, Any]] = {}
     all_snap_ops: list[dict[str, Any]] = []
     budget_check_ops: list[dict[str, Any]] = []
     cleanup_ops: list[dict[str, Any]] = []
     act_ops: list[dict[str, Any]] = []
+    act_technical: list[str] = []
     start_records: list[tuple[dict[str, Any], dict[str, Any] | None]] = []
 
     def _new_instance(step: str, apply_op: dict[str, Any] | None) -> dict[str, Any]:
@@ -1943,9 +2012,16 @@ def evaluate(
             if cur is not None and not cur["closed"]:
                 cur["acts"].append(op)
             if op["status"] != "done":
-                prf02_violations.append(
-                    f"op {op['op_id']} ({verb}): S3 actor command failed ({op['status']}/{op['reason']})"
-                )
+                # Technical unavailability is INCONCLUSO, not FALLA (Claude 8/D3):
+                # S3 absent (unknown_verb/backend_unavailable), expansion missing
+                # or an expired lease say nothing about the present evidence.
+                if op["reason"] in ("unknown_verb", "backend_unavailable", "expansion_unavailable", "lease_expired") \
+                        or op["status"] in ("timeout", "lost"):
+                    act_technical.append(f"op {op['op_id']} ({verb}): {op['status']}/{op['reason']}")
+                else:
+                    prf02_violations.append(
+                        f"op {op['op_id']} ({verb}): S3 actor command failed ({op['status']}/{op['reason']})"
+                    )
 
         elif verb == "perf_step_apply":
             raw_step = req_str.get("step_id") or p_str.get("step_id", "")
@@ -1983,6 +2059,11 @@ def evaluate(
                     and job_id in job_inst
                 ):
                     job_inst[job_id]["closed"] = True
+
+        elif verb == "job_stop":
+            job_id = req_str.get("job") or p_str.get("job", "")
+            if job_id and op["status"] == "done":
+                job_stop_idx.setdefault(job_id, op["idx"])
 
         elif verb == "job_free":
             job_id = req_str.get("job") or p_str.get("job", "")
@@ -2082,9 +2163,13 @@ def evaluate(
                 )
             continue
         if w_op["status"] != "done":
-            prf03_violations.append(
-                f"op {w_op['op_id']} ({step_id}): perf_window_start status={w_op['status']!r}"
-            )
+            if w_op["reason"] == "lease_expired" or w_op["status"] in ("timeout", "lost"):
+                technical_window_missing = True
+                reasons.append(f"PRF-03 technical: perf_window_start {w_op['status']}/{w_op['reason']} on step {step_id!r}")
+            else:
+                prf03_violations.append(
+                    f"op {w_op['op_id']} ({step_id}): perf_window_start status={w_op['status']!r}"
+                )
             continue
 
         p_str = w_op["payload"]["str"]
@@ -2173,6 +2258,7 @@ def evaluate(
     # PRF-03: warmup_and_window_completeness
     # -----------------------------------------------------------------------
     prf03_technical = False
+    prf03_missing = False
 
     # Every successful perf_window_start must carry the contractual resource (Sol r1 BLOQ 6):
     # the concurrency guard cannot depend on a label the probe may omit. And two jobs of the verb
@@ -2206,7 +2292,7 @@ def evaluate(
 
     def _check_window_prf03(w_info: dict[str, Any]) -> bool:
         """All PRF-03 predicates of one window; appends its violations and returns True if clean."""
-        nonlocal prf03_technical
+        nonlocal prf03_technical, prf03_missing
         step_id = w_info["step_id"]
         t_state = w_info["terminal_state"]
         rows = w_info["rows"]
@@ -2214,12 +2300,26 @@ def evaluate(
         rows_total_n = int(t_num.get("rows_total_n", len(rows)))
         before = len(prf03_violations)
 
-        # Non-done terminal states (stopped, failed, expired) are technical failures -> INCONCLUSO
+        # Non-done terminal states (stopped, failed, expired) are technical failures -> INCONCLUSO.
+        # Present per-sample violations are still judged (Claude 9): a bad dt/frame in the
+        # rows that exist stays a failure, only completeness becomes missing.
         if t_state in ("stopped", "failed", "expired", "running"):
             prf03_technical = True
             reasons.append(
                 f"PRF-03 technical: step {step_id!r} job {w_info['job_id']!r} ended in state={t_state!r}"
             )
+            for i in range(1, len(rows)):
+                if not all(_is_finite_number(rows[i].get(c)) and _is_finite_number(rows[i - 1].get(c)) for c in ("tick_ms", "frame", "dtsum_ms")):
+                    continue
+                dt = float(rows[i]["tick_ms"]) - float(rows[i - 1]["tick_ms"])
+                df = int(rows[i]["frame"]) - int(rows[i - 1]["frame"])
+                ddt = float(rows[i]["dtsum_ms"]) - float(rows[i - 1]["dtsum_ms"])
+                if dt < SAMPLE_DT_MIN_MS or dt > SAMPLE_DT_MAX_MS:
+                    prf03_violations.append(f"step {step_id}: sample interval dt[{i}]={dt:.1f} ms outside [{SAMPLE_DT_MIN_MS}, {SAMPLE_DT_MAX_MS}] ms")
+                    break
+                if df <= 0 or ddt <= 0.0:
+                    prf03_violations.append(f"step {step_id}: non-increasing frame or dtsum_ms at seq {i} (df={df}, ddt={ddt})")
+                    break
             return False
 
         # Terminal 'done' with < 61 samples is a completeness FAILURE (insufficient_samples)
@@ -2255,17 +2355,22 @@ def evaluate(
         # terminal job_read, not the start_tick_ms declared by the extension; the declared
         # value must also fall inside the core [recv_ms, done_ms] interval of its start ACK.
         _core_start = w_info.get("core_start_tick_ms")
-        if _is_finite_number(_core_start):
+        _core_missing = not _is_finite_number(_core_start)
+        if _core_missing:
+            # The core start mark is mandatory (Sol 5): without it the warmup is
+            # missing, never recovered from what the extension declares. Present
+            # violations below are still judged first (fail > missing, brief S5).
+            prf03_missing = True
+            w_info["warmup_missing"] = True
+        else:
             if _is_finite_number(w_info.get("core_recv_ms")) and _is_finite_number(w_info.get("core_done_ms")):
                 if not (float(w_info["core_recv_ms"]) - 2.0 <= w_info["start_tick_ms"] <= float(w_info["core_done_ms"]) + 2.0):
                     prf03_violations.append(
                         f"step {step_id}: start_tick_ms declared by the extension ({w_info['start_tick_ms']:.1f}) outside the core interval "
                         f"[{w_info['core_recv_ms']}, {w_info['core_done_ms']}]")
             warmup_obs = first_tick - float(_core_start)
-        else:
-            warmup_obs = first_tick - w_info["start_tick_ms"]
-        if warmup_obs < WARMUP_MIN_MS:
-            prf03_violations.append(f"step {step_id}: effective warmup {warmup_obs:.1f} ms < {WARMUP_MIN_MS} ms")
+            if warmup_obs < WARMUP_MIN_MS:
+                prf03_violations.append(f"step {step_id}: effective warmup {warmup_obs:.1f} ms < {WARMUP_MIN_MS} ms")
 
         span_ms = last_tick - first_tick
         if span_ms < WINDOW_MIN_MS or span_ms > WINDOW_MAX_MS:
@@ -2301,7 +2406,7 @@ def evaluate(
                 f"step {step_id}: invalid job lifecycle order (last_tick={last_tick}, end={end_t}, onjobend={onjobend_t}, released={released_t})"
             )
             return False
-        return len(prf03_violations) == before
+        return len(prf03_violations) == before and not w_info.get("warmup_missing")
 
     for w_info in all_windows:
         w_info["ok03"] = _check_window_prf03(w_info)
@@ -2316,10 +2421,12 @@ def evaluate(
     if prf03_violations:
         checks["PRF-03"] = "fail"
         reasons.extend(f"PRF-03: {v}" for v in prf03_violations)
-    elif valid_prf03_steps and not prf03_technical:
+    elif valid_prf03_steps and valid_prf03_steps == set(steps_windows) and not prf03_technical and not prf03_missing and not technical_window_missing:
         checks["PRF-03"] = "pass"
     else:
         checks["PRF-03"] = "missing"
+        if prf03_missing:
+            reasons.append("PRF-03: core start_tick_ms missing from job_read (independent core source); warmup cannot be accredited (missing)")
 
     # -----------------------------------------------------------------------
     # PRF-04: dual_source_fps_agreement
@@ -2328,8 +2435,8 @@ def evaluate(
 
     for w_info in all_windows:
         step_id = w_info["step_id"]
-        if w_info["terminal_state"] != "done":
-            continue
+        # Present rows are judged even in a technically-ended window (Claude 9);
+        # only completeness (ok04) requires the done terminal.
         rows = w_info["rows"]
         # Guard against < 2 rows or zero span (S-perf brief Â§5 N13)
         if len(rows) < 2:
@@ -2369,7 +2476,8 @@ def evaluate(
                     if _is_finite_number(c.get("core_frame_done") or c.get("core_frame_recv"))]
         if len(core_cps) >= 2:
             cf0, cf1 = core_cps[0], core_cps[-1]
-            cspan = cf1["tick_ms"] - cf0["tick_ms"]
+            # Core FPS is computed on the core clock (done_ms), not on declared ticks (Claude 2).
+            cspan = (float(cf1["core_done_ms"]) - float(cf0["core_done_ms"])) if _is_finite_number(cf1.get("core_done_ms")) and _is_finite_number(cf0.get("core_done_ms")) else cf1["tick_ms"] - cf0["tick_ms"]
             if cspan > 0:
                 core_fps = (float(cf1.get("core_frame_done") or cf1.get("core_frame_recv"))
                             - float(cf0.get("core_frame_done") or cf0.get("core_frame_recv"))) / (cspan / 1000.0)
@@ -2442,7 +2550,7 @@ def evaluate(
             step_failed_04 = True
         prf04_violations.extend(core_viols)
 
-        if not step_failed_04 and h_drift is not None and len(_all_core) >= 2:
+        if not step_failed_04 and h_drift is not None and len(_all_core) >= 2 and w_info["terminal_state"] == "done":
             w_info["ok04"] = True
 
     # Per step, the most conservative window (lowest mean) feeds the certified numbers.
@@ -2469,7 +2577,9 @@ def evaluate(
     # -----------------------------------------------------------------------
     actor_driver_missing = bool(
         technical_data and technical_data.get("reason") == "actor_driver_unavailable"
-    )
+    ) or bool(act_technical)
+    if act_technical:
+        reasons.append(f"PRF-02 technical: actor_driver_unavailable ({act_technical[0]})")
 
     for inst in sorted(instances, key=lambda i: STEP_ORDER.index(i["step"])):
         step_id = inst["step"]
@@ -2488,9 +2598,9 @@ def evaluate(
                 prf02_violations.append(f"step {step_id}: missing perf_step_apply")
             continue
         if apply_op["status"] != "done":
-            if apply_op["reason"] == "expansion_unavailable":
+            if apply_op["reason"] in ("expansion_unavailable", "lease_expired") or apply_op["status"] in ("timeout", "lost"):
                 actor_driver_missing = True
-                reasons.append(f"PRF-02 technical: expansion_unavailable on step {step_id!r}")
+                reasons.append(f"PRF-02 technical: {apply_op['reason'] or apply_op['status']} on step {step_id!r}")
                 continue
             prf02_violations.append(
                 f"step {step_id}: perf_step_apply failed with {apply_op['status']}/{apply_op['reason']}"
@@ -2543,7 +2653,7 @@ def evaluate(
                 seq_n = int(r["seq_n"])
                 if seq_n >= 1 and spec["k"] >= 1:
                     if exp_roam_actors > 0 and (
-                        float(r["roam_min_step_m"]) < ROAM_MIN_STEP_M or float(r["roam_disp_step_m"]) < ROAM_MIN_STEP_M
+                        float(r["roam_min_step_m"]) < ROAM_MIN_STEP_M - F32_TOL or float(r["roam_disp_step_m"]) < ROAM_MIN_STEP_M - F32_TOL
                     ):
                         iv.append(f"step {step_id}: seq={seq_n} roam_min_step_m={r['roam_min_step_m']} < {ROAM_MIN_STEP_M}")
                         break
@@ -2557,7 +2667,7 @@ def evaluate(
                         break
                     if exp_creatures > 0 and (
                         int(r["creatures_moved_step_n"]) != exp_creatures
-                        or float(r["creatures_min_step_m"]) < CREATURES_MIN_STEP_M
+                        or float(r["creatures_min_step_m"]) < CREATURES_MIN_STEP_M - F32_TOL
                     ):
                         iv.append(
                             f"step {step_id}: seq={seq_n} creature step movement below minimum (moved={r['creatures_moved_step_n']}/{exp_creatures}, min_step={r['creatures_min_step_m']} < {CREATURES_MIN_STEP_M})"
@@ -2577,18 +2687,34 @@ def evaluate(
         ):
             t0, t_end = float(w_last["rows"][0]["tick_ms"]), float(w_last["rows"][-1]["tick_ms"])
             anchored = t_end > t0
+        _window_technical = (w_last is not None and w_last.get("terminal_state") not in (None, "done")) or bool(transport_failures)
         if not cps:
             if full_window and not iv:
                 iv.append(f"step {step_id}: missing perf_snap checkpoints (0/{EXPECTED_SNAP_CHECKPOINTS})")
         else:
             if len(cps) < EXPECTED_SNAP_CHECKPOINTS:
-                iv.append(f"step {step_id}: insufficient perf_snap checkpoints ({len(cps)} < {EXPECTED_SNAP_CHECKPOINTS})")
+                if _window_technical:
+                    # A lost checkpoint followed by the brief's abort is technical
+                    # (Claude 8): completeness is missing, present evidence still judged.
+                    inst["completeness_missing"] = True
+                    reasons.append(f"PRF-02 technical: step {step_id}: insufficient perf_snap checkpoints ({len(cps)} < {EXPECTED_SNAP_CHECKPOINTS}) in a technically-ended window")
+                else:
+                    iv.append(f"step {step_id}: insufficient perf_snap checkpoints ({len(cps)} < {EXPECTED_SNAP_CHECKPOINTS})")
             if anchored:
                 iv.extend(f"step {step_id}: {v}" for v in _cp_time_violations(cps, t0, t_end))
             else:
                 iv.append(f"step {step_id}: checkpoints cannot be anchored to a measured window (no usable window rows)")
             cp_bad = False
             for cp_idx, cp in enumerate(cps):
+                # Checkpoint tick contrasted with the core clock (Sol 5/Claude 2):
+                # tick_ms must lie in the core [recv_ms, done_ms] of its own result.
+                if _is_finite_number(cp.get("core_recv_ms")) and _is_finite_number(cp.get("core_done_ms")):
+                    if not (float(cp["core_recv_ms"]) - 2.0 <= cp["tick_ms"] <= float(cp["core_done_ms"]) + 2.0):
+                        iv.append(f"step {step_id} cp={cp_idx}: checkpoint tick_ms {cp['tick_ms']:.1f} outside core interval [{cp['core_recv_ms']}, {cp['core_done_ms']}] (core clock contradicts the declared tick)")
+                        cp_bad = True
+                else:
+                    inst["completeness_missing"] = True
+                    reasons.append(f"PRF-02: step {step_id} cp={cp_idx}: checkpoint has no core recv_ms/done_ms stamp (missing)")
                 # Same page assembler contract as PRF-06 (C9): consecutive 0..pages_n-1.
                 if cp.get("pages_seen", {0}) != set(range(cp.get("pages_expected", 1))):
                     iv.append(f"step {step_id} cp={cp_idx}: paginated snapshot incomplete (pages {sorted(cp.get('pages_seen', []))} of {cp.get('pages_expected')})")
@@ -2649,14 +2775,32 @@ def evaluate(
                 return False
             if a["verb"] == "act_emote_run" and rs.get("emote_key") != "clap":
                 return False
-            # Coverage: an order carrying a job that already reached a non-done terminal
-            # (stopped/failed/expired) does not cover the window.
+            # Coverage (D2, Sol 4/Claude 3): concrete actor, own job
+            # (resource actor:<id>, state running), issued before the first
+            # checkpoint, never stopped/freed before the last checkpoint, and
+            # still covering at a post-window read (running, or a terminal
+            # whose end_tick_ms reaches t_end). Orders after the window or
+            # stopped/freed before it do not drive anyone during the window.
             _job = a["payload"]["str"].get("job")
-            if _job:
-                for _r in job_reads_by_id.get(_job, []):
-                    if _r["payload"]["str"].get("state") in TERMINAL_STATES and _r["payload"]["str"].get("state") != "done":
-                        return False
-            return True
+            if not _job or a["payload"]["str"].get("resource") != f"actor:{rs['actor_id']}":
+                return False
+            _snap_idx = [s["idx"] for s in inst["snaps"]]
+            if not _snap_idx or a["idx"] > min(_snap_idx):
+                return False
+            _last_snap = max(_snap_idx)
+            if job_stop_idx.get(_job, 10**18) <= _last_snap or job_free_idx.get(_job, 10**18) <= _last_snap:
+                return False
+            _post = [r for r in job_reads_by_id.get(_job, []) if r["idx"] > _last_snap]
+            if not _post:
+                return False
+            for _r in _post:
+                _st = _r["payload"]["str"].get("state")
+                if _st == "running":
+                    return True
+                if _st in TERMINAL_STATES and _is_finite_number(_r["payload"]["num"].get("end_tick_ms")) \
+                        and float(_r["payload"]["num"]["end_tick_ms"]) >= t_end - 1e-9:
+                    return True
+            return False
 
         acts_ok = True
         if spec["actors_n"] > 0 and not iv and full_window:
@@ -2675,7 +2819,7 @@ def evaluate(
                 )
 
         prf02_violations.extend(iv)
-        inst["ok02"] = not iv and full_window and acts_ok and not inst.get("emote_unresolved") and not (spec["actors_n"] > 0 and actor_driver_missing)
+        inst["ok02"] = not iv and full_window and acts_ok and not inst.get("emote_unresolved") and not inst.get("completeness_missing") and not (spec["actors_n"] > 0 and actor_driver_missing)
 
     steps_instances: dict[str, list[dict[str, Any]]] = {}
     for inst in instances:
@@ -3356,8 +3500,8 @@ def evaluate(
                                 )
                             if fs["num"].get("director_allow_damage_b") != fs["num"].get("director_orig_allow_damage_b"):
                                 prf06_violations.append("final snapshot: director_allow_damage_b not restored to the cycle original")
-                    # ALL observations from injection to closure are judged (S3): also those
-                    # between injection and the first cleanup, and after the last cleanup.
+                    # ALL observations from injection to closure are judged (S3/Sol 6):
+                    # every phase predicate applies to every observation of its phase.
                     for _all in snap_ops_asm:
                         if _all["idx"] <= inj_op["idx"] or _all["peer"] != "server" or _all["status"] != "done":
                             continue
@@ -3368,6 +3512,30 @@ def evaluate(
                                 f"op {_all['op_id']}: the foreign content was destroyed or substituted in an N6 observation "
                                 f"(foreign pairs {_foreign_pair_set(_an)} != {_foreign_pair_set(inj_num)})"
                             )
+                        if _all["idx"] < c1["idx"]:
+                            # Between injection and first cleanup the two Rag must
+                            # stay observed, with their identities (no gaps).
+                            if int(_an.get("census_foreign_n", 0)) != 2 or _foreign_pair_set(_an) != _foreign_pair_set(inj_num):
+                                prf06_violations.append(
+                                    f"op {_all['op_id']}: N6 observation before the first cleanup does not show the two foreign Rag with their identities "
+                                    f"(census_foreign_n={_an.get('census_foreign_n')}, pairs={_foreign_pair_set(_an)} != {_foreign_pair_set(inj_num)})"
+                                )
+                        elif c2 is not None and _all["idx"] > c2["idx"]:
+                            # After the closing cleanup EVERY snapshot is empty:
+                            # no own survivors and no foreign entities at all.
+                            if int(_an.get("roots_alive_n", -1)) != 0 or int(_an.get("children_alive_n", -1)) != 0 \
+                                    or int(_an.get("entities_alive_n", -1)) != 0 or int(_an.get("census_foreign_n", -1)) != 0 \
+                                    or len(_all["payload"]["rows"]) != 0:
+                                prf06_violations.append(
+                                    f"op {_all['op_id']}: N6 observation after bench closure is not empty "
+                                    f"(roots={_an.get('roots_alive_n')}, children={_an.get('children_alive_n')}, entities={_an.get('entities_alive_n')}, foreign={_an.get('census_foreign_n')}, rows={len(_all['payload']['rows'])})"
+                                )
+                        elif mid_snaps and _all["idx"] > mid_snaps[-1]["idx"]:
+                            # After retirement is confirmed the Rag never reappear.
+                            if int(_an.get("census_foreign_n", 0)) != 0:
+                                prf06_violations.append(
+                                    f"op {_all['op_id']}: retired foreign content reappears in an N6 observation after retirement (census_foreign_n={_an.get('census_foreign_n')})"
+                                )
         n6_valid = len(prf06_violations) == n6_before
 
     # Optional samples/final_snap.json can only ADD violations; it never substitutes a raw snapshot
@@ -3441,9 +3609,21 @@ def evaluate(
             reasons.append("PRF-06: missing N4 evidence (perf_preflight rejected area_not_clear inside the N1-N5 invariance window)")
 
     # C12 (like PER-10 in s_persist_eval): scan DSBX_QA_X_Perf.c at the manifest
-    # git_head so fixed foreign identities cannot pass. Only a full commit hash
-    # engages the scan; a placeholder head carries no source to read.
+    # git_head so fixed foreign identities cannot pass. In diag/retail a git_head
+    # that is not a full commit hash leaves PRF-06 missing (Sol 1): the scan is
+    # never silently skipped there, also when aggregating.
     git_head = _manifest_git_head(part_path)
+    _build = None
+    try:
+        _man = json.loads((part_path / "manifest.json").read_text(encoding="utf-8"))
+        if isinstance(_man, dict):
+            _build = _man.get("build") or (_man.get("identity") or {}).get("build")
+    except Exception:
+        _build = None
+    if git_head is not None and not _PERF_GIT_HEAD_RE.match(git_head) and _build in ("diag", "retail"):
+        if checks["PRF-06"] != "fail":
+            checks["PRF-06"] = "missing"
+        reasons.insert(0, f"PRF-06: git_head {git_head!r} is not a full commit hash in a {_build} run; static identity scan cannot run (missing, never skipped)")
     if git_head is not None and _PERF_GIT_HEAD_RE.match(git_head):
         perf_source = _perf_source_at_commit(git_head, repo_root)
         if perf_source is None:
