@@ -2,8 +2,10 @@
 
 This module is the executable specification of the evidence contract for S-perf.
 It inspects ONLY ``part_dir / "samples"`` and the canonical versioned modset
-fixture ``qa/fixtures/s_perf_modset.json``. It never reads ``manifest.json``
-fields bound to fault injection or any harness metadata outside ``samples/``.
+fixture ``qa/fixtures/s_perf_modset.json``. From ``manifest.json`` it reads
+only the ``git_head`` (``identity`` or ``harness``) to scan
+``DSBX_QA_X_Perf.c`` at that commit for PRF-06 (C12); it never reads fields
+bound to fault injection or any other harness metadata outside ``samples/``.
 
 ===============================================================================
 EXPECTED ``samples/`` SCHEMA AND ENFORCE API PROVENANCE
@@ -218,6 +220,8 @@ from __future__ import annotations
 
 import json
 import math
+import re
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -701,18 +705,154 @@ def _foreign_pair_set(num: dict[str, Any]) -> set[tuple[int, int]] | None:
     return {(int(vals[2]), int(vals[0])), (int(vals[3]), int(vals[1]))}
 
 
-def scan_perf_enforcescript_source(text: str) -> list[str]:
-    """Static scan of DSBX_QA_X_Perf.c (D1/C12, like PER-10 in s_persist_eval):
-    the N4/N6 foreign identities must come from GetNetworkID()/GetID() of the engine,
-    so a fixed identity cannot pass."""
+def _strip_perf_comments(text: str) -> str:
+    """Remove // and /* */ comments, preserving string literals and newlines."""
     out: list[str] = []
-    if "GetNetworkID" not in text and "GetID" not in text:
-        out.append("DSBX_QA_X_Perf.c: foreign identities do not come from GetNetworkID()/GetID()")
-    if "foreign_chest_id" not in text or "foreign_garment_id" not in text:
-        out.append("DSBX_QA_X_Perf.c: separate foreign_chest_id/foreign_garment_id fields missing")
-    if "* 10000" in text or "*10000" in text:
+    i, n, in_str = 0, len(text), False
+    while i < n:
+        ch = text[i]
+        if in_str:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            i += 2
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (text[i] == "*" and text[i + 1] == "/"):
+                if text[i] == "\n":
+                    out.append("\n")
+                i += 1
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _blank_perf_strings(text: str) -> str:
+    out: list[str] = []
+    i, n, in_str = 0, len(text), False
+    while i < n:
+        ch = text[i]
+        if in_str:
+            if ch == "\\" and i + 1 < n:
+                out.append("  ")
+                i += 2
+                continue
+            if ch == '"':
+                in_str = False
+                out.append(ch)
+            else:
+                out.append("\n" if ch == "\n" else " ")
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+_PERF_ID_FIELDS = ("foreign_chest_id", "foreign_garment_id")
+_PERF_ASSIGN_RE = re.compile(r"(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([^;]+);")
+_PERF_NUMERIC_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$")
+_PERF_GET_ID_RE = re.compile(r"\b(?:GetNetworkID|GetID)\s*\(")
+_PERF_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _perf_rhs_from_engine_id(rhs: str, assigns: dict[str, list[str]], seen: frozenset) -> bool:
+    rhs = rhs.strip()
+    if _PERF_GET_ID_RE.search(rhs):
+        return True
+    if _PERF_IDENT_RE.match(rhs) and rhs not in seen:
+        return any(_perf_rhs_from_engine_id(r, assigns, seen | {rhs}) for r in assigns.get(rhs, []))
+    return False
+
+
+def scan_perf_enforcescript_source(text: str) -> list[str]:
+    """Static scan of DSBX_QA_X_Perf.c (D1/C12, like PER-10 in s_persist_eval).
+
+    Comments (// and /* */) and string literals are removed first. The fields
+    ``foreign_chest_id`` and ``foreign_garment_id`` (each optionally suffixed
+    ``_n``) must be assigned a value that comes from a ``GetNetworkID(`` or
+    ``GetID(`` call on the observed entity, directly or through a local.
+    Assigning either field from a numeric literal is a violation, and so is
+    the retired ``chest_id * 10000 + garment_id`` signature."""
+    code = _blank_perf_strings(_strip_perf_comments(text))
+    out: list[str] = []
+    if re.search(r"\*\s*10000\b", code):
         out.append("DSBX_QA_X_Perf.c: encoded chest_id*10000+garment_id signature is retired (D1)")
+    assigns: dict[str, list[str]] = {}
+    for m in _PERF_ASSIGN_RE.finditer(code):
+        assigns.setdefault(m.group(1), []).append(m.group(2).strip())
+    for field in _PERF_ID_FIELDS:
+        rhss = assigns.get(field, []) + assigns.get(field + "_n", [])
+        if not rhss:
+            out.append(f"DSBX_QA_X_Perf.c: {field} is never assigned from GetNetworkID()/GetID() of the observed entity")
+            continue
+        literal = next((r for r in rhss if _PERF_NUMERIC_RE.match(r)), None)
+        if literal is not None:
+            out.append(f"DSBX_QA_X_Perf.c: {field} assigned numeric literal {literal} instead of GetNetworkID()/GetID()")
+        elif not any(_perf_rhs_from_engine_id(r, assigns, frozenset()) for r in rhss):
+            out.append(f"DSBX_QA_X_Perf.c: {field} does not come from GetNetworkID()/GetID() of the observed entity")
     return out
+
+
+_PERF_SOURCE_REL_PATHS = (
+    "DayZSandbox_dev/qa/probe/DayZSandbox_QA/scripts/5_Mission/DSBX_QA_X_Perf.c",
+    "qa/probe/DayZSandbox_QA/scripts/5_Mission/DSBX_QA_X_Perf.c",
+)
+_PERF_GIT_HEAD_RE = re.compile(r"^[0-9a-fA-F]{40,64}$")
+
+
+def _perf_source_at_commit(git_head: str, repo_root: Path | str | None) -> str | None:
+    """DSBX_QA_X_Perf.c text at ``git_head`` via git show; None if unreadable."""
+    top = f03_common._git_toplevel(f03_common._resolve_repo_root(Path(repo_root) if repo_root else None))
+    if top is None:
+        return None
+    for rel in _PERF_SOURCE_REL_PATHS:
+        try:
+            proc = subprocess.run(
+                ["git", "show", f"{git_head}:{rel}"],
+                cwd=str(top), capture_output=True, timeout=15, check=False,
+            )
+        except Exception:
+            continue
+        if proc.returncode == 0:
+            try:
+                return proc.stdout.decode("utf-8")
+            except UnicodeDecodeError:
+                return None
+    return None
+
+
+def _manifest_git_head(part_path: Path) -> str | None:
+    try:
+        manifest = json.loads((part_path / "manifest.json").read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if not isinstance(manifest, dict):
+        return None
+    for section in ("identity", "harness"):
+        sub = manifest.get(section)
+        if isinstance(sub, dict) and isinstance(sub.get("git_head"), str) and sub["git_head"].strip():
+            return sub["git_head"].strip()
+    return None
 
 
 def _is_finite_number(val: Any) -> bool:
@@ -3299,6 +3439,23 @@ def evaluate(
         checks["PRF-06"] = "missing"
         if has_negative_battery_elements and not n4_valid:
             reasons.append("PRF-06: missing N4 evidence (perf_preflight rejected area_not_clear inside the N1-N5 invariance window)")
+
+    # C12 (like PER-10 in s_persist_eval): scan DSBX_QA_X_Perf.c at the manifest
+    # git_head so fixed foreign identities cannot pass. Only a full commit hash
+    # engages the scan; a placeholder head carries no source to read.
+    git_head = _manifest_git_head(part_path)
+    if git_head is not None and _PERF_GIT_HEAD_RE.match(git_head):
+        perf_source = _perf_source_at_commit(git_head, repo_root)
+        if perf_source is None:
+            if checks["PRF-06"] != "fail":
+                checks["PRF-06"] = "missing"
+            reasons.insert(0, "PRF-06: DSBX_QA_X_Perf.c unavailable at manifest git_head")
+        else:
+            source_violations = scan_perf_enforcescript_source(perf_source)
+            if source_violations:
+                checks["PRF-06"] = "fail"
+                for violation in reversed(source_violations):
+                    reasons.insert(0, f"PRF-06: {violation}")
 
     # -----------------------------------------------------------------------
     # Final Verdict Aggregation (S-perf brief Â§5: fail > missing > pass)

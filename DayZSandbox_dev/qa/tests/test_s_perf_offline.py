@@ -4605,12 +4605,83 @@ class TestFinal2Regressions(unittest.TestCase):
         self.assertTrue(any("GetNetworkID" in x for x in s_perf_eval.scan_perf_enforcescript_source(fixed_src)))
 
     def test_f2_15_static_scan_requires_engine_identities(self):
-        honest = "int chest = item.GetNetworkID(); int garment = other.GetID(); foreign_chest_id_n foreign_garment_id_n"
+        honest = "foreign_chest_id = item.GetNetworkID(); foreign_garment_id = other.GetID();"
         self.assertEqual(s_perf_eval.scan_perf_enforcescript_source(honest), [])
         fixed = "foreign_chest_id_n = 4101; foreign_garment_id_n = 4102; sig = chest * 10000 + garment;"
         v = s_perf_eval.scan_perf_enforcescript_source(fixed)
         self.assertTrue(any("GetNetworkID" in x for x in v), v)
         self.assertTrue(any("retired" in x for x in v), v)
+
+    def test_f2_17_static_scan_precise_literals_and_comments(self):
+        honest = (
+            "int chest_id = chest.GetNetworkID();\n"
+            "foreign_chest_id = chest_id;\n"
+            "foreign_garment_id = garment.GetID();\n"
+        )
+        self.assertEqual(s_perf_eval.scan_perf_enforcescript_source(honest), [])
+        literal = (
+            "int seen = chest.GetNetworkID();\n"
+            "foreign_chest_id = 4101;\n"
+            "foreign_garment_id = 4102;\n"
+        )
+        v = s_perf_eval.scan_perf_enforcescript_source(literal)
+        self.assertTrue(any("literal" in x for x in v), v)
+        commented = (
+            "// foreign ids come from GetID() and GetNetworkID(\n"
+            "/* foreign_chest_id = chest.GetNetworkID(); */\n"
+            "foreign_chest_id = chest_id;\n"
+            "foreign_garment_id = garment_id;\n"
+        )
+        v = s_perf_eval.scan_perf_enforcescript_source(commented)
+        self.assertTrue(any("GetNetworkID" in x for x in v), v)
+
+    def test_f2_18_evaluate_scans_perf_source_at_git_head(self):
+        import subprocess as _sp
+
+        def git(repo, *args):
+            return _sp.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True).stdout.strip()
+
+        literal_src = "foreign_chest_id = 1;\nforeign_garment_id = 2;\n"
+        honest_src = "foreign_chest_id = chest.GetNetworkID();\nforeign_garment_id = garment.GetID();\n"
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td) / "repo"
+            src = repo / "DayZSandbox_dev/qa/probe/DayZSandbox_QA/scripts/5_Mission/DSBX_QA_X_Perf.c"
+            src.parent.mkdir(parents=True)
+            git(Path(td), "init", "-q", str(repo))
+            heads = {}
+            for name, text in (("literal", literal_src), ("honest", honest_src)):
+                src.write_text(text, encoding="utf-8", newline="\n")
+                git(repo, "add", "DayZSandbox_dev/qa/probe/DayZSandbox_QA/scripts/5_Mission/DSBX_QA_X_Perf.c")
+                git(repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", name)
+                heads[name] = git(repo, "rev-parse", "HEAD")
+
+            def manifest(head):
+                return {
+                    "argv": [], "both": True, "build": "offline", "ended_utc": "2026-01-01T00:00:00Z",
+                    "faults": [], "harness": {"git_dirty": False, "git_head": head, "platform": "test", "python": "3.14"},
+                    "id": "S-perf", "kind": "spike",
+                    "params": {"hold_ms": 2000, "lease_ms": 3000, "port": 9, "retry_ms": 2000, "seed": 20261026, "ttl_ms": 5000},
+                    "schema": gate_core.SCHEMA_MANIFEST, "started_utc": "2026-01-01T00:00:00Z",
+                }
+
+            part = Path(td) / "literal_part"
+            _write_part(part, _full_run(), manifest=manifest(heads["literal"]))
+            v = s_perf_eval.evaluate(part, repo_root=repo)
+            self.assertEqual(_chk(v, "PRF-06"), "fail", v["reasons"][:4])
+            self.assertIn("literal", _chk_detail(v, "PRF-06"))
+            self.assertEqual(v["exit_code"], FALLA)
+
+            part = Path(td) / "honest_part"
+            _write_part(part, _full_run(), manifest=manifest(heads["honest"]))
+            v = s_perf_eval.evaluate(part, repo_root=repo)
+            self.assertEqual(_chk(v, "PRF-06"), "pass", v["reasons"][:4])
+            self.assertEqual(v["exit_code"], PASA, v["reasons"][:4])
+
+            part = Path(td) / "missing_part"
+            _write_part(part, _full_run(), manifest=manifest("a" * 40))
+            v = s_perf_eval.evaluate(part, repo_root=repo)
+            self.assertEqual(_chk(v, "PRF-06"), "missing", v["reasons"][:4])
+            self.assertEqual(v["exit_code"], INCONCLUSO)
 
     def test_f2_16_technical_only_marks_absent_present_fail_stays_fail(self):
         with tempfile.TemporaryDirectory() as td:
