@@ -290,6 +290,13 @@ CREATURES_TOTAL_MIN_M = 1.5
 EMOTE_QUARTER_MIN_COMPLETIONS = 1
 EMOTE_TOTAL_MIN_COMPLETIONS = 4
 EXPECTED_SNAP_CHECKPOINTS = 13
+# Certified S3 adapter seal (S3 brief s2.1): act_observe exports
+# adapter_ver = "dsbx-qa-exp1+" + DSBX_QA_ActorRegistry.GetAdapterStamp(),
+# where the stamp is the 16-hex seal computed from the adapter sources at
+# git_head (wire.compute_probe_stamp_from_pairs). Any other string --
+# including "unstamped", a bare prefix or free text -- is not a certified
+# adapter, however non-empty it is.
+ADAPTER_VER_RE = re.compile(r"^dsbx-qa-exp1\+[0-9a-f]{16}$")
 
 STEP_ORDER = ("base", "fixture", "inc1", "inc2")
 STEP_ALIASES = {
@@ -1346,7 +1353,8 @@ def _cp_geometry_violations(spec: dict[str, int], cp_idx: int, cp: dict[str, Any
 
 
 def _cp_activity_violations(
-    step_id: str, spec: dict[str, int], cps: list[dict[str, Any]], t0: float, t_end: float
+    step_id: str, spec: dict[str, int], cps: list[dict[str, Any]], t0: float, t_end: float,
+    window_rows: list[dict[str, Any]] | None = None,
 ) -> tuple[list[str], bool]:
     """Continuity per temporal quarter, reconstructed from raw positions at the real server
     times of the checkpoints (BLOQ 5): the four quarters are [t0 + j*span/4, t0 + (j+1)*span/4].
@@ -1364,6 +1372,25 @@ def _cp_activity_violations(
             series.setdefault(int(r["entity_idx_n"]), []).append((cp["tick_ms"], r))
     if any(s != id_sets[0] for s in id_sets):
         return [f"step {step_id}: the set of entity identities changes between checkpoints"], False
+    # Interior 1 Hz rows (brief s3.2:120, raw series): creatures_min_step_m is
+    # the minimum displacement of ANY creature in that second, so a whole
+    # sub-step whose interior seconds all clear the minimum proves every
+    # creature moved in it, even when the checkpoint chord aliases to zero.
+    _exp_creatures = spec["infected_n"] + spec["animals_n"]
+    _interior: list[tuple[float, float, int]] = []
+    for _r in window_rows or []:
+        if _is_finite_number(_r.get("tick_ms")) and _is_finite_number(_r.get("creatures_min_step_m")):
+            _moved = _r.get("creatures_moved_step_n")
+            _interior.append((float(_r["tick_ms"]), float(_r["creatures_min_step_m"]),
+                              int(_moved) if _is_finite_number(_moved) else _exp_creatures))
+    _interior.sort()
+
+    def _interior_path(a: float, b: float) -> float:
+        sel = [(t, v, m) for t, v, m in _interior if a < t <= b]
+        if not sel or any(v < CREATURES_MIN_STEP_M - F32_TOL or m != _exp_creatures for _, v, m in sel):
+            return 0.0
+        return sum(v for _, v, _ in sel)
+
     roam_seen = emote_seen = creature_seen = 0
     for e_idx, pts in sorted(series.items()):
         kind = int(pts[0][1]["kind_code_n"])
@@ -1431,15 +1458,26 @@ def _cp_activity_violations(
                 out.append(f"step {step_id}: emote actor {e_idx} emote_completions_n is not monotonic (cumulative counter decreased)")
                 break
             _base = [p for p in comp if p[0] <= t0 + 1e-9]
-            if not _base:
-                unresolved = True
-                continue
+            # The brief (s3.2:122) fixes cp=0..12 every ~5 s OF the window; it
+            # does not require a checkpoint at or before t0. A runner that
+            # starts checkpoints on seeing the first row (cp0 a few hundred ms
+            # after t0) is therefore honest: the counter at cp0 is the baseline
+            # and every later interval is attributed exactly as before. Only
+            # the unattributed head [t0, cp0] stays ambiguous -- it can rescue
+            # a quarter it overlaps, never fabricate one (completions there
+            # are simply not counted, and the counter is monotonic).
+            _head_unattributed = False
+            if _base:
+                _start_t = _base[-1][0]
+            else:
+                _start_t = comp[0][0]
+                _head_unattributed = _start_t > t0 + 1e-9
             _boxes = [(float("-inf"), t0)] + list(bounds) + [(t_end, float("inf"))]
             _attributed = [0.0] * 4
             _ambiguous = [False] * 6
-            _prev_t, _prev_v = _base[-1]
+            _prev_t, _prev_v = next(p for p in comp if p[0] == _start_t)
             for _t, _v in comp:
-                if _t <= _base[-1][0]:
+                if _t <= _start_t:
                     continue
                 _delta = _v - _prev_v
                 if _delta > 0:
@@ -1457,7 +1495,7 @@ def _cp_activity_violations(
             for _q in range(4):
                 if _attributed[_q] >= EMOTE_QUARTER_MIN_COMPLETIONS - 1e-9:
                     continue
-                if _ambiguous[_q + 1] or _ambiguous[0] or _ambiguous[5]:
+                if _ambiguous[_q + 1] or _ambiguous[0] or _ambiguous[5] or (_q == 0 and _head_unattributed):
                     unresolved = True
                 else:
                     out.append(f"step {step_id}: emote actor {e_idx} Q{_q + 1} completions={_attributed[_q]:.1f} < {EMOTE_QUARTER_MIN_COMPLETIONS} (proven from checkpoints)")
@@ -1469,7 +1507,7 @@ def _cp_activity_violations(
                 continue
             _tot = sum(_attributed)
             if _tot < EMOTE_TOTAL_MIN_COMPLETIONS - 1e-9:
-                if any(_ambiguous):
+                if any(_ambiguous) or _head_unattributed:
                     unresolved = True
                     continue
                 out.append(f"step {step_id}: emote actor {e_idx} total completions={_tot:.1f} < {EMOTE_TOTAL_MIN_COMPLETIONS} (proven from checkpoints, warmup excluded)")
@@ -1479,17 +1517,42 @@ def _cp_activity_violations(
             if any(int(r["ai_agent_b"]) != 1 for _, r in pts):
                 out.append(f"step {step_id}: creature {e_idx} ai_agent_b != 1")
                 break
-            if any(d < CREATURES_MIN_STEP_M - F32_TOL for d in subs):
-                out.append(f"step {step_id}: creature {e_idx} stationary during 5 s sub-step (min={min(subs):.4f} m)")
+            # Movement is NOT the chord between sub-step extremes: a
+            # deterministic sway (brief s2.1: +-1.5 m) whose period is
+            # commensurable with the 5 s cadence returns to the same point
+            # at every checkpoint and the chord aliases to zero. The real
+            # movement is the recorrido: cum_disp_m delta (cumulative
+            # displacement exported per row), or the interior 1 Hz series.
+            # A truly stationary creature clears none of the three.
+            _cum = [(t, float(r["cum_disp_m"])) for t, r in pts if _is_finite_number(r.get("cum_disp_m"))]
+
+            def _cum_path(a: float, b: float) -> float:
+                # Recorrido from the cum_disp_m series: total variation over
+                # the checkpoints inside [a, b] (== endpoint delta when the
+                # cumulative series is monotonic, as a real recorrido is).
+                if len(_cum) < 2:
+                    return 0.0
+                pts_c = [(_interp(_cum, a))] + [v for t, v in _cum if a < t < b] + [(_interp(_cum, b))]
+                return sum(abs(y - x) for x, y in zip(pts_c, pts_c[1:]))
+
+            def _creature_move(a: float, b: float) -> float:
+                return max(_path_len(xz, a, b), _interior_path(a, b), _cum_path(a, b))
+
+            _move_subs = [
+                max(d, _cum_path(ta, tb), _interior_path(ta, tb))
+                for d, (ta, tb) in zip(subs, [(p[0], q[0]) for p, q in zip(xz, xz[1:])])
+            ]
+            if any(d < CREATURES_MIN_STEP_M - F32_TOL for d in _move_subs):
+                out.append(f"step {step_id}: creature {e_idx} stationary during 5 s sub-step (min={min(_move_subs):.4f} m)")
                 break
             for q, (a, b) in enumerate(bounds, start=1):
-                q_dist = _path_len(xz, a, b)
+                q_dist = _creature_move(a, b)
                 if q_dist < CREATURES_QUARTER_MIN_M:
                     out.append(f"step {step_id}: creature {e_idx} Q{q} displacement {q_dist:.3f} m < {CREATURES_QUARTER_MIN_M} m")
                     break
             if out:
                 break
-            tot = _path_len(xz, t0, t_end)
+            tot = _creature_move(t0, t_end)
             if tot < CREATURES_TOTAL_MIN_M:
                 out.append(f"step {step_id}: creature {e_idx} 60 s displacement {tot:.3f} m < {CREATURES_TOTAL_MIN_M} m")
                 break
@@ -2745,7 +2808,7 @@ def evaluate(
                 and len(cps) >= EXPECTED_SNAP_CHECKPOINTS
                 and anchored
             ):
-                _act_v, _act_unres = _cp_activity_violations(step_id, spec, cps, t0, t_end)
+                _act_v, _act_unres = _cp_activity_violations(step_id, spec, cps, t0, t_end, w_last["rows"] if w_last else None)
                 iv.extend(_act_v)
                 if _act_unres:
                     inst["emote_unresolved"] = True
@@ -2809,7 +2872,7 @@ def evaluate(
             _observe_ok = any(
                 a["verb"] == "act_observe" and a["status"] == "done"
                 and int(a["payload"]["num"].get("backend_available_b", 0)) == 1
-                and bool(a["payload"]["str"].get("adapter_ver"))
+                and bool(ADAPTER_VER_RE.match(a["payload"]["str"].get("adapter_ver") or ""))
                 for a in inst["acts"])
             if len(_roam_ids) < exp_roam_actors or len(_emote_ids) < exp_emote_actors or not _observe_ok:
                 acts_ok = False

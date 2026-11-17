@@ -1055,7 +1055,7 @@ def _act_done(verb: str = "act_behaviour_run", *, step: str = "fixture") -> list
     out = [_bridge_record(
         verb="act_observe", peer="server", status="done", reason="",
         req_payload=_pack_payload(scalars_str={}, scalars_num={"center_x_m": CENTER_POS[0], "center_z_m": CENTER_POS[2], "radius_m": 65.0}),
-        res_payload=_pack_payload(scalars_str={"adapter_ver": "dsbx-qa-exp1+test", "core_ver": "dsbx-qa1+test"},
+        res_payload=_pack_payload(scalars_str={"adapter_ver": "dsbx-qa-exp1+0123456789abcdef", "core_ver": "dsbx-qa1+0123456789abcdef"},
                                   scalars_num={"backend_available_b": 1, "world_actors_n": spec["actors_n"]}),
     )]
     for a in range(spec["actors_n"]):
@@ -5092,6 +5092,154 @@ class TestFinal3Regressions(unittest.TestCase):
             _sp.Popen = real_popen
         self.assertNotIn("wrapper_called", seen)
         self.assertEqual(seen["env_has"], "0,1")
+
+
+# ==============================================================================
+# Final round 3b (orchestrator verification on 227446c): test_f3b_NN_* regressions.
+# The false pass must not pass with the new evaluator; honest variants pass.
+# ==============================================================================
+
+class TestFinal3bRegressions(unittest.TestCase):
+    def setUp(self):
+        self.maxDiff = None
+
+    def test_f3b_01_act_observe_arbitrary_adapter_ver_is_not_certified(self):
+        # b03 V3: adapter_ver="cualquier-cosa" was accepted as certified.
+        # The certified seal is "dsbx-qa-exp1+" + 16 hex (S3 brief, act_observe).
+        for bad in ("cualquier-cosa", "dsbx-qa-exp1+test", "dsbx-qa-exp1+unstamped",
+                    "dsbx-qa-exp1+0123456789abcdeg", ""):
+            with self.subTest(adapter_ver=bad), tempfile.TemporaryDirectory() as td:
+                recs = _full_run()
+                for r in recs:
+                    if r["verb"] == "act_observe":
+                        n = wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})
+                        n["str"]["adapter_ver"] = bad
+                        r["read"].update(_pack_payload(scalars_str=n["str"], scalars_num=n["num"]))
+                v = _eval_records(recs, td, "bad_adapter")
+                self.assertNotEqual(_chk(v, "PRF-02"), "pass", v["reasons"][:4])
+                self.assertNotEqual(v["exit_code"], PASA, v["reasons"][:4])
+                self.assertIn("actor_driver_unavailable", _detail_all(v))
+                self.assertIn("certified act_observe=False", _detail_all(v))
+        # The honest seal (16 hex) still passes the whole run.
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(_full_run(), td, "good_adapter")
+            self.assertEqual(v["exit_code"], PASA, v["reasons"][:4])
+
+    def test_f3b_02_h2_checkpoints_starting_at_first_row_pass(self):
+        # b09 H2: the runner starts checkpoints on seeing the first row
+        # (cp0 at t0+300 ms, jitter +-1.2 s, a real clap every 3 s). The brief
+        # (s-perf s3.2:122) fixes cp=0..12 every ~5 s of the window and never
+        # requires a checkpoint at or before t0, so this honest start passes:
+        # intervals from cp0 on attribute without ambiguity.
+        import random
+
+        def offsets(first, seed):
+            rnd = random.Random(seed)
+            return [first] + [first + 5000.0 * k + rnd.uniform(-1200.0, 1200.0) for k in range(1, 13)]
+
+        def segment(step, offs):
+            claps = [-30000.0 + 3000.0 * k for k in range(int(100000.0 // 3000.0) + 1)]
+
+            def snaps(cp):
+                rows = _build_snap_rows(step, cp_index=cp, total_cps=EXPECTED_SNAP_CHECKPOINTS)
+                n = sum(1 for c in claps if c <= offs[cp])
+                for r in rows:
+                    if r["kind_code_n"] == 4 and r["role_code_n"] == 2:
+                        r["emote_completions_n"] = n
+                return rows
+            seg = _step_segment(step, snap_rows=snaps, snap_ticks=offs)
+            # Keep the core frame stamps coherent with the jittered ticks.
+            rows = next(wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})["rows"]
+                        for r in seg if r["verb"] == "job_read" and wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})["rows"])
+            t0, t1 = rows[0]["tick_ms"], rows[-1]["tick_ms"]
+            f0, f1 = rows[0]["frame"], rows[-1]["frame"]
+            for r in seg:
+                if r["verb"] == "perf_snap":
+                    n = wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})
+                    n["num"]["frame"] = int(round(f0 + (n["num"]["tick_ms"] - t0) * (f1 - f0) / (t1 - t0)))
+                    r["read"].update(_pack_payload(scalars_str=n["str"], scalars_num=n["num"], num_cols=list(SNAP_NCOL), row_dicts=n["rows"]))
+            return seg
+
+        steps = ("fixture", "inc1", "inc2")
+        segs = {s: segment(s, offsets(300.0, 7 + i)) for i, s in enumerate(steps)}
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(_full_run(segs=segs), td, "h2")
+            self.assertEqual(v["exit_code"], PASA, v["reasons"][:4])
+            self.assertEqual(_chk(v, "PRF-02"), "pass", v["reasons"][:4])
+
+        # Companion: cp0 inside the window but no completions at all after it
+        # stays INCONCLUSO (the unattributed head could hide Q1), never PASA.
+        with tempfile.TemporaryDirectory() as td:
+            seg = segment("fixture", offsets(300.0, 7))
+            for r in seg:
+                if r["verb"] == "perf_snap":
+                    n = wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})
+                    for row in n["rows"]:
+                        if row["kind_code_n"] == 4 and row["role_code_n"] == 2:
+                            row["emote_completions_n"] = 0
+                    r["read"].update(_pack_payload(scalars_str=n["str"], scalars_num=n["num"], num_cols=list(SNAP_NCOL), row_dicts=n["rows"]))
+            v = _eval_records(_full_run(segs={"fixture": seg}), td, "h2_empty")
+            self.assertNotEqual(v["exit_code"], PASA, v["reasons"][:4])
+            self.assertEqual(_chk(v, "PRF-02"), "missing", v["reasons"][:4])
+
+    def _f3b_sway_segment(self, step, period_ms, phase):
+        spec = STEP_SPEC[step]
+        offs = [5000.0 * k for k in range(13)]
+
+        def snaps(cp):
+            rows = _build_snap_rows(step, cp_index=cp, total_cps=EXPECTED_SNAP_CHECKPOINTS)
+            for r in rows:
+                k, idx = r["kind_code_n"], r["entity_idx_n"]
+                if k == 2:
+                    bx = s_perf_eval.spawn_pos_infected(idx - spec["objects_n"])[0]
+                elif k == 3:
+                    bx = s_perf_eval.spawn_pos_animal(idx - spec["objects_n"] - spec["infected_n"])[0]
+                else:
+                    continue
+                r["pos_x_m"] = bx + 1.5 * math.sin(2.0 * math.pi * offs[cp] / period_ms + phase)
+            return rows
+        return _step_segment(step, snap_rows=snaps, snap_ticks=offs)
+
+    def test_f3b_03_h5_creature_sway_period_5s_passes(self):
+        # b09 H5: deterministic sway, period 5 s (== checkpoint cadence),
+        # phase 0.4. Every checkpoint chord is ~0, but the recorrido
+        # (cum_disp_m / interior 1 Hz rows) proves the movement.
+        steps = ("fixture", "inc1", "inc2")
+        segs = {s: self._f3b_sway_segment(s, 5000.0, 0.4) for s in steps}
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(_full_run(segs=segs), td, "h5")
+            self.assertEqual(v["exit_code"], PASA, v["reasons"][:4])
+            self.assertEqual(_chk(v, "PRF-02"), "pass", v["reasons"][:4])
+
+    def test_f3b_04_h6_creature_sway_period_10s_passes_and_stationary_fails(self):
+        # b09 H6: sway period 10 s with checkpoints on the zero crossings.
+        steps = ("fixture", "inc1", "inc2")
+        segs = {s: self._f3b_sway_segment(s, 10000.0, 0.0) for s in steps}
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(_full_run(segs=segs), td, "h6")
+            self.assertEqual(v["exit_code"], PASA, v["reasons"][:4])
+            self.assertEqual(_chk(v, "PRF-02"), "pass", v["reasons"][:4])
+        # A truly stationary creature (frozen positions, no recorrido, no
+        # 1 Hz movement) still fails PRF-02.
+        spec = STEP_SPEC["fixture"]
+
+        def frozen(cp):
+            rows = _build_snap_rows("fixture", cp_index=cp, total_cps=EXPECTED_SNAP_CHECKPOINTS)
+            for r in rows:
+                if r["kind_code_n"] in (2, 3):
+                    idx = r["entity_idx_n"]
+                    base = (s_perf_eval.spawn_pos_infected(idx - spec["objects_n"]) if r["kind_code_n"] == 2
+                            else s_perf_eval.spawn_pos_animal(idx - spec["objects_n"] - spec["infected_n"]))
+                    r["pos_x_m"], r["pos_z_m"] = float(base[0]), float(base[2])
+                    r["cum_disp_m"] = 0.0
+            return rows
+
+        seg = _step_segment("fixture", rows=_build_window_rows("fixture", creatures_min_step=0.0, creatures_moved=0),
+                            snap_rows=frozen)
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(_full_run(segs={"fixture": seg}), td, "still")
+            self.assertEqual(_chk(v, "PRF-02"), "fail", v["reasons"][:4])
+            self.assertEqual(v["exit_code"], FALLA, v["reasons"][:4])
 
 
 class TestE2E(unittest.TestCase):
