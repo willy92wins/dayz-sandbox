@@ -1037,12 +1037,15 @@ def _build_synthetic_part(
     pa_same_frame = pa_conv_ok and (s1_conv_delay_ms == 0.0)
     s1_fault_wire = qa_fault_str if fault in s_tiempo_mutants.QA_FAULT_MUTANTS else wire.QA_FAULT_NONE
 
+    # Ronda 5: el resultado de preset_a_set y la fila seq 0 son la misma observacion (brief §3.2(6)). En los forecast_only
+    # el fenomeno alterado sigue en su valor anterior y los otros dos ya estan en el objetivo, igual que en la fila INIT.
+    pa_obs_from_fault = pa_same_frame or not pa_conv_ok
     pa_set_num = _make_24_scalars(
         date_dict=preset_a,
         applied_time_mult=1.0,
-        overcast_actual=pa_ov_act if pa_same_frame else 0.10,
-        fog_actual=pa_fg_act if pa_same_frame else 0.05,
-        rain_actual=pa_rn_act if pa_same_frame else 0.0,
+        overcast_actual=pa_ov_act if pa_obs_from_fault else 0.10,
+        fog_actual=pa_fg_act if pa_obs_from_fault else 0.05,
+        rain_actual=pa_rn_act if pa_obs_from_fault else 0.0,
         overcast_forecast=0.85,
         fog_forecast=0.25,
         rain_forecast=0.60,
@@ -2186,6 +2189,42 @@ def _watch_rows(pdir: Path) -> list[dict]:
         if r.get("ev") == "result" and r.get("op_id") in jr_ids:
             rows.extend(wire.unpack_payload(r["result"]["read"])["rows"])
     return rows
+
+
+# --- Ayudas de la ronda 5 ---
+
+
+def _insert_bridge_after(pdir: Path, after_op_id: str, new_rows: list[dict]) -> None:
+    """Inserta eventos de bridge.jsonl justo despues del ultimo evento de la orden after_op_id."""
+    bpath = pdir / "samples" / "bridge.jsonl"
+    brows = f03_common.read_jsonl(bpath)
+    pos = max(i for i, r in enumerate(brows) if r.get("op_id") == after_op_id) + 1
+    _write_jsonl(bpath, brows[:pos] + list(new_rows) + brows[pos:])
+
+
+def _insert_env_read_after(pdir: Path, after_op_id: str, num: dict, seq: int) -> str:
+    """Inserta una env_read al server (con su sobre en el mismo tick y frame que su payload) tras after_op_id."""
+    tb = _BridgeTraceBuilder(op_nonce="1122334455667788")
+    tb.seq = seq
+    oid = tb.add_op(
+        verb="env_read",
+        enq_str={"qa_fault": wire.QA_FAULT_NONE},
+        enq_num={},
+        res_num=num,
+        frame_done=int(num["frame"]),
+        recv_ms=float(num["tick_ms"]),
+        done_ms=float(num["tick_ms"]),
+        t_ms=float(num["tick_ms"]),
+    )
+    _insert_bridge_after(pdir, after_op_id, tb.bridge_rows)
+    return oid
+
+
+def _partida_part(pdir: Path, build: str = "diag", **kw) -> dict:
+    """Parte sintetica de partida con la env_read de ancla antes de S0 (brief §4 S0 y su enmienda del 2026-11-17)."""
+    info = _build_synthetic_part(pdir, pre_s0_anchor_read=True, **kw)
+    _to_build(pdir, build)
+    return info
 
 
 class TestSTiempoOfflineOracle(unittest.TestCase):
@@ -3796,7 +3835,11 @@ class TestSTiempoOfflineOracle(unittest.TestCase):
         """C3 (BLOQ): b_read sale de poll_env_converged a +1200 ms sin converger y una lectura posterior, a +2000 ms,
         declara convergencia a +500 ms; el oraculo se quedaba con la posterior: PASA. Ahora b_read es la lectura de
         cierre (sin converger pasado el plazo: ENV-03 fail) y ninguna convergencia declarada puede ser anterior a una
-        observacion de la misma ventana que aun no habia convergido (ENV-04)."""
+        observacion de la misma ventana que aun no habia convergido (ENV-04).
+
+        Ronda 5: b_set publica conv_b = 0 (sin converger en su frame), coherente con un b_read sin converger. Con b_set
+        convergido la traza tiene otro defecto, que la regla de la r5 caza antes, en b_read: la convergencia no se deshace
+        dentro de la ventana."""
         cases = s_tiempo_eval.load_cases()
         with tempfile.TemporaryDirectory() as tmp:
             pdir = Path(tmp) / "run_r4_c3"
@@ -3808,6 +3851,13 @@ class TestSTiempoOfflineOracle(unittest.TestCase):
             _rewrite_result_nums(
                 pdir,
                 {
+                    ops["b_set_op_id"]: {
+                        "conv_b": 0.0,
+                        "conv_tick_ms": -1.0,
+                        "conv_dtsum_ms": -1.0,
+                        "conv_frame": -1.0,
+                        "overcast_actual": 0.40,
+                    },
                     ops["b_read_op_id"]: {
                         "conv_b": 0.0,
                         "conv_tick_ms": -1.0,
@@ -3998,6 +4048,597 @@ class TestSTiempoOfflineOracle(unittest.TestCase):
             self.assertEqual(float(rows[1]["slice_frames_n"]), float(rows[1]["frame"]) - float(rows[0]["frame"]))
             v = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
             self.assertEqual(v["exit_code"], 0, _checks_by_id(v))
+
+    # --- Ronda 5: revisiones de 1fd7b89 (Sol S1; Claude C1-C5 y C8) ---
+
+    def test_neg_r5_c1_watch_rows_cannot_converge_retroactively(self) -> None:
+        """C1 (BLOQ): dentro de las filas de env_watch_start, una fila EVENT (v1) o INIT (v2) anterior a CONV en seq_n pero
+        observada a +800 ms (frame +8), con CONV a +300 ms (frame +3), daba PASA: la regla de la r4 solo miraba
+        resultados. Ahora las filas no retroceden en frame, tick_ms ni dtsum_ms, y toda convergencia declarada en la
+        ventana de preset_a_set (fila CONV o resultado) cae en un frame posterior a toda observacion sin converger, se
+        mire en filas o en resultados y tambien en el mismo frame. Controles: EVENT sin converger a +200 ms antes de CONV
+        a +300 ms, y EVENT del frame de CONV con sus mismas lecturas, dan PASA."""
+        cases = s_tiempo_eval.load_cases()
+
+        def unconv_row(kind, frame, tick, dtsum):
+            return _make_watch_row(
+                seq_n=0,
+                row_kind_n=kind,
+                frame=frame,
+                tick_ms=tick,
+                dtsum_ms=dtsum,
+                date_dict=cases["preset_a"],
+                overcast_actual=0.50,
+                fog_actual=0.15,
+                rain_actual=0.30,
+                slice_frames_n=1.0,
+                slice_dur_dtsum_ms=100.0,
+                slice_max_dt_ms=100.0,
+            )
+
+        def insert_before_conv(pdir, make_extra):
+            rows = _watch_rows(pdir)
+            conv_idx = next(i for i, r in enumerate(rows) if float(r["row_kind_n"]) == s_tiempo_eval.ROW_KIND_CONV)
+            extra = make_extra(rows[0], rows[conv_idx])
+            new_rows = rows[:conv_idx] + [extra] + rows[conv_idx:]
+            for i, r in enumerate(new_rows):
+                r["seq_n"] = float(i)
+            _replace_watch_rows(pdir, new_rows)
+
+        def later_than_conv(kind):
+            def alter(pdir, ops):
+                insert_before_conv(
+                    pdir,
+                    lambda init, conv: unconv_row(kind, float(init["frame"]) + 8.0, float(init["tick_ms"]) + 800.0, 800.0),
+                )
+
+            return alter
+
+        def event_same_frame_unconverged(pdir, ops):
+            insert_before_conv(
+                pdir,
+                lambda init, conv: unconv_row(
+                    s_tiempo_eval.ROW_KIND_EVENT, float(conv["frame"]), float(conv["tick_ms"]), float(conv["dtsum_ms"])
+                ),
+            )
+
+        def read_unconverged_after_conv_frame(pdir, ops):
+            conv = next(r for r in _watch_rows(pdir) if float(r["row_kind_n"]) == s_tiempo_eval.ROW_KIND_CONV)
+            num = _result_num(pdir, ops["preset_a_set_op_id"])
+            tick = float(conv["tick_ms"]) + 200.0
+            num.update(
+                {
+                    "tick_ms": tick,
+                    "dtsum_ms": float(conv["dtsum_ms"]) + 200.0,
+                    "frame": float(conv["frame"]) + 2.0,
+                    "conv_b": 0.0,
+                    "conv_tick_ms": -1.0,
+                    "conv_dtsum_ms": -1.0,
+                    "conv_frame": -1.0,
+                }
+            )
+            _insert_env_read_after(pdir, ops["watch_op_id"], num, 960)
+
+        def control_event_before_conv(pdir, ops):
+            insert_before_conv(
+                pdir,
+                lambda init, conv: unconv_row(
+                    s_tiempo_eval.ROW_KIND_EVENT, float(init["frame"]) + 2.0, float(init["tick_ms"]) + 200.0, 200.0
+                ),
+            )
+
+        def control_event_same_frame_same_readings(pdir, ops):
+            def twin(init, conv):
+                ev_row = dict(conv)
+                ev_row.update({"row_kind_n": s_tiempo_eval.ROW_KIND_EVENT, "slice_frames_n": 1.0})
+                ev_row.update({"slice_dur_dtsum_ms": 100.0, "slice_max_dt_ms": 100.0})
+                return ev_row
+
+            insert_before_conv(pdir, twin)
+
+        variants = (
+            ("atk11_v1_event_after_conv", later_than_conv(s_tiempo_eval.ROW_KIND_EVENT),
+             {"ENV-02": ("fail", "watch_rows_clock_regressed_at_seq_2")}),
+            ("atk11_v2_init_after_conv", later_than_conv(s_tiempo_eval.ROW_KIND_INIT),
+             {"ENV-02": ("fail", "watch_rows_clock_regressed_at_seq_2")}),
+            ("event_same_frame_as_conv_unconverged", event_same_frame_unconverged,
+             {"ENV-02": ("fail", "conv_before_unconverged_observation_in_s1_window")}),
+            (
+                "s1_window_read_unconverged_after_conv_frame",
+                read_unconverged_after_conv_frame,
+                {
+                    "ENV-02": ("fail", "conv_before_unconverged_observation_in_s1_window"),
+                    "ENV-04": ("fail", "env_conv_before_unconverged_observation_at_s1_end_read"),
+                },
+            ),
+            ("control_event_before_conv", control_event_before_conv, {}),
+            ("control_event_same_frame_same_readings", control_event_same_frame_same_readings, {}),
+        )
+        for label, alter, expected in variants:
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                pdir = Path(tmp) / f"run_r5_c1_{label}"
+                ops = _build_synthetic_part(pdir, s1_conv_delay_ms=300.0)["ops"]
+                alter(pdir, ops)
+                self._assert_checks(s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT), expected)
+
+    def test_neg_r5_c2_convergence_strictly_after_an_unconverged_frame(self) -> None:
+        """C2 (BLOQ): la r4 admitia una convergencia declarada en el MISMO frame en que una observacion la vio sin converger
+        (>=). El nucleo corre el OnTick de las extensiones antes que las ordenes del frame (DSBX_QA_Probe.c:1062,
+        :1076-1081 y :1124), asi que el primer frame convergido es estrictamente posterior. ATK-15: sondeo sin converger
+        a +990 ms (frame 20), convergencia real a +1100 ms y lectura de cierre que la declara en el frame 20: PASA. v4:
+        s0_set sin converger en el frame 10 y s0_read que la declara en el frame 10: PASA. Y la convergencia no se
+        deshace dentro de la ventana: pre y post sin converger tras un a_clean_read convergido daban PASA. Control: la
+        convergencia declarada donde llego (+1100 ms) sigue cayendo por plazo en ENV-00."""
+
+        def atk15(declared_frame_off, declared_tick_off):
+            def alter(pdir, ops):
+                s0s = _result_num(pdir, ops["s0_set_op_id"])
+                s0r = _result_num(pdir, ops["s0_read_op_id"])
+                t0 = s0s["tick_ms"]
+                poll = dict(s0r)
+                poll.update(
+                    {
+                        "tick_ms": t0 + 990.0,
+                        "dtsum_ms": 990.0,
+                        "frame": s0s["frame"] + 10.0,
+                        "conv_b": 0.0,
+                        "conv_tick_ms": -1.0,
+                        "conv_dtsum_ms": -1.0,
+                        "conv_frame": -1.0,
+                        "overcast_actual": 0.30,
+                        "fog_actual": 0.20,
+                    }
+                )
+                _insert_env_read_after(pdir, ops["s0_set_op_id"], poll, 960)
+                _rewrite_result_nums(
+                    pdir,
+                    {
+                        ops["s0_read_op_id"]: {
+                            "conv_tick_ms": t0 + declared_tick_off,
+                            "conv_dtsum_ms": declared_tick_off,
+                            "conv_frame": s0s["frame"] + declared_frame_off,
+                        }
+                    },
+                )
+
+            return alter
+
+        def atk11_v4(pdir, ops):
+            s0s = _result_num(pdir, ops["s0_set_op_id"])
+            _rewrite_result_nums(
+                pdir,
+                {ops["s0_read_op_id"]: {"conv_tick_ms": s0s["tick_ms"], "conv_dtsum_ms": 0.0, "conv_frame": s0s["frame"]}},
+            )
+
+        def s2_reads_unconverged(pdir, ops):
+            unconv = {"conv_b": 0.0, "conv_tick_ms": -1.0, "conv_dtsum_ms": -1.0, "conv_frame": -1.0}
+            _rewrite_result_nums(pdir, {ops["pre_op_id"]: unconv, ops["post_op_id"]: unconv})
+
+        variants = (
+            ("atk15_v1_declared_in_unconverged_poll_frame", {"s0_delayed_conv_ms": 1100.0, "s0_read_elapsed_ms": 1200.0},
+             atk15(10.0, 990.0), {"ENV-04": ("fail", "env_conv_before_unconverged_observation_at_s0_read")}),
+            ("atk15_control_declared_where_it_arrived", {"s0_delayed_conv_ms": 1100.0, "s0_read_elapsed_ms": 1200.0},
+             atk15(11.0, 1100.0), {"ENV-00": ("fail", "s0_read_conv_budget_exceeded")}),
+            ("atk11_v4_s0_read_declares_s0_set_frame", {"s0_delayed_conv_ms": 500.0}, atk11_v4,
+             {"ENV-04": ("fail", "env_conv_before_unconverged_observation_at_s0_read")}),
+            ("s2_reads_unconverged_after_converged_window", {}, s2_reads_unconverged,
+             {"ENV-04": ("fail", "env_conv_before_unconverged_observation_at_pre")}),
+        )
+        for label, kw, alter, expected in variants:
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                pdir = Path(tmp) / f"run_r5_c2_{label}"
+                ops = _build_synthetic_part(pdir, **kw)["ops"]
+                alter(pdir, ops)
+                self._assert_checks(s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT), expected)
+
+    def test_neg_r5_sol_s1_seq0_is_the_preset_a_set_observation(self) -> None:
+        """S1 de Sol (BLOQ): con preset_a_set sin converger (conv_b = 0, sellos a -1, lecturas del ambiente anterior) y la
+        primera fila del trabajo CONV en ese mismo frame con las lecturas de preset_a, daba PASA (tambien en la
+        agregacion). La fila seq_n = 0 es la observacion de preset_a_set (brief §3.2(6) y watch(2)): INIT si no
+        convergio, con su tick, dtsum_ms = 0 y sus mismas lecturas. Positiva honesta: INIT y CONV a +500 ms da PASA."""
+
+        def sol_unconverged_set(pdir, ops):
+            _rewrite_result_nums(
+                pdir,
+                {
+                    ops["preset_a_set_op_id"]: {
+                        "conv_b": 0.0,
+                        "conv_tick_ms": -1.0,
+                        "conv_dtsum_ms": -1.0,
+                        "conv_frame": -1.0,
+                        "overcast_actual": 0.10,
+                        "fog_actual": 0.05,
+                        "rain_actual": 0.0,
+                    }
+                },
+            )
+
+        def set_readings_differ(pdir, ops):
+            _rewrite_result_nums(pdir, {ops["preset_a_set_op_id"]: {"overcast_actual": 0.845}})
+
+        variants = (
+            (
+                "sol_conv_row_in_unconverged_set_frame",
+                {},
+                sol_unconverged_set,
+                {
+                    "ENV-02": ("fail", "seq0_kind_contradicts_preset_a_set"),
+                    "ENV-04": ("fail", "env_conv_before_unconverged_observation_at_s1_end_read"),
+                },
+            ),
+            ("seq0_readings_differ_from_set", {}, set_readings_differ, {"ENV-02": ("fail", "seq0_readings_not_preset_a_set")}),
+            ("positive_init_then_conv_500ms", {"s1_conv_delay_ms": 500.0}, lambda p, o: None, {}),
+        )
+        for label, kw, alter, expected in variants:
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                pdir = Path(tmp) / f"run_r5_sol_s1_{label}"
+                ops = _build_synthetic_part(pdir, **kw)["ops"]
+                alter(pdir, ops)
+                self._assert_checks(s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT), expected)
+
+    def test_neg_r5_c3_watch_frame_rate_against_independent_counter(self) -> None:
+        """C3 (BLOQ): N21 se comprobaba contra el frame de las propias filas. Filas PERIODIC/FINAL a 15 (v1) o 20 (v2)
+        frames por rodaja, 1 y 1.33 fps, mientras preset_a_set y s1_end_read dicen 10 fps: PASA. El avance de frame de
+        las filas entre CONV y FINAL va ahora al menos a la mitad del ritmo del contador independiente; si no, missing
+        (como el resto de N21). Control: un servidor lento honesto, a 1 fps tambien en las lecturas, da PASA."""
+
+        def compress(frames_per_slice, max_dt, move_end_read=False):
+            def alter(pdir, ops):
+                rows = _watch_rows(pdir)
+                conv = next(r for r in rows if float(r["row_kind_n"]) == s_tiempo_eval.ROW_KIND_CONV)
+                k = 0
+                for r in rows:
+                    if float(r["row_kind_n"]) in (s_tiempo_eval.ROW_KIND_PERIODIC, s_tiempo_eval.ROW_KIND_FINAL):
+                        k += 1
+                        r["frame"] = float(conv["frame"]) + frames_per_slice * k
+                        r["slice_frames_n"] = float(frames_per_slice)
+                        r["slice_max_dt_ms"] = float(max_dt)
+                _replace_watch_rows(pdir, rows)
+                if move_end_read:
+                    _rewrite_result_nums(pdir, {ops["s1_end_read_op_id"]: {"frame": float(rows[-1]["frame"])}})
+
+            return alter
+
+        variants = (
+            ("atk12_v1_rows_1fps_reads_10fps", compress(15, 1000.0),
+             {"ENV-02": ("missing", "watch_frame_rate_below_independent_counter")}),
+            ("atk12_v2_rows_1_33fps_reads_10fps", compress(20, 750.0),
+             {"ENV-02": ("missing", "watch_frame_rate_below_independent_counter")}),
+            ("control_slow_server_1fps_everywhere", compress(15, 1000.0, move_end_read=True), {}),
+        )
+        for label, alter, expected in variants:
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                pdir = Path(tmp) / f"run_r5_c3_{label}"
+                ops = _build_synthetic_part(pdir)["ops"]
+                alter(pdir, ops)
+                self._assert_checks(s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT), expected)
+
+    def test_neg_r5_c3_partida_rows_anchored_to_running_job_reads(self) -> None:
+        """C3 (BLOQ), en partida: cada job_read del trabajo hecho en running ve las filas emitidas hasta su frame_done
+        (m_Frame del nucleo, corre despues del OnTick del frame) y ninguna posterior, y esas filas no cambian despues.
+        Unas filas con frames que el nucleo aun no habia alcanzado (v1) o reescritas tras leerlas (v2) daban PASA en
+        diag. Control: dos job_read en running coherentes con las filas dan PASA. Todas llevan el ancla antes de S0."""
+
+        def running_read(rows, job_id, frame_done, seen, page_n, seq, tamper=None):
+            page = [dict(r) for r in rows[page_n * 4 : min(page_n * 4 + 4, seen)]]
+            if tamper:
+                tamper(page)
+            tick = 2000.0 + (frame_done - 20.0) * 100.0
+            tb = _BridgeTraceBuilder(op_nonce="1122334455667788")
+            tb.seq = seq
+            tb.add_op(
+                verb="job_read",
+                enq_str={"job": job_id},
+                enq_num={"page_n": float(page_n)},
+                res_str={"job": job_id, "reason": "", "state": "running"},
+                res_num={
+                    "page_n": float(page_n),
+                    "page_size_n": 4.0,
+                    "pages_n": float(math.ceil(seen / 4)),
+                    "rows_total_n": float(seen),
+                    "truncated_b": 0.0,
+                },
+                res_rows=page,
+                ncol=s_tiempo_eval.ENV_WATCH_COLS,
+                frame_done=int(frame_done),
+                recv_ms=tick,
+                done_ms=tick,
+                t_ms=tick,
+            )
+            return tb.bridge_rows
+
+        def add_running(pdir, ops, specs):
+            rows = _watch_rows(pdir)
+            job_id = None
+            for r in f03_common.read_jsonl(pdir / "samples" / "bridge.jsonl"):
+                if r.get("ev") == "enq" and r.get("verb") == "job_read":
+                    job_id = r["args"]["sv"][r["args"]["sk"].index("job")]
+                    break
+            new_rows = []
+            for k, (frame_done, seen, page_n, tamper) in enumerate(specs):
+                new_rows += running_read(rows, job_id, frame_done, seen, page_n, 970 + k, tamper)
+            _insert_bridge_after(pdir, ops["watch_op_id"], new_rows)
+
+        def change_row2(page):
+            page[2]["overcast_actual"] = 0.70
+
+        variants = (
+            ("control_running_reads_coherent", [(480.0, 4, 0, None), (1000.0, 7, 1, None)], {}),
+            ("v1_rows_ahead_of_core_frame", [(200.0, 4, 0, None)],
+             {"ENV-02": ("fail", "watch_rows_not_anchored_to_running_job_read")}),
+            ("v2_rows_changed_after_running_read", [(480.0, 4, 0, change_row2)],
+             {"ENV-02": ("fail", "watch_rows_changed_after_running_job_read")}),
+        )
+        for label, specs, expected in variants:
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                pdir = Path(tmp) / f"run_r5_c3p_{label}"
+                ops = _partida_part(pdir)["ops"]
+                rows = _watch_rows(pdir)
+                self.assertEqual([float(r["frame"]) for r in rows[:5]], [20.0, 170.0, 320.0, 470.0, 620.0])
+                add_running(pdir, ops, specs)
+                self._assert_checks(s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT), expected)
+
+    def test_neg_r5_c4_partida_envelope_on_every_env_result(self) -> None:
+        """C4 (BLOQ): en partida, el tick de los resultados solo se contrastaba con el sobre del nucleo en preset_a_set y
+        s1_end_read. Con s0_set (v1) o b_set (v2) publicando tick y marca 600 ms por delante de su done_ms, una
+        convergencia real a 1500 ms quedaba a 900 ms de la marca: PASA en diag. Ahora todo resultado env_set/env_read
+        cumple |tick_ms - done_ms| <= 50 ms y frame == frame_done (el nucleo los toma en el mismo frame,
+        DSBX_QA_Probe.c:356-358 y :1758-1759). Control: la convergencia a 1500 ms sin desplazar cae por plazo en ENV-00;
+        la parte honesta, PASA. Todas llevan el ancla antes de S0."""
+        shift = 600.0
+
+        def s0_shift(pdir, ops):
+            s0s = _result_num(pdir, ops["s0_set_op_id"])
+            s0r = _result_num(pdir, ops["s0_read_op_id"])
+            mark = s0s["tick_ms"] + shift
+            _rewrite_result_nums(
+                pdir,
+                {
+                    ops["s0_set_op_id"]: {"tick_ms": mark, "set_tick_ms": mark, "date_set_tick_ms": mark},
+                    ops["s0_read_op_id"]: {
+                        "set_tick_ms": mark,
+                        "date_set_tick_ms": mark,
+                        "conv_dtsum_ms": s0r["conv_dtsum_ms"] - shift,
+                        "dtsum_ms": s0r["dtsum_ms"] - shift,
+                    },
+                },
+            )
+
+        def b_shift(pdir, ops):
+            bs = _result_num(pdir, ops["b_set_op_id"])
+            br = _result_num(pdir, ops["b_read_op_id"])
+            real_conv = bs["tick_ms"] + 1500.0
+            mark = bs["tick_ms"] + shift
+            upd = {
+                ops["b_set_op_id"]: {
+                    "tick_ms": mark,
+                    "set_tick_ms": mark,
+                    "date_set_tick_ms": mark,
+                    "conv_b": 0.0,
+                    "conv_tick_ms": -1.0,
+                    "conv_dtsum_ms": -1.0,
+                    "conv_frame": -1.0,
+                    "overcast_actual": 0.85,
+                    "fog_actual": 0.25,
+                    "rain_actual": 0.60,
+                },
+                ops["b_read_op_id"]: {
+                    "conv_tick_ms": real_conv,
+                    "conv_dtsum_ms": real_conv - mark,
+                    "dtsum_ms": br["tick_ms"] - mark,
+                    "set_tick_ms": mark,
+                    "date_set_tick_ms": mark,
+                    "conv_frame": bs["frame"] + 15.0,
+                },
+            }
+            ids = _env_op_ids(pdir)
+            for oid in ids[ids.index(ops["b_read_op_id"]) + 1 :]:
+                n = _result_num(pdir, oid)
+                u = {}
+                if n["set_tick_ms"] == bs["set_tick_ms"]:
+                    u["set_tick_ms"] = mark
+                    if n["conv_b"] == 1.0:
+                        u.update({"conv_tick_ms": real_conv, "conv_dtsum_ms": real_conv - mark})
+                        u["conv_frame"] = bs["frame"] + 15.0
+                    u["dtsum_ms"] = n["dtsum_ms"] - shift
+                if n["date_set_tick_ms"] == bs["set_tick_ms"]:
+                    u["date_set_tick_ms"] = mark
+                if u:
+                    upd[oid] = u
+            _rewrite_result_nums(pdir, upd)
+
+        def s0_read_frame_ahead(pdir, ops):
+            _rewrite_result_nums(pdir, {ops["s0_read_op_id"]: {"frame": _result_num(pdir, ops["s0_read_op_id"])["frame"] + 1.0}})
+
+        s0_kw = {"s0_delayed_conv_ms": 1500.0, "s0_read_elapsed_ms": 1600.0}
+        variants = (
+            ("control_s0_conv_1500ms", s0_kw, lambda p, o: None, {"ENV-00": ("fail", "s0_read_conv_budget_exceeded")}),
+            ("atk13_v1_s0_set_tick_ahead_of_envelope", s0_kw, s0_shift,
+             {"ENV-01": ("fail", "tick_done_drift_exceeded_at_s0_set")}),
+            ("atk13_v2_b_set_tick_ahead_of_envelope", {"b_read_http_delay_ms": 1600.0}, b_shift,
+             {"ENV-01": ("fail", "tick_done_drift_exceeded_at_b_set")}),
+            ("s0_read_frame_not_frame_done", {}, s0_read_frame_ahead, {"ENV-01": ("fail", "frame_not_frame_done_at_s0_read")}),
+            ("positive_honest_diag", {}, lambda p, o: None, {}),
+        )
+        for label, kw, alter, expected in variants:
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                pdir = Path(tmp) / f"run_r5_c4_{label}"
+                ops = _build_synthetic_part(pdir, pre_s0_anchor_read=True, **kw)["ops"]
+                alter(pdir, ops)
+                _to_build(pdir, "diag")
+                self._assert_checks(s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT), expected)
+
+    def test_neg_r5_c5_divergence_read_declaring_convergence_is_fail(self) -> None:
+        """C5 (MEN): la lectura de divergencia de S4 era la primera de su ventana con conv_b == 0; si la sonda declaraba
+        convergencia con el fenomeno a mas de 0.10 de su prevision, no se localizaba y ENV-05 salia missing (INCONCLUSO).
+        Ahora es la primera lectura de la ventana y, si declara convergencia, ENV-05 es fail."""
+
+        def conv_b1(prefixes):
+            def alter(pdir, ops):
+                upd = {}
+                for p in prefixes:
+                    s = _result_num(pdir, ops[f"{p}_div_set_op_id"])
+                    stamps = {"conv_b": 1.0, "conv_tick_ms": s["tick_ms"], "conv_dtsum_ms": 0.0, "conv_frame": s["frame"]}
+                    upd[ops[f"{p}_div_set_op_id"]] = stamps
+                    upd[ops[f"{p}_div_read_op_id"]] = stamps
+                _rewrite_result_nums(pdir, upd)
+
+            return alter
+
+        variants = (
+            ("atk14_v1_overcast", conv_b1(("ov",)), {"ENV-05": ("fail", "overcast_div_read_declares_convergence")}),
+            ("atk14_v2_all_three", conv_b1(("ov", "fog", "rain")),
+             {"ENV-05": ("fail", "overcast_div_read_declares_convergence")}),
+            ("fog_only", conv_b1(("fog",)), {"ENV-05": ("fail", "fog_div_read_declares_convergence")}),
+        )
+        for label, alter, expected in variants:
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                pdir = Path(tmp) / f"run_r5_c5_{label}"
+                ops = _build_synthetic_part(pdir)["ops"]
+                alter(pdir, ops)
+                self._assert_checks(s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT), expected)
+
+    def test_neg_r5_c8_env_set_after_s0_needs_its_gate_row(self) -> None:
+        """C8 (MENOR, M3 de la pasada anterior): un env_set valido fuera del escenario, sin fila backend_gate, entre
+        a_clean_read y pre, con contador y marcas coherentes, daba PASA: ENV-04 emparejaba cada aceptacion con su enq pero
+        no al reves. Desde s0_set todo env_set al server tiene su aceptacion (brief §4: todas pasan por submit_env_set).
+        Control: un env_set sin compuerta antes de S0 (el gancho de ensuciado de los e2e) sigue en PASA."""
+        cases = s_tiempo_eval.load_cases()
+
+        def extra_set_before_pre(pdir, ops):
+            ac = _result_num(pdir, ops["a_clean_read_op_id"])
+            pre = _result_num(pdir, ops["pre_op_id"])
+            mark = (ac["tick_ms"] + pre["tick_ms"]) / 2.0
+            num = dict(ac)
+            num.update(
+                {
+                    "tick_ms": mark,
+                    "dtsum_ms": 0.0,
+                    "set_tick_ms": mark,
+                    "date_set_tick_ms": mark,
+                    "conv_tick_ms": mark,
+                    "conv_dtsum_ms": 0.0,
+                    "conv_frame": ac["frame"],
+                    "env_set_count_n": ac["env_set_count_n"] + 1.0,
+                }
+            )
+            tb = _BridgeTraceBuilder(op_nonce="1122334455667788")
+            tb.seq = 800
+            extra_id = tb.add_op(
+                verb="env_set",
+                enq_str={"qa_fault": wire.QA_FAULT_NONE},
+                enq_num={k: float(v) for k, v in cases["preset_a"].items()},
+                res_num=num,
+                frame_done=int(ac["frame"]),
+                recv_ms=mark,
+                done_ms=mark,
+                t_ms=mark,
+            )
+            _insert_bridge_after(pdir, ops["a_clean_read_op_id"], tb.bridge_rows)
+            ids = _env_op_ids(pdir)
+            upd = {}
+            for oid in ids[ids.index(ops["pre_op_id"]) :]:
+                n = _result_num(pdir, oid)
+                u = {"env_set_count_n": n["env_set_count_n"] + 1.0}
+                if oid in (ops["pre_op_id"], ops["post_op_id"]):
+                    u.update({"set_tick_ms": mark, "date_set_tick_ms": mark, "conv_tick_ms": mark})
+                upd[oid] = u
+            _rewrite_result_nums(pdir, upd)
+            return ids.index(extra_id) + 1
+
+        def dirty_set_before_s0(pdir, ops):
+            num = _make_24_scalars(
+                date_dict={"year_n": 2026, "month_n": 1, "day_n": 1, "hour_n": 0, "minute_n": 0},
+                applied_time_mult=0.0,
+                overcast_actual=0.50,
+                fog_actual=0.0,
+                rain_actual=0.0,
+                env_set_count_n=1.0,
+                tick_ms=700.0,
+                dtsum_ms=0.0,
+                frame=7.0,
+                set_tick_ms=700.0,
+                date_set_tick_ms=-1.0,
+                conv_b=1.0,
+            )
+            tb = _BridgeTraceBuilder(op_nonce="1122334455667788")
+            tb.seq = 810
+            tb.add_op(
+                verb="env_set",
+                enq_str={"qa_fault": wire.QA_FAULT_NONE},
+                enq_num={"overcast": 0.50},
+                res_num=num,
+                frame_done=7,
+                recv_ms=700.0,
+                done_ms=700.0,
+                t_ms=700.0,
+            )
+            bpath = pdir / "samples" / "bridge.jsonl"
+            brows = f03_common.read_jsonl(bpath)
+            pos = min(i for i, r in enumerate(brows) if r.get("op_id") == ops["s0_set_op_id"])
+            _write_jsonl(bpath, brows[:pos] + tb.bridge_rows + brows[pos:])
+            ids = _env_op_ids(pdir)
+            upd = {oid: {"env_set_count_n": _result_num(pdir, oid)["env_set_count_n"] + 1.0} for oid in ids[1:]}
+            _rewrite_result_nums(pdir, upd)
+            return None
+
+        for label, alter in (("m3_extra_env_set_before_s2", extra_set_before_pre), ("control_dirty_set_before_s0", dirty_set_before_s0)):
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                pdir = Path(tmp) / f"run_r5_c8_{label}"
+                ops = _build_synthetic_part(pdir)["ops"]
+                ordinal = alter(pdir, ops)
+                expected = {} if ordinal is None else {"ENV-04": ("fail", f"env_set_without_gate_row_at_env_set_{ordinal}")}
+                self._assert_checks(s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT), expected)
+
+    def test_neg_r5_env_set_declares_convergence_in_its_own_frame(self) -> None:
+        """Ronda 5, regla general de C1/C2 sobre los propios env_set: si un env_set declara convergencia, la declara en su
+        frame (brief §3.2(6): conv_frame == frame, conv_tick_ms == set_tick_ms, conv_dtsum_ms == 0.0). Con s0_set
+        declarandola un frame antes de si mismo, o preset_a_set dos frames despues, daba PASA."""
+
+        def s0_before_itself(pdir, ops):
+            _rewrite_result_nums(pdir, {ops["s0_set_op_id"]: {"conv_frame": _result_num(pdir, ops["s0_set_op_id"])["frame"] - 1.0}})
+
+        def pa_in_future(pdir, ops):
+            pa = _result_num(pdir, ops["preset_a_set_op_id"])
+            upd = {"conv_frame": pa["frame"] + 2.0, "conv_tick_ms": pa["tick_ms"] + 200.0, "conv_dtsum_ms": 200.0}
+            _rewrite_result_nums(pdir, {ops["preset_a_set_op_id"]: upd})
+
+        variants = (
+            ("s0_set_conv_frame_before_itself", s0_before_itself, {"ENV-04": ("fail", "env_set_conv_not_in_own_frame_at_s0_set")}),
+            ("preset_a_set_conv_in_future_frame", pa_in_future,
+             {"ENV-04": ("fail", "env_set_conv_not_in_own_frame_at_preset_a_set")}),
+        )
+        for label, alter, expected in variants:
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                pdir = Path(tmp) / f"run_r5_own_{label}"
+                ops = _build_synthetic_part(pdir)["ops"]
+                alter(pdir, ops)
+                self._assert_checks(s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT), expected)
+
+    def test_r5_counter_anchor_amendment_in_partida(self) -> None:
+        """Enmienda del orquestador (2026-11-17, brief §4 S0 y su seccion final), control que pasa con los dos
+        evaluadores: en retail y diag, la parte honesta con la env_read de ancla antes de S0 da PASA, tambien con el
+        contador heredado de partes anteriores (+17); sin ancla da INCONCLUSO solo por su regla, ENV-04 missing
+        env_set_count_unanchored_before_s0, con los otros cinco checks en pass: nunca FALLA."""
+
+        def inherit(pdir, offset):
+            if offset:
+                ids = _env_op_ids(pdir)
+                _rewrite_result_nums(
+                    pdir, {oid: {"env_set_count_n": _result_num(pdir, oid)["env_set_count_n"] + offset} for oid in ids}
+                )
+
+        for build in ("diag", "retail"):
+            for offset in (0.0, 17.0):
+                for anchor in (True, False):
+                    label = f"{build}_inherited_{int(offset)}_{'with' if anchor else 'without'}_anchor"
+                    with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                        pdir = Path(tmp) / f"run_r5_anchor_{label}"
+                        _build_synthetic_part(pdir, pre_s0_anchor_read=anchor)
+                        _to_build(pdir, build)
+                        inherit(pdir, offset)
+                        expected = {} if anchor else {"ENV-04": ("missing", "env_set_count_unanchored_before_s0")}
+                        self._assert_checks(s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT), expected)
 
     def test_neg_sol7_e2e_fabricated_runner(self) -> None:
         """BLOQ 7: Runner fabricador que escribe trazas sinteticas sin ejecutar nada."""

@@ -1,16 +1,42 @@
 """Evaluador puro y ciego de S-tiempo (brief §5, F0.3-0 §5.2, §6.1(12), Arbitraje N21-N22).
 
-Contrato de orden y solicitudes que la ronda 4 hace explicito (el runner lo tiene que cumplir):
+Contrato de orden y solicitudes que las rondas 4 y 5 hacen explicito (el runner y la sonda lo tienen que cumplir):
 
 - Cada ``env_set`` de escenario se encola con la solicitud del brief: ``baseline_init``, ``preset_a`` (dos veces),
   ``preset_b`` y ``partial_fog`` de la fixture (§7), y las seis de S4 (§4 S4a-S4c). Se comparan en forma efectiva: si
   faltan, ``interp_s`` y ``min_dur_s`` valen 0.0 y ``ft_min_s``/``ft_max_s`` 60.0/120.0; ``time_mult``, la fecha y los
   fenomenos no tienen defecto. La receta que publica ENV-02 sale de la solicitud de ``preset_a_set``.
+- Desde ``s0_set``, todo ``env_set`` encolado al server tiene su fila ``backend_gate`` aceptada (brief §4: todas las
+  solicitudes de la corrida pasan por ``submit_env_set``); antes de S0 se admite (el gancho de ensuciado de los e2e).
 - Las lecturas que tienen que converger son la lectura de cierre de ``poll_env_converged``: la primera con
-  ``conv_b == 1.0`` o la primera sin converger con ``tick_ms - set_tick_ms >= 1000.0``. No converger es fail.
+  ``conv_b == 1.0`` o la primera sin converger con ``tick_ms - set_tick_ms >= 1000.0``. No converger es fail. La
+  lectura de divergencia de S4 es la primera de su ventana; si declara ``conv_b == 1.0`` es fail (Ronda 5, C5).
 - ``s1_end_read`` se encola despues de un ``job_read`` que ya ve terminal el trabajo de ``env_watch_start``.
-- En ``retail``/``diag`` el runner toma una ``env_read`` antes de ``s0_set``: es el ancla del contador
-  ``env_set_count_n`` en un servidor compartido por todas las partes. Sin ella ENV-04 sale missing.
+- Ancla del contador: en ``retail``/``diag`` el runner toma una ``env_read`` antes de ``s0_set`` en toda parte, porque
+  el servidor es el mismo para todas las partes y ``env_set_count_n`` llega de las anteriores. Es contrato desde la
+  enmienda del orquestador del 2026-11-17: brief §4 S0, «Ancla del contador (enmienda del orquestador, 2026-11-17)», y
+  su seccion final, «Enmienda del orquestador (2026-11-17): ancla del contador antes de S0». Sin ella ENV-04 sale
+  missing (``env_set_count_unanchored_before_s0``, INCONCLUSO), nunca fail por faltar. En ``offline`` no hace falta.
+- Convergencia (Ronda 5, C1, C2 y S1 de Sol): una observacion sin converger en el frame F (un resultado
+  ``env_set``/``env_read`` con ``conv_b == 0.0``, o una fila INIT o EVENT anterior a CONV) obliga a que toda
+  convergencia declarada en la misma ventana (``conv_frame``/``conv_tick_ms`` de un resultado, o la fila CONV) caiga en
+  un frame estrictamente posterior a F y en un ``tick_ms`` no anterior al de la observacion, en cualquier orden: el
+  nucleo corre el ``OnTick`` de las extensiones antes de las ordenes del frame (``DSBX_QA_Probe.c:1062``, ``:1076-1081``
+  y ``:1124``; ``fake_peer.py:663-667``) y la convergencia se detecta en el frame del ``env_set`` o en los posteriores
+  (brief §3.2(6)). Un ``env_set`` que declara convergencia la declara en su propio frame. La fila ``seq_n == 0`` es la
+  observacion de ``preset_a_set`` (brief §3.2 watch(2)): CONV si y solo si el resultado publica ``conv_b == 1.0``, su
+  frame, su tick, ``dtsum_ms == 0.0`` y sus lecturas. Las filas no retroceden en ``frame``, ``tick_ms`` ni ``dtsum_ms``.
+  La excepcion es una fila EVENT del frame de CONV con sus mismas lecturas, que no es una observacion sin converger.
+- Cobertura frente al contador independiente (Ronda 5, C3; arbitraje N21): el avance de ``frame`` de las filas entre
+  CONV y FINAL va al menos a la mitad del ritmo del contador entre ``preset_a_set`` y ``s1_end_read``; si no, missing.
+  En ``retail``/``diag`` cada ``job_read`` hecho con el trabajo en ``running`` ancla las filas a su ``frame_done``: las
+  ``rows_total_n`` que ve son de frames ``<= frame_done``, la siguiente de un frame posterior, y no cambian despues.
+- Sobre del nucleo (Ronda 5, C4): en ``retail``/``diag`` todo resultado ``env_set``/``env_read`` publica ``tick_ms`` a
+  50 ms o menos de ``done_ms`` y ``frame == frame_done``: el nucleo los toma en el mismo frame (``DSBX_QA_Probe.c:356-358``
+  y ``:1758-1759``) y ``frame`` es el ``m_Frame`` de la sonda (F0.3-0 §2.1). En ``offline`` no se comparan (D3).
+- En ``offline`` el reloj del mundo del payload avanza tambien con el ``on_tick`` real que ``fake_peer`` llama en cada
+  frame (``fake_peer.py:663-667``), no solo con ``sim_run_ms``/``sim_dt_ms``: ENV-04 exige ``pre.tick_ms < post.tick_ms``
+  y ``pre.dtsum_ms < post.dtsum_ms`` entre las lecturas de S2 (Ronda 5, C7).
 
 Esquema exacto de las evidencias en ``part_dir / "samples"`` que la implementacion debe producir:
 
@@ -751,10 +777,17 @@ def _locate_scenario_ops(idx: dict, scen_rows: list[dict], cases: dict) -> dict:
     _env_state_sequence_violation (ENV-04).
 
     Ronda 4:
-    - los env_set de escenario se reconocen por su identidad (hora y fenomenos, o el fenomeno y el tipo en S4); la
-      solicitud completa la juzga el check que acredita el escenario contra el brief (S1/C1), asi que un desvio es fail;
+    - los env_set de escenario se reconocen por su identidad: la hora y los fenomenos (S0, S1 y S3), el fog sin fecha ni
+      otros fenomenos (partial_fog) y, en S4, el fenomeno con su valor y el umbral de interp_s (>= 100 la divergencia,
+      == 0 la restauracion). El resto de la solicitud lo juzga contra el brief el check que acredita el escenario
+      (S1/C1), asi que un desvio en esas otras claves es fail. Ronda 5 (C9): un desvio en las claves de identidad no es
+      fail por si mismo: deja la orden sin localizar (missing) o hace que se localice otra, que se juzga por su propia
+      regla (un desvio dentro de la tolerancia del localizador, 1e-5, lo caza la comparacion exacta con el brief);
     - las lecturas que tienen que converger (s0, a_clean, b, partial y las tres restauraciones) son la lectura de cierre
-      de poll_env_converged, convergida o sin converger pasado el plazo (C3, C4), sin predicado de valores."""
+      de poll_env_converged, convergida o sin converger pasado el plazo (C3, C4), sin predicado de valores.
+
+    Ronda 5 (C5): la lectura de divergencia de S4 es la primera de su ventana, sin filtrar por conv_b; si declara
+    convergencia, ENV-05 es fail."""
     srv_enqs = [e for e in idx["enq_list"] if e.get("peer") == "server"]
     n_srv = len(srv_enqs)
     set_positions = [i for i, e in enumerate(srv_enqs) if e.get("verb") == "env_set"]
@@ -917,8 +950,9 @@ def _locate_scenario_ops(idx: dict, scen_rows: list[dict], cases: dict) -> dict:
     # --- S4: divergencias y restauraciones aisladas por fenomeno (cada lectura antes del cambio siguiente) ---
     s4_start = (part_idx + 1) if partial_set_id else part_search_start
 
-    def _is_div_read(r: dict) -> bool:
-        return _num(r, "conv_b", 1.0) == 0.0
+    def _is_div_read(_r: dict) -> bool:
+        # Ronda 5 (C5): la primera lectura de la ventana, converja o no; ENV-05 juzga su conv_b.
+        return True
 
     ov_div_idx, ov_div_set_id = _find_env_set_from(
         s4_start,
@@ -1384,7 +1418,58 @@ def _eval_env_01(idx: dict, ops: dict, cases: dict, build: str) -> dict:
     if time_mult_detail:
         return _chk("ENV-01", "fail", time_mult_detail)
 
+    # Ronda 5 (C4): en partida, el sobre del nucleo contrasta el reloj y el frame de TODO resultado env_set/env_read, no
+    # solo los de preset_a_set y s1_end_read.
+    envelope_detail = _envelope_clock_violation(idx, ops, build)
+    if envelope_detail:
+        return _chk("ENV-01", "fail", envelope_detail)
+
     return _chk("ENV-01", "pass", "ok")
+
+
+def _env_op_labels(idx: dict, ops: dict) -> dict[str, str]:
+    """Etiqueta de cada orden env_set/env_read al server: su clave de escenario o «<verbo>_<ordinal>», con el ordinal
+    contado sobre las ordenes env_set/env_read al server en orden del bridge (el mismo que usa ENV-04)."""
+    named = {
+        str(v): (k[: -len("_op_id")] if k.endswith("_op_id") else k) for k, v in ops.items() if isinstance(v, str) and v
+    }
+    out: dict[str, str] = {}
+    ordinal = 0
+    for enq_ev in idx["enq_list"]:
+        verb = enq_ev.get("verb")
+        if enq_ev.get("peer") != "server" or verb not in ("env_set", "env_read"):
+            continue
+        ordinal += 1
+        op_id = str(enq_ev.get("op_id"))
+        out[op_id] = named.get(op_id, f"{verb}_{ordinal}")
+    return out
+
+
+def _envelope_clock_violation(idx: dict, ops: dict, build: str) -> str:
+    """Ronda 5 (C4): en retail/diag, primer resultado env_set/env_read del server cuyo reloj o frame no casa con el sobre.
+
+    El nucleo cierra la orden de una extension en el frame en que la procesa, con done_ms = NowMs() = GetTickTime() *
+    1000 y frame_done = m_Frame (DSBX_QA_Probe.c:356-358 y :1758-1759), y el payload publica tick_ms = GetTickTime() *
+    1000 y frame = m_Frame de la sonda (F0.3-0 §2.1). Asi que |tick_ms - done_ms| <= 50 ms (la tolerancia de ENV-01) y
+    frame == frame_done. En offline el reloj del mundo es simulado y no se comparan (D3)."""
+    if build not in ("retail", "diag"):
+        return ""
+    labels = _env_op_labels(idx, ops)
+    for enq_ev in idx["enq_list"]:
+        if enq_ev.get("peer") != "server" or enq_ev.get("verb") not in ("env_set", "env_read"):
+            continue
+        op_id = str(enq_ev.get("op_id"))
+        ro, _err = _resolve_op(idx, op_id)
+        if ro is None or ro["status"] != "done" or not ro["payload_valid"]:
+            continue
+        num = ro["payload"]["num"]
+        if not _has_exact_24_scalars(num):
+            continue
+        if abs(float(num["tick_ms"]) - float(ro["done_ms"])) > 50.0:
+            return f"tick_done_drift_exceeded_at_{labels[op_id]}"
+        if float(num["frame"]) != float(ro["frame_done"]):
+            return f"frame_not_frame_done_at_{labels[op_id]}"
+    return ""
 
 
 def _first_terminal_job_read_pos(idx: dict, watch_op_id: str | None) -> int | None:
@@ -1440,7 +1525,103 @@ def _applied_time_mult_violation(idx: dict, ops: dict) -> str:
     return ""
 
 
-def _eval_env_02(idx: dict, ops: dict, cases: dict) -> tuple[dict, dict]:
+_OBSERVATION_KEYS = DATE_KEYS + (
+    "overcast_actual",
+    "fog_actual",
+    "rain_actual",
+    "overcast_forecast",
+    "fog_forecast",
+    "rain_forecast",
+    "weather_frozen_b",
+    "mission_weather_b",
+)
+
+
+def _same_observation(a: dict, b: dict) -> bool:
+    """Ronda 5: dos observaciones del mismo frame (fila y resultado, o dos filas) publican las mismas lecturas: fecha,
+    los tres actual, los tres forecast, weather_frozen_b y mission_weather_b. Los fenomenos admiten el redondeo de
+    float32 (1e-6); la fecha y los booleanos, exactos."""
+    for key in _OBSERVATION_KEYS:
+        av = float(a[key])
+        bv = float(b[key])
+        if key in DATE_KEYS or key.endswith("_b"):
+            if av != bv:
+                return False
+        elif abs(av - bv) > 1e-6:
+            return False
+    return True
+
+
+def _window_result_nums(idx: dict, set_op_id: str | None) -> list[dict]:
+    """Ronda 5: payloads de los resultados env_set/env_read del server en la ventana de un env_set (el propio env_set y
+    las ordenes hasta el env_set siguiente encolado al server), en orden del bridge, con status done y 24 escalares."""
+    if not isinstance(set_op_id, str) or not set_op_id:
+        return []
+    srv = [
+        e for e in idx["enq_list"] if e.get("peer") == "server" and e.get("verb") in ("env_set", "env_read")
+    ]
+    out: list[dict] = []
+    started = False
+    for enq_ev in srv:
+        op_id = str(enq_ev.get("op_id"))
+        if op_id == set_op_id:
+            started = True
+        elif started and enq_ev.get("verb") == "env_set":
+            break
+        if not started:
+            continue
+        ro, _err = _resolve_op(idx, op_id)
+        if ro is None or ro["status"] != "done" or not ro["payload_valid"]:
+            continue
+        num = ro["payload"]["num"]
+        if _has_exact_24_scalars(num):
+            out.append(num)
+    return out
+
+
+def _running_job_read_anchor_violation(idx: dict, watch_op_id: str | None, watch_rows: list[dict]) -> str:
+    """Ronda 5 (C3): en partida, las filas casan con los job_read del trabajo hechos en running.
+
+    Un job_read del frame F (frame_done = m_Frame, DSBX_QA_Probe.c:1272) corre en ProcessStep, despues del OnTick de F
+    (:1076-1081 y :1124), asi que ve todas las filas emitidas hasta F y ninguna de un frame posterior: sus rows_total_n
+    filas son de frames <= F y la siguiente, de un frame > F. Las filas que devolvio no cambian despues (mismo seq_n,
+    mismos valores en la pagina terminal)."""
+    if not isinstance(watch_op_id, str) or not watch_op_id:
+        return ""
+    w_res, _w_err = _resolve_op(idx, watch_op_id)
+    if w_res is None or w_res["status"] != "done" or not w_res["payload_valid"]:
+        return ""
+    job_id = str(w_res["payload"]["str"].get("job") or watch_op_id)
+    total = len(watch_rows)
+    for enq_ev in idx["enq_list"]:
+        if enq_ev.get("peer") != "server" or enq_ev.get("verb") != "job_read":
+            continue
+        s_map, _n_map = _unpack_enq_args(enq_ev)
+        if s_map.get("job") != job_id:
+            continue
+        jr, _jr_err = _resolve_op(idx, str(enq_ev.get("op_id")))
+        if jr is None or jr["status"] != "done" or not jr["payload_valid"]:
+            continue
+        unp = jr["payload"]
+        if str(unp["str"].get("state") or "") != "running":
+            continue
+        seen_n = unp["num"].get("rows_total_n")
+        if not _is_exact_int_number(seen_n) or not (0 <= int(float(seen_n)) <= total):
+            return "watch_rows_not_anchored_to_running_job_read"
+        seen = int(float(seen_n))
+        frame_done = float(jr["frame_done"])
+        if seen >= 1 and float(watch_rows[seen - 1]["frame"]) > frame_done:
+            return "watch_rows_not_anchored_to_running_job_read"
+        if seen < total and float(watch_rows[seen]["frame"]) <= frame_done:
+            return "watch_rows_not_anchored_to_running_job_read"
+        for row in unp["rows"]:
+            pos = row.get("seq_n")
+            if not _is_exact_int_number(pos) or not (0 <= int(float(pos)) < seen) or watch_rows[int(float(pos))] != row:
+                return "watch_rows_changed_after_running_job_read"
+    return ""
+
+
+def _eval_env_02(idx: dict, ops: dict, cases: dict, build: str) -> tuple[dict, dict]:
     metrics: dict = {}
     pa_id = ops.get("preset_a_set_op_id")
     if not pa_id:
@@ -1597,6 +1778,56 @@ def _eval_env_02(idx: dict, ops: dict, cases: dict) -> tuple[dict, dict]:
         ):
             return _chk("ENV-02", "fail", f"watch_row_outside_set_and_end_read_at_seq_{pos_r}"), metrics
 
+    # Ronda 5 (C1): las filas, en orden de seq_n, no retroceden en frame, tick_ms ni dtsum_ms (todas, no solo
+    # PERIODIC/FINAL: el bufer se llena frame a frame en OnTick).
+    for pos_r in range(1, len(watch_rows)):
+        prev_r = watch_rows[pos_r - 1]
+        row = watch_rows[pos_r]
+        if any(float(row[k]) < float(prev_r[k]) for k in ("frame", "tick_ms", "dtsum_ms")):
+            return _chk("ENV-02", "fail", f"watch_rows_clock_regressed_at_seq_{pos_r}"), metrics
+
+    # Ronda 5 (S1 de Sol, C2): la fila seq_n == 0 es la observacion de preset_a_set en su frame (brief §3.2(6) y watch(2)):
+    # CONV si y solo si el resultado publica conv_b == 1.0, con su tick, dtsum_ms == 0.0 (m_LastSetDtSumMs recien puesto a
+    # 0.0) y sus mismas lecturas.
+    seq0 = watch_rows[0]
+    pa_conv_b = float(pa_num["conv_b"])
+    seq0_kind = float(seq0["row_kind_n"])
+    if (pa_conv_b == 1.0) != (seq0_kind == ROW_KIND_CONV) or (pa_conv_b != 1.0 and seq0_kind != ROW_KIND_INIT):
+        return _chk("ENV-02", "fail", "seq0_kind_contradicts_preset_a_set"), metrics
+    if (
+        abs(float(seq0["tick_ms"]) - float(pa_num["tick_ms"])) > _f32_ulp(float(pa_num["tick_ms"]))
+        or float(seq0["dtsum_ms"]) != 0.0
+        or not _same_observation(seq0, pa_num)
+    ):
+        return _chk("ENV-02", "fail", "seq0_readings_not_preset_a_set"), metrics
+
+    # Ronda 5 (C1, C2, S1 de Sol): toda convergencia declarada en la ventana de preset_a_set (la fila CONV y el
+    # conv_frame/conv_tick_ms de los resultados con conv_b == 1.0) cae en un frame estrictamente posterior y en un tick no
+    # anterior a toda observacion sin converger de la misma ventana: las filas anteriores a CONV y los resultados con
+    # conv_b == 0.0, incluido el de preset_a_set. Una fila EVENT del frame de CONV con sus mismas lecturas no es una
+    # observacion sin converger. Los pares entre resultados los mira tambien ENV-04; aqui se cruzan con las filas.
+    unconv_obs: list[tuple[float, float]] = []
+    for pre_r in watch_rows[:conv_idx]:
+        if (
+            float(pre_r["row_kind_n"]) == ROW_KIND_EVENT
+            and float(pre_r["frame"]) == conv_frame
+            and float(pre_r["tick_ms"]) == conv_tick_ms
+            and _same_observation(pre_r, conv_row)
+        ):
+            continue
+        unconv_obs.append((float(pre_r["tick_ms"]), float(pre_r["frame"])))
+    conv_decl: list[tuple[float, float]] = [(conv_tick_ms, conv_frame)]
+    for w_num in _window_result_nums(idx, pa_id):
+        if float(w_num["conv_b"]) == 1.0:
+            conv_decl.append((float(w_num["conv_tick_ms"]), float(w_num["conv_frame"])))
+        elif float(w_num["conv_b"]) == 0.0:
+            unconv_obs.append((float(w_num["tick_ms"]), float(w_num["frame"])))
+    if unconv_obs and (
+        min(f for _t, f in conv_decl) <= max(f for _t, f in unconv_obs)
+        or min(t for t, _f in conv_decl) < max(t for t, _f in unconv_obs)
+    ):
+        return _chk("ENV-02", "fail", "conv_before_unconverged_observation_in_s1_window"), metrics
+
     # (c) Cobertura independiente de EVENT y verificacion contra el contador frame (N12, N15, N21)
     periodic_final = [
         r for r in watch_rows[conv_idx + 1 :] if float(r["row_kind_n"]) in (ROW_KIND_PERIODIC, ROW_KIND_FINAL)
@@ -1624,6 +1855,23 @@ def _eval_env_02(idx: dict, ops: dict, cases: dict) -> tuple[dict, dict]:
         return _chk("ENV-02", "missing", "sustained_window_shorter_than_300s"), metrics
     if len(periodic_final) < 20:
         return _chk("ENV-02", "missing", "fewer_than_20_periodic_rows"), metrics
+
+    # Ronda 5 (C3, arbitraje N21: «contra el contador independiente frame»): el avance de frame de las filas entre CONV y
+    # FINAL no puede ir a menos de la mitad del ritmo del contador entre preset_a_set y s1_end_read, dos lecturas que no
+    # salen del trabajo. El margen absorbe la variacion de fps y el hueco tras FINAL; un muestreador que numera sus propias
+    # muestras (1 Hz frente a 10 fps) no cabe. Como el resto de N21, sin cobertura no hay PASA: missing.
+    rows_ticks = tick_ms_end - conv_tick_ms
+    ind_ticks = end_tick - float(pa_num["tick_ms"])
+    rows_frames = float(last_row["frame"]) - conv_frame
+    ind_frames = end_frame - set_frame
+    if ind_ticks <= 0.0 or rows_ticks <= 0.0 or 2.0 * rows_frames * ind_ticks < ind_frames * rows_ticks:
+        return _chk("ENV-02", "missing", "watch_frame_rate_below_independent_counter"), metrics
+
+    # Ronda 5 (C3): en partida, cada job_read hecho con el trabajo en running ancla las filas al m_Frame del nucleo.
+    if build in ("retail", "diag"):
+        anchor_detail = _running_job_read_anchor_violation(idx, ops.get("watch_op_id"), watch_rows)
+        if anchor_detail:
+            return _chk("ENV-02", "fail", anchor_detail), metrics
 
     total_slice_dur = sum(float(r["slice_dur_dtsum_ms"]) for r in periodic_final)
     if abs(total_slice_dur - (dtsum_ms_end - conv_dtsum_ms)) > 1.0:
@@ -1862,12 +2110,18 @@ def _env_state_sequence_violation(idx: dict, ops: dict, build: str) -> tuple[str
     - Un env_set rechazado o con error no aplica nada; uno sin resultado (perdido o caducado) deja el contador y la
       marca sin anclar hasta la siguiente observacion.
     - tick_ms y frame nunca retroceden.
-    - Ronda 4 (C3): entre un env_set y el siguiente, una observacion sin converger (conv_b == 0.0) en tick T y frame F
-      obliga a que toda convergencia que se declare despues tenga conv_tick_ms >= T y conv_frame >= F: la sonda no puede
-      declarar convergida una ventana en un instante en que ella misma la vio sin converger.
+    - Ronda 4 (C3) y Ronda 5 (C1, C2): entre un env_set aplicado y el siguiente (la ventana, que incluye al propio
+      env_set), toda observacion sin converger (conv_b == 0.0) en tick T y frame F y toda convergencia declarada
+      (conv_b == 1.0, con conv_tick_ms y conv_frame) cumplen conv_frame > F y conv_tick_ms >= T, en cualquier orden: el
+      OnTick del frame F corre antes que las ordenes de F (DSBX_QA_Probe.c:1062, :1076-1081 y :1124), asi que si una
+      observacion de F no vio la convergencia, el primer frame convergido es F+1 o posterior; y la convergencia no se
+      deshace dentro de la ventana. El tick no es estricto: dos frames pueden compartir tick_ms en float32.
+    - Ronda 5: un env_set que declara convergencia la declara en su propio frame (brief §3.2(6): conv_frame == frame,
+      conv_tick_ms == set_tick_ms y conv_dtsum_ms == 0.0).
     En offline los peers nacen con cada parte (PartContext los lanza), asi que el contador parte de 0. En partida el
-    servidor es el mismo para todas las partes: el contador se ancla en una observacion anterior a s0_set (una env_read
-    antes de S0), y sin ella el incremento de s0_set no se puede acreditar y ENV-04 sale missing (Ronda 4, S4).
+    servidor es el mismo para todas las partes: el contador se ancla en una observacion anterior a s0_set (la env_read de
+    ancla, brief §4 S0 y su enmienda del 2026-11-17), y sin ella el incremento de s0_set no se puede acreditar y ENV-04
+    sale missing (Ronda 4, S4), nunca fail por faltar el ancla.
     """
     labels = {
         str(v): (k[: -len("_op_id")] if k.endswith("_op_id") else k) for k, v in ops.items() if isinstance(v, str) and v
@@ -1877,7 +2131,11 @@ def _env_state_sequence_violation(idx: dict, ops: dict, build: str) -> tuple[str
     last_mark: float | None = None
     prev_tick: float | None = None
     prev_frame: float | None = None
-    window_unconv: tuple[float, float] | None = None
+    # Ronda 5 (C1, C2): extremos de la ventana actual. unconv_max = (tick, frame) maximos de las observaciones sin
+    # converger; conv_min = (conv_tick_ms, conv_frame) minimos de las convergencias declaradas. Todos los pares casan si y
+    # solo si casan estos extremos.
+    unconv_max: tuple[float, float] | None = None
+    conv_min: tuple[float, float] | None = None
     unanchored_s0 = False
     ordinal = 0
     for enq_ev in idx["enq_list"]:
@@ -1892,7 +2150,8 @@ def _env_state_sequence_violation(idx: dict, ops: dict, build: str) -> tuple[str
             if verb == "env_set":
                 expected_count = None
                 last_mark = None
-                window_unconv = None
+                unconv_max = None
+                conv_min = None
             continue
         if ro["status"] != "done" or not ro["payload_valid"]:
             continue
@@ -1923,9 +2182,16 @@ def _env_state_sequence_violation(idx: dict, ops: dict, build: str) -> tuple[str
                 return "fail", f"env_set_mark_before_previous_op_at_{label}"
             if mark > tick or float(num["date_set_tick_ms"]) > tick:
                 return "fail", f"env_set_mark_after_own_tick_at_{label}"
+            if float(num["conv_b"]) == 1.0 and (
+                float(num["conv_frame"]) != frame
+                or float(num["conv_tick_ms"]) != mark
+                or float(num["conv_dtsum_ms"]) != 0.0
+            ):
+                return "fail", f"env_set_conv_not_in_own_frame_at_{label}"
             expected_count = count
             last_mark = mark
-            window_unconv = None
+            unconv_max = None
+            conv_min = None
         else:
             if expected_count is not None and count != expected_count:
                 return "fail", (
@@ -1938,11 +2204,20 @@ def _env_state_sequence_violation(idx: dict, ops: dict, build: str) -> tuple[str
             if last_mark is None:
                 last_mark = mark
         conv_b = float(num["conv_b"])
-        if conv_b == 1.0 and window_unconv is not None:
-            if float(num["conv_tick_ms"]) < window_unconv[0] or float(num["conv_frame"]) < window_unconv[1]:
+        if conv_b == 1.0:
+            c_tick = float(num["conv_tick_ms"])
+            c_frame = float(num["conv_frame"])
+            if unconv_max is not None and (c_frame <= unconv_max[1] or c_tick < unconv_max[0]):
                 return "fail", f"env_conv_before_unconverged_observation_at_{label}"
+            conv_min = (
+                (c_tick, c_frame) if conv_min is None else (min(conv_min[0], c_tick), min(conv_min[1], c_frame))
+            )
         elif conv_b == 0.0:
-            window_unconv = (tick, frame)
+            if conv_min is not None and (conv_min[1] <= frame or conv_min[0] < tick):
+                return "fail", f"env_conv_before_unconverged_observation_at_{label}"
+            unconv_max = (
+                (tick, frame) if unconv_max is None else (max(unconv_max[0], tick), max(unconv_max[1], frame))
+            )
         prev_tick = tick
         prev_frame = frame
     if unanchored_s0:
@@ -2171,6 +2446,15 @@ def _eval_env_04(idx: dict, ops: dict, scen_rows: list[dict], cases: dict, wire_
             return _chk("ENV-04", "fail", f"{vk}_without_matching_accepted_gate_row")
         if ar.get("step") != _SET_KEY_STEPS[vk]:
             return _chk("ENV-04", "fail", f"accepted_row_step_mismatch_at_{vk}")
+    # Ronda 5 (C8): y al reves. Desde s0_set, todo env_set encolado al server tiene su aceptacion en la compuerta (brief §4:
+    # todas las solicitudes env_set de la corrida pasan por submit_env_set). Antes de S0 se admite (gancho de ensuciado).
+    env_labels = _env_op_labels(idx, ops)
+    s0_pos = next((i for i, e in enumerate(srv_enqs) if str(e.get("op_id")) == str(ops.get("s0_set_op_id"))), None)
+    if s0_pos is not None:
+        for pos in srv_set_positions:
+            oid = str(srv_enqs[pos].get("op_id"))
+            if pos >= s0_pos and oid not in matched_row_by_op:
+                return _chk("ENV-04", "fail", f"env_set_without_gate_row_at_{env_labels.get(oid, oid)}")
 
     # (b) Los 10 invalid_cases de S2 registran decision == "rejected" (6 "out_of_range", 4 "bad_date")
     expected_invalids = cases["invalid_cases"]
@@ -2304,6 +2588,12 @@ def _eval_env_05(idx: dict, ops: dict, cases: dict) -> dict:
             else:
                 if act_diff > 0.01:
                     return _chk("ENV-05", "fail", f"{altered_p}_div_other_phenom_shifted_{p}")
+
+        # Ronda 5 (C5): la lectura de divergencia no puede declarar convergencia. Con el fenomeno alterado a mas de 0.10
+        # del objetivo y su prevision a 0.01 o menos, |actual - forecast| > 0.01 en ese frame y el predicado de §3.2(6)
+        # no se cumple; en la ventana de una interpolacion de 600 s tampoco lo cumplio un frame anterior.
+        if float(div_num["conv_b"]) != 0.0:
+            return _chk("ENV-05", "fail", f"{altered_p}_div_read_declares_convergence")
 
         # N20: check_env_ready debe devolver (False, "actual_mismatch"), nunca "not_converged"
         if check_env_ready(div_target, div_read, div_set, b_set) != (False, "actual_mismatch"):
@@ -2467,7 +2757,7 @@ def evaluate(part_dir, *, repo_root: Path | None = None) -> dict:
 
     c00 = _eval_env_00(idx, ops, cases)
     c01 = _eval_env_01(idx, ops, cases, str(build))
-    c02, env02_metrics = _eval_env_02(idx, ops, cases)
+    c02, env02_metrics = _eval_env_02(idx, ops, cases, str(build))
     c03 = _eval_env_03(idx, ops, cases)
     c04 = _eval_env_04(idx, ops, scen_rows, cases, wire_cap, str(build))
     c05 = _eval_env_05(idx, ops, cases)
