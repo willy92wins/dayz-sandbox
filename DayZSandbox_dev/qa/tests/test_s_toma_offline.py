@@ -27,6 +27,7 @@ import m1_gate
 import s_toma_eval
 import s_toma_mutants
 import wire
+from tests import e2e_witness
 from tests import test_probe_static
 
 SRV_NCOL = [
@@ -2902,7 +2903,11 @@ class TestSTomaOracleOffline(unittest.TestCase):
                          "samples/bridge.jsonl no es el trafico que el nucleo vio: evidencia fabricada")
 
     def test_neg_sol16_fabricating_runner_is_detected_by_the_independent_core_traffic_registry(self):
-        """Un runner que envuelve `PartContext` pero escribe un `bridge.jsonl` ajeno al trafico real es detectado."""
+        """Un runner que envuelve `PartContext` pero escribe un `bridge.jsonl` ajeno al trafico real es detectado.
+
+        El testigo comun (`tests/e2e_witness.py`, instalado antes que el registro Tee, como en el e2e) respalda entera la
+        traza honesta; tras la sustitucion ve los peers reales (sin `no_peer_process`) y filas que el bridge nunca emitio
+        (`unwitnessed_row`)."""
         import argparse
         from unittest import mock
 
@@ -2910,28 +2915,41 @@ class TestSTomaOracleOffline(unittest.TestCase):
         args = argparse.Namespace(build="offline", both=True, ttl_ms=gate_core.DEFAULT_TTL_MS, retry_ms=gate_core.DEFAULT_RETRY_MS,
                                   lease_ms=gate_core.DEFAULT_LEASE_MS, hold_ms=gate_core.DEFAULT_HOLD_MS, seed=gate_core.DEFAULT_SEED,
                                   peer_timeout=20.0, pbo=None, fault=None)
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(f03_common, "QABridge", self._tee_bridge_registry(registry)):
+        tee = self._tee_bridge_registry(registry)
+        with tempfile.TemporaryDirectory() as tmp, e2e_witness.Witness() as witness, mock.patch.object(f03_common, "QABridge", tee):
             base = Path(tmp) / "ev"
             with f03_common.PartContext(base_dir=base, part_name="run", spike_id="S-toma", args=args, argv=[]) as ctx:
                 self.assertIsNone(ctx.startup_reason)
             honest = base / "run"
             self._assert_bridge_jsonl_equals_core_traffic(honest, registry)  # el trafico real de un runner honesto coincide
+            honest_problems = witness.verify(base, min_resolved_ops=0)  # sin ordenes: solo hello y polls de los peers
+            self.assertEqual(honest_problems, [], f"testigo comun sobre la traza honesta: {honest_problems[:5]!r}")
             # el runner fabricador sustituye la traza por la sintetica y deja un verdict.json optimista
             fab = build_healthy_part(Path(tmp) / "fab" / "run")
             shutil_copy = (fab / "samples" / "bridge.jsonl").read_bytes()
             (honest / "samples" / "bridge.jsonl").write_bytes(shutil_copy)
             with self.assertRaises(AssertionError):
                 self._assert_bridge_jsonl_equals_core_traffic(honest, registry)
+            fab_problems = witness.verify(base)
+            fab_codes = {p.code for p in fab_problems}
+            self.assertIn("unwitnessed_row", fab_codes, fab_problems[:5])
+            self.assertNotIn("no_peer_process", fab_codes, fab_problems[:5])
             gate_core.write_json(honest / "verdict.json", {"verdict": "PASA", "exit_code": 0})
             with self.assertRaises(AssertionError):  # y su `verdict.json` tampoco sobrevive a la reevaluacion
                 self._reevaluate_gate_evidence(base, _evaluate)
 
     def test_e2e_m1_gate_spike_s_toma_offline(self):
-        """Punta a punta contra `m1_gate.py spike S-toma --both --build offline --evidence`; reevalua lo que deja el runner."""
+        """Punta a punta contra `m1_gate.py spike S-toma --both --build offline --evidence`; reevalua lo que deja el runner.
+
+        Ademas, el testigo comun (`tests/e2e_witness.py`, instalado durante toda la corrida) exige que cada fila de
+        `bridge.jsonl` de cada parte salga de ordenes encoladas de verdad, de HTTP servido por socket y de la traza de los
+        procesos peer. Con el esqueleto falla antes, en rc == 2."""
         from unittest import mock
 
         registry: list = []
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(f03_common, "QABridge", self._tee_bridge_registry(registry)):
+        tee = self._tee_bridge_registry(registry)
+        # El testigo entra ANTES que el registro Tee: parchea la clase QABridge real, de la que el Tee hereda.
+        with tempfile.TemporaryDirectory() as tmp, e2e_witness.Witness() as witness, mock.patch.object(f03_common, "QABridge", tee):
             out_dir = Path(tmp) / "s_toma_e2e"
             rc = m1_gate.main(["spike", "S-toma", "--both", "--build", "offline", "--evidence", str(out_dir)])
             self.assertEqual(rc, 0, "m1_gate spike S-toma offline debe terminar en PASA (exit 0)")
@@ -2947,7 +2965,90 @@ class TestSTomaOracleOffline(unittest.TestCase):
                 keys = {json.dumps(r, sort_keys=True) for r in written}
                 reg_keys = {json.dumps(r, sort_keys=True) for r in registry}
                 self.assertTrue(keys <= reg_keys, f"{part}: filas de bridge.jsonl que el nucleo nunca vio")
+            # testigo comun: las filas de cada parte salen de ordenes encoladas, HTTP por socket y trazas de los peers
+            problems = witness.verify(out_dir)
+            self.assertEqual(problems, [], f"testigo comun de los e2e ({len(problems)}): {problems[:5]!r}")
 
+    # ---------------------------------------------------------------- testigo comun por m1_gate (NO e2e: deben pasar)
+    def _gate_with_stand_in_runner(self, runner, out_dir, registry):
+        """`m1_gate.main` envuelto como el e2e (testigo comun y registro Tee) con `s_toma_run` sustituido en `sys.modules`
+        por `runner`. Solo se toca esa clave, que se restaura al salir. Devuelve (rc, testigo)."""
+        import types
+        from unittest import mock
+
+        stand_in = types.ModuleType("s_toma_run")
+        stand_in.SPIKE_ID = "S-toma"
+        stand_in.run = runner
+        tee = self._tee_bridge_registry(registry)
+        prev = sys.modules.get("s_toma_run")
+        sys.modules["s_toma_run"] = stand_in
+        try:
+            with e2e_witness.Witness() as witness, mock.patch.object(f03_common, "QABridge", tee):
+                rc = m1_gate.main(["spike", "S-toma", "--both", "--build", "offline", "--evidence", str(out_dir)])
+        finally:
+            if prev is None:
+                sys.modules.pop("s_toma_run", None)
+            else:
+                sys.modules["s_toma_run"] = prev
+        return rc, witness
+
+    def test_neg_witness_fabricating_runner_without_peers_is_caught_through_m1_gate(self):
+        """Fabricante sin peers: `s_toma_run` sustituido en `sys.modules` por un runner que escribe a mano la evidencia
+        sana (la parte sana y los 11 mutantes, con `verdict.json` PASA) sin `PartContext` ni peers. Por `m1_gate.main`
+        aparenta exito y su arbol supera la reevaluacion del oraculo (fuentes sinteticas), pero el testigo comun, instalado
+        durante la corrida como en el e2e, no ve ningun peer real (`no_peer_process`) ni fila emitida por el bridge
+        (`unwitnessed_row`)."""
+
+        def fabricated(args, evidence, argv):
+            ev = Path(evidence)
+            build_healthy_part(ev / "run", op_nonce="0000000000000001")
+            for idx, mname in enumerate(s_toma_mutants.EXPECTED_MUTANTS, start=2):
+                build_healthy_part(ev / f"mut-{mname}", mutant=mname, op_nonce=f"{idx:016x}")
+            gate_core.write_json(ev / "verdict.json", {"verdict": "PASA", "exit_code": 0})
+            return 0
+
+        registry: list = []
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "s_toma_fabricated"
+            rc, witness = self._gate_with_stand_in_runner(fabricated, out_dir, registry)
+            self.assertEqual(rc, 0, "el fabricador aparenta exito")
+            self.assertEqual(gate_core.read_json(out_dir / "verdict.json")["verdict"], "PASA")
+            self._reevaluate_gate_evidence(out_dir, _evaluate)  # la evidencia es sana: la reevaluacion no lo para
+            self.assertEqual(registry, [], "el fabricador no abre ningun bridge")
+            problems = witness.verify(out_dir)
+            self.assertTrue(problems, "el testigo comun deberia detectar al fabricador")
+            codes = {p.code for p in problems}
+            self.assertIn("no_peer_process", codes, problems[:5])
+            self.assertIn("unwitnessed_row", codes, problems[:5])
+
+    def test_witness_control_honest_stand_in_runner_passes_the_e2e_wrapping(self):
+        """Control del testigo comun: con el testigo y el registro Tee instalados como en el e2e, un runner de prueba
+        honesto que abre un `PartContext` real, manda `qa_echo` a los dos peers y corta el enlace del server deja una
+        evidencia que el testigo acepta entera. Prueba que lo que el e2e exige al testigo se puede cumplir a traves de este
+        envoltorio; con el esqueleto, el e2e falla antes de llegar al testigo."""
+        seen: dict = {"startup": "sin_contexto", "cut_end": False, "statuses": []}
+
+        def honest(args, evidence, argv):
+            with f03_common.PartContext(base_dir=Path(evidence), part_name="run", spike_id="S-toma", args=args, argv=argv) as ctx:
+                seen["startup"] = ctx.startup_reason
+                for peer in ctx.required_peers():
+                    seen["statuses"].append(f03_common.issue_one(ctx, peer, "qa_echo").status)
+                ctx.bridge.cut("server", 600)
+                ev = ctx.bridge.wait_event(lambda e: e.get("ev") == "cut_end" and e.get("peer") == "server", 8000)
+                seen["cut_end"] = ev is not None
+                seen["statuses"].append(f03_common.issue_one(ctx, "server", "qa_echo").status)
+            return 2
+
+        registry: list = []
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "s_toma_witness_control"
+            _rc, witness = self._gate_with_stand_in_runner(honest, out_dir, registry)
+            self.assertIsNone(seen["startup"], seen)
+            self.assertTrue(seen["cut_end"], seen)
+            self.assertEqual(seen["statuses"], ["done", "done", "done"], seen)
+            self._assert_bridge_jsonl_equals_core_traffic(out_dir / "run", registry)
+            problems = witness.verify(out_dir, min_resolved_ops=3)
+            self.assertEqual(problems, [], f"testigo comun sobre trafico honesto: {problems[:5]!r}")
 
     # ---------------------------------------------------------------- T13 contra el peer falso (BLOQ 9)
     def test_e2e_t13_expired_lease_on_fake_peers_blocks_every_take_effect(self):
@@ -2955,7 +3056,8 @@ class TestSTomaOracleOffline(unittest.TestCase):
 
         Con el lease vencido quedan bloqueados el GO, las ordenes de actor, las cues, los RPC de S-toma y el movimiento
         de la camara; la limpieza de seguridad corre una vez y los dos observadores `continue` siguen observando sin
-        emitir. Falla mientras `fake_ext_take.py` sea un esqueleto (no entiende los verbos `take_*`)."""
+        emitir. Con el contexto cerrado, el testigo comun (`tests/e2e_witness.py`) respalda cada fila de `bridge.jsonl`.
+        Falla mientras `fake_ext_take.py` sea un esqueleto (no entiende los verbos `take_*`)."""
         import argparse
 
         args = argparse.Namespace(build="offline", both=True, ttl_ms=gate_core.DEFAULT_TTL_MS, retry_ms=gate_core.DEFAULT_RETRY_MS,
@@ -2964,7 +3066,8 @@ class TestSTomaOracleOffline(unittest.TestCase):
         self.assertEqual(gate_core.DEFAULT_LEASE_MS, 3000)
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp) / "ev"
-            with f03_common.PartContext(base_dir=base, part_name="run", spike_id="S-toma", args=args, argv=[]) as ctx:
+            # El testigo entra ANTES que el contexto: parchea la clase PartContext real que se instancia dentro.
+            with e2e_witness.Witness() as witness, f03_common.PartContext(base_dir=base, part_name="run", spike_id="S-toma", args=args, argv=[]) as ctx:
                 self.assertIsNone(ctx.startup_reason)
 
                 def call(peer, verb, s=None, n=None):
@@ -3008,6 +3111,10 @@ class TestSTomaOracleOffline(unittest.TestCase):
                     self.assertFalse([r for r in after if r["row_kind"] == "frame_sample" and r["sandbox_cam_active_b"] == 1 and r[tick_key] > expire + 50.0], peer)
                 self.assertEqual(sum(1 for r in rows_s if r["row_kind"] == "cleanup_done"), 1)
                 self.assertEqual(sum(1 for r in rows_c if r["row_kind"] == "cli_safety_exit"), 1)
+            # Testigo comun, con el contexto ya cerrado (peers parados y su traza copiada): cada fila de bridge.jsonl salio
+            # de una orden encolada, de HTTP servido por socket o del corte, y casa con la traza de los peers.
+            problems = witness.verify(base)
+            self.assertEqual(problems, [], f"testigo comun de los e2e ({len(problems)}): {problems[:5]!r}")
 
 
 _PATCHED: dict = {}
