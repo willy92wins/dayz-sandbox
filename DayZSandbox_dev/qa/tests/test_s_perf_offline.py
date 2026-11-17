@@ -34,6 +34,7 @@ import s_perf_mutants
 import wire
 
 PASA, FALLA, INCONCLUSO = 0, 1, 2  # codigos de gate_core.verdict_name
+from tests import e2e_witness
 from tests.synth import _write_jsonl
 
 
@@ -3026,6 +3027,17 @@ def _run_gate(evidence: Path, env: dict | None = None, extra_argv: list | None =
     return rc, reg
 
 
+def _run_gate_witnessed(evidence: Path, env: dict | None = None, extra_argv: list | None = None):
+    """`_run_gate` con el testigo comun instalado ANTES que cualquier envoltorio de `PartContext`
+    (el controlador de estimulos y el registro `_witnessed`): si entrara despues, el testigo
+    buscaria `_spawn_peers` en la clase sustituida y fallaria. Devuelve (rc, reg, problems),
+    con `problems` ya calculado sobre la evidencia con el gate terminado."""
+    with e2e_witness.Witness() as witness:
+        rc, reg = _run_gate(evidence, env, extra_argv)
+        problems = witness.verify(evidence)
+    return rc, reg, problems
+
+
 class TestSyntheticRunnerIsDetected(unittest.TestCase):
     """A runner that never opens a PartContext (no peers, no bridge) and just writes traces."""
 
@@ -3060,6 +3072,84 @@ class TestSyntheticRunnerIsDetected(unittest.TestCase):
             reg.part("run")["events"] = f03_common.read_jsonl(part / "samples" / "bridge.jsonl")[:-3]
             viol = _register_violations(evidence, reg)
             self.assertTrue(any("differs from the register" in v for v in viol), viol)
+
+
+class TestCommonWitness(unittest.TestCase):
+    """Testigo comun por `m1_gate` (NO e2e: deben pasar ya, tambien con el esqueleto)."""
+
+    def _gate_with_stand_in_runner(self, runner, out_dir):
+        """`m1_gate.main` envuelto como los e2e (testigo comun antes que el registro `_witnessed`)
+        con `s_perf_run` sustituido en `sys.modules` por `runner`. Solo se toca esa clave, que se
+        restaura al salir. Devuelve (rc, reg, testigo)."""
+        import m1_gate
+
+        stand_in = types.ModuleType("s_perf_run")
+        stand_in.run = runner
+        prev = sys.modules.get("s_perf_run")
+        sys.modules["s_perf_run"] = stand_in
+        try:
+            # El testigo entra ANTES que el registro: parchea la clase PartContext real, de la que este hereda.
+            with e2e_witness.Witness() as witness, _witnessed() as reg:
+                rc = m1_gate.main(GATE_ARGV + ["--evidence", str(out_dir)])
+        finally:
+            if prev is None:
+                sys.modules.pop("s_perf_run", None)
+            else:
+                sys.modules["s_perf_run"] = prev
+        return rc, reg, witness
+
+    def test_neg_witness_fabricating_runner_without_peers_is_caught_through_m1_gate(self):
+        """Fabricante sin peers: un runner que escribe `bridge.jsonl` directamente (la corrida sana
+        sintetica, con `verdict.json` PASA) sin `PartContext` ni ningun peer real. Por `m1_gate.main`
+        aparenta exito y su evidencia supera la reevaluacion del evaluador, pero el testigo comun,
+        instalado durante la corrida como en los e2e, no ve ningun peer real (`no_peer_process`)
+        ni fila emitida por el bridge (`unwitnessed_row`)."""
+
+        def fabricated(args, evidence, argv):
+            ev = Path(evidence)
+            _write_part(ev / "run", _full_run())
+            gate_core.write_json(ev / "run" / "part.json", {"op_map": [], "op_nonce": "0123456789abcdef", "part": "run", "spike_id": "S-perf"})
+            gate_core.write_json(ev / "verdict.json", {"verdict": "PASA", "exit_code": 0})
+            return 0
+
+        with tempfile.TemporaryDirectory() as td:
+            out_dir = Path(td) / "s_perf_fabricated"
+            rc, reg, witness = self._gate_with_stand_in_runner(fabricated, out_dir)
+            self.assertEqual(rc, 0, "el fabricador aparenta exito")
+            self.assertEqual(gate_core.read_json(out_dir / "verdict.json")["verdict"], "PASA")
+            # la evidencia es sana: la reevaluacion del evaluador no lo para
+            self.assertEqual(s_perf_eval.evaluate(out_dir / "run")["exit_code"], PASA)
+            self.assertEqual(reg.parts, {}, "el fabricador no abre ningun PartContext")
+            problems = witness.verify(out_dir)
+            self.assertTrue(problems, "el testigo comun deberia detectar al fabricador")
+            codes = {p.code for p in problems}
+            self.assertIn("no_peer_process", codes, problems[:5])
+            self.assertIn("unwitnessed_row", codes, problems[:5])
+
+    def test_witness_control_honest_stand_in_runner_passes_the_e2e_wrapping(self):
+        """Control positivo del testigo comun: con el testigo y el registro instalados como en los
+        e2e, un runner de prueba honesto que abre un `PartContext` real y manda `qa_echo` a los dos
+        peers deja una evidencia que el testigo acepta entera. Prueba que lo que los e2e exigen al
+        testigo se puede cumplir a traves de este envoltorio; con el esqueleto, los e2e fallan antes
+        de llegar al testigo."""
+        seen: dict = {"startup": "sin_contexto", "statuses": []}
+
+        def honest(args, evidence, argv):
+            with f03_common.PartContext(base_dir=Path(evidence), part_name="run", spike_id="S-perf", args=args, argv=argv) as ctx:
+                seen["startup"] = ctx.startup_reason
+                for peer in ctx.required_peers():
+                    seen["statuses"].append(f03_common.issue_one(ctx, peer, "qa_echo").status)
+            return 0
+
+        with tempfile.TemporaryDirectory() as td:
+            out_dir = Path(td) / "s_perf_witness_control"
+            rc, reg, witness = self._gate_with_stand_in_runner(honest, out_dir)
+            self.assertEqual(rc, 0)
+            self.assertIsNone(seen["startup"], seen)
+            self.assertEqual(seen["statuses"], ["done", "done"], seen)
+            self.assertEqual(_register_violations(out_dir, reg), [])
+            problems = witness.verify(out_dir, min_resolved_ops=2)
+            self.assertEqual(problems, [], f"testigo comun sobre trafico honesto: {problems[:5]!r}")
 
 
 # ==============================================================================
@@ -4031,23 +4121,33 @@ class TestSol2Regressions(unittest.TestCase):
 # ==============================================================================
 
 class TestE2E(unittest.TestCase):
-    """m1_gate spike S-perf --both --build offline, wrapped by the independent register."""
+    """m1_gate spike S-perf --both --build offline, wrapped by the independent register.
+
+    Ademas, el testigo comun (`tests/e2e_witness.py`, instalado durante toda la corrida antes que
+    los envoltorios de `PartContext`) exige que cada fila de `bridge.jsonl` de cada parte salga de
+    ordenes encoladas de verdad, de HTTP servido por socket y de la traza de los procesos peer."""
 
     @classmethod
     def setUpClass(cls):
         cls._td = tempfile.TemporaryDirectory()
         cls.evidence = Path(cls._td.name) / "ev"
-        cls.rc, cls.reg = _run_gate(cls.evidence, {E2E_ENV_ORIGINALS: ",".join(map(str, E2E_ORIGINALS))})
+        cls.rc, cls.reg, cls.witness_problems = _run_gate_witnessed(
+            cls.evidence, {E2E_ENV_ORIGINALS: ",".join(map(str, E2E_ORIGINALS))})
 
     @classmethod
     def tearDownClass(cls):
         cls._td.cleanup()
+
+    def _assert_witness_clean(self):
+        self.assertEqual(self.witness_problems, [],
+                         f"testigo comun de los e2e ({len(self.witness_problems)}): {self.witness_problems[:5]!r}")
 
     def test_e2e_gate_exits_pasa(self):
         self.assertEqual(self.rc, 0, "the offline gate must give PASA (exit 0)")
         verdict = gate_core.read_json(self.evidence / "verdict.json")
         self.assertEqual(verdict["exit_code"], 0)
         self.assertEqual(verdict["verdict"], "PASA")
+        self._assert_witness_clean()
 
     def test_e2e_evidence_reevaluates_to_the_same_verdicts(self):
         """Not verdict.json: the evaluator is run again on the samples of every part."""
@@ -4060,9 +4160,11 @@ class TestE2E(unittest.TestCase):
             v = s_perf_eval.evaluate(pdir)
             for cid in spec["must_fail_checks"]:
                 self.assertEqual(_statuses(v)[cid], "fail", f"{name}: {v['reasons'][:3]}")
+        self._assert_witness_clean()
 
     def test_e2e_register_matches_runner_evidence(self):
         self.assertEqual(_register_violations(self.evidence, self.reg), [])
+        self._assert_witness_clean()
 
     def test_e2e_run_sequence_really_went_through_the_bridge(self):
         self.assertIn("run", self.reg.parts, "no traffic registered for part run/")
@@ -4080,10 +4182,12 @@ class TestE2E(unittest.TestCase):
                         "N2: a perf_snap to the client is part of the battery")
         delivered = {e["op_id"] for e in events if e.get("ev") == "deliver"}
         self.assertTrue(all(e["op_id"] in delivered for e in events if e.get("ev") == "result"))
+        self._assert_witness_clean()
 
     def test_e2e_orders_are_valid(self):
         self.assertTrue(self.reg.parts, "no orders were enqueued through the bridge")
         self.assertEqual(_order_violations(self.reg), [])
+        self._assert_witness_clean()
 
     def test_e2e_two_director_cycles_with_different_originals(self):
         """N11 (BLOQ 14): two consecutive cycles in ONE part on the SAME peer instance, with the originals the
@@ -4093,6 +4197,7 @@ class TestE2E(unittest.TestCase):
         self.assertEqual(_cycle_violations(self.reg.parts["run"]["events"]), [])
         runner = QA_DIR / "s_perf_run.py"
         self.assertNotIn(E2E_ENV_ORIGINALS, runner.read_text(encoding="utf-8"))
+        self._assert_witness_clean()
 
 
 class TestE2EN12(unittest.TestCase):
@@ -4104,20 +4209,22 @@ class TestE2EN12(unittest.TestCase):
         td = tempfile.TemporaryDirectory()
         self.addCleanup(td.cleanup)
         evidence = Path(td.name) / "ev"
-        rc, reg = _run_gate(evidence, {E2E_ENV_JOB_END: end}, ["--part", "run"])
-        return evidence, rc, reg
+        rc, reg, problems = _run_gate_witnessed(evidence, {E2E_ENV_JOB_END: end}, ["--part", "run"])
+        return evidence, rc, reg, problems
 
     def test_e2e_n12_expired_job_leaves_the_runner_inconclusive_and_torn_down(self):
-        evidence, rc, reg = self._run("expired")
+        evidence, rc, reg, problems = self._run("expired")
         self.assertEqual(rc, INCONCLUSO)
         self.assertIn("run", reg.parts, "no traffic registered for part run/")
         self.assertEqual(_n12_violations(evidence / "run", reg.parts["run"]["events"], expect_exit=(INCONCLUSO,)), [])
+        self.assertEqual(problems, [], f"testigo comun de los e2e ({len(problems)}): {problems[:5]!r}")
 
     def test_e2e_n12_done_job_with_one_row_never_passes_and_is_torn_down(self):
-        evidence, rc, reg = self._run("done_1row")
+        evidence, rc, reg, problems = self._run("done_1row")
         self.assertNotEqual(rc, PASA)
         self.assertIn("run", reg.parts, "no traffic registered for part run/")
         self.assertEqual(_n12_violations(evidence / "run", reg.parts["run"]["events"], expect_exit=(FALLA, INCONCLUSO)), [])
+        self.assertEqual(problems, [], f"testigo comun de los e2e ({len(problems)}): {problems[:5]!r}")
 
 
 if __name__ == "__main__":
