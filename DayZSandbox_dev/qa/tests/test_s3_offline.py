@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -27,6 +28,7 @@ import gate_core
 import s3_eval
 import s3_mutants
 import wire
+from tests import e2e_witness
 
 QA_DIR = Path(__file__).resolve().parents[1]
 DEV_ROOT = QA_DIR.parent
@@ -841,8 +843,7 @@ class Case:
                   expected_cmd_id=1109.0),
         ]
         never = self.add_job("s3_never", "act_emote_run", args, main_rows, E_NCOLS, E_SCOLS,
-                             "actor:actor_1", start, end, state="stopped")
-        stop_never = self.add_stop("s3_stop_never", "s3_never")
+                             "actor:actor_1", start, end, state="done")
         pstart, pend = self._alloc(3000)
         post_args = _pack_args({"emote_key": "nod", "test_case": "post_stop_watch", "actor_id": "actor_1"},
                                {"sample_step_ms": 250.0, "post_watch_ms": 3000.0})
@@ -862,7 +863,6 @@ class Case:
             if check[1]:
                 self.scenario.append({"check": check[0], "kind": "never_starts", "actor_id": "actor_1",
                                       "start_op_id": never["start_id"], "page_op_ids": never["page_ids"],
-                                      "stop_op_id": stop_never,
                                       "post_watch_start_op_id": post_never["start_id"],
                                       "post_watch_page_op_ids": post_never["page_ids"], "t_ms": self._t()})
 
@@ -1674,6 +1674,79 @@ _MUTANT_DETAILS = {
 }
 
 
+class S3Round5RegressionTests(S3EvidenceTestBase):
+    """Ronda 5: puntos del implementador (1-3), BLOQ 14 y MEN 15."""
+
+    def test_reg_stop_check_not_mixing_bridge_and_peer_clocks(self):
+        # El enq del job_stop lleva t_ms del arnes (bridge, cerca de 0) y las
+        # filas tick_ms del peer (muy mayores): no son comparables. La
+        # correspondencia acreditada es end_tick_ms del job_read (peer).
+        case = self.case()
+        case.build(checks={"S3-00", "S3-08", "S3-09"})
+        case.ops["s3_stop_after"]["t"] = 1.0
+        case.ops["s3_stop_before"]["t"] = 1.0
+        verdict = self.evaluate(case, part_name="reg-clock-offset")
+        self.assertEqual(_check(verdict, "S3-08")["status"], "pass", verdict)
+        self.assertEqual(_check(verdict, "S3-09")["status"], "pass", verdict)
+
+    def test_reg_never_starts_closes_done_without_stop(self):
+        case = self.case()
+        case.build(checks={"S3-00", "S3-08", "S3-09"})
+        never_rows = [r for r in case.scenario if r.get("kind") == "never_starts"]
+        self.assertTrue(never_rows)
+        for row in never_rows:
+            self.assertNotIn("stop_op_id", row, row)
+        self.assertEqual(case.jobs["s3_never"]["state"], "done")
+        verdict = self.evaluate(case, part_name="reg-never-done")
+        self.assertEqual(_check(verdict, "S3-08")["status"], "pass", verdict)
+        self.assertEqual(_check(verdict, "S3-09")["status"], "pass", verdict)
+
+    def test_reg_missing_adapter_stamp_is_missing_not_fail(self):
+        for label, mutate in (
+            ("empty", lambda c: _set_scalar_str(
+                c.ops["s3_00_observe"]["payload"], "adapter_ver", "")),
+            ("unstamped", lambda c: _set_scalar_str(
+                c.ops["s3_00_observe"]["payload"], "adapter_ver",
+                "dsbx-qa-exp1+unstamped")),
+        ):
+            with self.subTest(adapter_ver=label):
+                case = self.case()
+                case.build(checks={"S3-00"})
+                mutate(case)
+                verdict = self.evaluate(case, part_name=f"reg-stamp-{label}")
+                chk = self.assert_not_pass(verdict, "S3-00", ("missing",))
+                self.assertIn("artifact_unverified", chk["detail"])
+                self.assertEqual(verdict["exit_code"], 2, verdict)
+
+    def test_neg_men15_extra_gear_seen_in_observed_inventory(self):
+        # Sin tocar contadores: la prenda de mas esta en el inventario
+        # observado y solo eso ya pone S3-01 en fail por el vestuario.
+        case = self.case()
+        case.build(checks={"S3-00", "S3-01"})
+        _append_payload_row(
+            case.ops["s3_01_obs1"]["payload"],
+            {"x_m": 4520.0, "y_m": 0.0, "z_m": 10320.0, "health_01": 1.0},
+            {"actor_id": "actor_1", "real_class": "eAI_SurvivorM_Mirek",
+             "slot_name": "Armband", "item_class": "Armband_Red"},
+        )
+        verdict = self.evaluate(case, part_name="men15-extra-gear")
+        chk = self.assert_not_pass(verdict, "S3-01")
+        self.assertIn("wardrobe_before_reset", chk["detail"])
+
+    def test_neg_men15_roam_stand_still_seen_in_positions(self):
+        # Posiciones observadas inmoviles aunque los contadores reportados
+        # digan que hubo recorrido: el evaluador mide las posiciones.
+        case = self.case()
+        case.build(checks={"S3-00", "S3-05"})
+        rows = case.jobs["s3_05_urban"]["rows"]
+        x0, z0 = rows[0]["x_m"], rows[0]["z_m"]
+        for row in rows:
+            row.update({"x_m": x0, "z_m": z0, "wp_x_m": x0, "wp_z_m": z0})
+        verdict = self.evaluate(case, part_name="men15-stand-still")
+        chk = self.assert_not_pass(verdict, "S3-05")
+        self.assertIn("path_below_forty", chk["detail"])
+
+
 class S3MutantTests(S3EvidenceTestBase):
     """Cada mutante de EXPECTED_MUTANTS sale exit 1 con sus must_fail_checks en fail."""
 
@@ -1716,13 +1789,14 @@ class S3MutantTests(S3EvidenceTestBase):
 class S3E2ETests(unittest.TestCase):
     """Extremo a extremo: el gate real produce evidencias que el evaluador reevalua."""
 
-    def _gate(self, tmp, *extra):
+    def _gate(self, tmp, *extra, witness=None):
         evidence = Path(tmp) / "evidence"
-        cmd = [sys.executable, str(QA_DIR / "m1_gate.py"), "spike", "S3",
-               "--both", "--build", "offline", "--evidence", str(evidence), *extra]
-        proc = subprocess.run(cmd, cwd=DEV_ROOT, capture_output=True, text=True,
-                              encoding="utf-8", timeout=600)
-        return proc, evidence
+        argv = ["spike", "S3", "--both", "--build", "offline",
+                "--evidence", str(evidence), *extra]
+        if witness is None:
+            return m1_gate.main(argv), evidence
+        with witness:
+            return m1_gate.main(argv), evidence
 
     def _parts(self, evidence):
         if not evidence.is_dir():
@@ -1755,19 +1829,22 @@ class S3E2ETests(unittest.TestCase):
             args = ev.get("args") or {}
             sk = list(args.get("sk") or [])
             sv = list(args.get("sv") or [])
-            self.assertIn("qa_fault", sk, ev)
-            qf = sv[sk.index("qa_fault")]
-            self.assertEqual(len(qf), wire.QA_FAULT_LEN, ev)
-            self.assertTrue(qf.isascii(), ev)
+            # El bridge retira qa_fault antes de registrar el enq
+            # (bridge_qa._strip_qa_fault): la orden honesta llega sin el.
+            self.assertNotIn("qa_fault", sk, ev)
             self.assertIn(ev.get("op_id"), delivered, ev)
 
     def test_e2e_full_run_reevaluate_and_orders(self):
         with tempfile.TemporaryDirectory() as tmp:
-            proc, evidence = self._gate(tmp)
-            self.assertEqual(proc.returncode, 0, proc.stderr)
+            w = e2e_witness.Witness()
+            rc, evidence = self._gate(tmp, witness=w)
+            self.assertEqual(rc, 0)
+            self.assertEqual(w.verify(evidence), [])
             parts = self._parts(evidence)
             self.assertTrue(parts, "el gate no dejo ninguna parte evaluable")
             self.assertIn("run", [p.name for p in parts])
+            root = gate_core.read_json(evidence / "verdict.json")
+            self.assertEqual(root["verdict"], "PASA", root)
             for part in parts:
                 stored = gate_core.read_json(part / "verdict.json")
                 fresh = s3_eval.evaluate(part, repo_root=REPO_TOP)
@@ -1777,15 +1854,132 @@ class S3E2ETests(unittest.TestCase):
 
     def test_e2e_evaluate_only_preserves_verdict(self):
         with tempfile.TemporaryDirectory() as tmp:
-            proc, evidence = self._gate(tmp)
-            self.assertEqual(proc.returncode, 0, proc.stderr)
+            w = e2e_witness.Witness()
+            rc, evidence = self._gate(tmp, witness=w)
+            self.assertEqual(rc, 0)
+            self.assertEqual(w.verify(evidence), [])
             parts = self._parts(evidence)
             self.assertTrue(parts, "el gate no dejo ninguna parte evaluable")
             before = {p.name: (p / "verdict.json").read_bytes() for p in parts}
-            proc, _ = self._gate(tmp, "--evaluate-only")
-            self.assertEqual(proc.returncode, 0, proc.stderr)
+            rc, _ = self._gate(tmp, "--evaluate-only")
+            self.assertEqual(rc, 0)
             for part in parts:
                 self.assertEqual((part / "verdict.json").read_bytes(), before[part.name], part.name)
+
+    def test_runner_without_peers_detected_by_witness(self):
+        # No es e2e: tiene que pasar ya. Un runner que escribe a mano la
+        # evidencia sana de Case, sin PartContext ni peers, pasa el gate
+        # pero el testigo comun lo detecta por no_peer_process.
+        with tempfile.TemporaryDirectory() as tmp:
+            root, head, core, exp = _make_repo(tmp)
+
+            def fabricator_run(args, evidence, argv):
+                ev = Path(evidence)
+                case = _new_case(root, head, core, exp)
+                case.build()
+                part = ev / "run"
+                case.write(part)
+                verdict = s3_eval.evaluate(part, repo_root=root)
+                gate_core.write_json(part / "verdict.json", verdict)
+                started = gate_core.utc_now()
+                gate_core.write_json(
+                    ev / "manifest.json",
+                    gate_core.make_manifest("spike", "S3", args, argv, started, gate_core.utc_now()),
+                )
+                gate_core.write_json(ev / "verdict.json", verdict)
+                return int(verdict["exit_code"])
+
+            fake_mod = types.ModuleType("s3_run")
+            fake_mod.run = fabricator_run
+            saved = sys.modules.get("s3_run")
+            sys.modules["s3_run"] = fake_mod
+            try:
+                ev_dir = Path(tmp) / "fabricated"
+                with e2e_witness.Witness() as w:
+                    rc = m1_gate.main(["spike", "S3", "--both", "--build", "offline",
+                                       "--evidence", str(ev_dir)])
+                self.assertEqual(rc, 0)
+                problems = w.verify(ev_dir)
+                codes = {p.code for p in problems}
+                self.assertIn("no_peer_process", codes, problems)
+                self.assertTrue(problems, problems)
+            finally:
+                if saved is None:
+                    sys.modules.pop("s3_run", None)
+                else:
+                    sys.modules["s3_run"] = saved
+
+    def test_reg_honest_order_without_qa_fault(self):
+        # Regresion honesta: el bridge retira qa_fault del enq registrado,
+        # asi que una orden sin esa clave tiene que validar.
+        with tempfile.TemporaryDirectory() as tmp:
+            part = Path(tmp) / "run"
+            (part / "samples").mkdir(parents=True)
+            gate_core.write_json(part / "manifest.json", {"params": {"ttl_ms": 5000}})
+            args = _pack_args({"mode": "ONCE"}, {"reach_timeout_ms": 30000.0})
+            sk = list(args["sk"])
+            sv = list(args["sv"])
+            idx = sk.index("qa_fault")
+            sk.pop(idx)
+            sv.pop(idx)
+            args["sk"] = sk
+            args["sv"] = sv
+            rows = [
+                {"ev": "hello", "http": 200, "peer": "server", "inst": "server-inst",
+                 "ok": True, "t_ms": 1.0},
+                {"ev": "enq", "op_id": "op-1", "peer": "server", "inst": "server-inst",
+                 "verb": "act_behaviour_run", "args": args, "t_ms": 2.0},
+                {"ev": "deliver", "op_id": "op-1", "peer": "server", "t_ms": 3.0},
+                {"ev": "result", "http": 200, "op_id": "op-1", "peer": "server",
+                 "t_ms": 4.0, "result": {"status": "done", "reason": ""}},
+            ]
+            _write_jsonl(part / "samples" / "bridge.jsonl", rows)
+            self._assert_orders_valid(part)
+
+    def test_e2e_lease_expired_blocks_effects_and_allows_cleanup(self):
+        # BLOQ 10 / E1: PartContext real con peers falsos; se corta el
+        # enlace mas alla de lease_ms y el trabajo muere failed/lease_expired
+        # sin efectos posteriores, y la limpieza local sigue funcionando.
+        args = argparse.Namespace(
+            build="offline", both=True, ttl_ms=1000, retry_ms=300,
+            lease_ms=600, hold_ms=300, seed=20261026, peer_timeout=20,
+            pbo=None, fault=None, server_profile=None, client_profile=None,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            with f03_common.PartContext(
+                base_dir=Path(tmp), part_name="run", spike_id="S3", args=args, argv=[]
+            ) as ctx:
+                self.assertIsNone(ctx.startup_reason)
+                base = f03_common.issue_one(ctx, "server", "act_observe", _pack_args())
+                self.assertEqual(base.status, "done", base)
+                base_props = base.payload["num"].get("world_props_n")
+                base_actors = base.payload["num"].get("world_actors_n")
+                base_mut = base.payload["num"].get("total_mutations_seq_n")
+                job = f03_common.issue_one(
+                    ctx, "server", "act_behaviour_run",
+                    _pack_args({"mode": "HOLD", "actor_id": "actor_1"},
+                               {"duration_ms": 60000.0, "sample_step_ms": 500.0}),
+                )
+                self.assertEqual(job.status, "done", job)
+                ctx.bridge.cut("server", ctx.lease_ms + 4000)
+                time.sleep((ctx.lease_ms + 800) / 1000.0)
+                blocked = f03_common.issue_one(
+                    ctx, "server", "act_scene_apply",
+                    _pack_args({"cap_mode": "normal"}, {"props_n": 2.0}),
+                    timeout_ms=800,
+                )
+                self.assertNotEqual(blocked.status, "done", blocked)
+                time.sleep(3.5)
+                paged = f03_common.read_job_pages(ctx, "server", job.op_id)
+                self.assertEqual(paged["state"], "failed", paged)
+                self.assertEqual(paged["reason"], "lease_expired", paged)
+                after = f03_common.issue_one(ctx, "server", "act_observe", _pack_args())
+                self.assertEqual(after.status, "done", after)
+                self.assertEqual(after.payload["num"].get("world_props_n"), base_props)
+                self.assertEqual(after.payload["num"].get("world_actors_n"), base_actors)
+                self.assertEqual(after.payload["num"].get("total_mutations_seq_n"), base_mut)
+                cleanup = f03_common.issue_one(ctx, "server", "act_reset", _pack_args())
+                self.assertEqual(cleanup.status, "done", cleanup)
 
 
 if __name__ == "__main__":

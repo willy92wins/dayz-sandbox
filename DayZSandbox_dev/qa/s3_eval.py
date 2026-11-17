@@ -44,7 +44,8 @@ Campos comunes: ``check`` (``S3-00``..``S3-12``) y ``kind``.
   ``"stale_callback_isolation"`` con ``actor_id``, ``start_op_id``,
   ``page_op_ids``, ``stop_op_id``, ``post_watch_start_op_id`` y
   ``post_watch_page_op_ids`` (estos dos ultimos pueden faltar solo en
-  ``interrupt_between_samples`` y ``stale_callback_isolation``).
+  ``interrupt_between_samples`` y ``stale_callback_isolation``;
+  ``never_starts`` no lleva ``stop_op_id``: cierra en ``done``).
 * S3-09: repite ``kind="never_starts"``, ``"cancel_before_start"`` o
   ``"cancel_after_start"`` con los mismos op ids que S3-08 (la union se hace
   por ``req_seq_n``; las filas retenidas del trabajo detenido y las del
@@ -1389,7 +1390,19 @@ def _cancel_positions(rows):
     return cancel_pos, cleanup_pos, ""
 
 
-def _stop_check(idx, srow, job):
+def _stop_check(idx, srow, job, kind=None):
+    if kind == "never_starts":
+        # Brief §2.3/§4: never_starts no recibe job_stop; el trabajo sigue en
+        # "running", vigila post_watch_ms y cierra en "done".
+        if job["meta"]["str"].get("state") != "done":
+            return False, "job_not_done"
+        end_tick = _num(job["meta"]["num"], "end_tick_ms")
+        if end_tick is not None:
+            for row in job["rows"]:
+                tick = _num(row, "tick_ms")
+                if tick is not None and tick > end_tick + DRAIN_MAX_MS:
+                    return False, "rows_changed_after_stop"
+        return True, ""
     op_id = srow.get("stop_op_id")
     enq = idx["enq"].get(op_id) if isinstance(op_id, str) else None
     if enq is None:
@@ -1409,11 +1422,14 @@ def _stop_check(idx, srow, job):
         return False, "stop_reason:" + str(body.get("reason"))
     if job["meta"]["str"].get("state") != "stopped":
         return False, "job_not_stopped"
-    stop_t = _num(enq, "t_ms")
-    if stop_t is not None:
+    # tick_ms de las filas y end_tick_ms del job_read son el reloj del peer;
+    # el t_ms del enq es el reloj del arnes (bridge). No se mezclan: la
+    # correspondencia acreditada es end_tick_ms, emitido por el mismo peer.
+    end_tick = _num(job["meta"]["num"], "end_tick_ms")
+    if end_tick is not None:
         for row in job["rows"]:
             tick = _num(row, "tick_ms")
-            if tick is not None and tick > stop_t + DRAIN_MAX_MS:
+            if tick is not None and tick > end_tick + DRAIN_MAX_MS:
                 return False, "rows_changed_after_stop"
     return True, ""
 
@@ -1441,7 +1457,7 @@ def _eval_s3_08(scen_rows, idx):
         case, err = _merge_case(idx, case_rows[0])
         if case is None:
             return _miss("S3-08", f"{kind}:{err}")
-        stop_ok, serr = _stop_check(idx, case_rows[0], case["job"])
+        stop_ok, serr = _stop_check(idx, case_rows[0], case["job"], kind)
         if stop_ok is None:
             return _miss("S3-08", f"{kind}:{serr}")
         if not stop_ok:
@@ -1604,7 +1620,7 @@ def _eval_s3_09(scen_rows, idx):
         case, err = _merge_case(idx, case_rows[0])
         if case is None:
             return _miss("S3-09", f"{kind}:{err}")
-        stop_ok, serr = _stop_check(idx, case_rows[0], case["job"])
+        stop_ok, serr = _stop_check(idx, case_rows[0], case["job"], kind)
         if stop_ok is None:
             return _miss("S3-09", f"{kind}:{serr}")
         if not stop_ok:
