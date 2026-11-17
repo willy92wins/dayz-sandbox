@@ -1,6 +1,6 @@
 """Evaluador puro y ciego de S-tiempo (brief §5, F0.3-0 §5.2, §6.1(12), Arbitraje N21-N22).
 
-Contrato de orden y solicitudes que las rondas 4 y 5 hacen explicito (el runner y la sonda lo tienen que cumplir):
+Contrato de orden y solicitudes que las rondas 4 a 6 hacen explicito (el runner y la sonda lo tienen que cumplir):
 
 - Cada ``env_set`` de escenario se encola con la solicitud del brief: ``baseline_init``, ``preset_a`` (dos veces),
   ``preset_b`` y ``partial_fog`` de la fixture (§7), y las seis de S4 (§4 S4a-S4c). Se comparan en forma efectiva: si
@@ -27,10 +27,25 @@ Contrato de orden y solicitudes que las rondas 4 y 5 hacen explicito (el runner 
   observacion de ``preset_a_set`` (brief §3.2 watch(2)): CONV si y solo si el resultado publica ``conv_b == 1.0``, su
   frame, su tick, ``dtsum_ms == 0.0`` y sus lecturas. Las filas no retroceden en ``frame``, ``tick_ms`` ni ``dtsum_ms``.
   La excepcion es una fila EVENT del frame de CONV con sus mismas lecturas, que no es una observacion sin converger.
+- Convergencia (Ronda 6): toda declaracion de convergencia cumple el predicado de §3.2(6) (brief:88) con las lecturas
+  del frame que la declara: el ``env_set`` con ``conv_b == 1.0``, la ``env_read`` con ``conv_frame == frame`` y la fila
+  CONV tienen ``|X_actual - X_forecast| <= 0.01`` en los tres fenomenos (actual frente a forecast, sin sustituir uno por
+  otro), ``weather_frozen_b == 1.0`` y ``mission_weather_b == 0.0`` (Sol 1 = Claude 2). Una vez observada, los sellos
+  ``conv_tick_ms``, ``conv_dtsum_ms`` y ``conv_frame`` son los mismos en todo resultado hasta el siguiente ``env_set``
+  aplicado (Sol 2). ``conv_b``, ``weather_frozen_b`` y ``mission_weather_b`` valen 0.0 o 1.0 en todo resultado, y los
+  ``_b`` de las filas tambien; todo ``conv_b`` distinto de 1.0 es una observacion sin converger (Claude 3).
 - Cobertura frente al contador independiente (Ronda 5, C3; arbitraje N21): el avance de ``frame`` de las filas entre
   CONV y FINAL va al menos a la mitad del ritmo del contador entre ``preset_a_set`` y ``s1_end_read``; si no, missing.
   En ``retail``/``diag`` cada ``job_read`` hecho con el trabajo en ``running`` ancla las filas a su ``frame_done``: las
   ``rows_total_n`` que ve son de frames ``<= frame_done``, la siguiente de un frame posterior, y no cambian despues.
+  Ronda 6 (Claude 1): esos ``job_read`` son obligatorios en partida (brief §4 S1, :110, la pagina 0 cada 5000 ms
+  mientras el trabajo corre): cada rodaja, de CONV al primer corte y entre cortes consecutivos, tiene al menos uno por
+  el ``frame_done`` de su sobre; si falta, ENV-02 sale missing, nunca pass. ``sim_run_ms`` y ``sim_dt_ms`` son solo de
+  ``offline`` (brief §3.1).
+- Cobertura y fallos (Ronda 6, punto 6): en ENV-01 y ENV-02 una falta de cobertura (missing) no tapa un fail posterior;
+  se anota y se siguen mirando las reglas de fail, y solo si no hay ninguna sale missing.
+- S3 (Ronda 6, MEN 3 de Sol): el avance antes de ``partial_fog`` se mide desde ``b_set`` (``partial_read.tick_ms -
+  b_set.set_tick_ms >= 120000`` y fecha ``>= 14:32``, brief §4 S3 y §5 ENV-03(c)), no desde ``b_read``.
 - Sobre del nucleo (Ronda 5, C4): en ``retail``/``diag`` todo resultado ``env_set``/``env_read`` publica ``tick_ms`` a
   50 ms o menos de ``done_ms`` y ``frame == frame_done``: el nucleo los toma en el mismo frame (``DSBX_QA_Probe.c:356-358``
   y ``:1758-1759``) y ``frame`` es el ``m_Frame`` de la sonda (F0.3-0 §2.1). En ``offline`` no se comparan (D3).
@@ -1340,55 +1355,56 @@ def _eval_env_01(idx: dict, ops: dict, cases: dict, build: str) -> dict:
     if end_tick <= float(pa_num["tick_ms"]) or float(end_num["frame"]) <= float(pa_num["frame"]):
         return _chk("ENV-01", "fail", "s1_clock_did_not_advance")
 
+    # Ronda 6 (punto 6, MENOR de Claude): las faltas de cobertura no cortan la evaluacion. Se anota la primera (el mismo
+    # detalle que antes) y se siguen mirando las reglas de fail posteriores; un fail gana (brief §5 ENV-01: missing solo
+    # «si no hay violacion»).
+    pending_missing = ""
     conv_rows = [r for r in watch_rows if float(r["row_kind_n"]) == ROW_KIND_CONV]
     if not conv_rows:
-        return _chk("ENV-01", "missing", "missing_conv_row")
-    conv_row = conv_rows[0]
-    conv_tick_ms = float(conv_row["tick_ms"])
-    conv_dtsum_ms = float(conv_row["dtsum_ms"])
+        pending_missing = "missing_conv_row"
+    else:
+        conv_row = conv_rows[0]
+        conv_tick_ms = float(conv_row["tick_ms"])
+        conv_dtsum_ms = float(conv_row["dtsum_ms"])
 
-    periodic_final = [
-        r
-        for r in watch_rows
-        if float(r["row_kind_n"]) in (ROW_KIND_PERIODIC, ROW_KIND_FINAL) and float(r["tick_ms"]) >= conv_tick_ms
-    ]
-    prev_p_tick = conv_tick_ms
-    prev_p_dtsum = conv_dtsum_ms
-    prev_p_frame = float(conv_row["frame"])
-    max_step_ms = 0.0
-    for pr in periodic_final:
-        cur_tick = float(pr["tick_ms"])
-        cur_dtsum = float(pr["dtsum_ms"])
-        cur_frame = float(pr["frame"])
-        if cur_tick <= prev_p_tick or cur_dtsum <= prev_p_dtsum or cur_frame <= prev_p_frame:
-            return _chk("ENV-01", "fail", "constant_or_non_increasing_clock")
-        step_dt = max(cur_tick - prev_p_tick, cur_dtsum - prev_p_dtsum)
-        if step_dt > max_step_ms:
-            max_step_ms = step_dt
-        prev_p_tick = cur_tick
-        prev_p_dtsum = cur_dtsum
-        prev_p_frame = cur_frame
+        periodic_final = [
+            r
+            for r in watch_rows
+            if float(r["row_kind_n"]) in (ROW_KIND_PERIODIC, ROW_KIND_FINAL) and float(r["tick_ms"]) >= conv_tick_ms
+        ]
+        prev_p_tick = conv_tick_ms
+        prev_p_dtsum = conv_dtsum_ms
+        prev_p_frame = float(conv_row["frame"])
+        max_step_ms = 0.0
+        for pr in periodic_final:
+            cur_tick = float(pr["tick_ms"])
+            cur_dtsum = float(pr["dtsum_ms"])
+            cur_frame = float(pr["frame"])
+            if cur_tick <= prev_p_tick or cur_dtsum <= prev_p_dtsum or cur_frame <= prev_p_frame:
+                return _chk("ENV-01", "fail", "constant_or_non_increasing_clock")
+            step_dt = max(cur_tick - prev_p_tick, cur_dtsum - prev_p_dtsum)
+            if step_dt > max_step_ms:
+                max_step_ms = step_dt
+            prev_p_tick = cur_tick
+            prev_p_dtsum = cur_dtsum
+            prev_p_frame = cur_frame
 
-    # Cobertura de ventana en ENV-01 (si no hubo violacion previa, cualquier falta de cobertura -> missing)
-    if len(periodic_final) < 20:
-        return _chk("ENV-01", "missing", "fewer_than_20_periodic_rows")
-    if max_step_ms > 20000.0:
-        return _chk("ENV-01", "missing", "periodic_step_exceeded")
-
-    last_row = watch_rows[-1]
-    tick_ms_end = float(last_row["tick_ms"])
-    dtsum_ms_end = float(last_row["dtsum_ms"])
-    delta_tick_ms = tick_ms_end - conv_tick_ms
-    delta_dtsum_ms = dtsum_ms_end - conv_dtsum_ms
-    if delta_tick_ms < 300000.0 or delta_dtsum_ms < 300000.0:
-        return _chk("ENV-01", "missing", "window_shorter_than_300s")
-    if abs(delta_dtsum_ms - delta_tick_ms) / delta_tick_ms > 0.05:
-        return _chk("ENV-01", "missing", "dtsum_tick_drift_exceeded")
-
-    if build in ("retail", "diag"):
-        delta_h_ms = float(s1_end["res_t_ms"]) - float(pa_set["enq_t_ms"])
-        if delta_h_ms < 295000.0 or abs(delta_h_ms - delta_tick_ms) / delta_tick_ms > 0.05:
-            return _chk("ENV-01", "missing", "harness_clock_mismatch")
+        # Cobertura de ventana en ENV-01 (sin violacion, cualquier falta de cobertura -> missing)
+        last_row = watch_rows[-1]
+        delta_tick_ms = float(last_row["tick_ms"]) - conv_tick_ms
+        delta_dtsum_ms = float(last_row["dtsum_ms"]) - conv_dtsum_ms
+        if len(periodic_final) < 20:
+            pending_missing = "fewer_than_20_periodic_rows"
+        elif max_step_ms > 20000.0:
+            pending_missing = "periodic_step_exceeded"
+        elif delta_tick_ms < 300000.0 or delta_dtsum_ms < 300000.0:
+            pending_missing = "window_shorter_than_300s"
+        elif abs(delta_dtsum_ms - delta_tick_ms) / delta_tick_ms > 0.05:
+            pending_missing = "dtsum_tick_drift_exceeded"
+        elif build in ("retail", "diag"):
+            delta_h_ms = float(s1_end["res_t_ms"]) - float(pa_set["enq_t_ms"])
+            if delta_h_ms < 295000.0 or abs(delta_h_ms - delta_tick_ms) / delta_tick_ms > 0.05:
+                pending_missing = "harness_clock_mismatch"
 
     # BLOQ 6: Verificar que la convergencia declarada queda dentro del intervalo ya observado
     # conv_tick_ms no puede ser mayor al tick_ms de la lectura que la declara
@@ -1424,6 +1440,8 @@ def _eval_env_01(idx: dict, ops: dict, cases: dict, build: str) -> dict:
     if envelope_detail:
         return _chk("ENV-01", "fail", envelope_detail)
 
+    if pending_missing:
+        return _chk("ENV-01", "missing", pending_missing)
     return _chk("ENV-01", "pass", "ok")
 
 
@@ -1552,6 +1570,47 @@ def _same_observation(a: dict, b: dict) -> bool:
     return True
 
 
+# Ronda 6 (Sol 1 = Claude 2): umbral del predicado de convergencia de §3.2(6) (brief:88), 0.01, con la unica holgura del
+# redondeo de float32 de dos lecturas en [0, 1] (2 ulp de 1.0).
+_CONV_PRED_TOL = 0.01 + 2.0 * 2.0**-23
+# Ronda 6 (Claude 3): booleanos del brief §3.1, en {0.0, 1.0}, en cada resultado env_set/env_read y en cada fila.
+_RESULT_BOOL_KEYS = ("conv_b", "weather_frozen_b", "mission_weather_b")
+_ROW_BOOL_KEYS = ("weather_frozen_b", "mission_weather_b", "frozen_min_b", "mission_max_b")
+
+
+def _conv_predicate_holds(obs: dict) -> bool:
+    """Ronda 6 (Sol 1 = Claude 2): el predicado de convergencia de §3.2(6) con las lecturas de una observacion de un frame
+    (resultado o fila): |X_actual - X_forecast| <= 0.01 en los tres fenomenos, weather_frozen_b == 1.0 y
+    mission_weather_b == 0.0. Compara el actual y el forecast publicados, sin sustituir uno por otro."""
+    for p in PHENOMENA_KEYS:
+        if abs(float(obs[f"{p}_actual"]) - float(obs[f"{p}_forecast"])) > _CONV_PRED_TOL:
+            return False
+    return float(obs["weather_frozen_b"]) == 1.0 and float(obs["mission_weather_b"]) == 0.0
+
+
+def _running_job_read_frames(idx: dict, watch_op_id: str | None) -> list[float]:
+    """Ronda 6 (Claude 1): frame_done de cada job_read del trabajo de env_watch_start hecho con el trabajo en running."""
+    if not isinstance(watch_op_id, str) or not watch_op_id:
+        return []
+    w_res, _w_err = _resolve_op(idx, watch_op_id)
+    if w_res is None or w_res["status"] != "done" or not w_res["payload_valid"]:
+        return []
+    job_id = str(w_res["payload"]["str"].get("job") or watch_op_id)
+    frames: list[float] = []
+    for enq_ev in idx["enq_list"]:
+        if enq_ev.get("peer") != "server" or enq_ev.get("verb") != "job_read":
+            continue
+        s_map, _n_map = _unpack_enq_args(enq_ev)
+        if s_map.get("job") != job_id:
+            continue
+        jr, _jr_err = _resolve_op(idx, str(enq_ev.get("op_id")))
+        if jr is None or jr["status"] != "done" or not jr["payload_valid"]:
+            continue
+        if str(jr["payload"]["str"].get("state") or "") == "running":
+            frames.append(float(jr["frame_done"]))
+    return frames
+
+
 def _window_result_nums(idx: dict, set_op_id: str | None) -> list[dict]:
     """Ronda 5: payloads de los resultados env_set/env_read del server en la ventana de un env_set (el propio env_set y
     las ordenes hasta el env_set siguiente encolado al server), en orden del bridge, con status done y 24 escalares."""
@@ -1667,6 +1726,9 @@ def _eval_env_02(idx: dict, ops: dict, cases: dict, build: str) -> tuple[dict, d
             return _chk("ENV-02", "fail", "watch_seq_mismatch"), metrics
         if float(row["row_kind_n"]) not in VALID_ROW_KINDS:
             return _chk("ENV-02", "fail", "invalid_row_kind"), metrics
+        # Ronda 6 (Claude 3): los booleanos de la fila (brief §3.1) valen 0.0 o 1.0.
+        if any(float(row[k]) not in (0.0, 1.0) for k in _ROW_BOOL_KEYS):
+            return _chk("ENV-02", "fail", f"watch_row_boolean_out_of_domain_at_seq_{idx_r}"), metrics
 
     # (a) Convergencia (row_kind_n == 1.0 CONV) en <= 1000.0 ms
     if any(float(r["row_kind_n"]) == ROW_KIND_CONV_TIMEOUT for r in watch_rows):
@@ -1698,6 +1760,10 @@ def _eval_env_02(idx: dict, ops: dict, cases: dict, build: str) -> tuple[dict, d
     conv_frame = float(conv_row["frame"])
     if not (0.0 <= conv_tick_ms - set_tick_ms <= 1000.0) or not (0.0 <= conv_dtsum_ms <= 1000.0):
         return _chk("ENV-02", "fail", "conv_row_outside_1000ms_budget"), metrics
+    # Ronda 6 (Sol 1 = Claude 2): la fila CONV declara la convergencia en su frame, asi que sus lecturas cumplen el
+    # predicado de §3.2(6) (actual frente a forecast, clima congelado, sin clima de mision).
+    if not _conv_predicate_holds(conv_row):
+        return _chk("ENV-02", "fail", "conv_row_predicate_not_met"), metrics
 
     # (b) Sostenimiento post-convergencia (ignora INIT 0.0, evalua CONV 1.0 y posteriores 3.0, 4.0, 5.0)
     for pos_r in range(conv_idx, len(watch_rows)):
@@ -1804,8 +1870,9 @@ def _eval_env_02(idx: dict, ops: dict, cases: dict, build: str) -> tuple[dict, d
     # Ronda 5 (C1, C2, S1 de Sol): toda convergencia declarada en la ventana de preset_a_set (la fila CONV y el
     # conv_frame/conv_tick_ms de los resultados con conv_b == 1.0) cae en un frame estrictamente posterior y en un tick no
     # anterior a toda observacion sin converger de la misma ventana: las filas anteriores a CONV y los resultados con
-    # conv_b == 0.0, incluido el de preset_a_set. Una fila EVENT del frame de CONV con sus mismas lecturas no es una
-    # observacion sin converger. Los pares entre resultados los mira tambien ENV-04; aqui se cruzan con las filas.
+    # conv_b != 1.0 (Ronda 6, Claude 3: todo valor distinto de 1 es una observacion sin converger), incluido el de
+    # preset_a_set. Una fila EVENT del frame de CONV con sus mismas lecturas no es una observacion sin converger. Los
+    # pares entre resultados los mira tambien ENV-04; aqui se cruzan con las filas.
     unconv_obs: list[tuple[float, float]] = []
     for pre_r in watch_rows[:conv_idx]:
         if (
@@ -1820,7 +1887,7 @@ def _eval_env_02(idx: dict, ops: dict, cases: dict, build: str) -> tuple[dict, d
     for w_num in _window_result_nums(idx, pa_id):
         if float(w_num["conv_b"]) == 1.0:
             conv_decl.append((float(w_num["conv_tick_ms"]), float(w_num["conv_frame"])))
-        elif float(w_num["conv_b"]) == 0.0:
+        else:
             unconv_obs.append((float(w_num["tick_ms"]), float(w_num["frame"])))
     if unconv_obs and (
         min(f for _t, f in conv_decl) <= max(f for _t, f in unconv_obs)
@@ -1846,15 +1913,19 @@ def _eval_env_02(idx: dict, ops: dict, cases: dict, build: str) -> tuple[dict, d
         prev_p_dtsum = float(pr["dtsum_ms"])
         prev_p_frame = float(pr["frame"])
 
+    # Ronda 6 (punto 6, MENOR de Claude): las faltas de cobertura no cortan la evaluacion. Se anota la primera (el mismo
+    # detalle que antes) y se siguen mirando las reglas de fail posteriores; un fail gana (brief §5 ENV-02(c): missing solo
+    # si no hay violacion).
+    pending_missing = ""
     last_row = watch_rows[-1]
     tick_ms_end = float(last_row["tick_ms"])
     dtsum_ms_end = float(last_row["dtsum_ms"])
     if float(last_row["row_kind_n"]) != ROW_KIND_FINAL:
-        return _chk("ENV-02", "missing", "missing_final_row"), metrics
+        pending_missing = pending_missing or "missing_final_row"
     if (tick_ms_end - conv_tick_ms) < 300000.0 or (dtsum_ms_end - conv_dtsum_ms) < 300000.0:
-        return _chk("ENV-02", "missing", "sustained_window_shorter_than_300s"), metrics
+        pending_missing = pending_missing or "sustained_window_shorter_than_300s"
     if len(periodic_final) < 20:
-        return _chk("ENV-02", "missing", "fewer_than_20_periodic_rows"), metrics
+        pending_missing = pending_missing or "fewer_than_20_periodic_rows"
 
     # Ronda 5 (C3, arbitraje N21: «contra el contador independiente frame»): el avance de frame de las filas entre CONV y
     # FINAL no puede ir a menos de la mitad del ritmo del contador entre preset_a_set y s1_end_read, dos lecturas que no
@@ -1865,17 +1936,30 @@ def _eval_env_02(idx: dict, ops: dict, cases: dict, build: str) -> tuple[dict, d
     rows_frames = float(last_row["frame"]) - conv_frame
     ind_frames = end_frame - set_frame
     if ind_ticks <= 0.0 or rows_ticks <= 0.0 or 2.0 * rows_frames * ind_ticks < ind_frames * rows_ticks:
-        return _chk("ENV-02", "missing", "watch_frame_rate_below_independent_counter"), metrics
+        pending_missing = pending_missing or "watch_frame_rate_below_independent_counter"
 
-    # Ronda 5 (C3): en partida, cada job_read hecho con el trabajo en running ancla las filas al m_Frame del nucleo.
     if build in ("retail", "diag"):
+        # Ronda 6 (Claude 1): en partida los job_read en running son obligatorios (brief §4 S1, :110: la pagina 0 cada
+        # 5000 ms mientras el trabajo corre). Cada rodaja, de CONV al primer corte y entre cortes consecutivos, tiene al
+        # menos uno, contado por el frame_done de su sobre (m_Frame del nucleo). Si falta, la cobertura frente al contador
+        # independiente no esta acreditada: missing, nunca pass.
+        run_frames = _running_job_read_frames(idx, ops.get("watch_op_id"))
+        slice_start = conv_frame
+        for pr in periodic_final:
+            slice_end = float(pr["frame"])
+            if not any(slice_start <= f < slice_end for f in run_frames):
+                seq_label = int(float(pr["seq_n"]))
+                pending_missing = pending_missing or f"running_job_read_missing_before_seq_{seq_label}"
+                break
+            slice_start = slice_end
+        # Ronda 5 (C3): cada job_read hecho con el trabajo en running ancla las filas al m_Frame del nucleo.
         anchor_detail = _running_job_read_anchor_violation(idx, ops.get("watch_op_id"), watch_rows)
         if anchor_detail:
             return _chk("ENV-02", "fail", anchor_detail), metrics
 
     total_slice_dur = sum(float(r["slice_dur_dtsum_ms"]) for r in periodic_final)
     if abs(total_slice_dur - (dtsum_ms_end - conv_dtsum_ms)) > 1.0:
-        return _chk("ENV-02", "missing", "slice_dur_sum_mismatch"), metrics
+        pending_missing = pending_missing or "slice_dur_sum_mismatch"
 
     prev_cut_frame = conv_frame
     prev_cut_tick = conv_tick_ms
@@ -1896,11 +1980,11 @@ def _eval_env_02(idx: dict, ops: dict, cases: dict, build: str) -> tuple[dict, d
             or not _is_exact_int_number(expected_frames)
             or int(slice_frames) != int(expected_frames)
         ):
-            return _chk("ENV-02", "missing", "incomplete_frame_coverage"), metrics
-        if int(slice_frames) < min_frames:
-            return _chk("ENV-02", "missing", "slice_frames_below_minimum"), metrics
+            pending_missing = pending_missing or "incomplete_frame_coverage"
+        elif int(slice_frames) < min_frames:
+            pending_missing = pending_missing or "slice_frames_below_minimum"
         if slice_max_dt <= 0.0 or slice_max_dt > 1000.0:
-            return _chk("ENV-02", "missing", "slice_max_dt_exceeded"), metrics
+            pending_missing = pending_missing or "slice_max_dt_exceeded"
 
         # BLOQ 5 y R1.5: la rodaja suma slice_frames_n dt, ninguno mayor que slice_max_dt_ms, asi que su duracion no
         # puede pasar de frames * max_dt. Sin margen porcentual: la unica holgura es el redondeo de la acumulacion en
@@ -1923,7 +2007,11 @@ def _eval_env_02(idx: dict, ops: dict, cases: dict, build: str) -> tuple[dict, d
     for ev_r in watch_rows:
         if float(ev_r["row_kind_n"]) == ROW_KIND_EVENT:
             if float(ev_r["slice_frames_n"]) != 1.0 or float(ev_r["slice_max_dt_ms"]) > 1000.0:
-                return _chk("ENV-02", "missing", "bad_event_row_slice_meta"), metrics
+                pending_missing = pending_missing or "bad_event_row_slice_meta"
+                break
+
+    if pending_missing:
+        return _chk("ENV-02", "missing", pending_missing), metrics
 
     # Ronda 4 (S1/C1): la receta publicada sale de la solicitud observada de preset_a_set (ya contrastada con el brief) y
     # de lo observado en la ventana (weather_frozen_b y mission_weather_b); limits y rain_thresholds los fija la extension.
@@ -2066,7 +2154,11 @@ def _eval_env_03(idx: dict, ops: dict, cases: dict) -> dict:
     p_set_tick = float(p_set_num["set_tick_ms"])
     p_read_tick = float(p_read_num["tick_ms"])
 
-    if (p_read_tick - b_set_tick) < 120000.0 or (p_read_tick - float(b_read_num["tick_ms"])) < 120000.0:
+    # Ronda 6 (MEN 3 de Sol, FALLA falso): el avance se mide desde b_set, como manda el brief (§4 S3, :117: tick_ms -
+    # b_set.set_tick_ms >= 125000 ms; §5 ENV-03(c): partial_read.tick_ms - b_set.set_tick_ms >= 120000 ms y fecha >= 14:32).
+    # No se exige ademas desde b_read: la lectura de cierre puede llegar segundos despues de b_set. Siguen las dos
+    # lecturas independientes (b_read y partial_read) y la comprobacion de fecha frente a preset_b.
+    if (p_read_tick - b_set_tick) < 120000.0:
         return _chk("ENV-03", "fail", "partial_fog_insufficient_tick_advance")
 
     try:
@@ -2074,7 +2166,7 @@ def _eval_env_03(idx: dict, ops: dict, cases: dict) -> dict:
     except ValueError:
         return _chk("ENV-03", "fail", "partial_read_invalid_date")
 
-    if (p_read_min - preset_b_min) < 2.0 or (p_read_min - b_read_min) < 2.0:
+    if (p_read_min - preset_b_min) < 2.0:
         return _chk("ENV-03", "fail", "partial_fog_insufficient_date_advance")
 
     if (
@@ -2118,6 +2210,10 @@ def _env_state_sequence_violation(idx: dict, ops: dict, build: str) -> tuple[str
       deshace dentro de la ventana. El tick no es estricto: dos frames pueden compartir tick_ms en float32.
     - Ronda 5: un env_set que declara convergencia la declara en su propio frame (brief §3.2(6): conv_frame == frame,
       conv_tick_ms == set_tick_ms y conv_dtsum_ms == 0.0).
+    - Ronda 6: conv_b, weather_frozen_b y mission_weather_b valen 0.0 o 1.0, y todo conv_b distinto de 1.0 es una
+      observacion sin converger (Claude 3); una convergencia declarada en el frame del propio resultado cumple con sus
+      lecturas el predicado de §3.2(6) (Sol 1 = Claude 2); y los sellos conv_tick_ms, conv_dtsum_ms y conv_frame no
+      cambian dentro de la ventana una vez observada la convergencia (Sol 2).
     En offline los peers nacen con cada parte (PartContext los lanza), asi que el contador parte de 0. En partida el
     servidor es el mismo para todas las partes: el contador se ancla en una observacion anterior a s0_set (la env_read de
     ancla, brief §4 S0 y su enmienda del 2026-11-17), y sin ella el incremento de s0_set no se puede acreditar y ENV-04
@@ -2131,11 +2227,11 @@ def _env_state_sequence_violation(idx: dict, ops: dict, build: str) -> tuple[str
     last_mark: float | None = None
     prev_tick: float | None = None
     prev_frame: float | None = None
-    # Ronda 5 (C1, C2): extremos de la ventana actual. unconv_max = (tick, frame) maximos de las observaciones sin
-    # converger; conv_min = (conv_tick_ms, conv_frame) minimos de las convergencias declaradas. Todos los pares casan si y
-    # solo si casan estos extremos.
+    # Ronda 5 (C1, C2) y Ronda 6 (Sol 2): estado de la ventana actual. unconv_max = (tick, frame) maximos de las
+    # observaciones sin converger; conv_stamps = (conv_tick_ms, conv_dtsum_ms, conv_frame) de la convergencia declarada,
+    # que no cambian hasta el siguiente env_set aplicado. Todos los pares casan si y solo si casan estos extremos.
     unconv_max: tuple[float, float] | None = None
-    conv_min: tuple[float, float] | None = None
+    conv_stamps: tuple[float, float, float] | None = None
     unanchored_s0 = False
     ordinal = 0
     for enq_ev in idx["enq_list"]:
@@ -2151,13 +2247,16 @@ def _env_state_sequence_violation(idx: dict, ops: dict, build: str) -> tuple[str
                 expected_count = None
                 last_mark = None
                 unconv_max = None
-                conv_min = None
+                conv_stamps = None
             continue
         if ro["status"] != "done" or not ro["payload_valid"]:
             continue
         num = ro["payload"]["num"]
         if not _has_exact_24_scalars(num):
             continue
+        # Ronda 6 (Claude 3): conv_b, weather_frozen_b y mission_weather_b valen 0.0 o 1.0 (brief §3.1).
+        if any(float(num[k]) not in (0.0, 1.0) for k in _RESULT_BOOL_KEYS):
+            return "fail", f"env_boolean_out_of_domain_at_{label}"
         tick = float(num["tick_ms"])
         frame = float(num["frame"])
         count = float(num["env_set_count_n"])
@@ -2191,7 +2290,7 @@ def _env_state_sequence_violation(idx: dict, ops: dict, build: str) -> tuple[str
             expected_count = count
             last_mark = mark
             unconv_max = None
-            conv_min = None
+            conv_stamps = None
         else:
             if expected_count is not None and count != expected_count:
                 return "fail", (
@@ -2203,17 +2302,21 @@ def _env_state_sequence_violation(idx: dict, ops: dict, build: str) -> tuple[str
                 expected_count = count
             if last_mark is None:
                 last_mark = mark
-        conv_b = float(num["conv_b"])
-        if conv_b == 1.0:
-            c_tick = float(num["conv_tick_ms"])
-            c_frame = float(num["conv_frame"])
-            if unconv_max is not None and (c_frame <= unconv_max[1] or c_tick < unconv_max[0]):
+        if float(num["conv_b"]) == 1.0:
+            stamps = (float(num["conv_tick_ms"]), float(num["conv_dtsum_ms"]), float(num["conv_frame"]))
+            # Ronda 6 (Sol 1 = Claude 2): si la convergencia se declara en el frame de este resultado (el env_set que
+            # converge en su frame, o una env_read con conv_frame == frame), sus lecturas cumplen el predicado de §3.2(6).
+            if stamps[2] == frame and not _conv_predicate_holds(num):
+                return "fail", f"env_conv_predicate_not_met_at_{label}"
+            # Ronda 6 (Sol 2): los sellos son los del primer frame convergido y no cambian hasta el siguiente env_set.
+            if conv_stamps is not None and stamps != conv_stamps:
+                return "fail", f"env_conv_stamps_changed_at_{label}"
+            if unconv_max is not None and (stamps[2] <= unconv_max[1] or stamps[0] < unconv_max[0]):
                 return "fail", f"env_conv_before_unconverged_observation_at_{label}"
-            conv_min = (
-                (c_tick, c_frame) if conv_min is None else (min(conv_min[0], c_tick), min(conv_min[1], c_frame))
-            )
-        elif conv_b == 0.0:
-            if conv_min is not None and (conv_min[1] <= frame or conv_min[0] < tick):
+            conv_stamps = stamps
+        else:
+            # Ronda 6 (Claude 3): todo conv_b distinto de 1.0 es una observacion sin converger.
+            if conv_stamps is not None and (conv_stamps[2] <= frame or conv_stamps[0] < tick):
                 return "fail", f"env_conv_before_unconverged_observation_at_{label}"
             unconv_max = (
                 (tick, frame) if unconv_max is None else (max(unconv_max[0], tick), max(unconv_max[1], frame))
