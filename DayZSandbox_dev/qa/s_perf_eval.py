@@ -143,14 +143,18 @@ EXPECTED ``samples/`` SCHEMA AND ENFORCE API PROVENANCE
         ``children_alive_n``, ``entities_alive_n``, ``census_dynamic_n``,
         ``census_foreign_n``, ``director_orig_allow_damage_b``,
         ``director_allow_damage_b``, ``foreign_injected_b``, ``tick_ms``,
-        ``frame``, ``avg_fps_now``, and (N6) the foreign-item identities observed separately:
+        ``frame``, ``avg_fps_now``, ``census_foreign_id_n`` (identity of the foreign entity
+        observed by the independent census in N4, before and after the rejection), and (N6)
+        the foreign-item identities observed separately:
         ``foreign_chest_id_n`` / ``foreign_garment_id_n`` (engine identities of the two Rag,
         from ``GetID()``/``GetNetworkID``), ``foreign_chest_container_n`` /
         ``foreign_garment_container_n`` (``entity_idx_n`` of the SeaChest and of the actor
-        whose garment holds each item), and ``foreign_sig_n`` which MUST equal
-        ``foreign_chest_id_n * 10000 + foreign_garment_id_n``. The ids are > 0 and distinct
-        on injection, identical after partial cleanup iff the SAME two Rag survived, and
-        all zero once they are retired. A bare ``foreign_sig_n`` assertion is not evidence.
+        whose garment holds each item). Identities are exported as SEPARATE fields, each an
+        exact integer in float32 (< 2**24), from ``GetNetworkID()``/``GetID()`` of the engine,
+        and compared as a set of (container, item) pairs with no encoded sum (D1: the old
+        ``chest_id*10000+garment_id`` signature does not fit the float32 wire). The ids are
+        > 0 and distinct on injection, identical after partial cleanup iff the SAME two Rag
+        survived, and all zero once they are retired.
         Checkpoint rows are bound to the window by SERVER time (``tick_ms``), their identities
         (``entity_idx_n``) are unique per snapshot and stable across snapshots, and the
         per-category counts of the headers must equal the reconstruction from the rows.
@@ -230,7 +234,7 @@ DEFAULT_MODSET_FIXTURE = (
     Path(__file__).resolve().parent / "fixtures" / "s_perf_modset.json"
 )
 
-# Geometry constants (S-perf brief §2.2.2)
+# Geometry constants (S-perf brief Â§2.2.2)
 CENTER_POS = (7500.0, 300.0, 7500.0)
 DIRECTOR_POS = (7500.0, 300.0, 7495.0)
 CLEAR_RADIUS_M = 65.0
@@ -240,16 +244,16 @@ ROAM_SQUARE_RADIUS_M = 6.0
 CREATURE_SWAY_RADIUS_M = 1.5
 MIN_ACTOR_NEIGHBOR_SEP_M = 3.0
 
-# Spawn flags (S-perf brief §2.1.2, #11)
+# Spawn flags (S-perf brief Â§2.1.2, #11)
 SPAWN_FLAGS_OBJ = 12583972
 SPAWN_FLAGS_AI = 12586020
 FORBIDDEN_SPAWN_FLAG = 33554432
 
-# Emote constants (S-perf brief §2.1.2)
+# Emote constants (S-perf brief Â§2.1.2)
 EMOTE_CLAP_ID = 39
 EMOTE_CB_CMD_CLAP = 1101
 
-# Approved floor metric (#28, Q9) and window parameters (S-perf brief §2.1, §5)
+# Approved floor metric (#28, Q9) and window parameters (S-perf brief Â§2.1, Â§5)
 FLOOR_FPS = 35.0
 WARMUP_MIN_MS = 30000.0
 WINDOW_MIN_MS = 60000.0
@@ -262,7 +266,7 @@ FPS_REL_TOL = 0.10
 DTSUM_DRIFT_TOL = 0.02
 HARNESS_DRIFT_TOL = 0.05
 
-# Continuous activity thresholds (S-perf brief §5, §11, Arbitraje N3 & N5)
+# Continuous activity thresholds (S-perf brief Â§5, Â§11, Arbitraje N3 & N5)
 ROAM_MIN_STEP_M = 0.05
 CREATURES_MIN_STEP_M = 0.01
 ROAM_QUARTER_MIN_M = 2.0
@@ -404,7 +408,7 @@ N5_REQUIRED_REASONS = (
 
 
 # ---------------------------------------------------------------------------
-# Geometry functions (S-perf brief §2.2.2)
+# Geometry functions (S-perf brief Â§2.2.2)
 # ---------------------------------------------------------------------------
 
 
@@ -462,7 +466,7 @@ def _box_to_box_dist_xz(
 
 
 def verify_geometry_spec(k: int = 3) -> dict[str, Any]:
-    """Verify §2.2.2 geometry separations and director distance for step index ``k``."""
+    """Verify Â§2.2.2 geometry separations and director distance for step index ``k``."""
     step_name = {0: "base", 1: "fixture", 2: "inc1", 3: "inc2"}.get(k, "inc2")
     spec = STEP_SPEC[step_name]
     dir_xz = (DIRECTOR_POS[0], DIRECTOR_POS[2])
@@ -683,6 +687,32 @@ def _merge_core_events(raw: list[Any]) -> tuple[list[dict[str, Any]], list[str]]
             )
     return out, viol
 
+
+
+def _foreign_pair_set(num: dict[str, Any]) -> set[tuple[int, int]] | None:
+    """(container, item) identity pairs of N4/N6, as separate exact integers (D1)."""
+    keys = ("foreign_chest_id_n", "foreign_garment_id_n",
+            "foreign_chest_container_n", "foreign_garment_container_n")
+    if any(not _is_finite_number(num.get(k)) for k in keys):
+        return None
+    vals = [float(num[k]) for k in keys]
+    if any(v != int(v) or not (0 <= v < 2**24) for v in vals):
+        return None
+    return {(int(vals[2]), int(vals[0])), (int(vals[3]), int(vals[1]))}
+
+
+def scan_perf_enforcescript_source(text: str) -> list[str]:
+    """Static scan of DSBX_QA_X_Perf.c (D1/C12, like PER-10 in s_persist_eval):
+    the N4/N6 foreign identities must come from GetNetworkID()/GetID() of the engine,
+    so a fixed identity cannot pass."""
+    out: list[str] = []
+    if "GetNetworkID" not in text and "GetID" not in text:
+        out.append("DSBX_QA_X_Perf.c: foreign identities do not come from GetNetworkID()/GetID()")
+    if "foreign_chest_id" not in text or "foreign_garment_id" not in text:
+        out.append("DSBX_QA_X_Perf.c: separate foreign_chest_id/foreign_garment_id fields missing")
+    if "* 10000" in text or "*10000" in text:
+        out.append("DSBX_QA_X_Perf.c: encoded chest_id*10000+garment_id signature is retired (D1)")
+    return out
 
 
 def _is_finite_number(val: Any) -> bool:
@@ -1062,12 +1092,20 @@ def _cp_geometry_violations(spec: dict[str, int], cp_idx: int, cp: dict[str, Any
     out: list[str] = []
     rows = cp["rows"]
     tag = f"cp={cp_idx}"
-    ordinals: dict[int, int] = {}
+    # Contractual spawn position is resolved by identity (entity_idx_n), never by
+    # row order: within each kind, entities sorted by entity_idx_n take spawn
+    # ordinals 0..n-1 in that order, so any row permutation keeps the verdict.
+    ordinal_of: dict[int, int] = {}
+    _by_kind: dict[int, list[int]] = {}
+    for r in rows:
+        _by_kind.setdefault(int(r["kind_code_n"]), []).append(int(r["entity_idx_n"]))
+    for _k, _ids in _by_kind.items():
+        for _ord, _eid in enumerate(sorted(_ids)):
+            ordinal_of[_eid] = _ord
     pts_by_kind: dict[int, list[tuple[float, float]]] = {}
     for r in rows:
         kind = int(r["kind_code_n"])
-        ordinal = ordinals.get(kind, 0)
-        ordinals[kind] = ordinal + 1
+        ordinal = ordinal_of[int(r["entity_idx_n"])]
         x, z = float(r["pos_x_m"]), float(r["pos_z_m"])
         pts_by_kind.setdefault(kind, []).append((x, z))
         if _dist_xz((x, z), (CENTER_POS[0], CENTER_POS[2])) > CLEAR_RADIUS_M + 1e-6:
@@ -1110,10 +1148,13 @@ def _cp_geometry_violations(spec: dict[str, int], cp_idx: int, cp: dict[str, Any
 
 def _cp_activity_violations(
     step_id: str, spec: dict[str, int], cps: list[dict[str, Any]], t0: float, t_end: float
-) -> list[str]:
+) -> tuple[list[str], bool]:
     """Continuity per temporal quarter, reconstructed from raw positions at the real server
-    times of the checkpoints (BLOQ 5): the four quarters are [t0 + j*span/4, t0 + (j+1)*span/4]."""
+    times of the checkpoints (BLOQ 5): the four quarters are [t0 + j*span/4, t0 + (j+1)*span/4].
+    Returns (violations, unresolved): an ambiguous emote attribution is unresolved
+    (missing, never pass), a proven empty quarter is a violation."""
     out: list[str] = []
+    unresolved = False
     span = t_end - t0
     bounds = [(t0 + span * j / 4.0, t0 + span * (j + 1) / 4.0) for j in range(4)]
     series: dict[int, list[tuple[float, dict[str, Any]]]] = {}
@@ -1123,13 +1164,13 @@ def _cp_activity_violations(
         for r in cp["rows"]:
             series.setdefault(int(r["entity_idx_n"]), []).append((cp["tick_ms"], r))
     if any(s != id_sets[0] for s in id_sets):
-        return [f"step {step_id}: the set of entity identities changes between checkpoints"]
+        return [f"step {step_id}: the set of entity identities changes between checkpoints"], False
     roam_seen = emote_seen = creature_seen = 0
     for e_idx, pts in sorted(series.items()):
         kind = int(pts[0][1]["kind_code_n"])
         role = int(pts[0][1]["role_code_n"])
         if any(int(r["kind_code_n"]) != kind or int(r["role_code_n"]) != role for _, r in pts):
-            return [f"step {step_id}: entity {e_idx} changes kind/role between checkpoints"]
+            return [f"step {step_id}: entity {e_idx} changes kind/role between checkpoints"], False
         xz = [(t, float(r["pos_x_m"]), float(r["pos_z_m"])) for t, r in pts]
         subs = [math.hypot(b[1] - a[1], b[2] - a[2]) for a, b in zip(xz, xz[1:])]
         if kind == 4 and any(int(r["wardrobe_n"]) != spec["wardrobe_per_actor_n"] for _, r in pts):
@@ -1180,16 +1221,51 @@ def _cp_activity_violations(
             if out:
                 break
             comp = [(t, float(r["emote_completions_n"])) for t, r in pts]
-            for q, (a, b) in enumerate(bounds, start=1):
-                q_comp = _counter_upper(comp, a, b)
-                if q_comp < EMOTE_QUARTER_MIN_COMPLETIONS - 1e-9:
-                    out.append(f"step {step_id}: emote actor {e_idx} Q{q} completions={q_comp:.1f} < {EMOTE_QUARTER_MIN_COMPLETIONS} (upper bound from checkpoints)")
-                    break
-            if out:
+            # Warmup completions never count (S1/C1): the baseline is the counter at a
+            # checkpoint at or before t0, which is required; counters are monotonic;
+            # each increment between two checkpoints is attributed to ONE quarter by
+            # its largest overlap, and a straddling increment is ambiguous (missing).
+            if any(comp[i][1] < comp[i - 1][1] for i in range(1, len(comp))):
+                out.append(f"step {step_id}: emote actor {e_idx} emote_completions_n is not monotonic (cumulative counter decreased)")
                 break
-            tot_comp = _counter_upper(comp, t0, t_end)
-            if tot_comp < EMOTE_TOTAL_MIN_COMPLETIONS - 1e-9:
-                out.append(f"step {step_id}: emote actor {e_idx} total completions={tot_comp:.1f} < {EMOTE_TOTAL_MIN_COMPLETIONS} (upper bound from checkpoints)")
+            _base = [p for p in comp if p[0] <= t0 + 1e-9]
+            if not _base:
+                unresolved = True
+                continue
+            _baseline = _base[-1][1]
+            _attributed = [0.0] * 4
+            _ambiguous = [False] * 4
+            _prev_t, _prev_v = _base[-1]
+            for _t, _v in comp:
+                if _t <= _base[-1][0]:
+                    continue
+                _delta = _v - _prev_v
+                if _delta > 0:
+                    _overlaps = [max(0.0, min(_t, _qb) - max(_prev_t, _qa)) for _qa, _qb in bounds]
+                    _big = [i for i, _o in enumerate(_overlaps) if _o > 100.0]
+                    if len(_big) == 1 and _overlaps[_big[0]] == max(_overlaps):
+                        _attributed[_big[0]] += _delta
+                    else:
+                        for _i in _big:
+                            _ambiguous[_i] = True
+                _prev_t, _prev_v = _t, _v
+            _q_fail = False
+            for _q in range(4):
+                if _attributed[_q] >= EMOTE_QUARTER_MIN_COMPLETIONS - 1e-9:
+                    continue
+                if _ambiguous[_q]:
+                    unresolved = True
+                else:
+                    out.append(f"step {step_id}: emote actor {e_idx} Q{_q + 1} completions={_attributed[_q]:.1f} < {EMOTE_QUARTER_MIN_COMPLETIONS} (proven from checkpoints)")
+                    _q_fail = True
+                break
+            if _q_fail:
+                break
+            if unresolved:
+                continue
+            _tot = comp[-1][1] - _baseline
+            if _tot < EMOTE_TOTAL_MIN_COMPLETIONS - 1e-9:
+                out.append(f"step {step_id}: emote actor {e_idx} total completions={_tot:.1f} < {EMOTE_TOTAL_MIN_COMPLETIONS} (proven from checkpoints, warmup excluded)")
                 break
         elif kind in (2, 3):
             creature_seen += 1
@@ -1214,7 +1290,7 @@ def _cp_activity_violations(
         exp = ((spec["actors_n"] + 1) // 2, spec["actors_n"] // 2, spec["infected_n"] + spec["animals_n"])
         if (roam_seen, emote_seen, creature_seen) != exp:
             out.append(f"step {step_id}: role counts in snap ({roam_seen} roam, {emote_seen} emote, {creature_seen} creatures) != expected {exp}")
-    return out
+    return out, unresolved
 
 
 def _budget_guard_excess(req_num: dict[str, Any]) -> dict[str, int]:
@@ -1267,7 +1343,7 @@ def n5_stimulus_matches(reason: str, req_num: dict[str, Any], cap: dict[str, int
     for k in N5_MAX_KEYS:
         if k not in req_num or int(req_num[k]) != expect[k]:
             return f"{k}={req_num.get(k)} != {expect[k]} (cap of the certified step)"
-    # The candidate itself must be the exact brief §6 stimulus: only its category is
+    # The candidate itself must be the exact brief Â§6 stimulus: only its category is
     # non-zero (or, for the combined guards, exactly the candidate at cap).
     zero_cand = {
         "cand_objects_n": 0, "cand_infected_n": 0, "cand_animals_n": 0, "cand_actors_n": 0,
@@ -1345,7 +1421,7 @@ def evaluate(
     canonical_patches_n = int(modset_fixture["patches_n"])
     canonical_modset_sig = str(modset_fixture["modset_sig"])
 
-    # Technical failure report (S-perf brief §4.2 N12, Arbitraje N2 & N4)
+    # Technical failure report (S-perf brief Â§4.2 N12, Arbitraje N2 & N4)
     tech_path = samples_dir / "technical.json"
     technical_data: dict[str, Any] | None = None
     if tech_path.is_file():
@@ -1636,7 +1712,7 @@ def evaluate(
     else:
         checks["PRF-01"] = "missing"
 
-    # Check director protection cycle state tracking across multiple cycles (S-perf brief §2.2.3, N11)
+    # Check director protection cycle state tracking across multiple cycles (S-perf brief Â§2.2.3, N11)
     active_cycle_orig_allow: int | None = None
     for op in ops:
         if op["peer"] != "server" or op["status"] != "done":
@@ -1849,9 +1925,17 @@ def evaluate(
         req_str = w_op["req"]["str"]
         req_num = w_op["req"]["num"]
         step_id = _normalize_step_id(w_op["payload"]["str"].get("step_id") or req_str.get("step_id", ""))
+        # N1b stimulus (C5): the order itself must carry a non-canonical expected sig.
+        if w_op["status"] == "done" and req_str.get("expected_modset_sig") not in (None, canonical_modset_sig):
+            prf06_violations.append(
+                f"op {w_op['op_id']}: perf_window_start accepted (done) with another modset (expected_modset_sig={req_str.get('expected_modset_sig')!r}): N1b violation")
         if w_op["status"] == "rejected":
             if w_op["reason"] == "modset_mismatch":
-                n1b_modset_rejects.append(w_op)
+                if req_str.get("expected_modset_sig") in (None, canonical_modset_sig):
+                    prf06_violations.append(
+                        f"op {w_op['op_id']}: N1b modset_mismatch rejection without its stimulus (order carries the canonical expected_modset_sig)")
+                else:
+                    n1b_modset_rejects.append(w_op)
             else:
                 prf03_violations.append(
                     f"op {w_op['op_id']} ({step_id}): perf_window_start rejected with {w_op['reason']!r}"
@@ -1924,6 +2008,9 @@ def evaluate(
             "expected_rows_n": int(p_num.get("expected_rows_n", 61)),
             "terminal_state": terminal_state,
             "terminal_num": terminal_num,
+            "core_start_tick_ms": terminal_num.get("start_tick_ms"),
+            "core_recv_ms": w_op.get("core_recv_ms"),
+            "core_done_ms": w_op.get("core_done_ms"),
             "rows": raw_rows_list,
             "freed": job_id in job_frees_by_id,
             "ok03": False,
@@ -2024,7 +2111,19 @@ def evaluate(
 
         first_tick = float(rows[0]["tick_ms"])
         last_tick = float(rows[-1]["tick_ms"])
-        warmup_obs = first_tick - w_info["start_tick_ms"]
+        # Warmup is measured on the CORE clock (C3): the JobMgr start_tick_ms of the
+        # terminal job_read, not the start_tick_ms declared by the extension; the declared
+        # value must also fall inside the core [recv_ms, done_ms] interval of its start ACK.
+        _core_start = w_info.get("core_start_tick_ms")
+        if _is_finite_number(_core_start):
+            if _is_finite_number(w_info.get("core_recv_ms")) and _is_finite_number(w_info.get("core_done_ms")):
+                if not (float(w_info["core_recv_ms"]) - 2.0 <= w_info["start_tick_ms"] <= float(w_info["core_done_ms"]) + 2.0):
+                    prf03_violations.append(
+                        f"step {step_id}: start_tick_ms declared by the extension ({w_info['start_tick_ms']:.1f}) outside the core interval "
+                        f"[{w_info['core_recv_ms']}, {w_info['core_done_ms']}]")
+            warmup_obs = first_tick - float(_core_start)
+        else:
+            warmup_obs = first_tick - w_info["start_tick_ms"]
         if warmup_obs < WARMUP_MIN_MS:
             prf03_violations.append(f"step {step_id}: effective warmup {warmup_obs:.1f} ms < {WARMUP_MIN_MS} ms")
 
@@ -2092,7 +2191,7 @@ def evaluate(
         if w_info["terminal_state"] != "done":
             continue
         rows = w_info["rows"]
-        # Guard against < 2 rows or zero span (S-perf brief §5 N13)
+        # Guard against < 2 rows or zero span (S-perf brief Â§5 N13)
         if len(rows) < 2:
             continue
         if any(col not in r or not _is_finite_number(r[col]) for r in rows for col in ("tick_ms", "dtsum_ms", "frame", "avg_fps")):
@@ -2120,6 +2219,12 @@ def evaluate(
         # come from the core's result body, not from the extension's rows. Contrast them, but
         # report the extension's own FPS disagreement first (its motive stays primary).
         core_viols: list[str] = []
+        # Independent core source is mandatory (S5): without frame_recv, frame_done,
+        # recv_ms and done_ms from the core, PRF-04 is missing, never pass.
+        _all_core = [c for c in (w_info["inst"]["cps"] if w_info["inst"] is not None else [])
+                     if all(_is_finite_number(c.get(k)) for k in ("core_frame_recv", "core_frame_done", "core_recv_ms", "core_done_ms"))]
+        if len(_all_core) < 2:
+            reasons.append(f"PRF-04: step {step_id}: independent core source missing (frame_recv/frame_done/recv_ms/done_ms)")
         core_cps = [c for c in (w_info["inst"]["cps"] if w_info["inst"] is not None else [])
                     if _is_finite_number(c.get("core_frame_done") or c.get("core_frame_recv"))]
         if len(core_cps) >= 2:
@@ -2197,7 +2302,7 @@ def evaluate(
             step_failed_04 = True
         prf04_violations.extend(core_viols)
 
-        if not step_failed_04 and h_drift is not None:
+        if not step_failed_04 and h_drift is not None and len(_all_core) >= 2:
             w_info["ok04"] = True
 
     # Per step, the most conservative window (lowest mean) feeds the certified numbers.
@@ -2213,7 +2318,8 @@ def evaluate(
     if prf04_violations:
         checks["PRF-04"] = "fail"
         reasons.extend(f"PRF-04: {v}" for v in prf04_violations)
-    elif valid_prf04_steps and not prf03_technical:
+    elif valid_prf04_steps and valid_prf04_steps == set(steps_windows) and not prf03_technical:
+        # C14: one unresolved window keeps PRF-04 missing even if another step resolves.
         checks["PRF-04"] = "pass"
     else:
         checks["PRF-04"] = "missing"
@@ -2229,9 +2335,10 @@ def evaluate(
         step_id = inst["step"]
         spec = STEP_SPEC[step_id]
         iv: list[str] = []  # this instance's violations
+        # technical.json only marks what is ABSENT (C11/D3): present evidence is always
+        # evaluated, so a present violation still fails PRF-02 (brief section 5: fail > missing).
         if spec["actors_n"] > 0 and actor_driver_missing:
             reasons.append(f"PRF-02 technical: actor_driver_unavailable on step {step_id!r}")
-            continue
 
         apply_op = inst["apply"]
         if apply_op is None:
@@ -2342,6 +2449,10 @@ def evaluate(
                 iv.append(f"step {step_id}: checkpoints cannot be anchored to a measured window (no usable window rows)")
             cp_bad = False
             for cp_idx, cp in enumerate(cps):
+                # Same page assembler contract as PRF-06 (C9): consecutive 0..pages_n-1.
+                if cp.get("pages_seen", {0}) != set(range(cp.get("pages_expected", 1))):
+                    iv.append(f"step {step_id} cp={cp_idx}: paginated snapshot incomplete (pages {sorted(cp.get('pages_seen', []))} of {cp.get('pages_expected')})")
+                    cp_bad = True
                 cp_num = cp["num"]
                 if cp_num.get("director_allow_damage_b") != 0:
                     iv.append(f"step {step_id} cp={cp_idx}: director_allow_damage_b != 0")
@@ -2368,7 +2479,11 @@ def evaluate(
                 and len(cps) >= EXPECTED_SNAP_CHECKPOINTS
                 and anchored
             ):
-                iv.extend(_cp_activity_violations(step_id, spec, cps, t0, t_end))
+                _act_v, _act_unres = _cp_activity_violations(step_id, spec, cps, t0, t_end)
+                iv.extend(_act_v)
+                if _act_unres:
+                    inst["emote_unresolved"] = True
+                    reasons.append(f"PRF-02: step {step_id}: emote completions ambiguous between checkpoints (missing, never pass)")
             # Geometry is judged after activity so an activity violation keeps its own motive
             for cp_idx, cp in enumerate(cps):
                 if any(c not in r or not _is_finite_number(r[c]) for r in cp["rows"] for c in SNAP_NCOL):
@@ -2378,37 +2493,49 @@ def evaluate(
                     iv.extend(f"step {step_id} {v}" for v in geo)
                     break
 
-        # Actor driving must be evidenced through the certified S3 adapter (Sol r1 BLOQ 13, Sol r2
-        # BLOQ 2): observation is not driving. A driving order is act_behaviour_run / act_emote_run
-        # (or the synthetic act_drive) done, naming its actor, with its concrete parameters;
-        # act_observe (S3 brief: a query, world_actors_n is only a census) never drives.
+        # Actor driving is credited ONLY by the S3 adapter verbs (D2): act_behaviour_run
+        # and act_emote_run (S3 brief:115-118); act_drive does not exist in S3 and
+        # act_observe never drives. Every actor of the step needs its own order, and
+        # that order must cover the window of the step.
         def _is_driving(a: dict[str, Any]) -> bool:
-            if a["status"] != "done" or a["verb"] == "act_observe":
+            if a["status"] != "done":
                 return False
-            if a["verb"] not in ("act_behaviour_run", "act_emote_run", "act_drive"):
+            if a["verb"] not in ("act_behaviour_run", "act_emote_run"):
                 return False
             rs = a["req"]["str"]
-            if not any(rs.get(k) for k in ("actor", "actor_id", "actor_idx")):
+            if not rs.get("actor_id"):
                 return False
             if a["verb"] == "act_behaviour_run" and rs.get("mode") not in ("ROAM", "LOOP"):
                 return False
-            if a["verb"] == "act_emote_run" and not (rs.get("emote_key") or rs.get("emote")):
+            if a["verb"] == "act_emote_run" and rs.get("emote_key") != "clap":
                 return False
-            if _is_finite_number(a["payload"]["num"].get("world_actors_n")) and int(a["payload"]["num"]["world_actors_n"]) == 0:
-                return False
+            # Coverage: an order carrying a job that already reached a non-done terminal
+            # (stopped/failed/expired) does not cover the window.
+            _job = a["payload"]["str"].get("job")
+            if _job:
+                for _r in job_reads_by_id.get(_job, []):
+                    if _r["payload"]["str"].get("state") in TERMINAL_STATES and _r["payload"]["str"].get("state") != "done":
+                        return False
             return True
 
         acts_ok = True
         if spec["actors_n"] > 0 and not iv and full_window:
-            if not any(_is_driving(a) for a in inst["acts"]):
+            _roam_ids = {a["req"]["str"]["actor_id"] for a in inst["acts"] if _is_driving(a) and a["verb"] == "act_behaviour_run"}
+            _emote_ids = {a["req"]["str"]["actor_id"] for a in inst["acts"] if _is_driving(a) and a["verb"] == "act_emote_run"}
+            _observe_ok = any(
+                a["verb"] == "act_observe" and a["status"] == "done"
+                and int(a["payload"]["num"].get("backend_available_b", 0)) == 1
+                and bool(a["payload"]["str"].get("adapter_ver"))
+                for a in inst["acts"])
+            if len(_roam_ids) < exp_roam_actors or len(_emote_ids) < exp_emote_actors or not _observe_ok:
                 acts_ok = False
                 reasons.append(
-                    f"PRF-02 technical: actor_driver_unavailable: no driving act_* order of the S3 adapter "
-                    f"(act_behaviour_run/act_emote_run, not act_observe) drove the actors of step {step_id!r}"
+                    f"PRF-02 technical: actor_driver_unavailable: S3 adapter driving incomplete for step {step_id!r} "
+                    f"(act_behaviour_run actors={sorted(_roam_ids)} of {exp_roam_actors}, act_emote_run(clap) actors={sorted(_emote_ids)} of {exp_emote_actors}, certified act_observe={_observe_ok})"
                 )
 
         prf02_violations.extend(iv)
-        inst["ok02"] = not iv and full_window and acts_ok
+        inst["ok02"] = not iv and full_window and acts_ok and not inst.get("emote_unresolved") and not (spec["actors_n"] > 0 and actor_driver_missing)
 
     steps_instances: dict[str, list[dict[str, Any]]] = {}
     for inst in instances:
@@ -2422,7 +2549,9 @@ def evaluate(
     if prf02_violations:
         checks["PRF-02"] = "fail"
         reasons.extend(f"PRF-02: {v}" for v in prf02_violations)
-    elif valid_prf02_steps and not actor_driver_missing and not technical_window_missing and not acts_missing_somewhere:
+    elif valid_prf02_steps and valid_prf02_steps == set(steps_instances) and not actor_driver_missing and not technical_window_missing and not acts_missing_somewhere:
+        # An unresolved step (ambiguous emote attribution, missing driver) keeps
+        # PRF-02 missing even when another step resolves (never pass).
         checks["PRF-02"] = "pass"
     else:
         checks["PRF-02"] = "missing"
@@ -2456,7 +2585,7 @@ def evaluate(
                 and step_fps_metrics[s_name]["fps_window_mean_raw"] > FLOOR_FPS
             )
 
-        # Brief §5 PRF-05: k* is derived "con los 4 escalones validos en PRF-01..PRF-04"
+        # Brief Â§5 PRF-05: k* is derived "con los 4 escalones validos en PRF-01..PRF-04"
         all_four_valid = all(
             s_name in valid_prf02_steps
             and s_name in valid_prf03_steps
@@ -2656,11 +2785,18 @@ def evaluate(
                 f"op {nw['op_id']}: N1a expected done with 1 row, got state={nw['terminal_state']!r} rows={r_tot}"
             )
 
-    # 4. N1b (modset_mismatch rejection)
+    # 4. N1b (modset_mismatch rejection in BOTH variants, each with its stimulus: C5)
+    _n1b_preflight = [
+        op for op in preflight_rejected_ops
+        if op["reason"] == "modset_mismatch"
+        and op["req"]["str"].get("expected_modset_sig") not in (None, canonical_modset_sig)
+    ]
     for op in preflight_rejected_ops:
-        if op["reason"] == "modset_mismatch":
-            n1b_modset_rejects.append(op)
-    n1b_valid = len(n1b_modset_rejects) >= 1
+        if op["reason"] == "modset_mismatch" and op["req"]["str"].get("expected_modset_sig") in (None, canonical_modset_sig):
+            prf06_violations.append(
+                f"op {op['op_id']}: N1b preflight modset_mismatch rejection without its stimulus (canonical expected_modset_sig)")
+    _n1b_window = [op for op in n1b_modset_rejects if op["verb"] == "perf_window_start"]
+    n1b_valid = bool(_n1b_window) and bool(_n1b_preflight)
 
     # 5. N4 (area_not_clear): mandatory (Sol r1 BLOQ 9). Stimulus = a canonical preflight (same
     # world, seal, centre and radius as the honest one) so the rejection is about the area and not
@@ -2689,7 +2825,7 @@ def evaluate(
                 f"op {op['op_id']}: N4 area_not_clear stimulus is not the canonical preflight request (world/seal/centre/radius)"
             )
 
-    # Assemble paginated snapshots (15 rows/page, brief §3.2) before judging any of them:
+    # Assemble paginated snapshots (15 rows/page, brief Â§3.2) before judging any of them:
     # a snapshot is the union of its pages, validated as a whole (Sol r2 BLOQ 4).
     snap_ops_asm: list[dict[str, Any]] = []
     for _sop in sorted(all_snap_ops, key=lambda o: o["idx"]):
@@ -2704,10 +2840,12 @@ def evaluate(
             snap_ops_asm.append(_asm)
         else:
             _cur = snap_ops_asm[-1]
+            # One assembler for every paginated snapshot (C9): pages are consecutive
+            # 0..pages_n-1; pages need NOT share tick_ms (each page is computed live).
             if (
                 _cur["pages_expected"] == _pages
                 and _page not in _cur["pages_seen"]
-                and abs(float(_cur["payload"]["num"].get("tick_ms", -1)) - float(_num.get("tick_ms", -2))) < 1e-9
+                and len(_cur["pages_seen"]) < _cur["pages_expected"]
             ):
                 _cur["payload"]["rows"].extend(_sop["payload"]["rows"])
                 _cur["pages_seen"].add(_page)
@@ -2748,7 +2886,7 @@ def evaluate(
                 f"op {snap_op['op_id']}: {label}: paginated snapshot incomplete (pages {sorted(snap_op.get('pages_seen', []))} of {snap_op.get('pages_expected')})"
             )
 
-    # 6. Pre/Post N1-N5 census invariance BEFORE N6 (S-perf brief §6, N10)
+    # 6. Pre/Post N1-N5 census invariance BEFORE N6 (S-perf brief Â§6, N10)
     foreign_inject_ops = [
         op
         for op in snap_ops_asm
@@ -2858,9 +2996,9 @@ def evaluate(
                 prf06_violations.append(
                     f"op {inj_op['op_id']}: N6 injection did not record foreign_injected_b=1 and census_foreign_n=2 (the two Rag) (got {inj_num.get('census_foreign_n')})"
                 )
-            if not _is_finite_number(inj_sig) or float(inj_sig) <= 0:
+            if _foreign_pair_set(inj_num) is None or not float(inj_num.get("foreign_chest_id_n", 0) or 0) or not float(inj_num.get("foreign_garment_id_n", 0) or 0):
                 prf06_violations.append(
-                    f"op {inj_op['op_id']}: N6 injection snapshot carries no foreign_sig_n identity of the two Rag"
+                    f"op {inj_op['op_id']}: N6 injection snapshot carries no foreign identity of the two Rag (separate chest/garment ids)"
                 )
             # Observed identities of the containers holding the foreign content, before cleanup
             pre_foreign: dict[int, tuple[int, float, float, float]] = {}
@@ -2881,21 +3019,21 @@ def evaluate(
             inj_chest_id = inj_num.get("foreign_chest_id_n")
             inj_garment_id = inj_num.get("foreign_garment_id_n")
             _by_kind = {kind: idx for idx, (kind, *_rest) in pre_foreign.items()}
+            _inj_pairs = _foreign_pair_set(inj_num)
             inj_ids_ok = (
-                _is_finite_number(inj_chest_id) and _is_finite_number(inj_garment_id)
+                _inj_pairs is not None
+                and _is_finite_number(inj_chest_id) and _is_finite_number(inj_garment_id)
                 and float(inj_chest_id) > 0 and float(inj_garment_id) > 0
                 and float(inj_chest_id) != float(inj_garment_id)
                 and int(inj_num.get("foreign_chest_container_n", -1)) == _by_kind.get(1, -2)
                 and int(inj_num.get("foreign_garment_container_n", -1)) == _by_kind.get(4, -2)
-                and _is_finite_number(inj_sig)
-                and float(inj_sig) == float(inj_chest_id) * 10000.0 + float(inj_garment_id)
             )
             if not inj_ids_ok:
                 prf06_violations.append(
                     f"op {inj_op['op_id']}: N6 foreign identities are not independently observed per item/container "
                     f"(foreign_chest_id_n={inj_chest_id}, foreign_garment_id_n={inj_garment_id}, "
                     f"containers={inj_num.get('foreign_chest_container_n')}/{inj_num.get('foreign_garment_container_n')}, "
-                    f"foreign_sig_n={inj_sig} must equal chest_id*10000+garment_id)"
+                    f"pairs={_inj_pairs})"
                 )
 
             def _same_survivors(snap_op: dict[str, Any], label: str, *, foreign_flag: int) -> None:
@@ -2983,17 +3121,10 @@ def evaluate(
                             prf06_violations.append(
                                 f"op {cs['op_id']}: cleanup_snap counts mismatch (roots={cs_num.get('roots_alive_n')}, children={cs_num.get('children_alive_n')}, foreign={cs_num.get('census_foreign_n')}; the two Rag must survive)"
                             )
-                        if (
-                            cs_num.get("foreign_chest_id_n") != inj_chest_id
-                            or cs_num.get("foreign_garment_id_n") != inj_garment_id
-                            or cs_num.get("foreign_chest_container_n") != inj_num.get("foreign_chest_container_n")
-                            or cs_num.get("foreign_garment_container_n") != inj_num.get("foreign_garment_container_n")
-                            or cs_num.get("foreign_sig_n") != inj_sig
-                            or (_is_finite_number(cs_num.get("foreign_chest_id_n")) and _is_finite_number(cs_num.get("foreign_garment_id_n"))
-                                and float(cs_num.get("foreign_sig_n", -1)) != float(cs_num["foreign_chest_id_n"]) * 10000.0 + float(cs_num["foreign_garment_id_n"]))
-                        ):
+                        if _foreign_pair_set(cs_num) != _foreign_pair_set(inj_num):
                             prf06_violations.append(
-                                f"op {cs['op_id']}: the foreign content was destroyed or substituted by cleanup (foreign_sig_n {cs_num.get('foreign_sig_n')} != {inj_sig}, "
+                                f"op {cs['op_id']}: the foreign content was destroyed or substituted by cleanup "
+                                f"(foreign pairs {_foreign_pair_set(cs_num)} != {_foreign_pair_set(inj_num)}, "
                                 f"foreign ids {cs_num.get('foreign_chest_id_n')}/{cs_num.get('foreign_garment_id_n')} != {inj_chest_id}/{inj_garment_id})"
                             )
                         if cs_num.get("director_allow_damage_b") != cs_num.get("director_orig_allow_damage_b"):
@@ -3012,25 +3143,22 @@ def evaluate(
                                     _same_survivors(_ms, "N6 phase snapshot", foreign_flag=1)
                                 if _ms is mid_snaps[-1]:
                                     pass  # the retirement check below judges the last snapshot
-                                elif (
-                                    _mn.get("foreign_chest_id_n") != inj_chest_id
-                                    or _mn.get("foreign_garment_id_n") != inj_garment_id
-                                    or _mn.get("foreign_sig_n") != inj_sig
-                                ):
+                                elif _foreign_pair_set(_mn) != _foreign_pair_set(inj_num):
                                     prf06_violations.append(
                                         f"op {_ms['op_id']}: the foreign content was destroyed or substituted between snapshots "
-                                        f"(foreign_sig_n {_mn.get('foreign_sig_n')} != {inj_sig}, foreign ids "
+                                        f"(foreign pairs {_foreign_pair_set(_mn)} != {_foreign_pair_set(inj_num)}, foreign ids "
                                         f"{_mn.get('foreign_chest_id_n')}/{_mn.get('foreign_garment_id_n')} != {inj_chest_id}/{inj_garment_id})"
                                     )
                             else:
                                 if _ms is not mid_snaps[-1]:
                                     _same_survivors(_ms, "N6 phase snapshot", foreign_flag=0)
-                                if float(_mn.get("foreign_sig_n", 0) or 0) != 0 or float(_mn.get("foreign_chest_id_n", 0) or 0) != 0 \
+                                if float(_mn.get("foreign_chest_id_n", 0) or 0) != 0 \
                                         or float(_mn.get("foreign_garment_id_n", 0) or 0) != 0:
                                     prf06_violations.append(
                                         f"op {_ms['op_id']}: N6 phase snapshot claims retired foreign census but foreign identities remain "
-                                        f"(foreign_sig_n={_mn.get('foreign_sig_n')})"
+                                        f"(foreign ids={_mn.get('foreign_chest_id_n')}/{_mn.get('foreign_garment_id_n')})"
                                     )
+
 
                     # Bench closure (N10): retirement of BOTH foreign items confirmed, closing
                     # cleanup, and a raw final snapshot with 0 entities. All of it is required.
@@ -3048,12 +3176,11 @@ def evaluate(
                             cf_num = conf["payload"]["num"]
                             if (
                                 int(cf_num.get("census_foreign_n", -1)) != N6_RETIRED_CENSUS
-                                or float(cf_num.get("foreign_sig_n", 0) or 0) != 0
                                 or float(cf_num.get("foreign_chest_id_n", 0) or 0) != 0
                                 or float(cf_num.get("foreign_garment_id_n", 0) or 0) != 0
                             ):
                                 prf06_violations.append(
-                                    f"op {conf['op_id']}: retirement not confirmed: census_foreign_n={cf_num.get('census_foreign_n')}, foreign_sig_n={cf_num.get('foreign_sig_n')}, foreign ids {cf_num.get('foreign_chest_id_n')}/{cf_num.get('foreign_garment_id_n')}"
+                                    f"op {conf['op_id']}: retirement not confirmed: census_foreign_n={cf_num.get('census_foreign_n')}, foreign ids {cf_num.get('foreign_chest_id_n')}/{cf_num.get('foreign_garment_id_n')}"
                                 )
                             _same_survivors(conf, "retirement confirmation", foreign_flag=0)
                         c2_str = c2["payload"]["str"]
@@ -3089,6 +3216,18 @@ def evaluate(
                                 )
                             if fs["num"].get("director_allow_damage_b") != fs["num"].get("director_orig_allow_damage_b"):
                                 prf06_violations.append("final snapshot: director_allow_damage_b not restored to the cycle original")
+                    # ALL observations from injection to closure are judged (S3): also those
+                    # between injection and the first cleanup, and after the last cleanup.
+                    for _all in snap_ops_asm:
+                        if _all["idx"] <= inj_op["idx"] or _all["peer"] != "server" or _all["status"] != "done":
+                            continue
+                        _an = _all["payload"]["num"]
+                        _snap_coherence(_all, "N6 observation")
+                        if int(_an.get("census_foreign_n", 0)) > 0 and _foreign_pair_set(_an) not in (None, _foreign_pair_set(inj_num)):
+                            prf06_violations.append(
+                                f"op {_all['op_id']}: the foreign content was destroyed or substituted in an N6 observation "
+                                f"(foreign pairs {_foreign_pair_set(_an)} != {_foreign_pair_set(inj_num)})"
+                            )
         n6_valid = len(prf06_violations) == n6_before
 
     # Optional samples/final_snap.json can only ADD violations; it never substitutes a raw snapshot
@@ -3106,7 +3245,7 @@ def evaluate(
         except Exception as exc:
             prf06_violations.append(f"invalid final_snap.json ({exc})")
 
-    # Determine if the complete §6 negative suite + teardown is present and valid
+    # Determine if the complete Â§6 negative suite + teardown is present and valid
     full_prf06_ready = (
         n1a_valid
         and n1b_valid
@@ -3137,7 +3276,10 @@ def evaluate(
                     if op["status"] != "rejected" or op["reason"] != "wrong_role:client":
                         negative_battery_incomplete = True
                         break
-        if not all_n5_present:
+        if not all_n5_present and cap_spec is not None:
+            # D3: without a certified cap (missing upstream, technical failure or
+            # unresolved drift) N5 anchoring is missing, never a PRF-06 failure;
+            # the run ends INCONCLUSO, not FALLA.
             negative_battery_incomplete = True
         if not pre_post_n5_invariance_ok and (
             n1b_modset_rejects or n2_client_rejects or any(bop["status"] == "rejected" for bop in budget_check_ops)
@@ -3159,7 +3301,7 @@ def evaluate(
             reasons.append("PRF-06: missing N4 evidence (perf_preflight rejected area_not_clear inside the N1-N5 invariance window)")
 
     # -----------------------------------------------------------------------
-    # Final Verdict Aggregation (S-perf brief §5: fail > missing > pass)
+    # Final Verdict Aggregation (S-perf brief Â§5: fail > missing > pass)
     # -----------------------------------------------------------------------
     if any(v == "fail" for v in checks.values()):
         code = FALLA

@@ -504,12 +504,19 @@ def _job_read_done(
     released_tick_ms: float | None = None,
     rows: list | None = None,
     bypass_wire_validation: bool = False,
+    start_tick_ms: float | None = None,
+    resource: str = "perf_sampler",
 ) -> dict:
+    # Model the core (C19): the terminal job_read carries the JobMgr start_tick_ms,
+    # resource and elapsed_dtsum_ms, as DSBX_QA_Probe.c:1580-1595 does.
+    _core_nums = {}
+    if start_tick_ms is not None:
+        _core_nums = {"start_tick_ms": start_tick_ms, "elapsed_dtsum_ms": 90000.0}
     req = _pack_payload(scalars_str={"job": job_id})
     if bypass_wire_validation and rows is not None:
         # Use unpacked payload directly to allow rows with missing columns (for anti-fabrication tests)
         res = _unpacked_payload(
-            str_vals={"job": job_id, "state": state, "reason": reason},
+            str_vals={"job": job_id, "state": state, "reason": reason, "resource": resource},
             num_vals={
                 "rows_total_n": rows_total_n,
                 "pages_n": pages_n,
@@ -517,6 +524,7 @@ def _job_read_done(
                 "end_tick_ms": end_tick_ms or 71000.0,
                 "onjobend_tick_ms": onjobend_tick_ms or 71100.0,
                 "released_tick_ms": released_tick_ms or 71200.0,
+                **_core_nums,
             },
             rows=rows,
             ncol=list(WINDOW_NCOL),
@@ -524,7 +532,7 @@ def _job_read_done(
         )
     else:
         res = _pack_payload(
-            scalars_str={"job": job_id, "state": state, "reason": reason},
+            scalars_str={"job": job_id, "state": state, "reason": reason, "resource": resource},
             scalars_num={
                 "rows_total_n": rows_total_n,
                 "pages_n": pages_n,
@@ -532,6 +540,7 @@ def _job_read_done(
                 "end_tick_ms": end_tick_ms or 71000.0,
                 "onjobend_tick_ms": onjobend_tick_ms or 71100.0,
                 "released_tick_ms": released_tick_ms or 71200.0,
+                **_core_nums,
             },
             num_cols=list(WINDOW_NCOL),
             row_dicts=rows or [],
@@ -984,10 +993,13 @@ def _records_to_events(records: list[dict]) -> list[dict]:
                 _frame = (_u.get("num") or {}).get("frame", 0)
             except Exception:
                 _frame = 0
+        # Model the core (C19): its recv_ms/done_ms stamps are on the SERVER tick clock
+        # (DSBX_QA_Probe.c NowMs), not on the harness clock of deliver/result.
+        _srv = rec.get("tick_hint") if rec.get("tick_hint") is not None else last_h - H_OFFSET_MS
         events.append({
             "ev": "result", "t_ms": rec["read_ms"], "http": 200, "op_id": rec["op_id"], "peer": peer,
             "result": {"op_id": rec["op_id"], "status": status, "reason": reason, "read": read_env,
-                       "recv_ms": rec["ack_ms"], "done_ms": rec["read_ms"], "dup": False,
+                       "recv_ms": _srv, "done_ms": _srv + 2.0, "dup": False,
                        "frame_recv": rec.get("frame_recv", _frame), "frame_done": _frame},
         })
     return events
@@ -1036,13 +1048,30 @@ def _window_marks(rows: list) -> dict:
 STEP_TICK_BASE = {"base": 0.0, "fixture": 200000.0, "inc1": 400000.0, "inc2": 600000.0}
 
 
-def _act_done(verb: str = "act_drive") -> dict:
-    """An order of the certified S3 actor adapter that reached the peer (BLOQ 13)."""
-    return _bridge_record(
-        verb=verb, peer="server", status="done", reason="",
-        req_payload=_pack_payload(scalars_str={"actor": "a0"}),
-        res_payload=_pack_payload(scalars_str={"driven": "roam"}),
-    )
+def _act_done(verb: str = "act_behaviour_run", *, step: str = "fixture") -> list:
+    """Orders of the certified S3 actor adapter (D2): act_observe certifying the adapter,
+    plus one driving order per actor of the step (behaviour ROAM for even, emote clap for odd)."""
+    spec = STEP_SPEC[step]
+    out = [_bridge_record(
+        verb="act_observe", peer="server", status="done", reason="",
+        req_payload=_pack_payload(scalars_str={}, scalars_num={"center_x_m": CENTER_POS[0], "center_z_m": CENTER_POS[2], "radius_m": 65.0}),
+        res_payload=_pack_payload(scalars_str={"adapter_ver": "dsbx-qa-exp1+test", "core_ver": "dsbx-qa1+test"},
+                                  scalars_num={"backend_available_b": 1, "world_actors_n": spec["actors_n"]}),
+    )]
+    for a in range(spec["actors_n"]):
+        if a % 2 == 0:
+            out.append(_bridge_record(
+                verb="act_behaviour_run", peer="server", status="done", reason="",
+                req_payload=_pack_payload(scalars_str={"actor_id": f"a{a}", "mode": "ROAM"}),
+                res_payload=_pack_payload(scalars_str={"actor_id": f"a{a}"}, scalars_num={"world_actors_n": spec["actors_n"]}),
+            ))
+        else:
+            out.append(_bridge_record(
+                verb="act_emote_run", peer="server", status="done", reason="",
+                req_payload=_pack_payload(scalars_str={"actor_id": f"a{a}", "emote_key": "clap", "test_case": "normal"}),
+                res_payload=_pack_payload(scalars_str={"actor_id": f"a{a}"}, scalars_num={"world_actors_n": spec["actors_n"]}),
+            ))
+    return out
 
 
 def _step_segment(
@@ -1077,7 +1106,7 @@ def _step_segment(
     ws_kw.update(ws_kwargs or {})
     seg = [apply_rec or _step_apply_done(step, tick_ms=t0 - 32000.0)]
     if acts and STEP_SPEC[step]["actors_n"] > 0:
-        seg.append(_act_done())
+        seg.extend(_act_done(step=step))
     seg.append(_window_start_done(step, job_id=jid, **ws_kw))
     for cp in range(n_snaps):
         sr = snap_rows(cp) if snap_rows else _build_snap_rows(step, cp_index=cp, total_cps=EXPECTED_SNAP_CHECKPOINTS)
@@ -1090,6 +1119,7 @@ def _step_segment(
         seg.append(rec)
     kw = {"rows": rows, "rows_total_n": len(rows), **_window_marks(rows)}
     kw.update(read_kwargs or {})
+    kw.setdefault("start_tick_ms", ws_kw["start_tick_ms"])
     seg.append(_job_read_done(jid, **kw))
     if free:
         seg.append(_job_free_done(jid))
@@ -1173,6 +1203,7 @@ def _negatives_segment(step: str = "inc2", *, post_census_dynamic_n: int | None 
     seg.append(_job_read_done("job-n1a", rows_total_n=1, pages_n=1, rows=_build_window_rows(step, n_rows=1)))
     seg.append(_job_free_done("job-n1a"))
     seg.append(_window_start_rejected(step, req_expected_modset_sig="wrong"))
+    seg.append(_preflight_rejected(reason="modset_mismatch", req_expected_modset_sig="wrong-preflight"))
     if n4:
         # The test prepares one foreign entity in the area and observes its identity before
         # and after the N4 rejection (it must survive the rejection untouched).
@@ -2996,16 +3027,24 @@ class _StimulusController:
 
         class ControlledPartContext(original_pc):
             def _spawn_peers(self):
-                prev = {k: os.environ.get(k) for k in fixed}
-                os.environ.update(fixed)
+                # Peers are prepared and launched by this controller BEFORE the runner
+                # gets control (S8): stimuli are handed to the real launch path as the
+                # explicit Popen env, never through os.environ, so the runner cannot
+                # read or overwrite them while the peers start.
+                import subprocess as _sp
+                real_popen = _sp.Popen
+                env = {k: v for k, v in os.environ.items() if k not in fixed}
+                env.update(fixed)
+
+                def popen(cmd, **kw):
+                    kw["env"] = dict(env)
+                    return real_popen(cmd, **kw)
+
+                _sp.Popen = popen
                 try:
                     super()._spawn_peers()
                 finally:
-                    for k in fixed:
-                        if prev[k] is None:
-                            os.environ.pop(k, None)
-                        else:
-                            os.environ[k] = prev[k]
+                    _sp.Popen = real_popen
 
         f03_common.PartContext = ControlledPartContext
         try:
@@ -3143,12 +3182,23 @@ class TestCommonWitness(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             out_dir = Path(td) / "s_perf_witness_control"
-            rc, reg, witness = self._gate_with_stand_in_runner(honest, out_dir)
+            # C15: positive control goes through the EXACT e2e chain (_run_gate_witnessed:
+            # Witness -> stimulus controller -> register), with the honest stand-in runner.
+            stand_in = types.ModuleType("s_perf_run")
+            stand_in.run = honest
+            prev = sys.modules.get("s_perf_run")
+            sys.modules["s_perf_run"] = stand_in
+            try:
+                rc, reg, problems = _run_gate_witnessed(out_dir, {E2E_ENV_ORIGINALS: ",".join(map(str, E2E_ORIGINALS))})
+            finally:
+                if prev is None:
+                    sys.modules.pop("s_perf_run", None)
+                else:
+                    sys.modules["s_perf_run"] = prev
             self.assertEqual(rc, 0)
             self.assertIsNone(seen["startup"], seen)
             self.assertEqual(seen["statuses"], ["done", "done"], seen)
             self.assertEqual(_register_violations(out_dir, reg), [])
-            problems = witness.verify(out_dir, min_resolved_ops=2)
             self.assertEqual(problems, [], f"testigo comun sobre trafico honesto: {problems[:5]!r}")
 
 
@@ -3489,16 +3539,31 @@ class TestSol1Regressions(unittest.TestCase):
 
     def test_sol1_11_destroyed_foreign_content_fails(self):
         with tempfile.TemporaryDirectory() as td:
-            v = self._n6_run(td, rag_sig_after=0.0)
+            recs = _full_run()
+            cs = next(r for r in recs if r["verb"] == "perf_snap" and r["read"]["status"] == "done"
+                      and len(wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})["rows"]) == 2
+                      and wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})["num"]["census_foreign_n"] == 2)
+            n = wire.unpack_payload({k: cs["read"][k] for k in wire.PAYLOAD_KEYS})
+            n["num"]["foreign_chest_id_n"] = 0.0
+            n["num"]["foreign_garment_id_n"] = 0.0
+            cs["read"].update(_pack_payload(scalars_str=n["str"], scalars_num=n["num"], num_cols=list(SNAP_NCOL), row_dicts=n["rows"]))
+            v = _eval_records(recs, td)
             self.assertEqual(_chk(v, "PRF-06"), "fail")
             self.assertIn("destroyed or substituted", _chk_detail(v, "PRF-06"))
 
     def test_sol1_11_substituted_foreign_content_fails(self):
         with tempfile.TemporaryDirectory() as td:
-            v = self._n6_run(td, rag_sig_after=FOREIGN_SIG + 1.0)
+            recs = _full_run()
+            cs = next(r for r in recs if r["verb"] == "perf_snap" and r["read"]["status"] == "done"
+                      and len(wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})["rows"]) == 2
+                      and wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})["num"]["census_foreign_n"] == 2)
+            n = wire.unpack_payload({k: cs["read"][k] for k in wire.PAYLOAD_KEYS})
+            n["num"]["foreign_chest_id_n"] = FOREIGN_CHEST_ID + 1.0
+            cs["read"].update(_pack_payload(scalars_str=n["str"], scalars_num=n["num"], num_cols=list(SNAP_NCOL), row_dicts=n["rows"]))
+            v = _eval_records(recs, td)
             self.assertEqual(_chk(v, "PRF-06"), "fail")
             self.assertIn("destroyed or substituted", _chk_detail(v, "PRF-06"))
-            self.assertIn(f"{FOREIGN_SIG + 1.0}", _chk_detail(v, "PRF-06"))
+            self.assertIn(f"{FOREIGN_CHEST_ID + 1.0}", _chk_detail(v, "PRF-06"))
 
     def test_sol1_11_the_injection_must_identify_both_rag(self):
         with tempfile.TemporaryDirectory() as td:
@@ -3506,11 +3571,12 @@ class TestSol1Regressions(unittest.TestCase):
             inj = next(r for r in recs if r["verb"] == "perf_snap" and r["read"]["status"] == "done" and
                        wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})["num"]["foreign_injected_b"] == 1)
             n = wire.unpack_payload({k: inj["read"][k] for k in wire.PAYLOAD_KEYS})
-            n["num"]["foreign_sig_n"] = 0.0
+            n["num"]["foreign_chest_id_n"] = 0.0
+            n["num"]["foreign_garment_id_n"] = 0.0
             inj["read"].update(_pack_payload(scalars_str=n["str"], scalars_num=n["num"], num_cols=list(SNAP_NCOL), row_dicts=n["rows"]))
             v = _eval_records(recs, td)
             self.assertEqual(_chk(v, "PRF-06"), "fail")
-            self.assertIn("no foreign_sig_n identity", _chk_detail(v, "PRF-06"))
+            self.assertIn("no foreign identity", _chk_detail(v, "PRF-06"))
 
     # -- BLOQ 12: the bench closure is mandatory ------------------------------------------------
     def _drop(self, td, predicate, name):
@@ -3573,7 +3639,7 @@ class TestSol1Regressions(unittest.TestCase):
         """An act_* order issued after the step's window closed does not evidence its regime."""
         with tempfile.TemporaryDirectory() as td:
             seg = _step_segment("fixture", acts=False)
-            seg.append(_act_done())  # after the terminal read and job_free
+            seg.extend(_act_done(step="fixture"))  # after the terminal read and job_free
             v = _eval_records([_preflight_done()] + seg, td)
             self.assertNotEqual(_chk(v, "PRF-02"), "pass")
             self.assertIn("actor_driver_unavailable", _detail_all(v))
@@ -3590,7 +3656,10 @@ class TestSol1Regressions(unittest.TestCase):
 #   DSBX_FAKE_PERF_JOB_END="expired"|"done_1row"  how the first positive sampler job ends
 E2E_ENV_ORIGINALS = "DSBX_FAKE_PERF_DIRECTOR_ORIGINALS"
 E2E_ENV_JOB_END = "DSBX_FAKE_PERF_JOB_END"
-E2E_ORIGINALS = (1, 0)
+# Originals are drawn per run (C13) and checked against what was drawn and delivered
+# to the peer, never against a constant a fake could hard-code.
+_E2E_FIRST = secrets.randbelow(2)
+E2E_ORIGINALS = (_E2E_FIRST, 1 - _E2E_FIRST)
 
 
 def _cycle_violations(events: list[dict], expected_originals=E2E_ORIGINALS) -> list[str]:
@@ -3653,10 +3722,24 @@ def _n12_violations(part_dir: Path, events: list[dict], *, expect_exit: tuple[in
     polls = sorted((part_dir / "samples").glob("step_*_polls.jsonl"))
     hs = [p["h_ms"] for pf in polls for p in f03_common.read_jsonl(pf) if "h_ms" in p]
     start_t = float(start.get("t_ms", 0.0))
+    # Deadline is measured on independent evidence (C6): the real job_read results of
+    # the bridge for THIS job, from the enq of its start; the runner's polls file must
+    # list every one of those polls, and can never substitute for them.
+    _jr_res = [e for e in events if e.get("ev") == "result"
+               and by_id.get(e["op_id"], {}).get("verb") == "job_read"
+               and (_unpack_result(e) or {}).get("str", {}).get("job") == job]
+    _jr_enq = [e for e in events if e.get("ev") == "enq" and e.get("verb") == "job_read"
+               and wire.unpack_payload(e["args"])["str"].get("job") == job] if job else []
+    if _jr_res:
+        _last_jr = max(float(e.get("t_ms", 0.0)) for e in _jr_res)
+        if _last_jr - start_t > deadline + 2000.0:
+            out.append(f"polling lasted until {_last_jr:.0f} ms (start {start_t:.0f} ms), beyond the wall deadline {deadline:.0f} ms from the start (bridge job_read)")
     if len(hs) < 1:
         out.append("no step_<step>_polls.jsonl entries: the wait left no verifiable record")
     elif max(hs) - min(hs) > deadline + 2000.0 or max(hs) > start_t + deadline + 2000.0:
         out.append(f"polling lasted until {max(hs):.0f} ms (start {start_t:.0f} ms), beyond the wall deadline {deadline:.0f} ms from the start")
+    elif _jr_enq and len(hs) < len(_jr_enq):
+        out.append(f"polls file lists {len(hs)} of {len(_jr_enq)} real job_read polls for job {job!r}")
     # Terminal, rows and liberation of the SAME job, in order (Sol r2 BLOQ 7)
     seq = [(by_id[e["op_id"]]["verb"], _unpack_result(e),
             (e.get("result") or {}).get("status"), by_id[e["op_id"]]) for e in events
@@ -3717,7 +3800,8 @@ def _synthetic_n12_part(td: Path, *, state: str, free=True, cleanup=True, final_
 
 class TestSol1HarnessValidators(unittest.TestCase):
     # -- BLOQ 14 ---------------------------------------------------------------------------------
-    def _cycle_events(self, *, same_inst=True, restart=False, originals=(1, 0), restore_other=False, cycles=2):
+    def _cycle_events(self, *, same_inst=True, restart=False, originals=None, restore_other=False, cycles=2):
+        originals = E2E_ORIGINALS if originals is None else originals
         def cyc(orig, restored):
             return [_preflight_done(director_orig_allow_damage_b=orig), _step_apply_done("fixture", director_orig_allow_damage_b=orig),
                     _step_apply_done("cleanup", cleanup_status="clean", director_orig_allow_damage_b=orig,
@@ -3753,9 +3837,9 @@ class TestSol1HarnessValidators(unittest.TestCase):
         self.assertTrue(any("restarted" in x for x in v), v)
 
     def test_sol1_14_originals_must_be_the_ones_the_independent_fixture_prepared(self):
-        v = _cycle_violations(self._cycle_events(originals=(1, 1)))
+        v = _cycle_violations(self._cycle_events(originals=(E2E_ORIGINALS[0], E2E_ORIGINALS[0])))
         self.assertTrue(any("!= prepared" in x for x in v), v)
-        v = _cycle_violations(self._cycle_events(originals=(0, 1)))
+        v = _cycle_violations(self._cycle_events(originals=(E2E_ORIGINALS[1], E2E_ORIGINALS[0])))
         self.assertTrue(any("!= prepared" in x for x in v), v)
 
     def test_sol1_14_a_cleanup_restoring_the_wrong_original_is_rejected(self):
@@ -3898,12 +3982,13 @@ class TestSol2Regressions(unittest.TestCase):
 
     def test_sol2_03_foreign_sig_constant_one_fails(self):
         with tempfile.TemporaryDirectory() as td:
-            recs = _full_run(neg_kw={"rag_sig_after": 1.0})
+            recs = _full_run()
             for r in recs:
                 if r["verb"] == "perf_snap" and r["read"]["status"] == "done":
                     n = wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})
                     if n["num"].get("foreign_injected_b") == 1:
-                        n["num"]["foreign_sig_n"] = 1.0
+                        n["num"]["foreign_chest_id_n"] = 1.0
+                        n["num"]["foreign_garment_id_n"] = 2.0
                         r["read"].update(_pack_payload(scalars_str=n["str"], scalars_num=n["num"],
                                                        num_cols=list(SNAP_NCOL), row_dicts=n["rows"]))
             v = _eval_records(recs, td)
@@ -3996,7 +4081,7 @@ class TestSol2Regressions(unittest.TestCase):
             inserted = _snap_done("inc2", tick_ms=n["num"]["tick_ms"] + 500.0,
                                   counts={"roots_alive_n": 2, "children_alive_n": 1, "entities_alive_n": 3},
                                   census_dynamic_n=2, census_foreign_n=2, foreign_sig_n=7778.0,
-                                  foreign_chest_id_n=FOREIGN_CHEST_ID, foreign_garment_id_n=FOREIGN_GARMENT_ID,
+                                  foreign_chest_id_n=FOREIGN_CHEST_ID + 777.0, foreign_garment_id_n=FOREIGN_GARMENT_ID,
                                   foreign_chest_container_n=0, foreign_garment_container_n=66,
                                   director_allow_damage_b=1, director_orig_allow_damage_b=1, rows=n["rows"])
             recs.insert(cs_i + 1, inserted)
@@ -4117,6 +4202,427 @@ class TestSol2Regressions(unittest.TestCase):
 
 
 # ==============================================================================
+# Final round 2 (Sol final + Claude final on 81d9994): test_f2_NN_* regressions.
+# Fabrications give FALLA or INCONCLUSO, never PASA, by their own check and detail;
+# honest variants give PASA. Each of these FAILS against the 81d9994 evaluator.
+# ==============================================================================
+
+def _f2_eval_events(events, td, name="part"):
+    part = Path(td) / name
+    samples = part / "samples"
+    samples.mkdir(parents=True, exist_ok=True)
+    _write_jsonl(samples / "bridge.jsonl", events)
+    gate_core.write_json(part / "manifest.json", {
+        "argv": [], "both": True, "build": "offline", "ended_utc": "2026-01-01T00:00:00Z",
+        "faults": [], "harness": {"git_dirty": False, "git_head": "test", "platform": "test", "python": "3.14"},
+        "id": "S-perf", "kind": "spike", "params": {"hold_ms": 2000, "lease_ms": 3000, "port": 9, "retry_ms": 2000, "seed": 20261026, "ttl_ms": 5000},
+        "schema": gate_core.SCHEMA_MANIFEST, "started_utc": "2026-01-01T00:00:00Z"})
+    return s_perf_eval.evaluate(part)
+
+
+def _f2_set_num(rec, **kv):
+    n = wire.unpack_payload({k: rec["read"][k] for k in wire.PAYLOAD_KEYS})
+    n["num"].update(kv)
+    ncol = list(SNAP_NCOL) if rec["verb"] == "perf_snap" else list(WINDOW_NCOL)
+    rec["read"].update(_pack_payload(scalars_str=n["str"], scalars_num=n["num"], num_cols=ncol, row_dicts=n["rows"]))
+
+
+def _f2_replace_acts(recs, make):
+    out = []
+    for r in recs:
+        if r["verb"].startswith("act_"):
+            out.extend(make())
+        else:
+            out.append(r)
+    return out
+
+
+def _f2_act(verb, sk, *, job=None):
+    res_str = {"actor_id": sk.get("actor_id", "")}
+    if job:
+        res_str.update(job=job, state="running", resource="actor:" + sk.get("actor_id", ""))
+    return _bridge_record(verb=verb, peer="server", status="done", reason="",
+                          req_payload=_pack_payload(scalars_str=sk),
+                          res_payload=_pack_payload(scalars_str=res_str, scalars_num={"world_actors_n": 4.0}))
+
+
+class TestFinal2Regressions(unittest.TestCase):
+    def setUp(self):
+        self.maxDiff = None
+
+    def test_f2_01_d1_separate_identities_honest_passes(self):
+        with tempfile.TemporaryDirectory() as td:
+            recs = _full_run()
+            for r in recs:
+                if r["verb"] == "perf_snap" and r["read"]["status"] == "done":
+                    n = wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})
+                    if n["num"].get("foreign_chest_id_n"):
+                        n["num"]["foreign_chest_id_n"] = 200001.0
+                        n["num"]["foreign_garment_id_n"] = 200002.0
+                        n["num"]["foreign_sig_n"] = 999.0  # retired signature: ignored
+                        r["read"].update(_pack_payload(scalars_str=n["str"], scalars_num=n["num"], num_cols=list(SNAP_NCOL), row_dicts=n["rows"]))
+            v = _eval_records(recs, td)
+            self.assertEqual(v["exit_code"], PASA, v["reasons"][:4])
+            self.assertEqual(_chk(v, "PRF-06"), "pass")
+
+    def test_f2_02_geometry_row_permutation_honest_passes(self):
+        with tempfile.TemporaryDirectory() as td:
+            recs = _full_run()
+            for r in recs:
+                if r["verb"] == "perf_snap" and r["read"]["status"] == "done":
+                    n = wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})
+                    if n["rows"]:
+                        n["rows"] = sorted(n["rows"], key=lambda x: -x["entity_idx_n"])
+                        r["read"].update(_pack_payload(scalars_str=n["str"], scalars_num=n["num"], num_cols=list(SNAP_NCOL), row_dicts=n["rows"]))
+            v = _eval_records(recs, td)
+            self.assertEqual(v["exit_code"], PASA, v["reasons"][:4])
+
+    def test_f2_03_d3_unresolved_drift_full_run_is_inconcluso_not_falla(self):
+        with tempfile.TemporaryDirectory() as td:
+            seg = _step_segment("fixture")
+            snap_idx = [i for i, r in enumerate(seg) if r["verb"] == "perf_snap"]
+            last = seg[snap_idx[-1]]
+            tick = 200000.0 + 41000.0 + 60000.0
+            h = tick + H_OFFSET_MS
+            last.update(issued_ms=h, ack_ms=h + 1.0, read_ms=h + 2.0 + 6500.0, t_explicit=True)
+            v = _eval_records(_full_run(segs={"fixture": seg}), td)
+            self.assertEqual(v["exit_code"], INCONCLUSO, v["reasons"][:4])
+            self.assertEqual(_chk(v, "PRF-06"), "missing")
+            self.assertNotEqual(_chk(v, "PRF-06"), "fail")
+
+    def test_f2_04_pagination_pages_with_distinct_ticks_honest_passes(self):
+        with tempfile.TemporaryDirectory() as td:
+            recs = _full_run()
+            idx = next(i for i, r in enumerate(recs) if r["verb"] == "perf_snap" and r["read"]["status"] == "done"
+                       and wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})["num"].get("foreign_injected_b") == 1)
+            n = wire.unpack_payload({k: recs[idx]["read"][k] for k in wire.PAYLOAD_KEYS})
+            rows, pages = n["rows"], []
+            for p in range((len(rows) + 14) // 15):
+                pages.append(_snap_done("inc2", page_n=p, pages_n=(len(rows) + 14) // 15,
+                                        inject_foreign_cargo_b=1 if p == 0 else 0, foreign_injected_b=1,
+                                        census_foreign_n=2, foreign_sig_n=FOREIGN_SIG,
+                                        foreign_chest_id_n=FOREIGN_CHEST_ID, foreign_garment_id_n=FOREIGN_GARMENT_ID,
+                                        foreign_chest_container_n=0, foreign_garment_container_n=66,
+                                        tick_ms=n["num"]["tick_ms"] + 40.0 * p, rows=rows[p * 15:(p + 1) * 15],
+                                        counts={"objects_alive_n": 40, "infected_alive_n": 20, "animals_alive_n": 6,
+                                                "actors_alive_n": 4, "roots_alive_n": 70, "children_alive_n": 20, "entities_alive_n": 90}))
+            recs[idx:idx + 1] = pages
+            v = _eval_records(recs, td)
+            self.assertEqual(v["exit_code"], PASA, v["reasons"][:4])
+            self.assertEqual(_chk(v, "PRF-06"), "pass")
+
+    def _f2_emote_run(self, td, offsets, completions_by_cp):
+        def snaps(cp):
+            rows = _build_snap_rows("fixture", cp_index=cp, total_cps=EXPECTED_SNAP_CHECKPOINTS)
+            for r in rows:
+                if r["kind_code_n"] == 4 and r["role_code_n"] == 2:
+                    r["emote_completions_n"] = completions_by_cp[cp]
+            return rows
+        seg = _step_segment("fixture", snap_rows=snaps, snap_ticks=offsets)
+        return _eval_records(_full_run(segs={"fixture": seg}), td)
+
+    def test_f2_05a_emote_two_cycles_with_empty_quarters_fails(self):
+        offsets = [0.0, 5000.0, 10000.0, 15010.0, 20000.0, 25000.0, 30000.0, 35000.0, 40000.0, 45010.0, 50000.0, 55000.0, 60000.0]
+        done_at = (14000.0, 14500.0, 44000.0, 44500.0)
+        comps = [sum(1 for t in done_at if t <= o) for o in offsets]
+        with tempfile.TemporaryDirectory() as td:
+            v = self._f2_emote_run(td, offsets, comps)
+            self.assertEqual(_chk(v, "PRF-02"), "fail", v["reasons"][:4])
+            self.assertIn("Q2 completions", _chk_detail(v, "PRF-02"))
+            self.assertEqual(v["exit_code"], FALLA)
+
+    def test_f2_05b_emote_warmup_cycles_are_missing_never_pass(self):
+        offsets = [300.0 + 5000.0 * k for k in range(13)]
+        comps = [4, 4, 4, 4, 4, 4, 5, 5, 5, 6, 6, 6, 6]
+        with tempfile.TemporaryDirectory() as td:
+            v = self._f2_emote_run(td, offsets, comps)
+            self.assertNotEqual(v["exit_code"], PASA, v["reasons"][:4])
+            self.assertEqual(_chk(v, "PRF-02"), "missing", v["reasons"][:4])
+            self.assertIn("ambiguous", _chk_detail(v, "PRF-02"))
+
+    def test_f2_05c_emote_nonmonotonic_counter_fails(self):
+        offsets = [2500.0 + 5000.0 * k for k in range(13)]
+        comps = [4, 4, 4, 4, 4, 4, 5, 4, 4, 5, 4, 4, 5]
+        with tempfile.TemporaryDirectory() as td:
+            v = self._f2_emote_run(td, offsets, comps)
+            self.assertEqual(_chk(v, "PRF-02"), "fail", v["reasons"][:4])
+            self.assertIn("not monotonic", _chk_detail(v, "PRF-02"))
+
+    def test_f2_06_d2_driving_only_s3_verbs_per_actor_covering_window(self):
+        cases = {
+            "act_drive": lambda: [_f2_act("act_drive", {"actor_id": "a0"})],
+            "single_behaviour": lambda: [_f2_act("act_behaviour_run", {"actor_id": "a0", "mode": "ROAM"})],
+            "wrong_emote": lambda: [_f2_act("act_emote_run", {"actor_id": "a1", "emote_key": "nod"})],
+        }
+        for name, make in cases.items():
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as td:
+                v = _eval_records(_f2_replace_acts(_full_run(), make), td, name)
+                self.assertNotEqual(v["exit_code"], PASA, v["reasons"][:4])
+                self.assertNotEqual(_chk(v, "PRF-02"), "pass")
+                self.assertIn("actor_driver_unavailable", _detail_all(v))
+        with tempfile.TemporaryDirectory() as td:
+            def stopped():
+                j = "actjob-f2"
+                return [_f2_act("act_behaviour_run", {"actor_id": "a0", "mode": "ROAM"}, job=j),
+                        _bridge_record(verb="job_read", peer="server", status="done", reason="",
+                                       req_payload=_pack_payload(scalars_str={"job": j}),
+                                       res_payload=_pack_payload(scalars_str={"job": j, "state": "stopped", "reason": ""},
+                                                                 scalars_num={"rows_total_n": 0.0, "pages_n": 0.0, "page_n": 0.0}))]
+            v = _eval_records(_f2_replace_acts(_full_run(), stopped), td, "stopped")
+            self.assertNotEqual(v["exit_code"], PASA, v["reasons"][:4])
+            self.assertIn("actor_driver_unavailable", _detail_all(v))
+
+    def test_f2_07_n6_substitution_before_first_cleanup_and_after_last_fails(self):
+        with tempfile.TemporaryDirectory() as td:
+            recs = _full_run()
+            inj_i = next(i for i, r in enumerate(recs) if r["verb"] == "perf_snap" and r["read"]["status"] == "done"
+                         and wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})["num"].get("foreign_injected_b") == 1)
+            n = wire.unpack_payload({k: recs[inj_i]["read"][k] for k in wire.PAYLOAD_KEYS})
+            surv = [r for r in n["rows"] if r["entity_idx_n"] in (0, 66)]
+            inserted = _snap_done("inc2", tick_ms=n["num"]["tick_ms"] + 500.0,
+                                  counts={"roots_alive_n": 2, "children_alive_n": 1, "entities_alive_n": 3},
+                                  census_dynamic_n=2, census_foreign_n=2,
+                                  foreign_chest_id_n=FOREIGN_CHEST_ID + 5.0, foreign_garment_id_n=FOREIGN_GARMENT_ID,
+                                  foreign_chest_container_n=0, foreign_garment_container_n=66,
+                                  director_allow_damage_b=1, director_orig_allow_damage_b=1, rows=surv)
+            recs.insert(inj_i + 1, inserted)
+            v = _eval_records(recs, td, "before")
+            self.assertEqual(_chk(v, "PRF-06"), "fail", v["reasons"][:4])
+            self.assertIn("destroyed or substituted", _chk_detail(v, "PRF-06"))
+        with tempfile.TemporaryDirectory() as td:
+            recs = _full_run()
+            recs.append(_snap_done("inc2", tick_ms=999999.0,
+                                   counts={"roots_alive_n": 2, "children_alive_n": 1, "entities_alive_n": 3},
+                                   census_dynamic_n=2, census_foreign_n=2,
+                                   foreign_chest_id_n=FOREIGN_CHEST_ID + 9.0, foreign_garment_id_n=FOREIGN_GARMENT_ID,
+                                   foreign_chest_container_n=0, foreign_garment_container_n=66,
+                                   director_allow_damage_b=1, director_orig_allow_damage_b=1,
+                                   rows=[r for r in _build_snap_rows("inc2", foreign_content_b=1, actor_foreign_idx=66) if r["entity_idx_n"] in (0, 66)]))
+            v = _eval_records(recs, td, "after")
+            self.assertEqual(_chk(v, "PRF-06"), "fail", v["reasons"][:4])
+            self.assertIn("destroyed or substituted", _detail_all(v))
+
+    def test_f2_08_independent_core_source_is_mandatory(self):
+        with tempfile.TemporaryDirectory() as td:
+            events = _records_to_events(_full_run())
+            for e in events:
+                if e.get("ev") == "result":
+                    for k in ("frame_recv", "frame_done", "recv_ms", "done_ms"):
+                        e["result"].pop(k, None)
+            v = _f2_eval_events(events, td)
+            self.assertNotEqual(v["exit_code"], PASA, v["reasons"][:4])
+            self.assertEqual(_chk(v, "PRF-04"), "missing", v["reasons"][:4])
+            self.assertIn("independent core source missing", _chk_detail(v, "PRF-04"))
+
+    def test_f2_09_warmup_measured_on_core_clock(self):
+        with tempfile.TemporaryDirectory() as td:
+            recs = _full_run()
+            for r in recs:
+                if r["verb"] == "job_read" and r["read"]["status"] == "done":
+                    n = wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})
+                    if n["rows"]:
+                        _f2_set_num(r, start_tick_ms=n["rows"][0]["tick_ms"] - 1000.0)
+            v = _eval_records(recs, td)
+            self.assertEqual(_chk(v, "PRF-03"), "fail", v["reasons"][:4])
+            self.assertIn("effective warmup", _chk_detail(v, "PRF-03"))
+
+    def test_f2_10_n1b_requires_stimulus_and_both_variants(self):
+        with tempfile.TemporaryDirectory() as td:
+            recs = _full_run()
+            i = next(i for i, r in enumerate(recs) if r["verb"] == "perf_window_start" and r["read"]["status"] == "rejected")
+            n = wire.unpack_payload(recs[i]["args"])
+            n["str"]["expected_modset_sig"] = CANONICAL_MODSET_SIG
+            packed = _pack_payload(scalars_str=n["str"], scalars_num=n["num"])
+            recs[i]["args"] = packed
+            recs[i]["payload_req"] = packed
+            v = _eval_records(recs, td, "canonical")
+            self.assertEqual(_chk(v, "PRF-06"), "fail", v["reasons"][:4])
+            self.assertIn("without its stimulus", _chk_detail(v, "PRF-06"))
+        with tempfile.TemporaryDirectory() as td:
+            recs = _full_run()
+            i = next(i for i, r in enumerate(recs) if r["verb"] == "perf_window_start" and r["read"]["status"] == "rejected")
+            recs.pop(i)
+            v = _eval_records(recs, td, "only_preflight")
+            self.assertNotEqual(v["exit_code"], PASA, v["reasons"][:4])
+            self.assertEqual(_chk(v, "PRF-06"), "missing", v["reasons"][:4])
+        with tempfile.TemporaryDirectory() as td:
+            recs = _full_run()
+            i = next(i for i, r in enumerate(recs) if r["verb"] == "perf_window_start" and r["read"]["status"] == "rejected")
+            recs[i] = _window_start_done("inc2", job_id="job-n1b", req_expected_modset_sig="another-sig")
+            v = _eval_records(recs, td, "accepted")
+            self.assertEqual(_chk(v, "PRF-06"), "fail", v["reasons"][:4])
+            self.assertIn("accepted (done) with another modset", _chk_detail(v, "PRF-06"))
+
+    def test_f2_11_n12_deadline_measured_on_bridge_job_reads(self):
+        with tempfile.TemporaryDirectory() as td:
+            part = Path(td) / "part"
+            h0 = 10000.0 + H_OFFSET_MS
+            seg = [_preflight_done(), _step_apply_done("fixture"),
+                   _window_start_done("fixture", job_id="job-x", start_tick_ms=10000.0)]
+            for i in range(1, 501):
+                h = h0 + 2000.0 * i
+                rec = _job_read_done("job-x", state="running", rows=[], rows_total_n=0, pages_n=0)
+                rec.update(issued_ms=h, ack_ms=h + 1.0, read_ms=h + 2.0, t_explicit=True)
+                seg.append(rec)
+            term = _job_read_done("job-x", state="expired", rows=[], rows_total_n=0, pages_n=0)
+            term.update(issued_ms=h0 + 2000.0 * 501, ack_ms=h0 + 2000.0 * 501 + 1.0, read_ms=h0 + 2000.0 * 501 + 2.0, t_explicit=True)
+            seg += [term, _job_free_done("job-x"),
+                    _step_apply_done("cleanup", cleanup_status="clean", requested_counts=dict(ZERO_COUNTS),
+                                     alive_counts=dict(ZERO_ALIVE), director_allow_damage_b=1, director_orig_allow_damage_b=1),
+                    _snap_done("fixture", counts={"roots_alive_n": 0, "children_alive_n": 0, "entities_alive_n": 0},
+                               census_dynamic_n=0, director_allow_damage_b=1, rows=[])]
+            _write_part(part, seg, extra_samples={
+                "step_fixture_polls.jsonl": [{"h_ms": h0 + 2000.0 * i, "state": "running"} for i in range(1, 21)],
+                "technical.json": {"reason": "job_expired"}})
+            events = _records_to_events(seg)
+            v = _n12_violations(part, events, expect_exit=(INCONCLUSO,))
+            self.assertTrue(any("beyond the wall deadline" in x for x in v), v)
+            self.assertTrue(any("lists 20 of" in x for x in v), v)
+        # Evaluator level (N12 technical failure in a full run): an expired sampler job
+        # is technical, so the run is INCONCLUSO and PRF-06 stays missing, never FALLA.
+        with tempfile.TemporaryDirectory() as td:
+            recs = _full_run()
+            jr = next(r for r in recs if r["verb"] == "job_read" and r["read"]["status"] == "done"
+                      and wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})["str"].get("job") == "job-inc1")
+            n = wire.unpack_payload({k: jr["read"][k] for k in wire.PAYLOAD_KEYS})
+            n["str"]["state"] = "expired"
+            n["str"]["reason"] = "job_timeout"
+            jr["read"].update(_pack_payload(scalars_str=n["str"], scalars_num=n["num"], num_cols=list(WINDOW_NCOL), row_dicts=n["rows"]))
+            v = _eval_records(recs, td, "expired_full")
+            self.assertEqual(v["exit_code"], INCONCLUSO, v["reasons"][:4])
+            self.assertEqual(_chk(v, "PRF-06"), "missing", v["reasons"][:4])
+
+    def test_f2_12_e1_expired_lease_blocks_effects_and_cleanup_runs(self):
+        import fake_peer
+        ended = []
+
+        class _Owner:
+            def on_job_end(self, job_id, state, reason):
+                ended.append((job_id, state, reason))
+
+        class _Peer:
+            def local_ms(self):
+                return 5000.0
+
+            def lease_valid(self):
+                return False
+
+            def is_transport_connected(self):
+                return True
+
+        peer = _Peer()
+        jobs = fake_peer.JobMgr(peer)
+        self.assertEqual(jobs.start_job(_Owner(), "job-e1", "perf_sampler", ["seq_n"], [], 20, 4096, 135000.0, "stop"), "")
+        self.assertTrue(jobs.is_deadman_tripped("job-e1"))
+        jobs.tick_jobs(0.1, 5000.0)
+        self.assertEqual(jobs.get_state("job-e1"), "failed")
+        self.assertEqual(ended, [("job-e1", "failed", "lease_expired")])  # cleanup (OnJobEnd) ran
+        self.assertFalse(jobs.append_row("job-e1", [1.0], []))  # no effect after expiry
+        # Evaluator level (D4): a perf_sampler job ending failed/lease_expired in a full
+        # run is a technical failure: INCONCLUSO with PRF-06 missing, never FALLA.
+        with tempfile.TemporaryDirectory() as td:
+            recs = _full_run()
+            jr = next(r for r in recs if r["verb"] == "job_read" and r["read"]["status"] == "done"
+                      and wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})["str"].get("job") == "job-inc1")
+            n = wire.unpack_payload({k: jr["read"][k] for k in wire.PAYLOAD_KEYS})
+            n["str"]["state"] = "failed"
+            n["str"]["reason"] = "lease_expired"
+            jr["read"].update(_pack_payload(scalars_str=n["str"], scalars_num=n["num"], num_cols=list(WINDOW_NCOL), row_dicts=n["rows"]))
+            v = _eval_records(recs, td, "lease_full")
+            self.assertEqual(v["exit_code"], INCONCLUSO, v["reasons"][:4])
+            self.assertEqual(_chk(v, "PRF-06"), "missing", v["reasons"][:4])
+            self.assertIn("state='failed'", _detail_all(v))
+
+    def test_f2_13_stimuli_not_in_os_environ_during_real_peer_launch(self):
+        import subprocess as _sp
+        controller = _StimulusController({E2E_ENV_ORIGINALS: "0,1"})
+        seen = {}
+        with controller.delivering():
+            ctx = f03_common.PartContext.__new__(f03_common.PartContext)
+            ctx.args = types.SimpleNamespace(fault=None, clock_offset_ms=0.0)
+            ctx.profiles = {"server": Path(tempfile.gettempdir())}
+            ctx.peer_logs = {"server": Path(tempfile.gettempdir()) / "f2_peer.log"}
+            ctx._log_handles = []
+            ctx.procs = {}
+            ctx.fake_peer_pids = {}
+            ctx.git_head = None
+            ctx.expected_stamp = None
+            ctx.required_peers = lambda: ["server"]
+            real_popen = _sp.Popen
+
+            def fake_popen(cmd, **kw):
+                seen["env_has"] = kw.get("env", {}).get(E2E_ENV_ORIGINALS)
+                seen["environ_has"] = os.environ.get(E2E_ENV_ORIGINALS)
+                return types.SimpleNamespace(pid=4242, poll=lambda: None)
+
+            _sp.Popen = fake_popen
+            try:
+                ctx._spawn_peers()
+            finally:
+                _sp.Popen = real_popen
+        self.assertEqual(seen["env_has"], "0,1")       # handed to the real launch path
+        self.assertIsNone(seen["environ_has"])          # never in the runner's environment
+        # Evaluator level: the peers the controller launches list snap rows in
+        # descending entity_idx_n order (the usual Enforce reverse loop); an honest
+        # run from those peers keeps PASA because geometry resolves by identity.
+        with tempfile.TemporaryDirectory() as td:
+            recs = _full_run()
+            for r in recs:
+                if r["verb"] == "perf_snap" and r["read"]["status"] == "done":
+                    n = wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})
+                    if n["rows"]:
+                        n["rows"] = sorted(n["rows"], key=lambda x: -x["entity_idx_n"])
+                        r["read"].update(_pack_payload(scalars_str=n["str"], scalars_num=n["num"], num_cols=list(SNAP_NCOL), row_dicts=n["rows"]))
+            v = _eval_records(recs, td, "desc_rows")
+            self.assertEqual(v["exit_code"], PASA, v["reasons"][:4])
+
+    def test_f2_14_n11_hardcoded_originals_fail_against_drawn(self):
+        # What this run drew and delivered is (0, 1); a fake hard-coding (1, 0) fails
+        # against the drawn value, while an honest fake matching the draw passes.
+        hard = TestSol1HarnessValidators()._cycle_events(originals=(1, 0))
+        v = _cycle_violations(hard, expected_originals=(0, 1))
+        self.assertTrue(any("!= prepared" in x for x in v), v)
+        honest = TestSol1HarnessValidators()._cycle_events(originals=(0, 1))
+        self.assertEqual(_cycle_violations(honest, expected_originals=(0, 1)), [])
+        # Evaluator level (fixed values instead of measured ones): a substitution that
+        # keeps the retired encoded signature consistent must still fail on the
+        # separate (container, item) pairs.
+        with tempfile.TemporaryDirectory() as td:
+            recs = _full_run()
+            cs = next(r for r in recs if r["verb"] == "perf_snap" and r["read"]["status"] == "done"
+                      and len(wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})["rows"]) == 2
+                      and wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})["num"]["census_foreign_n"] == 2)
+            n = wire.unpack_payload({k: cs["read"][k] for k in wire.PAYLOAD_KEYS})
+            n["num"]["foreign_chest_id_n"] = 999.0
+            n["num"]["foreign_sig_n"] = 999.0 * 10000.0 + FOREIGN_GARMENT_ID
+            cs["read"].update(_pack_payload(scalars_str=n["str"], scalars_num=n["num"], num_cols=list(SNAP_NCOL), row_dicts=n["rows"]))
+            v = _eval_records(recs, td, "fixed_ids")
+            self.assertEqual(_chk(v, "PRF-06"), "fail", v["reasons"][:4])
+            self.assertIn("destroyed or substituted", _chk_detail(v, "PRF-06"))
+        # And the extension source itself: fixed values instead of measured ones are
+        # rejected by the evaluator's static scan (no such scan exists in 81d9994).
+        fixed_src = "foreign_chest_id_n = 4101; foreign_garment_id_n = 4102; director_orig = 1;"
+        self.assertTrue(any("GetNetworkID" in x for x in s_perf_eval.scan_perf_enforcescript_source(fixed_src)))
+
+    def test_f2_15_static_scan_requires_engine_identities(self):
+        honest = "int chest = item.GetNetworkID(); int garment = other.GetID(); foreign_chest_id_n foreign_garment_id_n"
+        self.assertEqual(s_perf_eval.scan_perf_enforcescript_source(honest), [])
+        fixed = "foreign_chest_id_n = 4101; foreign_garment_id_n = 4102; sig = chest * 10000 + garment;"
+        v = s_perf_eval.scan_perf_enforcescript_source(fixed)
+        self.assertTrue(any("GetNetworkID" in x for x in v), v)
+        self.assertTrue(any("retired" in x for x in v), v)
+
+    def test_f2_16_technical_only_marks_absent_present_fail_stays_fail(self):
+        with tempfile.TemporaryDirectory() as td:
+            part = Path(td) / "part"
+            _write_part(part, _mutant_records("idle_actor"), extra_samples={"technical.json": {"reason": "actor_driver_unavailable"}})
+            v = s_perf_eval.evaluate(part)
+            self.assertEqual(_chk(v, "PRF-02"), "fail", v["reasons"][:4])
+            self.assertIn("roam_min_step_m", _chk_detail(v, "PRF-02"))
+            self.assertEqual(v["exit_code"], FALLA)
+
+
+# ==============================================================================
 # End to end: the real gate with the fake peers, one shared run (these FAIL on the skeleton)
 # ==============================================================================
 
@@ -4154,12 +4660,19 @@ class TestE2E(unittest.TestCase):
         run_v = s_perf_eval.evaluate(self.evidence / "run")
         self.assertEqual(run_v["exit_code"], PASA, run_v["reasons"])
         self.assertEqual(set(_statuses(run_v).values()), {"pass"})
+        _motive = {"client_fps": "on client role", "idle_actor": "roam_min_step_m", "pending_emote": "emote",
+                   "early_burst_idle": "roam_min_step_m", "burst_per_quarter": "roam_min_step_m",
+                   "single_sample": "insufficient_samples", "short_window": "insufficient_samples",
+                   "clustered_samples": "sample interval", "desync_fps": "FPS disagreement",
+                   "overload_floor": "below floor", "accept_budget_exceeded": "was not rejected"}
         for name, spec in s_perf_mutants.EXPECTED_MUTANTS.items():
             pdir = self.evidence / f"mut-{name}"
             self.assertTrue(pdir.is_dir(), f"missing part mut-{name}")
             v = s_perf_eval.evaluate(pdir)
             for cid in spec["must_fail_checks"]:
                 self.assertEqual(_statuses(v)[cid], "fail", f"{name}: {v['reasons'][:3]}")
+                # C16: the e2e also checks the MOTIVE of each mutant, not only its check.
+                self.assertIn(_motive[name], _chk_detail(v, cid), f"{name}: {_chk_detail(v, cid)}")
         self._assert_witness_clean()
 
     def test_e2e_register_matches_runner_evidence(self):
@@ -4217,6 +4730,23 @@ class TestE2EN12(unittest.TestCase):
         self.assertEqual(rc, INCONCLUSO)
         self.assertIn("run", reg.parts, "no traffic registered for part run/")
         self.assertEqual(_n12_violations(evidence / "run", reg.parts["run"]["events"], expect_exit=(INCONCLUSO,)), [])
+        self.assertEqual(_register_violations(evidence, reg), [])
+        self.assertEqual(problems, [], f"testigo comun de los e2e ({len(problems)}): {problems[:5]!r}")
+
+    def test_e2e_lease_expired_blocks_effects_and_allows_cleanup(self):
+        """E1 mandatory offline negative (D4, spikes-comun:48): with the lease expired on the
+        fake peer, effect orders give error/lease_expired and create nothing, the running
+        perf_sampler job ends failed/lease_expired, and cleanup still runs."""
+        evidence, rc, reg, problems = self._run("expired")
+        self.assertEqual(rc, INCONCLUSO)
+        self.assertIn("run", reg.parts, "no traffic registered for part run/")
+        events = reg.parts["run"]["events"]
+        self.assertTrue(any((e.get("result") or {}).get("status") == "error"
+                            and (e.get("result") or {}).get("reason") == "lease_expired"
+                            for e in events if e.get("ev") == "result"), events[:3])
+        self.assertTrue(any(((_unpack_result(e) or {}).get("str") or {}).get("state") == "failed"
+                            and (((_unpack_result(e) or {}).get("str") or {}).get("reason") == "lease_expired")
+                            for e in events if e.get("ev") == "result"), events[:3])
         self.assertEqual(problems, [], f"testigo comun de los e2e ({len(problems)}): {problems[:5]!r}")
 
     def test_e2e_n12_done_job_with_one_row_never_passes_and_is_torn_down(self):
@@ -4224,6 +4754,7 @@ class TestE2EN12(unittest.TestCase):
         self.assertNotEqual(rc, PASA)
         self.assertIn("run", reg.parts, "no traffic registered for part run/")
         self.assertEqual(_n12_violations(evidence / "run", reg.parts["run"]["events"], expect_exit=(FALLA, INCONCLUSO)), [])
+        self.assertEqual(_register_violations(evidence, reg), [])
         self.assertEqual(problems, [], f"testigo comun de los e2e ({len(problems)}): {problems[:5]!r}")
 
 
