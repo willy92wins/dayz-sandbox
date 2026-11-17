@@ -19,6 +19,7 @@ import m1_gate
 import s_tiempo_eval
 import s_tiempo_mutants
 import s_tiempo_run
+from tests import e2e_witness
 from tests import test_probe_static
 import wire
 
@@ -3174,9 +3175,12 @@ class TestSTiempoEndToEndOffline(unittest.TestCase):
 
     def test_e2e_gate_offline_full_and_reevaluate(self) -> None:
         """E2E completo via m1_gate con el recorder independiente instalado: exige rc == 0 y PASA, y que el registro
-        del nucleo (no lo que escribe el runner) respalde cada parte. Con el esqueleto falla en rc == 2."""
+        del nucleo (no lo que escribe el runner) respalde cada parte. Ademas, el testigo comun (tests/e2e_witness.py)
+        exige que cada fila de bridge.jsonl salga de ordenes encoladas de verdad, de HTTP servido por socket y de la
+        traza de los procesos peer. Con el esqueleto falla en rc == 2."""
         registry = _RecorderRegistry()
-        with tempfile.TemporaryDirectory() as tmp, _install_recorder(registry):
+        # El testigo entra ANTES que el recorder: parchea la clase PartContext real, que el recorder instancia dentro.
+        with tempfile.TemporaryDirectory() as tmp, e2e_witness.Witness() as witness, _install_recorder(registry):
             out_dir = Path(tmp) / "s_tiempo_out"
             rc = m1_gate.main(["spike", "S-tiempo", "--both", "--build", "offline", "--evidence", str(out_dir)])
             self.assertEqual(rc, 0, "S-tiempo offline completo debe dar 0 PASA")
@@ -3185,6 +3189,7 @@ class TestSTiempoEndToEndOffline(unittest.TestCase):
             self.assertEqual(verdict["exit_code"], 0)
             self.assertEqual(verdict["verdict"], "PASA")
             self.assertEqual(_verify_e2e_with_recorder(out_dir, registry), [])
+            self.assertEqual(witness.verify(out_dir), [], "testigo comun de los e2e")
 
             before = _snapshot_verdict_bytes(out_dir)
             rc_re = m1_gate.main(
@@ -3193,12 +3198,17 @@ class TestSTiempoEndToEndOffline(unittest.TestCase):
             self.assertEqual(rc_re, 0, "la reevaluacion offline debe dar 0 PASA")
             self.assertEqual(_snapshot_verdict_bytes(out_dir), before, "la reevaluacion no reproduce los verdict.json byte a byte")
             self.assertEqual(_verify_e2e_with_recorder(out_dir, registry), [])
+            self.assertEqual(witness.verify(out_dir), [], "testigo comun de los e2e tras la reevaluacion")
 
     def test_e2e_isolated_parts_and_baseline_reset(self) -> None:
         """E2E de partes aisladas (peers nuevos por parte, mundo ensuciado en preset_a antes de S0): S0 debe
-        restablecer baseline_init y el agregado dar 0 PASA. Con el esqueleto falla (no escribe verdict de parte)."""
+        restablecer baseline_init y el agregado dar 0 PASA, con el testigo comun conforme con toda la evidencia.
+        Con el esqueleto falla (no escribe verdict de parte)."""
         registry = _RecorderRegistry()
-        with tempfile.TemporaryDirectory() as tmp, _install_recorder(registry, pre_run_hook=_dirty_world_before_s0):
+        # El testigo entra ANTES que el recorder: parchea la clase PartContext real, que el recorder instancia dentro.
+        with tempfile.TemporaryDirectory() as tmp, e2e_witness.Witness() as witness, _install_recorder(
+            registry, pre_run_hook=_dirty_world_before_s0
+        ):
             out_dir = Path(tmp) / "s_tiempo_parts"
             for part_name in _E2E_PARTS:
                 m1_gate.main(
@@ -3215,6 +3225,7 @@ class TestSTiempoEndToEndOffline(unittest.TestCase):
             )
             self.assertEqual(rc_eval, 0, "el agregado de las partes aisladas debe dar 0 PASA")
             self.assertEqual(_verify_e2e_with_recorder(out_dir, registry), [])
+            self.assertEqual(witness.verify(out_dir), [], "testigo comun de los e2e")
 
             cases = s_tiempo_eval.load_cases()
             for part_name in _E2E_PARTS:
@@ -3253,7 +3264,8 @@ class TestSTiempoEndToEndOffline(unittest.TestCase):
     def test_e2e_lease_expiry_blocks_effects(self) -> None:
         """E2E real de lease con peers reales: con lease vigente env_set cambia lo que lee env_read; tras cortar el
         enlace mas que lease_ms, la orden siguiente solo tiene efecto si se acepta (done) y, si se rechaza, es con
-        lease_expired y sin ningun efecto observable. Con el esqueleto falla en la primera orden (unknown_verb)."""
+        lease_expired y sin ningun efecto observable; el testigo comun respalda cada fila de bridge.jsonl. Con el
+        esqueleto falla en la primera orden (unknown_verb)."""
         with tempfile.TemporaryDirectory() as tmp:
             base_dir = Path(tmp) / "s_tiempo_lease"
             base_dir.mkdir(parents=True)
@@ -3287,7 +3299,8 @@ class TestSTiempoEndToEndOffline(unittest.TestCase):
             def env_read(ctx):
                 return f03_common.issue_one(ctx, "server", "env_read", wire.pack_payload())
 
-            with _PartContextWithRecorder(
+            # El testigo entra ANTES que el contexto: parchea la clase PartContext real que el envoltorio instancia.
+            with e2e_witness.Witness() as witness, _PartContextWithRecorder(
                 base_dir=base_dir,
                 part_name="run",
                 spike_id="S-tiempo",
@@ -3340,25 +3353,34 @@ class TestSTiempoEndToEndOffline(unittest.TestCase):
                             r.get("ev") == "result" and r.get("op_id") == e["op_id"] for r in events
                         ), f"{e['op_id']} sin resultado en el registro")
 
-    def _run_through_gate_with_runner(self, runner, out_dir: Path, registry: _RecorderRegistry) -> int:
-        """Corre m1_gate.main con el recorder instalado y s_tiempo_run.run sustituido por `runner` en sys.modules."""
+            # 4) testigo comun, con el contexto ya cerrado (peers parados y su traza copiada): cada fila de bridge.jsonl
+            #    salio de una orden encolada, de HTTP servido por socket o del corte, y casa con la traza de los peers.
+            self.assertEqual(witness.verify(base_dir), [], "testigo comun de los e2e")
+
+    def _run_through_gate_with_runner(
+        self, runner, out_dir: Path, registry: _RecorderRegistry, witness: e2e_witness.Witness
+    ) -> int:
+        """Corre m1_gate.main con el testigo comun y el recorder instalados y s_tiempo_run.run sustituido por `runner`
+        en sys.modules. El testigo entra primero: parchea la clase PartContext real que el recorder instancia."""
         import sys
         import types
 
         fake_mod = types.ModuleType("s_tiempo_run")
         fake_mod.run = runner
         fake_mod.SPIKE_ID = "S-tiempo"
-        with _install_recorder(registry), mock.patch.dict(sys.modules, {"s_tiempo_run": fake_mod}):
+        with witness, _install_recorder(registry), mock.patch.dict(sys.modules, {"s_tiempo_run": fake_mod}):
             return m1_gate.main(["spike", "S-tiempo", "--both", "--build", "offline", "--evidence", str(out_dir)])
 
     def test_neg_sol7_fabricated_runner_detected(self) -> None:
         """Negativa del BLOQ 7 (NO e2e, debe pasar): un runner que fabrica trazas sinteticas sin PartContext ni
         peers da rc == 0 y PASA por m1_gate.main, pero _verify_e2e_with_recorder lo detecta porque el registro
-        independiente del nucleo esta vacio. No mira ningun campo que escriba el fabricador."""
+        independiente del nucleo esta vacio, y el testigo comun (instalado durante la corrida) da no_peer_process.
+        No mira ningun campo que escriba el fabricador."""
         with tempfile.TemporaryDirectory() as tmp:
             out_dir = Path(tmp) / "s_tiempo_fabricated"
             registry = _RecorderRegistry()
-            rc = self._run_through_gate_with_runner(_fabricated_runner, out_dir, registry)
+            witness = e2e_witness.Witness()
+            rc = self._run_through_gate_with_runner(_fabricated_runner, out_dir, registry, witness)
             self.assertEqual(rc, 0, "el fabricador aparenta exito")
             verdict = gate_core.read_json(out_dir / "verdict.json")
             self.assertEqual((verdict["exit_code"], verdict["verdict"]), (0, "PASA"))
@@ -3372,8 +3394,16 @@ class TestSTiempoEndToEndOffline(unittest.TestCase):
             )
             self.assertEqual(registry.wrappers, [], "el fabricador no debio abrir ningun PartContext")
 
+            # Testigo comun: ningun peer real lanzado y ninguna fila emitida por el bridge.
+            witnessed = witness.verify(out_dir)
+            self.assertTrue(witnessed, "el testigo comun deberia detectar al fabricador")
+            codes = {p.code for p in witnessed}
+            self.assertIn("no_peer_process", codes, witnessed[:5])
+            self.assertIn("unwitnessed_row", codes, witnessed[:5])
+
     def test_neg_sol7_smarter_fabricator_with_credible_pids_detected(self) -> None:
-        """Un fabricador mas listo escribe PID creibles y hello en el manifiesto/bridge: el registro sigue vacio."""
+        """Un fabricador mas listo escribe PID creibles y hello en el manifiesto/bridge: el registro sigue vacio y el
+        testigo comun, que no lee el manifiesto, sigue sin ver peers reales (no_peer_process)."""
         import os
 
         def smarter(args, evidence, argv):
@@ -3391,20 +3421,25 @@ class TestSTiempoEndToEndOffline(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out_dir = Path(tmp) / "s_tiempo_fabricated2"
             registry = _RecorderRegistry()
-            self.assertEqual(self._run_through_gate_with_runner(smarter, out_dir, registry), 0)
+            witness = e2e_witness.Witness()
+            self.assertEqual(self._run_through_gate_with_runner(smarter, out_dir, registry, witness), 0)
             problems = _verify_e2e_with_recorder(out_dir, registry)
             self.assertTrue(problems)
             self.assertIn("registro independiente vacio", "\n".join(problems))
+            witnessed = witness.verify(out_dir)
+            self.assertIn("no_peer_process", {p.code for p in witnessed}, witnessed[:5])
 
     def test_neg_sol7_half_real_fabricator_detected(self) -> None:
         """Fabricador a medias: abre PartContext reales (peers y hello reales, el recorder los ve) pero despues
         sobrescribe bridge.jsonl con trazas sinteticas. Se detecta porque el disco no casa con el registro y
-        porque el registro no tiene ninguna orden enq."""
+        porque el registro no tiene ninguna orden enq. El testigo comun ve los peers reales (sin no_peer_process),
+        pero las filas sobrescritas no las emitio el bridge (unwitnessed_row)."""
         with tempfile.TemporaryDirectory() as tmp:
             out_dir = Path(tmp) / "s_tiempo_fabricated3"
             registry = _RecorderRegistry()
+            witness = e2e_witness.Witness()
             rc = self._run_through_gate_with_runner(
-                lambda a, e, v: _fabricated_runner(a, e, v, real_context=True), out_dir, registry
+                lambda a, e, v: _fabricated_runner(a, e, v, real_context=True), out_dir, registry, witness
             )
             self.assertEqual(rc, 0)
             self.assertTrue(registry.wrappers, "el fabricador a medias si abrio PartContext")
@@ -3413,6 +3448,38 @@ class TestSTiempoEndToEndOffline(unittest.TestCase):
             joined = "\n".join(problems)
             self.assertIn("no casa con el registro independiente", joined)
             self.assertIn("ninguna orden enq", joined)
+            codes = {p.code for p in witness.verify(out_dir)}
+            self.assertIn("unwitnessed_row", codes)
+            self.assertNotIn("no_peer_process", codes)
+
+    def test_witness_control_honest_core_traffic_through_gate(self) -> None:
+        """Control del testigo comun (NO e2e, debe pasar): con el testigo y el recorder instalados como en los e2e,
+        un runner honesto que abre un PartContext real, manda qa_echo a los dos peers y corta el enlace del server
+        deja una evidencia que el testigo acepta entera. Prueba que lo que los e2e exigen al testigo se puede cumplir
+        a traves del recorder de este oraculo; sin este control, solo se veria al llegar la implementacion."""
+        statuses: list[str] = []
+
+        def honest(args, evidence, argv):
+            with f03_common.PartContext(
+                base_dir=Path(evidence), part_name="run", spike_id="S-tiempo", args=args, argv=argv
+            ) as ctx:
+                for peer in ctx.required_peers():
+                    statuses.append(f03_common.issue_one(ctx, peer, "qa_echo").status)
+                ctx.bridge.cut("server", 600)
+                time.sleep(0.4)
+                statuses.append(f03_common.issue_one(ctx, "server", "qa_echo").status)
+            return 2
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "s_tiempo_witness_control"
+            registry = _RecorderRegistry()
+            witness = e2e_witness.Witness()
+            self._run_through_gate_with_runner(honest, out_dir, registry, witness)
+            self.assertEqual(statuses, ["done", "done", "done"])
+            self.assertEqual([w.recorder.part_name for w in registry.wrappers], ["run"])
+            events = [e for w in registry.wrappers for e in w.recorder.get_events()]
+            self.assertTrue(any(e.get("ev") == "cut_start" for e in events), "el control debe incluir el corte")
+            self.assertEqual(witness.verify(out_dir, min_resolved_ops=3), [], "testigo comun sobre trafico honesto")
 
 
 if __name__ == "__main__":
