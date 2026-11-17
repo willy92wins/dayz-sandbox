@@ -892,8 +892,14 @@ def _build_synthetic_part(
     rain_restored_actual_deltas: dict[str, float] | None = None,
     b_read_http_delay_ms: float = 100.0,
     include_scenario_summary: bool = True,
+    pre_s0_anchor_read: bool = False,
+    s1_watch_start_lag_ms: float = 0.0,
 ) -> dict:
-    """Construye una parte sintetica completa (run o mut-*) de S-tiempo en disco (§4-§6)."""
+    """Construye una parte sintetica completa (run o mut-*) de S-tiempo en disco (§4-§6).
+
+    Ronda 4: pre_s0_anchor_read anade una env_read antes de s0_set (el ancla del contador en partida, S4);
+    s1_watch_start_lag_ms arranca env_watch_start ese tiempo despues de preset_a_set (C9: la primera rodaja cuenta desde
+    CONV, tambien los frames anteriores al arranque). s1_end_read va despues de drenar las paginas (brief §4 S1, C5)."""
     part_dir = Path(part_dir)
     samples_dir = part_dir / "samples"
     samples_dir.mkdir(parents=True, exist_ok=True)
@@ -910,6 +916,33 @@ def _build_synthetic_part(
 
     tb = _BridgeTraceBuilder(op_nonce=op_nonce)
     tb.add_hellos(build="offline", probe_ver=probe_ver)
+
+    if pre_s0_anchor_read:
+        # Lectura de ancla antes de S0: mundo sin env_set todavia en esta sonda (contador 0, marcas -1, factor 0.0)
+        anchor_num = _make_24_scalars(
+            date_dict={"year_n": 2026, "month_n": 1, "day_n": 1, "hour_n": 0, "minute_n": 0},
+            applied_time_mult=0.0,
+            overcast_actual=0.30,
+            fog_actual=0.10,
+            rain_actual=0.0,
+            env_set_count_n=0.0,
+            tick_ms=500.0,
+            dtsum_ms=0.0,
+            frame=5.0,
+            set_tick_ms=-1.0,
+            date_set_tick_ms=-1.0,
+            conv_b=0.0,
+        )
+        tb.add_op(
+            verb="env_read",
+            enq_str={"qa_fault": wire.QA_FAULT_NONE},
+            enq_num={},
+            res_num=anchor_num,
+            frame_done=5,
+            recv_ms=500.0,
+            done_ms=500.0,
+            t_ms=500.0,
+        )
 
     set_count = 0.0
     # --- S0: baseline_init ---
@@ -1051,10 +1084,10 @@ def _build_synthetic_part(
         enq_str={"qa_fault": wire.QA_FAULT_NONE},
         res_num={"converge_budget_ms": 1000.0, "duration_ms": 300000.0, "sample_step_ms": 15000.0},
         res_str={"job": job_id, "resource": "env", "state": "running"},
-        frame_done=int(pa_set_frame),
-        recv_ms=pa_set_tick,
-        done_ms=pa_set_tick,
-        t_ms=pa_set_tick + 5.0,
+        frame_done=int(pa_set_frame + round(s1_watch_start_lag_ms / 100.0)),
+        recv_ms=pa_set_tick + s1_watch_start_lag_ms,
+        done_ms=pa_set_tick + s1_watch_start_lag_ms,
+        t_ms=pa_set_tick + 5.0 + s1_watch_start_lag_ms,
     )
 
     # Construir las filas de env_watch_start
@@ -1235,18 +1268,7 @@ def _build_synthetic_part(
     if s1_extra_end_read_keys:
         s1_end_num.update(s1_extra_end_read_keys)
 
-    s1_end_read_id = tb.add_op(
-        verb="env_read",
-        enq_str={"qa_fault": wire.QA_FAULT_NONE},
-        enq_num={},
-        res_num=s1_end_num,
-        frame_done=int(s1_end_frame),
-        recv_ms=s1_end_tick,
-        done_ms=s1_end_tick,
-        t_ms=s1_end_tick,
-    )
-
-    # Drenaje paginado de job_read (page_size = 4)
+    # Drenaje paginado de job_read (page_size = 4), con el trabajo ya terminal
     page_size = 4
     rows_total_n = len(watch_rows)
     pages_n = math.ceil(rows_total_n / page_size)
@@ -1271,6 +1293,18 @@ def _build_synthetic_part(
             done_ms=s1_end_tick + 10.0 + pno,
             t_ms=s1_end_tick + 10.0 + pno,
         )
+
+    # Lectura de cierre de la ventana, despues de drenar las paginas (brief §4 S1; Ronda 4, C5)
+    s1_end_read_id = tb.add_op(
+        verb="env_read",
+        enq_str={"qa_fault": wire.QA_FAULT_NONE},
+        enq_num={},
+        res_num=s1_end_num,
+        frame_done=int(s1_end_frame),
+        recv_ms=s1_end_tick,
+        done_ms=s1_end_tick,
+        t_ms=s1_end_tick + 20.0 + pages_n,
+    )
 
     # Restauracion limpia de preset_a al cierre de S1 sin qa_fault (N17: limpia el estado para S2-S4)
     set_count += 1.0
@@ -2036,6 +2070,122 @@ def _bridge_times(pdir: Path, op_id: str) -> dict[str, float]:
 
 def _checks_by_id(verdict: dict) -> dict[str, tuple[str, str]]:
     return {c["id"]: (c["status"], c["detail"]) for c in verdict["checks"]}
+
+
+# --- Ayudas de la ronda 4 ---
+
+
+def _rewrite_enq_num(pdir: Path, op_id: str, new_num: dict) -> None:
+    """Sustituye los argumentos numericos (nk/nv) del enq de una orden en bridge.jsonl; sk/sv se conservan."""
+    bpath = pdir / "samples" / "bridge.jsonl"
+    rows = f03_common.read_jsonl(bpath)
+    hit = False
+    for r in rows:
+        if r.get("ev") == "enq" and r.get("op_id") == op_id:
+            r["args"]["nk"] = list(new_num.keys())
+            r["args"]["nv"] = [float(v) for v in new_num.values()]
+            hit = True
+    if not hit:
+        raise AssertionError(f"sin enq para {op_id}")
+    _write_jsonl(bpath, rows)
+
+
+def _rewrite_gate_request(pdir: Path, case_id: str, new_req: dict) -> None:
+    """Sustituye la solicitud de la fila backend_gate de ese case_id en scenario.jsonl."""
+    spath = pdir / "samples" / "scenario.jsonl"
+    rows = f03_common.read_jsonl(spath)
+    hit = False
+    for r in rows:
+        if r.get("ev") == "backend_gate" and r.get("case_id") == case_id:
+            r["request"] = dict(new_req)
+            hit = True
+    if not hit:
+        raise AssertionError(f"sin backend_gate para {case_id}")
+    _write_jsonl(spath, rows)
+
+
+def _env_op_ids(pdir: Path) -> list[str]:
+    """op_id de las ordenes env_set/env_read al server, en orden del bridge."""
+    return [
+        r["op_id"]
+        for r in f03_common.read_jsonl(pdir / "samples" / "bridge.jsonl")
+        if r.get("ev") == "enq" and r.get("peer") == "server" and r.get("verb") in ("env_set", "env_read")
+    ]
+
+
+def _to_build(pdir: Path, build: str) -> None:
+    """Pasa una parte sintetica a otro build (manifiesto, identidad y hello), con git_dirty = False como en partida."""
+    man = gate_core.read_json(pdir / "manifest.json")
+    man["build"] = build
+    man["identity"]["build"] = build
+    man["identity"]["git_dirty"] = False
+    man["identity"]["peer_builds"] = {"client": build, "server": build}
+    gate_core.write_json(pdir / "manifest.json", man)
+    bpath = pdir / "samples" / "bridge.jsonl"
+    rows = f03_common.read_jsonl(bpath)
+    for r in rows:
+        if r.get("ev") == "hello":
+            r["args"]["build"] = build
+    _write_jsonl(bpath, rows)
+
+
+def _shift_env_ticks_after(pdir: Path, op_id: str, delta_ms: float, since_tick: float) -> None:
+    """Desplaza delta_ms los relojes y sellos de los resultados env_* posteriores a op_id que pasan de since_tick."""
+    ids = _env_op_ids(pdir)
+    upd = {}
+    for oid in ids[ids.index(op_id) + 1 :]:
+        n = _result_num(pdir, oid)
+        upd[oid] = {
+            k: n[k] + delta_ms for k in ("tick_ms", "set_tick_ms", "date_set_tick_ms", "conv_tick_ms") if n[k] > since_tick
+        }
+    _rewrite_result_nums(pdir, upd)
+
+
+def _replace_watch_rows(pdir: Path, all_rows: list[dict]) -> None:
+    """Rehace las paginas job_read del trabajo de env_watch_start con all_rows, en el hueco de las originales."""
+    bpath = pdir / "samples" / "bridge.jsonl"
+    brows = f03_common.read_jsonl(bpath)
+    enq = [r for r in brows if r.get("ev") == "enq" and r.get("verb") == "job_read"]
+    job_id = enq[0]["args"]["sv"][enq[0]["args"]["sk"].index("job")]
+    first = brows.index(enq[0])
+    jr_ids = {r["op_id"] for r in enq}
+    rest = [r for r in brows if r.get("op_id") not in jr_ids and not jr_ids.intersection(r.get("op_ids") or [])]
+    tb = _BridgeTraceBuilder(op_nonce=enq[0]["op_id"].rsplit("-", 1)[0])
+    tb.seq = 700
+    page_size = 4
+    pages_n = math.ceil(len(all_rows) / page_size)
+    t0 = float(enq[0]["t_ms"])
+    for pno in range(pages_n):
+        tb.add_op(
+            verb="job_read",
+            enq_str={"job": job_id},
+            enq_num={"page_n": float(pno)},
+            res_str={"job": job_id, "reason": "done", "state": "done"},
+            res_num={
+                "page_n": float(pno),
+                "page_size_n": float(page_size),
+                "pages_n": float(pages_n),
+                "rows_total_n": float(len(all_rows)),
+                "truncated_b": 0.0,
+            },
+            res_rows=all_rows[pno * page_size : (pno + 1) * page_size],
+            ncol=s_tiempo_eval.ENV_WATCH_COLS,
+            frame_done=10,
+            recv_ms=t0 + pno,
+            done_ms=t0 + pno,
+            t_ms=t0 + pno,
+        )
+    _write_jsonl(bpath, rest[:first] + tb.bridge_rows + rest[first:])
+
+
+def _watch_rows(pdir: Path) -> list[dict]:
+    rows: list[dict] = []
+    brows = f03_common.read_jsonl(pdir / "samples" / "bridge.jsonl")
+    jr_ids = {r.get("op_id") for r in brows if r.get("ev") == "enq" and r.get("verb") == "job_read"}
+    for r in brows:
+        if r.get("ev") == "result" and r.get("op_id") in jr_ids:
+            rows.extend(wire.unpack_payload(r["result"]["read"])["rows"])
+    return rows
 
 
 class TestSTiempoOfflineOracle(unittest.TestCase):
@@ -3343,6 +3493,512 @@ class TestSTiempoOfflineOracle(unittest.TestCase):
                         allowed = ["pass"] + list(spec["allowed_non_pass"].get(cid, []))
                         self.assertIn(by_id[cid][0], allowed, by_id)
 
+    # --- Ronda 4: PASA falsos de la revision de Sol sobre 7a5a5be (_encargo/sol_oraculo_final_7a5a5be.md, S1-S4) y de ---
+    # --- la pasada de Claude (_encargo/claude_pass_final.md, C1-C4 y los menores C5-C9). Cada regresion falla con el  ---
+    # --- evaluador de 7a5a5be y pasa con el actual; los controles de borde, marcados, pasan con los dos.               ---
+
+    def _assert_checks(self, verdict: dict, expected: dict[str, tuple[str, str]]) -> None:
+        """Los checks de `expected` salen con ese estado y ese detalle; los demas, pass; y el exit casa con ellos."""
+        by_id = _checks_by_id(verdict)
+        for cid in s_tiempo_eval.CHECK_IDS:
+            if cid in expected:
+                self.assertEqual(by_id[cid], expected[cid], by_id)
+            else:
+                self.assertEqual(by_id[cid][0], "pass", f"{cid} no deberia caer: {by_id}")
+        statuses = {st for st, _ in expected.values()}
+        exit_code = 1 if "fail" in statuses else (2 if "missing" in statuses else 0)
+        self.assertEqual(verdict["exit_code"], exit_code, by_id)
+
+    def test_neg_r4_s1_c1_requests_and_recipe_checked_against_brief(self) -> None:
+        """S1 y C1 (BLOQ): preset_a se reconocia por la hora y los fenomenos y la receta certificada era una constante. Con
+        ft_min_s = ft_max_s = 3600 (Sol) o ademas min_dur_s = 3600 (C1 v1, v2) en las ordenes y en sus aceptaciones daba
+        PASA certificando [60, 120]; partial_fog con time_mult = 2.0 (v3) o preset_b con 1.3 (v5) tambien. Ahora cada
+        env_set de escenario lleva la solicitud del brief en forma efectiva (defectos de interp_s, min_dur_s, ft_min_s y
+        ft_max_s; time_mult no tiene defecto, §3.1), y falla el check que acredita ese escenario; applied_time_mult == 1.0
+        en todo resultado desde S0 (ENV-01). Controles: omitir interp_s y min_dur_s, que tienen defecto, sigue en PASA y
+        publica la receta del brief."""
+        cases = s_tiempo_eval.load_cases()
+
+        def deviate(pdir, ops, set_key, case_id, base, extra, drop=()):
+            req = {k: float(v) for k, v in base.items() if k not in drop}
+            req.update({k: float(v) for k, v in extra.items()})
+            _rewrite_enq_num(pdir, ops[set_key], req)
+            _rewrite_gate_request(pdir, case_id, req)
+
+        def applied_from(pdir, op_id, factor):
+            ids = _env_op_ids(pdir)
+            _rewrite_result_nums(pdir, {oid: {"applied_time_mult": factor} for oid in ids[ids.index(op_id) :]})
+
+        bad_ft = {"ft_min_s": 3600.0, "ft_max_s": 3600.0}
+        bad_recipe = {"min_dur_s": 3600.0, **bad_ft}
+
+        def sol_ft(pdir, ops):
+            deviate(pdir, ops, "preset_a_set_op_id", "preset_a", cases["preset_a"], bad_ft)
+            deviate(pdir, ops, "a_clean_set_op_id", "preset_a_clean", cases["preset_a"], bad_ft)
+
+        def c1_v1(pdir, ops):
+            deviate(pdir, ops, "preset_a_set_op_id", "preset_a", cases["preset_a"], bad_recipe)
+            deviate(pdir, ops, "a_clean_set_op_id", "preset_a_clean", cases["preset_a"], bad_recipe)
+
+        def c1_v2(pdir, ops):
+            deviate(pdir, ops, "preset_a_set_op_id", "preset_a", cases["preset_a"], bad_recipe)
+
+        def c1_v3(pdir, ops):
+            deviate(pdir, ops, "partial_set_op_id", "partial_fog", cases["partial_fog"], {"time_mult": 2.0})
+            applied_from(pdir, ops["partial_set_op_id"], 2.0)
+
+        def c1_v5(pdir, ops):
+            deviate(pdir, ops, "b_set_op_id", "preset_b", cases["preset_b"], {"time_mult": 1.3})
+            applied_from(pdir, ops["b_set_op_id"], 1.3)
+
+        def s4_div_interp(pdir, ops):
+            deviate(pdir, ops, "ov_div_set_op_id", "ov_div", {"overcast": 0.85, "min_dur_s": 600.0}, {"interp_s": 300.0})
+
+        def time_mult_omitted(pdir, ops):
+            deviate(pdir, ops, "preset_a_set_op_id", "preset_a", cases["preset_a"], {}, drop=("time_mult",))
+
+        def defaults_omitted(pdir, ops):
+            deviate(pdir, ops, "preset_a_set_op_id", "preset_a", cases["preset_a"], {}, drop=("interp_s", "min_dur_s"))
+            deviate(pdir, ops, "a_clean_set_op_id", "preset_a_clean", cases["preset_a"], {}, drop=("interp_s", "min_dur_s"))
+
+        both_presets_a = {
+            "ENV-02": ("fail", "preset_a_set_request_not_brief"),
+            "ENV-03": ("fail", "a_clean_set_request_not_brief"),
+        }
+        variants = (
+            ("sol_ft_3600_preset_a_and_clean", sol_ft, both_presets_a),
+            ("c1_v1_min_dur_and_ft_3600_both", c1_v1, both_presets_a),
+            ("c1_v2_only_preset_a_set", c1_v2, {"ENV-02": ("fail", "preset_a_set_request_not_brief")}),
+            (
+                "c1_v3_partial_fog_time_mult_2",
+                c1_v3,
+                {
+                    "ENV-01": ("fail", "applied_time_mult_not_1_at_partial_set"),
+                    "ENV-03": ("fail", "partial_set_request_not_brief"),
+                },
+            ),
+            (
+                "c1_v5_preset_b_time_mult_1_3",
+                c1_v5,
+                {
+                    "ENV-01": ("fail", "applied_time_mult_not_1_at_b_set"),
+                    "ENV-03": ("fail", "b_set_request_not_brief"),
+                },
+            ),
+            ("s4_divergence_interp_300", s4_div_interp, {"ENV-05": ("fail", "ov_div_set_request_not_brief")}),
+            ("time_mult_has_no_default", time_mult_omitted, {"ENV-02": ("fail", "preset_a_set_request_not_brief")}),
+            ("control_defaults_omitted", defaults_omitted, {}),
+        )
+        for label, alter, expected in variants:
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                pdir = Path(tmp) / f"run_r4_s1_{label}"
+                ops = _build_synthetic_part(pdir)["ops"]
+                alter(pdir, ops)
+                v = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
+                self._assert_checks(v, expected)
+                if "ENV-02" in expected:
+                    self.assertNotIn("certified_weather_recipe", v["metrics"], "receta publicada sin acreditarla")
+                else:
+                    self.assertEqual(v["metrics"]["certified_weather_recipe"], s_tiempo_eval.CERTIFIED_WEATHER_RECIPE)
+
+    def test_neg_r4_s2_watch_frames_bound_to_independent_reads(self) -> None:
+        """S2 (BLOQ) y C7 (MEN): la cobertura por frames se acreditaba con diferencias entre los frames del propio trabajo.
+        Sumar 1000000 al frame de todas las filas de S1 (Sol) daba PASA, y una fila CONV con frame anterior al de
+        preset_a_set (C7) tambien. Ahora la fila CONV es el conv_frame que publica s1_end_read, la fila seq 0 es la del
+        frame de preset_a_set y todas las filas quedan entre la aplicacion y la lectura de cierre."""
+
+        def frames_plus_1e6(pdir, ops):
+            _rewrite_watch_rows(pdir, lambda row: row.__setitem__("frame", float(row["frame"]) + 1000000.0))
+
+        def conv_frame_before_set(pdir, ops, coherent_end_read=False):
+            pa_frame = _result_num(pdir, ops["preset_a_set_op_id"])["frame"]
+
+            def f(row):
+                if float(row["row_kind_n"]) == s_tiempo_eval.ROW_KIND_CONV:
+                    row["frame"] = pa_frame - 5.0
+                elif int(float(row["seq_n"])) == 1:
+                    row["slice_frames_n"] = float(row["slice_frames_n"]) + 5.0
+
+            _rewrite_watch_rows(pdir, f)
+            if coherent_end_read:
+                _rewrite_result_nums(pdir, {ops["s1_end_read_op_id"]: {"conv_frame": pa_frame - 5.0}})
+
+        variants = (
+            (
+                "sol_frames_plus_1e6",
+                frames_plus_1e6,
+                {
+                    "ENV-01": ("fail", "s1_end_read_before_final_row"),
+                    "ENV-02": ("fail", "s1_end_read_conv_frame_mismatch"),
+                },
+            ),
+            ("c7_conv_frame_before_set", conv_frame_before_set, {"ENV-02": ("fail", "s1_end_read_conv_frame_mismatch")}),
+            (
+                "c7_conv_frame_before_set_with_coherent_end_read",
+                lambda p, o: conv_frame_before_set(p, o, coherent_end_read=True),
+                {"ENV-02": ("fail", "seq0_not_in_preset_a_set_frame")},
+            ),
+        )
+        for label, alter, expected in variants:
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                pdir = Path(tmp) / f"run_r4_s2_{label}"
+                ops = _build_synthetic_part(pdir)["ops"]
+                alter(pdir, ops)
+                self._assert_checks(s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT), expected)
+
+    def test_neg_r4_s3_s2_reads_convergence_not_after_their_reading(self) -> None:
+        """S3 (BLOQ): R1.6 no llegaba a las lecturas de S2. Con pre leida en 302300 y convergencia en 302350, y post
+        leida en 302550 y convergencia en 302600 (Sol), daba PASA. Ahora una convergencia que declaren pre o post no
+        puede caer despues de su propia lectura (instante, frame e integracion) ni antes de a_clean_set."""
+
+        def sol_pre_and_post(pdir, ops):
+            _rewrite_result_nums(
+                pdir, {ops["pre_op_id"]: {"conv_tick_ms": 302350.0}, ops["post_op_id"]: {"conv_tick_ms": 302600.0}}
+            )
+
+        def post_only(pdir, ops):
+            _rewrite_result_nums(pdir, {ops["post_op_id"]: {"conv_tick_ms": 302600.0}})
+
+        def pre_conv_frame_after_read(pdir, ops):
+            _rewrite_result_nums(pdir, {ops["pre_op_id"]: {"conv_frame": _result_num(pdir, ops["pre_op_id"])["frame"] + 1.0}})
+
+        variants = (
+            ("sol_pre_and_post", sol_pre_and_post, "s2_pre_conv_outside_observed_interval"),
+            ("post_only", post_only, "s2_post_conv_outside_observed_interval"),
+            ("pre_conv_frame_after_read", pre_conv_frame_after_read, "s2_pre_conv_outside_observed_interval"),
+        )
+        for label, alter, detail in variants:
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                pdir = Path(tmp) / f"run_r4_s3_{label}"
+                ops = _build_synthetic_part(pdir)["ops"]
+                self.assertEqual(
+                    (_result_num(pdir, ops["pre_op_id"])["tick_ms"], _result_num(pdir, ops["post_op_id"])["tick_ms"]),
+                    (302300.0, 302550.0),
+                )
+                alter(pdir, ops)
+                self._assert_checks(s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT), {"ENV-04": ("fail", detail)})
+
+    def test_neg_r4_s4_first_applied_env_set_must_count(self) -> None:
+        """S4 (BLOQ): en partida el contador se anclaba en la primera observacion; restando 1 a todos los contadores de
+        una parte diag, el primer env_set aplicado publicaba 0 y daba PASA (Sol). Ahora un env_set aplicado nunca
+        publica 0 y, en partida, el incremento de s0_set solo se acredita con una observacion anterior a S0 (una env_read
+        de ancla); sin ella ENV-04 sale missing. Controles: el contador heredado (+17) con ancla da PASA; con ancla y
+        s0_set sin incrementar cae."""
+
+        def offsets(pdir, first_offset, rest_offset):
+            ids = _env_op_ids(pdir)
+            upd = {}
+            for pos, oid in enumerate(ids):
+                n = _result_num(pdir, oid)
+                upd[oid] = {"env_set_count_n": n["env_set_count_n"] + (first_offset if pos == 0 else rest_offset)}
+            _rewrite_result_nums(pdir, upd)
+
+        variants = (
+            ("sol_diag_first_applied_zero", False, -1.0, -1.0, {"ENV-04": ("fail", "env_set_count_zero_after_applied_set_at_s0_set")}),
+            ("diag_inherited_17_without_anchor", False, 17.0, 17.0, {"ENV-04": ("missing", "env_set_count_unanchored_before_s0")}),
+            ("control_diag_inherited_17_with_anchor", True, 17.0, 17.0, {}),
+            (
+                "control_diag_anchor_but_s0_not_counted",
+                True,
+                17.0,
+                16.0,
+                {"ENV-04": ("fail", "env_set_count_increment_mismatch_at_s0_set:expected_18_got_17")},
+            ),
+        )
+        for label, anchor, first_offset, rest_offset, expected in variants:
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                pdir = Path(tmp) / f"run_r4_s4_{label}"
+                _build_synthetic_part(pdir, pre_s0_anchor_read=anchor)
+                _to_build(pdir, "diag")
+                offsets(pdir, first_offset, rest_offset)
+                self._assert_checks(s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT), expected)
+
+    def test_neg_r4_c2_set_mark_not_after_own_tick(self) -> None:
+        """C2 (BLOQ): la marca set_tick_ms de un env_set no se comparaba con el tick_ms de su propio resultado. Con la marca
+        de preset_a_set 600 ms despues de su tick y la integracion contada desde ella, una convergencia real a 1500 ms
+        del frame del env_set quedaba en 900 ms: PASA (y lo mismo en S0). Ninguna marca puede ser posterior a la
+        lectura de reloj que la publica (E9)."""
+        shift = 600.0
+
+        def s1_variant(pdir, ops):
+            pa = _result_num(pdir, ops["preset_a_set_op_id"])
+            fake_mark = pa["tick_ms"] + shift
+            _rewrite_result_nums(pdir, {ops["preset_a_set_op_id"]: {"set_tick_ms": fake_mark, "date_set_tick_ms": fake_mark}})
+
+            def fix_row(row):
+                kind = float(row["row_kind_n"])
+                if kind == s_tiempo_eval.ROW_KIND_INIT:
+                    row["tick_ms"] = fake_mark
+                    row["worst_date_tick_ms"] = fake_mark
+                row["dtsum_ms"] = max(0.0, float(row["dtsum_ms"]) - shift)
+                if kind == s_tiempo_eval.ROW_KIND_CONV:
+                    row["slice_dur_dtsum_ms"] = float(row["dtsum_ms"])
+
+            _rewrite_watch_rows(pdir, fix_row)
+            end = _result_num(pdir, ops["s1_end_read_op_id"])
+            _rewrite_result_nums(
+                pdir,
+                {
+                    ops["s1_end_read_op_id"]: {
+                        "set_tick_ms": fake_mark,
+                        "date_set_tick_ms": fake_mark,
+                        "conv_dtsum_ms": end["conv_dtsum_ms"] - shift,
+                        "dtsum_ms": end["dtsum_ms"] - shift,
+                    }
+                },
+            )
+
+        def s0_variant(pdir, ops):
+            mark = _result_num(pdir, ops["s0_set_op_id"])["tick_ms"] + shift
+            s0r = _result_num(pdir, ops["s0_read_op_id"])
+            _rewrite_result_nums(
+                pdir,
+                {
+                    ops["s0_set_op_id"]: {"set_tick_ms": mark, "date_set_tick_ms": mark},
+                    ops["s0_read_op_id"]: {
+                        "set_tick_ms": mark,
+                        "date_set_tick_ms": mark,
+                        "conv_tick_ms": mark + 900.0,
+                        "dtsum_ms": s0r["dtsum_ms"] - shift,
+                    },
+                },
+            )
+
+        variants = (
+            (
+                "s1_preset_a_set",
+                {"s1_conv_delay_ms": 1500.0},
+                s1_variant,
+                {
+                    "ENV-01": ("fail", "preset_a_set_mark_after_own_tick"),
+                    "ENV-02": ("fail", "preset_a_set_mark_after_own_tick"),
+                    "ENV-04": ("fail", "env_set_mark_after_own_tick_at_preset_a_set"),
+                },
+            ),
+            (
+                "s0_set",
+                {"s0_delayed_conv_ms": 900.0, "s0_read_elapsed_ms": 1500.0},
+                s0_variant,
+                {
+                    "ENV-00": ("fail", "s0_set_mark_after_own_tick"),
+                    "ENV-04": ("fail", "env_set_mark_after_own_tick_at_s0_set"),
+                },
+            ),
+        )
+        for label, kw, alter, expected in variants:
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                pdir = Path(tmp) / f"run_r4_c2_{label}"
+                ops = _build_synthetic_part(pdir, **kw)["ops"]
+                alter(pdir, ops)
+                self._assert_checks(s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT), expected)
+
+    def test_neg_r4_c3_retroactive_convergence_in_a_window(self) -> None:
+        """C3 (BLOQ): b_read sale de poll_env_converged a +1200 ms sin converger y una lectura posterior, a +2000 ms,
+        declara convergencia a +500 ms; el oraculo se quedaba con la posterior: PASA. Ahora b_read es la lectura de
+        cierre (sin converger pasado el plazo: ENV-03 fail) y ninguna convergencia declarada puede ser anterior a una
+        observacion de la misma ventana que aun no habia convergido (ENV-04)."""
+        cases = s_tiempo_eval.load_cases()
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "run_r4_c3"
+            ops = _build_synthetic_part(pdir)["ops"]
+            bs = _result_num(pdir, ops["b_set_op_id"])
+            br = _result_num(pdir, ops["b_read_op_id"])
+            b_tick = bs["tick_ms"]
+            _shift_env_ticks_after(pdir, ops["b_read_op_id"], (b_tick + 1200.0) - br["tick_ms"], br["tick_ms"])
+            _rewrite_result_nums(
+                pdir,
+                {
+                    ops["b_read_op_id"]: {
+                        "conv_b": 0.0,
+                        "conv_tick_ms": -1.0,
+                        "conv_dtsum_ms": -1.0,
+                        "conv_frame": -1.0,
+                        "tick_ms": b_tick + 1200.0,
+                        "dtsum_ms": 1200.0,
+                        "frame": bs["frame"] + 12.0,
+                        "overcast_actual": 0.40,
+                    }
+                },
+            )
+            num = dict(br)
+            num.update(
+                {
+                    "tick_ms": b_tick + 2000.0,
+                    "dtsum_ms": 2000.0,
+                    "frame": bs["frame"] + 20.0,
+                    "conv_b": 1.0,
+                    "conv_tick_ms": b_tick + 500.0,
+                    "conv_dtsum_ms": 500.0,
+                    "conv_frame": bs["frame"] + 5.0,
+                }
+            )
+            num.update(_add_minutes_to_date(cases["preset_b"], 2000.0 / 60000.0))
+            tb = _BridgeTraceBuilder(op_nonce="1122334455667788")
+            tb.seq = 950
+            extra_id = tb.add_op(
+                verb="env_read",
+                enq_str={"qa_fault": wire.QA_FAULT_NONE},
+                enq_num={},
+                res_num=num,
+                frame_done=int(bs["frame"] + 20.0),
+                recv_ms=b_tick + 2000.0,
+                done_ms=b_tick + 2000.0,
+                t_ms=b_tick + 2000.0,
+            )
+            bpath = pdir / "samples" / "bridge.jsonl"
+            brows = f03_common.read_jsonl(bpath)
+            pos = max(i for i, r in enumerate(brows) if r.get("op_id") == ops["b_read_op_id"]) + 1
+            _write_jsonl(bpath, brows[:pos] + tb.bridge_rows + brows[pos:])
+            ordinal = _env_op_ids(pdir).index(extra_id) + 1
+
+            v = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self._assert_checks(
+                v,
+                {
+                    "ENV-03": ("fail", "b_read_mismatch"),
+                    "ENV-04": ("fail", f"env_conv_before_unconverged_observation_at_env_read_{ordinal}"),
+                },
+            )
+
+    def test_neg_r4_c4_unconverged_scenario_read_is_fail_not_missing(self) -> None:
+        """C4 (MEN): una restauracion o una lectura de S1/S3 que no converge en plazo no se localizaba (el localizador
+        exigia conv_b == 1 y el valor) y el check salia missing, o se llevaba otra lectura. Ahora se juzga la lectura de
+        cierre de poll_env_converged y un env_set que no converge es fail en el check que acredita su escenario."""
+
+        def make_unconverged(pdir, ops, set_key, read_key, extra, set_extra=None):
+            if set_extra:
+                _rewrite_result_nums(pdir, {ops[set_key]: set_extra})
+            s = _result_num(pdir, ops[set_key])
+            r = _result_num(pdir, ops[read_key])
+            new_tick = s["tick_ms"] + 1200.0
+            _shift_env_ticks_after(pdir, ops[read_key], new_tick - r["tick_ms"], r["tick_ms"])
+            own = {"conv_b": 0.0, "conv_tick_ms": -1.0, "conv_dtsum_ms": -1.0, "conv_frame": -1.0, "tick_ms": new_tick,
+                   "dtsum_ms": 1200.0}
+            own.update(extra)
+            _rewrite_result_nums(pdir, {ops[read_key]: own})
+
+        unconv_set = {"conv_b": 0.0, "conv_tick_ms": -1.0, "conv_dtsum_ms": -1.0, "conv_frame": -1.0, "overcast_actual": 0.15}
+        variants = (
+            (
+                "v1_ov_restored_read",
+                lambda p, o: make_unconverged(p, o, "ov_rest_set_op_id", "ov_restored_read_op_id", {"overcast_actual": 0.30}, unconv_set),
+                {"ENV-05": ("fail", "overcast_restored_not_converged")},
+                True,
+            ),
+            (
+                "v2_b_read",
+                lambda p, o: make_unconverged(p, o, "b_set_op_id", "b_read_op_id", {"overcast_actual": 0.40}),
+                {"ENV-03": ("fail", "b_read_mismatch")},
+                False,
+            ),
+            (
+                "v3_a_clean_read",
+                lambda p, o: make_unconverged(p, o, "a_clean_set_op_id", "a_clean_read_op_id", {"overcast_actual": 0.40}),
+                {"ENV-03": ("fail", "a_clean_read_not_converged")},
+                False,
+            ),
+        )
+        for label, alter, expected, isolated in variants:
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                pdir = Path(tmp) / f"run_r4_c4_{label}"
+                ops = _build_synthetic_part(pdir)["ops"]
+                alter(pdir, ops)
+                v = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
+                if isolated:
+                    self._assert_checks(v, expected)
+                else:
+                    # Las lecturas posteriores de la ventana conservan su convergencia anterior: ENV-04 la caza aparte (C3)
+                    by_id = _checks_by_id(v)
+                    self.assertEqual(v["exit_code"], 1, by_id)
+                    for cid, want in expected.items():
+                        self.assertEqual(by_id[cid], want, by_id)
+                    self.assertTrue(by_id["ENV-04"][1].startswith("env_conv_before_unconverged_observation_at_"), by_id)
+
+    def test_neg_r4_c5_s1_end_read_after_final_row_and_terminal_job_read(self) -> None:
+        """C5 (MENOR): s1_end_read se admitia hasta 1000 ms antes de la fila FINAL, y encolada antes de drenar las paginas.
+        El brief la toma con el trabajo ya terminal (§4 S1): ahora no puede ser anterior a la ultima fila (instante y
+        frame) y se encola despues de un job_read que ve el trabajo terminal."""
+        cases = s_tiempo_eval.load_cases()
+
+        def before_final(pdir, ops):
+            end = _result_num(pdir, ops["s1_end_read_op_id"])
+            mark = _result_num(pdir, ops["preset_a_set_op_id"])["set_tick_ms"]
+            new_tick = end["tick_ms"] - 900.0
+            upd = {"tick_ms": new_tick, "dtsum_ms": end["dtsum_ms"] - 900.0, "frame": end["frame"] - 9.0}
+            upd.update(_add_minutes_to_date(cases["preset_a"], (new_tick - mark) / 60000.0))
+            _rewrite_result_nums(pdir, {ops["s1_end_read_op_id"]: upd})
+
+        def enqueued_before_pages(pdir, ops):
+            bpath = pdir / "samples" / "bridge.jsonl"
+            brows = f03_common.read_jsonl(bpath)
+            end_id = ops["s1_end_read_op_id"]
+            end_rows = [r for r in brows if r.get("op_id") == end_id or end_id in (r.get("op_ids") or [])]
+            rest = [r for r in brows if r not in end_rows]
+            first_jr = next(i for i, r in enumerate(rest) if r.get("ev") == "enq" and r.get("verb") == "job_read")
+            _write_jsonl(bpath, rest[:first_jr] + end_rows + rest[first_jr:])
+
+        variants = (
+            (
+                "m1_900ms_before_final",
+                before_final,
+                {
+                    "ENV-01": ("fail", "s1_end_read_before_final_row"),
+                    "ENV-02": ("fail", "watch_row_outside_set_and_end_read_at_seq_20"),
+                },
+            ),
+            ("enqueued_before_terminal_job_read", enqueued_before_pages, {"ENV-01": ("fail", "s1_end_read_before_terminal_job_read")}),
+        )
+        for label, alter, expected in variants:
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                pdir = Path(tmp) / f"run_r4_c5_{label}"
+                ops = _build_synthetic_part(pdir)["ops"]
+                alter(pdir, ops)
+                self._assert_checks(s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT), expected)
+
+    def test_neg_r4_c6_event_row_before_conv_within_budget_passes(self) -> None:
+        """C6 (MENOR), positiva: una fila EVENT antes de CONV, dentro del plazo, daba fail (non_init_row_before_conv) sin
+        respaldo del brief (el disparo EVENT de §3.2(3) no se limita a la fase 2). Ahora se acepta y no cuenta para el
+        sostenimiento, que empieza en CONV."""
+        cases = s_tiempo_eval.load_cases()
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "run_r4_c6"
+            _build_synthetic_part(pdir, s1_conv_delay_ms=500.0)
+            rows = _watch_rows(pdir)
+            self.assertEqual(float(rows[0]["row_kind_n"]), s_tiempo_eval.ROW_KIND_INIT)
+            for row in rows[1:]:
+                row["seq_n"] = float(row["seq_n"]) + 1.0
+            init = rows[0]
+            ev_row = _make_watch_row(
+                seq_n=1,
+                row_kind_n=s_tiempo_eval.ROW_KIND_EVENT,
+                frame=float(init["frame"]) + 2.0,
+                tick_ms=float(init["tick_ms"]) + 200.0,
+                dtsum_ms=200.0,
+                date_dict=cases["preset_a"],
+                overcast_actual=0.40,
+                fog_actual=0.15,
+                rain_actual=0.30,
+                slice_frames_n=1.0,
+                slice_dur_dtsum_ms=100.0,
+                slice_max_dt_ms=100.0,
+            )
+            _replace_watch_rows(pdir, [rows[0], ev_row] + rows[1:])
+            v = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(v["exit_code"], 0, _checks_by_id(v))
+
+    def test_r4_c9_watch_started_frames_after_conv_counts_from_conv(self) -> None:
+        """C9 (MENOR, aviso para la implementacion), control que pasa con los dos evaluadores: env_watch_start arranca
+        300 ms despues de preset_a_set, que convergio en su propio frame. La primera rodaja cuenta desde CONV, tambien
+        los frames anteriores al arranque, que salen del bufer de seguimiento (N21 frente a la letra de §3.2 watch(2))."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "run_r4_c9"
+            _build_synthetic_part(pdir, s1_watch_start_lag_ms=300.0)
+            rows = _watch_rows(pdir)
+            self.assertEqual(float(rows[0]["row_kind_n"]), s_tiempo_eval.ROW_KIND_CONV)
+            self.assertEqual(float(rows[1]["slice_frames_n"]), float(rows[1]["frame"]) - float(rows[0]["frame"]))
+            v = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(v["exit_code"], 0, _checks_by_id(v))
+
     def test_neg_sol7_e2e_fabricated_runner(self) -> None:
         """BLOQ 7: Runner fabricador que escribe trazas sinteticas sin ejecutar nada."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -3736,12 +4392,13 @@ class TestSTiempoEndToEndOffline(unittest.TestCase):
         """E1 (R1.7) con peers reales, un corte de enlace real y el testigo comun. Como el peer renueva el lease con cada
         poll valido antes de procesar (fake_peer.py:1297), aqui no se manda ninguna orden con efecto durante el corte: lo
         que caduca durante el corte es un env_watch_start activo. (1) Con lease vigente env_set cambia lo que lee env_read;
-        (2) el env_watch_start activo cuando el corte (600 ms, lease_ms = 100) caduca el lease acaba en
-        failed/lease_expired, con fin, OnJobEnd y liberacion sellados antes del primer poll 200 tras el corte (como
-        BASE-08); (3) job_free se acepta y env_read no ve ningun efecto; (4) el testigo comun respalda cada fila de
-        bridge.jsonl. Las ordenes pendientes al caducar, la edad acreditada, las filas despues de caducar y el efecto
-        diferido los cubre test_e2e_lease_expiry_e1_pending_orders_and_active_job_in_process. Con el esqueleto falla en
-        la primera orden (unknown_verb)."""
+        (2) un job_read justo antes del corte ve el trabajo en running (Ronda 4, C8: sin eso, una caducidad espuria
+        previa tambien dejaria failed/lease_expired), y el corte (2000 ms, lease_ms = 500) lo termina en
+        failed/lease_expired despues de ese instante, con fin, OnJobEnd y liberacion sellados antes del primer poll 200
+        tras el corte (como BASE-08); (3) job_free se acepta y env_read no ve ningun efecto; (4) el testigo comun respalda
+        cada fila de bridge.jsonl. Las ordenes pendientes al caducar, la edad acreditada, las filas despues de caducar y
+        el efecto diferido los cubre test_e2e_lease_expiry_e1_pending_orders_and_active_job_in_process. Con el esqueleto
+        falla en la primera orden (unknown_verb)."""
         with tempfile.TemporaryDirectory() as tmp:
             base_dir = Path(tmp) / "s_tiempo_lease"
             base_dir.mkdir(parents=True)
@@ -3752,7 +4409,7 @@ class TestSTiempoEndToEndOffline(unittest.TestCase):
                 both=True,
                 ttl_ms=5000,
                 retry_ms=2000,
-                lease_ms=100,
+                lease_ms=500,
                 hold_ms=50,
                 seed=20261026,
                 peer_timeout=20.0,
@@ -3807,8 +4464,13 @@ class TestSTiempoEndToEndOffline(unittest.TestCase):
                 self.assertEqual(watch.status, "done", f"env_watch_start: {watch.status}/{watch.reason}")
                 job_id = watch.payload["str"].get("job")
                 self.assertTrue(job_id, watch.payload)
-                ctx.bridge.cut("server", 600)
-                time.sleep(0.4)
+                live = f03_common.issue_one(
+                    ctx, "server", "job_read", wire.pack_payload(scalars_str={"job": job_id}, scalars_num={"page_n": 0.0})
+                )
+                self.assertEqual(live.status, "done", f"job_read antes del corte: {live.status}/{live.reason}")
+                self.assertEqual(live.payload["str"].get("state"), "running", f"trabajo antes del corte: {live.payload['str']}")
+                ctx.bridge.cut("server", 2000)
+                time.sleep(0.7)
                 jr = f03_common.issue_one(
                     ctx, "server", "job_read", wire.pack_payload(scalars_str={"job": job_id}, scalars_num={"page_n": 0.0})
                 )
@@ -3816,6 +4478,9 @@ class TestSTiempoEndToEndOffline(unittest.TestCase):
                 j_str, j_num = jr.payload["str"], jr.payload["num"]
                 self.assertEqual(
                     (j_str.get("state"), j_str.get("reason")), ("failed", "lease_expired"), f"trabajo tras el corte: {j_str}"
+                )
+                self.assertGreater(
+                    j_num["end_tick_ms"], live.done_ms, "el trabajo ya estaba terminado cuando lo vio el job_read previo"
                 )
 
                 # 3) limpieza y ningun efecto
@@ -3836,7 +4501,7 @@ class TestSTiempoEndToEndOffline(unittest.TestCase):
                 events = ctx.recorder.get_events()
                 self.assertEqual(
                     [e["verb"] for e in events if e.get("ev") == "enq"],
-                    ["env_set", "env_read", "env_watch_start", "job_read", "job_free", "env_read"],
+                    ["env_set", "env_read", "env_watch_start", "job_read", "job_read", "job_free", "env_read"],
                 )
                 cut_pos = next(
                     (i for i, e in enumerate(events) if e.get("ev") == "cut_start" and e.get("peer") == "server"), None

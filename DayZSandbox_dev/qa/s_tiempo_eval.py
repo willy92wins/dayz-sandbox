@@ -1,5 +1,17 @@
 """Evaluador puro y ciego de S-tiempo (brief §5, F0.3-0 §5.2, §6.1(12), Arbitraje N21-N22).
 
+Contrato de orden y solicitudes que la ronda 4 hace explicito (el runner lo tiene que cumplir):
+
+- Cada ``env_set`` de escenario se encola con la solicitud del brief: ``baseline_init``, ``preset_a`` (dos veces),
+  ``preset_b`` y ``partial_fog`` de la fixture (§7), y las seis de S4 (§4 S4a-S4c). Se comparan en forma efectiva: si
+  faltan, ``interp_s`` y ``min_dur_s`` valen 0.0 y ``ft_min_s``/``ft_max_s`` 60.0/120.0; ``time_mult``, la fecha y los
+  fenomenos no tienen defecto. La receta que publica ENV-02 sale de la solicitud de ``preset_a_set``.
+- Las lecturas que tienen que converger son la lectura de cierre de ``poll_env_converged``: la primera con
+  ``conv_b == 1.0`` o la primera sin converger con ``tick_ms - set_tick_ms >= 1000.0``. No converger es fail.
+- ``s1_end_read`` se encola despues de un ``job_read`` que ya ve terminal el trabajo de ``env_watch_start``.
+- En ``retail``/``diag`` el runner toma una ``env_read`` antes de ``s0_set``: es el ancla del contador
+  ``env_set_count_n`` en un servidor compartido por todas las partes. Sin ella ENV-04 sale missing.
+
 Esquema exacto de las evidencias en ``part_dir / "samples"`` que la implementacion debe producir:
 
 1. ``samples/bridge.jsonl`` (eventos JSONL emitidos por ``QABridge``):
@@ -198,6 +210,9 @@ PHENOMENON_ACTUAL_GETTERS = {
     "rain": "rain_actual",
 }
 
+# Receta que exige el brief (§2(1), §3.2(5), Premisa). Ronda 4 (S1/C1): ENV-02 ya no la publica como constante; publica la
+# que sale de la solicitud observada de preset_a_set, y solo pasa si esa solicitud es la del brief, asi que en un PASA
+# las dos coinciden. limits y rain_thresholds no viajan en la orden: los fija la extension (brief §3.2(5)).
 CERTIFIED_WEATHER_RECIPE = {
     "forecast_time_limits_s": [60.0, 120.0],
     "limits": [0.0, 1.0],
@@ -206,6 +221,29 @@ CERTIFIED_WEATHER_RECIPE = {
     "set_interp_s": 0.0,
     "set_min_dur_s": 0.0,
     "weather_update_freeze": True,
+}
+
+# Defectos de env_set (brief §3.1 y §3.2(2)): interp_s y min_dur_s 0.0, ft_min_s y ft_max_s 60.0 y 120.0. time_mult, la
+# fecha y los fenomenos no tienen defecto: si faltan, no se tocan. Una solicitud se compara con la del brief en esta forma
+# efectiva (Ronda 4, S1/C1).
+_ENV_SET_DEFAULTS = {"interp_s": 0.0, "min_dur_s": 0.0, "ft_min_s": 60.0, "ft_max_s": 120.0}
+
+# Solicitudes de S4 que fija el brief (§4 S4a, S4b y S4c, literal): divergencias con interp_s = min_dur_s = 600.0 y
+# restauraciones con interp_s = 0.0, sin fecha ni time_mult. Las de S0, S1 y S3 salen de la fixture (§7).
+_S4_BRIEF_REQUESTS = {
+    "ov_div_set_op_id": {"overcast": 0.85, "interp_s": 600.0, "min_dur_s": 600.0},
+    "ov_rest_set_op_id": {"overcast": 0.85, "interp_s": 0.0},
+    "fog_div_set_op_id": {"fog": 0.90, "interp_s": 600.0, "min_dur_s": 600.0},
+    "fog_rest_set_op_id": {"fog": 0.40, "interp_s": 0.0},
+    "rain_div_set_op_id": {"rain": 0.75, "interp_s": 600.0, "min_dur_s": 600.0},
+    "rain_rest_set_op_id": {"rain": 0.0, "interp_s": 0.0},
+}
+_FIXTURE_SET_CASES = {
+    "s0_set_op_id": "baseline_init",
+    "preset_a_set_op_id": "preset_a",
+    "a_clean_set_op_id": "preset_a",
+    "b_set_op_id": "preset_b",
+    "partial_set_op_id": "partial_fog",
 }
 
 CASES_PATH = Path(__file__).resolve().parent / "fixtures" / "s_tiempo_cases.json"
@@ -672,13 +710,31 @@ def _resolve_op(idx: dict, op_id: str | None) -> tuple[dict | None, str]:
     return None, "missing_op"
 
 
-def _req_matches(n_map: dict[str, float], expected: dict, *, exact_keys: bool = True) -> bool:
-    if exact_keys and set(n_map.keys()) != set(expected.keys()):
+def _effective_env_request(request: dict) -> dict[str, float]:
+    """Forma efectiva de una solicitud env_set: sus claves con los defectos del brief anadidos (_ENV_SET_DEFAULTS)."""
+    eff = {str(k): float(v) for k, v in request.items()}
+    for key, default in _ENV_SET_DEFAULTS.items():
+        eff.setdefault(key, default)
+    return eff
+
+
+def _brief_request(set_key: str, cases: dict) -> dict:
+    """Solicitud que el brief prescribe para un env_set de escenario (fixture §7 o §4 S4)."""
+    if set_key in _FIXTURE_SET_CASES:
+        return dict(cases[_FIXTURE_SET_CASES[set_key]])
+    return dict(_S4_BRIEF_REQUESTS[set_key])
+
+
+def _set_request_is_brief(idx: dict, ops: dict, set_key: str, cases: dict) -> bool:
+    """Ronda 4 (S1/C1): el env_set de escenario se encolo con la solicitud del brief, comparada en forma efectiva.
+
+    Mira los argumentos numericos del enq (lo que de verdad salio hacia el peer), no la fila de la compuerta: min_dur_s,
+    ft_min_s, ft_max_s, interp_s, time_mult, la fecha y los fenomenos, sin claves de mas ni de menos."""
+    enq_ev = idx["enq_by_op"].get(str(ops.get(set_key)))
+    if not enq_ev:
         return False
-    for k, v in expected.items():
-        if k not in n_map or not math.isclose(float(n_map[k]), float(v), abs_tol=1e-5):
-            return False
-    return True
+    _s_map, n_map = _unpack_enq_args(enq_ev)
+    return _effective_env_request(n_map) == _effective_env_request(_brief_request(set_key, cases))
 
 
 def _locate_scenario_ops(idx: dict, scen_rows: list[dict], cases: dict) -> dict:
@@ -692,7 +748,13 @@ def _locate_scenario_ops(idx: dict, scen_rows: list[dict], cases: dict) -> dict:
       preset_a_set; pre y post (S2), entre a_clean_read y b_set;
     - esas ventanas no se solapan, asi que cada escenario tiene lecturas propias y ninguna lectura acredita dos.
     Las marcas y los contadores de cada lectura se contrastan con las operaciones aplicadas en
-    _env_state_sequence_violation (ENV-04)."""
+    _env_state_sequence_violation (ENV-04).
+
+    Ronda 4:
+    - los env_set de escenario se reconocen por su identidad (hora y fenomenos, o el fenomeno y el tipo en S4); la
+      solicitud completa la juzga el check que acredita el escenario contra el brief (S1/C1), asi que un desvio es fail;
+    - las lecturas que tienen que converger (s0, a_clean, b, partial y las tres restauraciones) son la lectura de cierre
+      de poll_env_converged, convergida o sin converger pasado el plazo (C3, C4), sin predicado de valores."""
     srv_enqs = [e for e in idx["enq_list"] if e.get("peer") == "server"]
     n_srv = len(srv_enqs)
     set_positions = [i for i, e in enumerate(srv_enqs) if e.get("verb") == "env_set"]
@@ -745,6 +807,26 @@ def _locate_scenario_ops(idx: dict, scen_rows: list[dict], cases: dict) -> dict:
                 return str(rev["op_id"])
         return None
 
+    def _closing_read_after_set(set_id: str | None, set_idx: int) -> str | None:
+        """Ronda 4 (C3, C4): la lectura de cierre de poll_env_converged (brief §4) en la ventana del env_set.
+
+        Es la primera lectura con la marca del env_set y conv_b == 1.0 o, si antes aparece una sin converger con
+        tick_ms - set_tick_ms >= 1000.0 ms (plazo agotado), esa. Las lecturas sin converger dentro del plazo son el
+        sondeo intermedio. Sin predicado de valores: el check que acredita el escenario juzga la lectura y un desvio,
+        tambien no converger, es fail. None (missing) solo si la ventana no tiene ninguna de las dos."""
+        if not set_id:
+            return None
+        set_mark = _num(_resolve_op_num(set_id), "set_tick_ms", math.nan)
+        if not math.isfinite(set_mark):
+            return None
+        for rev in _reads_between(set_idx + 1, _next_change(set_idx)):
+            r_num = _resolve_op_num(str(rev["op_id"]))
+            if not r_num or _num(r_num, "set_tick_ms", math.nan) != set_mark:
+                continue
+            if _num(r_num, "conv_b", 0.0) == 1.0 or _num(r_num, "tick_ms", -math.inf) - set_mark >= 1000.0:
+                return str(rev["op_id"])
+        return None
+
     def _is_preset_a(nm: dict) -> bool:
         return (
             nm.get("hour_n") == 12.0
@@ -754,13 +836,23 @@ def _locate_scenario_ops(idx: dict, scen_rows: list[dict], cases: dict) -> dict:
         )
 
     # --- S0: baseline_init (hour=8, overcast=0.1, fog=0.05, rain=0.0) ---
+    # Ronda 4 (S1/C1): se reconoce por la hora y los fenomenos; el resto de la solicitud lo juzga ENV-00 contra el brief
+    # (un desvio es fail, no una orden sin localizar).
     s0_idx, s0_set_id = _find_env_set_from(
         0,
-        lambda nm: _req_matches(nm, baseline_init, exact_keys=False) and nm.get("hour_n") == 8.0,
+        lambda nm: (
+            nm.get("hour_n") == float(baseline_init["hour_n"])
+            and all(
+                math.isclose(nm.get(p, -1.0), float(baseline_init[p]), abs_tol=1e-5) for p in PHENOMENA_KEYS
+            )
+        ),
     )
-    # S0 read: ultima lectura entre s0_set y el cambio siguiente (poll_env_converged)
-    s0_reads = _reads_between(s0_idx + 1, _next_change(s0_idx)) if s0_set_id else []
-    s0_read_id = str(s0_reads[-1]["op_id"]) if s0_reads else None
+    # S0 read: la lectura de cierre de poll_env_converged; si no la hay, la ultima de la ventana (N19: ENV-00 distingue
+    # missing, antes del plazo, de fail)
+    s0_read_id = _closing_read_after_set(s0_set_id, s0_idx)
+    if s0_read_id is None and s0_set_id:
+        s0_reads = _reads_between(s0_idx + 1, _next_change(s0_idx))
+        s0_read_id = str(s0_reads[-1]["op_id"]) if s0_reads else None
 
     # --- S1: preset_a (hour=12, overcast=0.85, fog=0.25, rain=0.60) ---
     pa_idx, preset_a_set_id = _find_env_set_from((s0_idx + 1) if s0_set_id else 0, _is_preset_a)
@@ -785,16 +877,7 @@ def _locate_scenario_ops(idx: dict, scen_rows: list[dict], cases: dict) -> dict:
     # a_clean_set: otro env_set con preset_a despues de env_watch_start (o de preset_a_set si no hay watch)
     ac_search_start = (watch_idx + 1) if watch_op_id else ((pa_idx + 1) if preset_a_set_id else 0)
     ac_idx, a_clean_set_id = _find_env_set_from(ac_search_start, _is_preset_a)
-    a_clean_read_id = _first_read_after_set(
-        a_clean_set_id,
-        ac_idx,
-        lambda r: (
-            _num(r, "conv_b", 0.0) == 1.0
-            and math.isclose(_num(r, "overcast_actual", -1.0), 0.85, abs_tol=0.02)
-            and math.isclose(_num(r, "fog_actual", -1.0), 0.25, abs_tol=0.02)
-            and math.isclose(_num(r, "rain_actual", -1.0), 0.60, abs_tol=0.02)
-        ),
-    )
+    a_clean_read_id = _closing_read_after_set(a_clean_set_id, ac_idx)
 
     # --- S3: preset_b (hour=14:30, overcast=0.15, fog=0.0, rain=0.0) ---
     b_search_start = (ac_idx + 1) if a_clean_set_id else ac_search_start
@@ -828,12 +911,8 @@ def _locate_scenario_ops(idx: dict, scen_rows: list[dict], cases: dict) -> dict:
             and "rain" not in nm
         ),
     )
-    b_read_id = _first_read_after_set(b_set_id, b_idx, lambda r: _num(r, "conv_b", 0.0) == 1.0)
-    partial_read_id = _first_read_after_set(
-        partial_set_id,
-        part_idx,
-        lambda r: _num(r, "conv_b", 0.0) == 1.0 and math.isclose(_num(r, "fog_actual", -1.0), 0.40, abs_tol=0.02),
-    )
+    b_read_id = _closing_read_after_set(b_set_id, b_idx)
+    partial_read_id = _closing_read_after_set(partial_set_id, part_idx)
 
     # --- S4: divergencias y restauraciones aisladas por fenomeno (cada lectura antes del cambio siguiente) ---
     s4_start = (part_idx + 1) if partial_set_id else part_search_start
@@ -850,12 +929,7 @@ def _locate_scenario_ops(idx: dict, scen_rows: list[dict], cases: dict) -> dict:
         (ov_div_idx + 1) if ov_div_set_id else s4_start,
         lambda nm: math.isclose(nm.get("overcast", -1.0), 0.85, abs_tol=1e-5) and nm.get("interp_s", 0.0) == 0.0,
     )
-    ov_restored_read_id = _first_read_after_set(
-        ov_rest_set_id,
-        ov_rest_idx,
-        lambda r: _num(r, "conv_b", 0.0) == 1.0
-        and math.isclose(_num(r, "overcast_actual", -1.0), 0.85, abs_tol=0.02),
-    )
+    ov_restored_read_id = _closing_read_after_set(ov_rest_set_id, ov_rest_idx)
 
     fog_div_idx, fog_div_set_id = _find_env_set_from(
         (ov_rest_idx + 1) if ov_rest_set_id else s4_start,
@@ -866,11 +940,7 @@ def _locate_scenario_ops(idx: dict, scen_rows: list[dict], cases: dict) -> dict:
         (fog_div_idx + 1) if fog_div_set_id else s4_start,
         lambda nm: math.isclose(nm.get("fog", -1.0), 0.40, abs_tol=1e-5) and nm.get("interp_s", 0.0) == 0.0,
     )
-    fog_restored_read_id = _first_read_after_set(
-        fog_rest_set_id,
-        fog_rest_idx,
-        lambda r: _num(r, "conv_b", 0.0) == 1.0 and math.isclose(_num(r, "fog_actual", -1.0), 0.40, abs_tol=0.02),
-    )
+    fog_restored_read_id = _closing_read_after_set(fog_rest_set_id, fog_rest_idx)
 
     rain_div_idx, rain_div_set_id = _find_env_set_from(
         (fog_rest_idx + 1) if fog_rest_set_id else s4_start,
@@ -881,11 +951,7 @@ def _locate_scenario_ops(idx: dict, scen_rows: list[dict], cases: dict) -> dict:
         (rain_div_idx + 1) if rain_div_set_id else s4_start,
         lambda nm: math.isclose(nm.get("rain", -1.0), 0.0, abs_tol=1e-5) and nm.get("interp_s", 0.0) == 0.0,
     )
-    rain_restored_read_id = _first_read_after_set(
-        rain_rest_set_id,
-        rain_rest_idx,
-        lambda r: _num(r, "conv_b", 0.0) == 1.0 and math.isclose(_num(r, "rain_actual", -1.0), 0.0, abs_tol=0.02),
-    )
+    rain_restored_read_id = _closing_read_after_set(rain_rest_set_id, rain_rest_idx)
 
     ops = {
         "a_clean_read_op_id": a_clean_read_id,
@@ -1030,6 +1096,13 @@ def _eval_env_00(idx: dict, ops: dict, cases: dict) -> dict:
         or float(set_num["conv_b"]) not in (0.0, 1.0)
     ):
         return _chk("ENV-00", "fail", "bad_s0_set_fields")
+    # Ronda 4 (C2, E9): la marca de s0_set no puede ser posterior a la lectura de reloj que publica ese mismo resultado
+    # (el brief la fija en el frame del env_set, §3.2(5)); el plazo de convergencia se mide desde ella.
+    if set_tick_ms > float(set_num["tick_ms"]):
+        return _chk("ENV-00", "fail", "s0_set_mark_after_own_tick")
+    # Ronda 4 (S1/C1): s0_set lleva la solicitud del brief (baseline_init, §7), en forma efectiva.
+    if not _set_request_is_brief(idx, ops, "s0_set_op_id", cases):
+        return _chk("ENV-00", "fail", "s0_set_request_not_brief")
 
     s0_read_id = ops.get("s0_read_op_id")
     if not s0_read_id:
@@ -1111,6 +1184,10 @@ def _eval_env_01(idx: dict, ops: dict, cases: dict, build: str) -> dict:
         or float(pa_num["applied_time_mult"]) != 1.0
     ):
         return _chk("ENV-01", "fail", "bad_preset_a_set_fields")
+    # Ronda 4 (C2, E9): la fecha esperada se mide desde la marca de preset_a_set, que no puede ser posterior a la lectura
+    # de reloj de su propio resultado.
+    if set_tick_ms > float(pa_num["tick_ms"]):
+        return _chk("ENV-01", "fail", "preset_a_set_mark_after_own_tick")
 
     ok_env, env_reason = _check_envelope_clock(pa_set, build)
     if not ok_env:
@@ -1289,20 +1366,81 @@ def _eval_env_01(idx: dict, ops: dict, cases: dict, build: str) -> dict:
     if declared_conv_dtsum > 0.0 and declared_conv_dtsum > float(end_num["dtsum_ms"]):
         return _chk("ENV-01", "fail", "conv_dtsum_exceeds_read_dtsum")
     
-    # BLOQ 6: Verificar que el cierre de S1 (s1_end_read) se vincula con la fila FINAL de env_watch_start
-    # La FINAL row debe tener tick_ms >= s1_end_read tick_ms (o muy cercano)
-    final_row = watch_rows[-1]
-    if float(final_row["row_kind_n"]) == ROW_KIND_FINAL:
-        final_tick = float(final_row["tick_ms"])
-        end_tick = float(end_num["tick_ms"])
-        # s1_end_read debe ser posterior o contemporaneo a la fila FINAL
-        if end_tick < final_tick - 1000.0:  # tolerancia de 1s
-            return _chk("ENV-01", "fail", "s1_end_read_before_final_row")
+    # BLOQ 6 y Ronda 4 (C5): s1_end_read es la lectura de cierre de la ventana, tomada con el trabajo ya terminal (brief §4
+    # S1: recupera las paginas, libera y luego lee). Su instante y su frame no pueden ser anteriores a la ultima fila del
+    # trabajo, sin tolerancia, y se encola despues de un job_read que ya ve el trabajo terminal.
+    last_watch_row = watch_rows[-1]
+    if float(end_num["tick_ms"]) < float(last_watch_row["tick_ms"]) or float(end_num["frame"]) < float(
+        last_watch_row["frame"]
+    ):
+        return _chk("ENV-01", "fail", "s1_end_read_before_final_row")
+    terminal_pos = _first_terminal_job_read_pos(idx, ops.get("watch_op_id"))
+    if terminal_pos is None or int(s1_end["bridge_pos"]) < terminal_pos:
+        return _chk("ENV-01", "fail", "s1_end_read_before_terminal_job_read")
+
+    # Ronda 4 (S1/C1): todo resultado env_set/env_read del server desde s0_set publica applied_time_mult == 1.0; la fecha
+    # de S0 a S4 se mide con factor 1.0 (brief §2(2), D1).
+    time_mult_detail = _applied_time_mult_violation(idx, ops)
+    if time_mult_detail:
+        return _chk("ENV-01", "fail", time_mult_detail)
 
     return _chk("ENV-01", "pass", "ok")
 
 
-def _eval_env_02(idx: dict, ops: dict) -> tuple[dict, dict]:
+def _first_terminal_job_read_pos(idx: dict, watch_op_id: str | None) -> int | None:
+    """Posicion en bridge.jsonl del primer job_read del trabajo de env_watch_start que lo ve en estado terminal."""
+    if not isinstance(watch_op_id, str) or not watch_op_id:
+        return None
+    w_res, _w_err = _resolve_op(idx, watch_op_id)
+    if w_res is None or w_res["status"] != "done" or not w_res["payload_valid"]:
+        return None
+    job_id = str(w_res["payload"]["str"].get("job") or watch_op_id)
+    for enq_ev in idx["enq_list"]:
+        if enq_ev.get("peer") != "server" or enq_ev.get("verb") != "job_read":
+            continue
+        s_map, _n_map = _unpack_enq_args(enq_ev)
+        if s_map.get("job") != job_id:
+            continue
+        jr, _jr_err = _resolve_op(idx, str(enq_ev.get("op_id")))
+        if jr is None or jr["status"] != "done" or not jr["payload_valid"]:
+            continue
+        if str(jr["payload"]["str"].get("state") or "") in f03_common.TERMINAL_JOB_STATES:
+            return int(enq_ev.get("_bridge_pos", -1))
+    return None
+
+
+def _applied_time_mult_violation(idx: dict, ops: dict) -> str:
+    """Ronda 4 (S1/C1): primer resultado env_set/env_read del server, desde s0_set, con applied_time_mult != 1.0."""
+    s0_id = ops.get("s0_set_op_id")
+    if not s0_id:
+        return ""
+    labels = {
+        str(v): (k[: -len("_op_id")] if k.endswith("_op_id") else k) for k, v in ops.items() if isinstance(v, str) and v
+    }
+    started = False
+    ordinal = 0
+    for enq_ev in idx["enq_list"]:
+        verb = enq_ev.get("verb")
+        if enq_ev.get("peer") != "server" or verb not in ("env_set", "env_read"):
+            continue
+        ordinal += 1
+        op_id = str(enq_ev.get("op_id"))
+        if op_id == s0_id:
+            started = True
+        if not started:
+            continue
+        ro, _err = _resolve_op(idx, op_id)
+        if ro is None or ro["status"] != "done" or not ro["payload_valid"]:
+            continue
+        num = ro["payload"]["num"]
+        if not _has_exact_24_scalars(num):
+            continue
+        if float(num["applied_time_mult"]) != 1.0:
+            return f"applied_time_mult_not_1_at_{labels.get(op_id, f'{verb}_{ordinal}')}"
+    return ""
+
+
+def _eval_env_02(idx: dict, ops: dict, cases: dict) -> tuple[dict, dict]:
     metrics: dict = {}
     pa_id = ops.get("preset_a_set_op_id")
     if not pa_id:
@@ -1321,6 +1459,14 @@ def _eval_env_02(idx: dict, ops: dict) -> tuple[dict, dict]:
 
     set_tick_ms = float(pa_num["set_tick_ms"])
     set_frame = float(pa_num["frame"])
+    # Ronda 4 (C2, E9): el plazo de convergencia se mide desde la marca de preset_a_set, que no puede ser posterior a la
+    # lectura de reloj de su propio resultado.
+    if set_tick_ms > float(pa_num["tick_ms"]):
+        return _chk("ENV-02", "fail", "preset_a_set_mark_after_own_tick"), metrics
+    # Ronda 4 (S1/C1): la receta que certifica ENV-02 es la que se encolo. preset_a_set lleva la solicitud del brief
+    # (preset_a, §7: min_dur_s = 0.0, ft_min_s = 60.0, ft_max_s = 120.0, time_mult = 1.0...), en forma efectiva.
+    if not _set_request_is_brief(idx, ops, "preset_a_set_op_id", cases):
+        return _chk("ENV-02", "fail", "preset_a_set_request_not_brief"), metrics
 
     watch_meta, watch_rows, watch_err = _collect_watch_pages(idx, ops.get("watch_op_id"))
     if watch_err:
@@ -1358,8 +1504,10 @@ def _eval_env_02(idx: dict, ops: dict) -> tuple[dict, dict]:
 
     conv_idx = conv_indices[0]
     conv_row = watch_rows[conv_idx]
+    # Ronda 4 (C6): antes de CONV caben INIT y, dentro del plazo, filas EVENT (el disparo EVENT de §3.2(3) no se limita a
+    # la fase 2). Ninguna cuenta para el sostenimiento, que empieza en CONV.
     for pre_r in watch_rows[:conv_idx]:
-        if float(pre_r["row_kind_n"]) != ROW_KIND_INIT:
+        if float(pre_r["row_kind_n"]) not in (ROW_KIND_INIT, ROW_KIND_EVENT):
             return _chk("ENV-02", "fail", "non_init_row_before_conv"), metrics
         if (float(pre_r["tick_ms"]) - set_tick_ms) > 1000.0 or float(pre_r["dtsum_ms"]) > 1000.0:
             return _chk("ENV-02", "fail", "init_row_exceeded_conv_budget"), metrics
@@ -1432,6 +1580,22 @@ def _eval_env_02(idx: dict, ops: dict) -> tuple[dict, dict]:
         or float(end_num["mission_weather_b"]) != 0.0
     ):
         return _chk("ENV-02", "fail", "s1_end_read_mismatch"), metrics
+
+    # Ronda 4 (S2, C7): la cobertura por frames se ata a lecturas independientes del trabajo. La fila CONV es el frame que
+    # publica s1_end_read como conv_frame; la fila seq 0 es la del frame de preset_a_set (brief §3.2 watch(2)); y todas
+    # las filas quedan entre la aplicacion (frame y marca de preset_a_set) y la lectura de cierre (frame y tick de
+    # s1_end_read).
+    if float(end_num["conv_frame"]) != conv_frame:
+        return _chk("ENV-02", "fail", "s1_end_read_conv_frame_mismatch"), metrics
+    if float(watch_rows[0]["frame"]) != set_frame:
+        return _chk("ENV-02", "fail", "seq0_not_in_preset_a_set_frame"), metrics
+    end_frame = float(end_num["frame"])
+    end_tick = float(end_num["tick_ms"])
+    for pos_r, row in enumerate(watch_rows):
+        if not (set_frame <= float(row["frame"]) <= end_frame) or not (
+            set_tick_ms <= float(row["tick_ms"]) <= end_tick
+        ):
+            return _chk("ENV-02", "fail", f"watch_row_outside_set_and_end_read_at_seq_{pos_r}"), metrics
 
     # (c) Cobertura independiente de EVENT y verificacion contra el contador frame (N12, N15, N21)
     periodic_final = [
@@ -1508,13 +1672,27 @@ def _eval_env_02(idx: dict, ops: dict) -> tuple[dict, dict]:
         prev_cut_tick = float(pr["tick_ms"])
         prev_cut_dtsum = cur_dtsum
 
-    for ev_r in watch_rows[conv_idx + 1 :]:
+    for ev_r in watch_rows:
         if float(ev_r["row_kind_n"]) == ROW_KIND_EVENT:
             if float(ev_r["slice_frames_n"]) != 1.0 or float(ev_r["slice_max_dt_ms"]) > 1000.0:
                 return _chk("ENV-02", "missing", "bad_event_row_slice_meta"), metrics
 
+    # Ronda 4 (S1/C1): la receta publicada sale de la solicitud observada de preset_a_set (ya contrastada con el brief) y
+    # de lo observado en la ventana (weather_frozen_b y mission_weather_b); limits y rain_thresholds los fija la extension.
+    _pa_s, pa_req = _unpack_enq_args(idx["enq_by_op"].get(str(pa_id)) or {})
+    pa_eff = _effective_env_request(pa_req)
+    certified_recipe = {
+        "forecast_time_limits_s": [pa_eff["ft_min_s"], pa_eff["ft_max_s"]],
+        "limits": list(CERTIFIED_WEATHER_RECIPE["limits"]),
+        "mission_weather": False,
+        "rain_thresholds": list(CERTIFIED_WEATHER_RECIPE["rain_thresholds"]),
+        "set_interp_s": pa_eff["interp_s"],
+        "set_min_dur_s": pa_eff["min_dur_s"],
+        "weather_update_freeze": True,
+    }
+
     metrics = {
-        "certified_weather_recipe": dict(CERTIFIED_WEATHER_RECIPE),
+        "certified_weather_recipe": certified_recipe,
         "converge_dtsum_ms": conv_dtsum_ms,
         "converge_frames_n": int(round(conv_frame - set_frame)),
         "converge_tick_ms": conv_tick_ms - set_tick_ms,
@@ -1574,6 +1752,9 @@ def _eval_env_03(idx: dict, ops: dict, cases: dict) -> dict:
         s1_end, _ = _resolve_op(idx, s1_end_id)
         if s1_end is not None and a_clean_set["bridge_pos"] <= s1_end["bridge_pos"]:
             return _chk("ENV-03", "fail", "a_clean_set_not_after_s1_end_read")
+    # Ronda 4 (S1/C1): cada env_set de S1-S3 que acredita ENV-03 lleva la solicitud del brief, en forma efectiva.
+    if not _set_request_is_brief(idx, ops, "a_clean_set_op_id", cases):
+        return _chk("ENV-03", "fail", "a_clean_set_request_not_brief")
 
     ac_set_num = a_clean_set["payload"]["num"]
     ac_read_num = a_clean_read["payload"]["num"]
@@ -1593,6 +1774,8 @@ def _eval_env_03(idx: dict, ops: dict, cases: dict) -> dict:
     _bs_str, bs_enq_num = _unpack_enq_args(b_set["enq_ev"])
     if "fog" not in bs_enq_num or "rain" not in bs_enq_num or bs_enq_num["fog"] != 0.0 or bs_enq_num["rain"] != 0.0:
         return _chk("ENV-03", "fail", "preset_b_missing_explicit_zero_args")
+    if not _set_request_is_brief(idx, ops, "b_set_op_id", cases):
+        return _chk("ENV-03", "fail", "b_set_request_not_brief")
 
     b_set_num = b_set["payload"]["num"]
     b_read_num = b_read["payload"]["num"]
@@ -1627,6 +1810,8 @@ def _eval_env_03(idx: dict, ops: dict, cases: dict) -> dict:
         or "rain" in ps_enq_num
     ):
         return _chk("ENV-03", "fail", "partial_fog_enq_keys_mismatch")
+    if not _set_request_is_brief(idx, ops, "partial_set_op_id", cases):
+        return _chk("ENV-03", "fail", "partial_set_request_not_brief")
 
     p_set_num = partial_set["payload"]["num"]
     p_read_num = partial_read["payload"]["num"]
@@ -1665,26 +1850,35 @@ def _fmt_num(val: float) -> str:
     return str(int(fval)) if _is_exact_int_number(fval) else repr(fval)
 
 
-def _env_state_sequence_violation(idx: dict, ops: dict, build: str) -> str:
+def _env_state_sequence_violation(idx: dict, ops: dict, build: str) -> tuple[str, str]:
     """R1.1 y R1.6: contrasta, en cada resultado env_set/env_read del server y en orden del bridge, las marcas y el
-    contador que publica con las operaciones aplicadas antes. Devuelve "" si todo casa o el primer detalle que no.
+    contador que publica con las operaciones aplicadas antes. Devuelve ("", "") si todo casa, ("fail", detalle) en la
+    primera contradiccion o ("missing", detalle) si no hay contradiccion pero falta el ancla del contador (Ronda 4, S4).
 
-    - Cada env_set aplicado (status "done") sube env_set_count_n en exactamente 1 y fija una marca set_tick_ms nueva,
-      estrictamente posterior a la anterior y no anterior al tick del resultado previo.
+    - Cada env_set aplicado (status "done") sube env_set_count_n en exactamente 1, nunca publica 0 (Ronda 4, S4) y fija
+      una marca set_tick_ms nueva, estrictamente posterior a la anterior, no anterior al tick del resultado previo y no
+      posterior a la lectura de reloj de su propio resultado; lo mismo date_set_tick_ms (Ronda 4, C2, E9).
     - Cada env_read publica el contador y la marca del ultimo env_set aplicado.
     - Un env_set rechazado o con error no aplica nada; uno sin resultado (perdido o caducado) deja el contador y la
       marca sin anclar hasta la siguiente observacion.
     - tick_ms y frame nunca retroceden.
-    En offline los peers nacen con cada parte (PartContext los lanza), asi que el contador parte de 0; en partida el
-    servidor es el mismo para todas las partes y el contador se ancla en la primera observacion de la parte.
+    - Ronda 4 (C3): entre un env_set y el siguiente, una observacion sin converger (conv_b == 0.0) en tick T y frame F
+      obliga a que toda convergencia que se declare despues tenga conv_tick_ms >= T y conv_frame >= F: la sonda no puede
+      declarar convergida una ventana en un instante en que ella misma la vio sin converger.
+    En offline los peers nacen con cada parte (PartContext los lanza), asi que el contador parte de 0. En partida el
+    servidor es el mismo para todas las partes: el contador se ancla en una observacion anterior a s0_set (una env_read
+    antes de S0), y sin ella el incremento de s0_set no se puede acreditar y ENV-04 sale missing (Ronda 4, S4).
     """
     labels = {
         str(v): (k[: -len("_op_id")] if k.endswith("_op_id") else k) for k, v in ops.items() if isinstance(v, str) and v
     }
+    s0_set_id = ops.get("s0_set_op_id")
     expected_count: float | None = 0.0 if build == "offline" else None
     last_mark: float | None = None
     prev_tick: float | None = None
     prev_frame: float | None = None
+    window_unconv: tuple[float, float] | None = None
+    unanchored_s0 = False
     ordinal = 0
     for enq_ev in idx["enq_list"]:
         verb = enq_ev.get("verb")
@@ -1698,6 +1892,7 @@ def _env_state_sequence_violation(idx: dict, ops: dict, build: str) -> str:
             if verb == "env_set":
                 expected_count = None
                 last_mark = None
+                window_unconv = None
             continue
         if ro["status"] != "done" or not ro["payload_valid"]:
             continue
@@ -1709,33 +1904,50 @@ def _env_state_sequence_violation(idx: dict, ops: dict, build: str) -> str:
         count = float(num["env_set_count_n"])
         mark = float(num["set_tick_ms"])
         if prev_tick is not None and (tick < prev_tick or frame < float(prev_frame)):
-            return f"env_clock_regressed_at_{label}"
+            return "fail", f"env_clock_regressed_at_{label}"
         if not _is_exact_int_number(count) or count < 0.0:
-            return f"env_set_count_not_a_count_at_{label}"
+            return "fail", f"env_set_count_not_a_count_at_{label}"
         if verb == "env_set":
+            if expected_count is None and op_id == s0_set_id:
+                unanchored_s0 = True
             if expected_count is not None and count != expected_count + 1.0:
-                return (
+                return "fail", (
                     f"env_set_count_increment_mismatch_at_{label}:"
                     f"expected_{_fmt_num(expected_count + 1.0)}_got_{_fmt_num(count)}"
                 )
+            if count < 1.0:
+                return "fail", f"env_set_count_zero_after_applied_set_at_{label}"
             if last_mark is not None and mark <= last_mark:
-                return f"env_set_mark_not_increasing_at_{label}"
+                return "fail", f"env_set_mark_not_increasing_at_{label}"
             if prev_tick is not None and mark < prev_tick:
-                return f"env_set_mark_before_previous_op_at_{label}"
+                return "fail", f"env_set_mark_before_previous_op_at_{label}"
+            if mark > tick or float(num["date_set_tick_ms"]) > tick:
+                return "fail", f"env_set_mark_after_own_tick_at_{label}"
             expected_count = count
             last_mark = mark
+            window_unconv = None
         else:
             if expected_count is not None and count != expected_count:
-                return f"env_read_count_mismatch_at_{label}:expected_{_fmt_num(expected_count)}_got_{_fmt_num(count)}"
+                return "fail", (
+                    f"env_read_count_mismatch_at_{label}:expected_{_fmt_num(expected_count)}_got_{_fmt_num(count)}"
+                )
             if last_mark is not None and mark != last_mark:
-                return f"env_read_mark_mismatch_at_{label}"
+                return "fail", f"env_read_mark_mismatch_at_{label}"
             if expected_count is None:
                 expected_count = count
             if last_mark is None:
                 last_mark = mark
+        conv_b = float(num["conv_b"])
+        if conv_b == 1.0 and window_unconv is not None:
+            if float(num["conv_tick_ms"]) < window_unconv[0] or float(num["conv_frame"]) < window_unconv[1]:
+                return "fail", f"env_conv_before_unconverged_observation_at_{label}"
+        elif conv_b == 0.0:
+            window_unconv = (tick, frame)
         prev_tick = tick
         prev_frame = frame
-    return ""
+    if unanchored_s0:
+        return "missing", "env_set_count_unanchored_before_s0"
+    return "", ""
 
 
 # Paso del brief (§4) de cada env_set de escenario; ENV-04 exige que su aceptacion en la compuerta lo declare.
@@ -1830,11 +2042,31 @@ def _eval_env_04(idx: dict, ops: dict, scen_rows: list[dict], cases: dict, wire_
         if abs(float(post_num[f"{p}_forecast"]) - float(pre_num[f"{p}_forecast"])) > 0.001:
             return _chk("ENV-04", "fail", f"s2_{p}_forecast_changed")
 
+    # Ronda 4 (S3): R1.6 tambien en las lecturas de S2. Si pre o post declaran convergencia, sus sellos no pueden caer
+    # despues de lo que esa misma lectura observo (instante, frame e integracion) ni antes del env_set que la produjo.
+    ac_set_id = ops.get("a_clean_set_op_id")
+    ac_set = _resolve_op(idx, ac_set_id)[0] if ac_set_id else None
+    if (
+        ac_set is not None
+        and ac_set["status"] == "done"
+        and ac_set["payload_valid"]
+        and _has_exact_24_scalars(ac_set["payload"]["num"])
+    ):
+        ac_num = ac_set["payload"]["num"]
+        for s2_label, s2_num in (("pre", pre_num), ("post", post_num)):
+            if float(s2_num["conv_b"]) == 1.0 and (
+                float(s2_num["conv_tick_ms"]) < float(ac_num["set_tick_ms"]) or _conv_after_observed(s2_num, ac_num)
+            ):
+                return _chk("ENV-04", "fail", f"s2_{s2_label}_conv_outside_observed_interval")
+
     # BLOQ 6 y R1.6: env_set_count_n y set_tick_ms se contrastan en CADA lectura y en cada env_set con las operaciones
-    # aplicadas antes, no solo en la ultima lectura (sustituye al recuento global de fe34542)
-    seq_detail = _env_state_sequence_violation(idx, ops, build)
-    if seq_detail:
+    # aplicadas antes, no solo en la ultima lectura (sustituye al recuento global de fe34542). Ronda 4: tambien la marca
+    # frente a su propio tick (C2), el cero tras un env_set aplicado y el ancla del contador (S4), y la convergencia
+    # retroactiva (C3). Un missing (sin ancla en partida) solo se devuelve si no hay ningun fail en el resto de ENV-04.
+    seq_status, seq_detail = _env_state_sequence_violation(idx, ops, build)
+    if seq_status == "fail":
         return _chk("ENV-04", "fail", seq_detail)
+    pending_missing = seq_detail if seq_status == "missing" else ""
 
     # (a) Todas las ordenes env_set validas de S0, S1, S3 y S4 registran decision == "accepted"
     # y tienen su enq y result(status == "done") con body_len <= wire.WIRE_CAP
@@ -1969,6 +2201,8 @@ def _eval_env_04(idx: dict, ops: dict, scen_rows: list[dict], cases: dict, wire_
     ):
         return _chk("ENV-04", "fail", "rejected_requests_not_fixture_cases_each_once")
 
+    if pending_missing:
+        return _chk("ENV-04", "missing", pending_missing)
     return _chk("ENV-04", "pass", "ok")
 
 
@@ -2017,6 +2251,12 @@ def _eval_env_05(idx: dict, ops: dict, cases: dict) -> dict:
     merged_ov = {**merged_b_fog, "overcast": 0.85}
     target_fog_div = {**merged_ov, "fog": 0.90}
     target_rain_div = {**merged_ov, "rain": 0.75}
+
+    # Ronda 4 (S1/C1): los seis env_set de S4 llevan la solicitud del brief (§4 S4a-S4c), en forma efectiva: la
+    # divergencia con interp_s = min_dur_s = 600.0, la restauracion con interp_s = 0.0, y ninguna con fecha ni time_mult.
+    for set_key in _S4_BRIEF_REQUESTS:
+        if not _set_request_is_brief(idx, ops, set_key, cases):
+            return _chk("ENV-05", "fail", f"{set_key[: -len('_op_id')]}_request_not_brief")
 
     # (a) y (b) Divergencia con interp_s=600.0 y restauracion con interp_s=0.0 aisladas por fenomeno
     s4_specs = (
@@ -2227,7 +2467,7 @@ def evaluate(part_dir, *, repo_root: Path | None = None) -> dict:
 
     c00 = _eval_env_00(idx, ops, cases)
     c01 = _eval_env_01(idx, ops, cases, str(build))
-    c02, env02_metrics = _eval_env_02(idx, ops)
+    c02, env02_metrics = _eval_env_02(idx, ops, cases)
     c03 = _eval_env_03(idx, ops, cases)
     c04 = _eval_env_04(idx, ops, scen_rows, cases, wire_cap, str(build))
     c05 = _eval_env_05(idx, ops, cases)
