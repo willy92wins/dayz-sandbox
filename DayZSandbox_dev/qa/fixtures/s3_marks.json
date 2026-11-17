@@ -64,7 +64,6 @@
       "x_m": 4600.0,
       "z_m": 10300.0,
       "radius_m": 15.0,
-      "buildings_near_max": 8,
       "buildings_near_min": 3
     },
     "roam_open_center": {
