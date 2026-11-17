@@ -259,6 +259,27 @@ MAX_DIST_EPS_M = 0.05
 RING_TOL_M = 1e-3
 CENTER_TOL_M = 1.0
 SETTLE_ORIGIN_TOL_MS = 1.0
+FRAME_MS = 50.0
+MARK_TOL_M = 1e-3
+COMBAT_DIST_TOL_M = 0.25
+
+
+def _xz_close(x1, z1, x2, z2, tol=MARK_TOL_M):
+    return abs(x1 - x2) <= tol and abs(z1 - z2) <= tol
+
+
+def _core_clock_status(job, last_dtsum, build):
+    """Reloj del nucleo (r9-2): en diag|retail, la ultima fila no puede
+    pasar de elapsed_dtsum_ms del job_read + 1 frame. Devuelve
+    None si no aplica, 'missing' si no hay elapsed y 'fail' si se pasa."""
+    if build not in ("diag", "retail"):
+        return None
+    elapsed = _num(job["meta"]["num"], "elapsed_dtsum_ms")
+    if elapsed is None:
+        return "missing"
+    if last_dtsum is not None and last_dtsum > elapsed + FRAME_MS:
+        return "fail"
+    return None
 
 
 def _index_bridge(bridge_rows):
@@ -495,14 +516,21 @@ def _job(idx, start_id, page_ids):
 
 
 def _rows_strictly_increasing(rows, key):
+    # r9 MEN12: la fila de cierre puede repetir el dtsum de la ultima
+    # periodica, con seq_n mayor; el resto, estrictamente creciente.
     last = None
-    for row in rows:
+    last_seq = None
+    for pos, row in enumerate(rows):
         val = _num(row, key)
         if val is None:
             return None
+        seq = _num(row, "seq_n")
         if last is not None and val <= last:
-            return False
+            if not (pos == len(rows) - 1 and val == last
+                    and seq is not None and last_seq is not None and seq > last_seq):
+                return False
         last = val
+        last_seq = seq
     return True
 
 
@@ -875,6 +903,35 @@ def _accredited_pos(idx, job, actor_id):
     start_seq = start_enq.get("_seq")
     if not isinstance(start_seq, int):
         return None
+    # r9-3: trabajos de comportamiento anteriores sobre el actor, para
+    # exigir que ya hubieran terminado antes de cada lectura candidata.
+    prior_behaviour = []
+    for b_id, b_enq in idx["enq"].items():
+        if b_enq.get("verb") != "act_behaviour_run":
+            continue
+        if b_enq.get("peer") != job.get("peer") or b_enq.get("inst") != job.get("inst"):
+            continue
+        if _arg_str(b_enq.get("args") or {}, "actor_id") != actor_id:
+            continue
+        b_payload, _berr = _done_payload(idx, b_id)
+        if b_payload is not None:
+            prior_behaviour.append((b_id, b_enq))
+
+    def _terminated_before(b_id, reading_seq):
+        for e_id, e_enq in idx["enq"].items():
+            e_seq = e_enq.get("_seq")
+            if not isinstance(e_seq, int) or e_seq >= reading_seq:
+                continue
+            if e_enq.get("verb") == "job_stop" and _arg_str(e_enq.get("args") or {}, "job") == b_id:
+                return True
+            if e_enq.get("verb") == "job_read" and _arg_str(e_enq.get("args") or {}, "job") == b_id:
+                p, _perr = _done_payload(idx, e_id)
+                if p is not None and p["str"].get("state") in ("done", "stopped", "failed", "expired"):
+                    return True
+        return False
+
+    start_t = _num(start_enq, "t_ms")
+    job_start_tick = _num(job["meta"]["num"], "start_tick_ms")
     invalid_seq = -1
     best = None
     for op_id, enq in idx["enq"].items():
@@ -898,6 +955,20 @@ def _accredited_pos(idx, job, actor_id):
             payload, _err = _done_payload(idx, op_id)
             if payload is None:
                 continue
+            # r9-3 (Sol 3): una lectura del futuro no vale.
+            read_t = _num(enq, "t_ms")
+            if read_t is not None and start_t is not None and read_t >= start_t:
+                continue
+            read_tick = _num(payload["num"], "tick_ms")
+            if read_tick is not None and job_start_tick is not None and read_tick > job_start_tick:
+                continue
+            # r9-3: todo act_behaviour_run anterior sobre el actor ya
+            # habia terminado antes de la lectura (job_read terminal o
+            # job_stop antes en el bridge).
+            if any(isinstance(b_enq.get("_seq"), int) and b_enq["_seq"] < seq
+                   and not _terminated_before(b_id, seq)
+                   for b_id, b_enq in prior_behaviour):
+                continue
             for row in payload["rows"]:
                 if _text(row, "actor_id") != actor_id:
                     continue
@@ -915,7 +986,7 @@ def _accredited_xz(idx, job, actor_id):
     return None if pos is None else (pos[0], pos[2])
 
 
-def _eval_s3_02(scen_rows, idx, fixtures=None):
+def _eval_s3_02(scen_rows, idx, fixtures=None, build=None):
     rows = [r for r in scen_rows if r.get("check") == "S3-02" and r.get("kind") == "once_reachable"]
     if len(rows) != 1:
         return _miss("S3-02", "no_scenario")
@@ -942,8 +1013,6 @@ def _eval_s3_02(scen_rows, idx, fixtures=None):
     inc = _rows_strictly_increasing(jrows, "dtsum_ms")
     if inc is None:
         return _miss("S3-02", "missing_dtsum")
-    if not inc:
-        return _fail("S3-02", "dtsum_not_growing")
     marks = _ordered_marks_xz(job)
     if marks is None or len(marks) != 1:
         return _miss("S3-02", "ordered_mark_missing")
@@ -954,7 +1023,7 @@ def _eval_s3_02(scen_rows, idx, fixtures=None):
         fx, fz = point.get("x_m"), point.get("z_m")
         if not isinstance(fx, (int, float)) or not isinstance(fz, (int, float)):
             return _miss("S3-02", "fixture_mark_missing")
-        if (wx, wz) != (float(fx), float(fz)):
+        if not _xz_close(wx, wz, float(fx), float(fz)):
             return _fail("S3-02", "ordered_mark_mismatch")
     # brief:166: distancia inicial en el plano (x,z) desde la posicion
     # inicial acreditada, no desde la fila 0 (el actor puede ya andar).
@@ -973,7 +1042,7 @@ def _eval_s3_02(scen_rows, idx, fixtures=None):
         mx, mz = _num(row, "wp_x_m"), _num(row, "wp_z_m")
         if None in (mx, mz):
             return _miss("S3-02", "missing_mark_position")
-        if (mx, mz) != (wx, wz):
+        if not _xz_close(mx, mz, wx, wz):
             return _fail("S3-02", "mark_not_ordered")
     # Punto 9: infracciones acumulativas en todas las filas.
     prev_settle_max = None
@@ -1027,37 +1096,76 @@ def _eval_s3_02(scen_rows, idx, fixtures=None):
     f_dtsum = _num(jrows[reach], "dtsum_ms")
     if f_dtsum is None:
         return _miss("S3-02", "missing_settle_tick")
-    # D5: L y F son consecutivas; el hueco no pasa del paso validado
-    # (500) mas un paso de muestreo de tolerancia.
-    if f_dtsum - l_dtsum > 500.0 + 500.0:
+    # r9-1 D5: el hueco L->F es 500 ms mas un frame (<=50 ms), no 500+500.
+    if f_dtsum - l_dtsum > 500.0 + FRAME_MS:
         return _miss("S3-02", "settle_gap_too_wide")
+    # r9-1: entre filas consecutivas desde F hasta el cierre,
+    # Δdtsum <= sample_step_ms validado + 1 frame; si no, missing.
+    prev_dtsum = None
+    for row in jrows[reach:]:
+        t = _num(row, "dtsum_ms")
+        if t is None:
+            return _miss("S3-02", "missing_position")
+        if prev_dtsum is not None and t - prev_dtsum > 500.0 + FRAME_MS:
+            return _miss("S3-02", "settle_sample_gap")
+        prev_dtsum = t
+    if not inc:
+        return _fail("S3-02", "dtsum_not_growing")
     px, py, pz = _pos3(jrows[reach])
     if px is None or py is None or pz is None:
         return _miss("S3-02", "missing_settle_position")
 
-    def _seg_dist(x, y, z):
-        vx, vy, vz = px - lx, py - ly, pz - lz
-        vv = vx * vx + vy * vy + vz * vz
-        if vv <= 0.0:
-            return _dist3(x, y, z, px, py, pz)
-        t = ((x - lx) * vx + (y - ly) * vy + (z - lz) * vz) / vv
-        t = max(0.0, min(1.0, t))
-        return _dist3(x, y, z, lx + t * vx, ly + t * vy, lz + t * vz)
+    # r9-1: el candidato a P_settle es solo el tramo de L->F que queda
+    # a <=1,5 m de (x_M, y_P0, z_M), del cruce a F; la posicion de
+    # asentamiento es una sola para toda la ventana.
+    vx, vy, vz = px - lx, py - ly, pz - lz
+    # Cruce con la esfera de 1,5 m alrededor de la marca.
+    cx, cy, cz = wx, y0, wz
+    dx, dy, dz = lx - cx, ly - cy, lz - cz
+    qa = vx * vx + vy * vy + vz * vz
+    t_cross = 0.0
+    if qa > 0.0:
+        qb = 2.0 * (dx * vx + dy * vy + dz * vz)
+        qc = dx * dx + dy * dy + dz * dz - 1.5 * 1.5
+        disc = qb * qb - 4.0 * qa * qc
+        if disc < 0.0:
+            return _miss("S3-02", "missing_settle_bracket")
+        sq = math.sqrt(disc)
+        roots = [r for r in ((-qb - sq) / (2 * qa), (-qb + sq) / (2 * qa)) if 0.0 <= r <= 1.0]
+        if not roots:
+            return _miss("S3-02", "missing_settle_bracket")
+        t_cross = min(roots)
 
-    # P_settle esta entre L y F; la deriva se mide al segmento L->F,
-    # que contiene la posicion real de asentamiento.
-    observed_drift = 0.0
+    def _anchor(tpar):
+        return (lx + tpar * vx, ly + tpar * vy, lz + tpar * vz)
+
+    win_pos = []
     for row in jrows[reach:]:
         x, y, z = _pos3(row)
         t = _num(row, "dtsum_ms")
         if None in (x, y, z, t):
             return _miss("S3-02", "missing_position")
-        drift = _seg_dist(x, y, z)
-        if _boundary(drift):
-            return _miss("S3-02", "quantization_boundary")
-        if drift >= 0.5:
-            return _fail("S3-02", f"settle_drift:{drift:.6f}")
-        observed_drift = max(observed_drift, drift)
+        win_pos.append((x, y, z))
+
+    def _max_drift_at(tpar):
+        ax, ay, az = _anchor(tpar)
+        return max(_dist3(x, y, z, ax, ay, az) for x, y, z in win_pos)
+
+    # f(t) = max_i ||pos_i - P(t)|| es convexa en t: ternaria.
+    lo_t, hi_t = t_cross, 1.0
+    for _ in range(80):
+        m1 = lo_t + (hi_t - lo_t) / 3.0
+        m2 = hi_t - (hi_t - lo_t) / 3.0
+        if _max_drift_at(m1) <= _max_drift_at(m2):
+            hi_t = m2
+        else:
+            lo_t = m1
+    observed_drift = min(_max_drift_at(lo_t), _max_drift_at(hi_t),
+                         _max_drift_at(t_cross), _max_drift_at(1.0))
+    if _boundary(observed_drift):
+        return _miss("S3-02", "quantization_boundary")
+    if observed_drift >= 0.5:
+        return _fail("S3-02", f"settle_drift:{observed_drift:.6f}")
     probe_settle = _num(jrows[-1], "settle_dtsum_ms")
     if probe_settle is None:
         return _miss("S3-02", "missing_settle_dtsum")
@@ -1092,10 +1200,15 @@ def _eval_s3_02(scen_rows, idx, fixtures=None):
     # puede quedar hasta ~4 cm por debajo de esa reconstruccion.
     if reported + MAX_DIST_EPS_M < observed_drift:
         return _fail("S3-02", "settle_max_drift_below_observed")
+    _cc = _core_clock_status(job, z_dtsum, build)
+    if _cc == "missing":
+        return _miss("S3-02", "core_clock_missing")
+    if _cc == "fail":
+        return _fail("S3-02", "core_clock_exceeded")
     return _pass("S3-02")
 
 
-def _eval_s3_03(scen_rows, idx, fixtures=None):
+def _eval_s3_03(scen_rows, idx, fixtures=None, build=None):
     rows = [r for r in scen_rows if r.get("check") == "S3-03"]
     hold_rows = [r for r in rows if r.get("kind") == "hold"]
     loop_rows = [r for r in rows if r.get("kind") == "loop"]
@@ -1198,7 +1311,8 @@ def _eval_s3_03(scen_rows, idx, fixtures=None):
                 return _miss("S3-03", "fixture_mark_missing")
             expected.append((float(p["x_m"]), float(p["z_m"])))
         # MENOR23: el par ordenado se compara como conjunto {M0,M1}.
-        if set(marks) != set(expected):
+        if not (all(any(_xz_close(mx, mz, ex, ez) for mx, mz in marks) for ex, ez in expected)
+                and all(any(_xz_close(mx, mz, ex, ez) for ex, ez in expected) for mx, mz in marks)):
             return _fail("S3-03", "ordered_marks_mismatch")
     mark_set = set(marks)
     # D6: altura de las marcas LOOP = y del P0 acreditado del actor.
@@ -1219,7 +1333,7 @@ def _eval_s3_03(scen_rows, idx, fixtures=None):
         mx, mz = _num(row, "wp_x_m"), _num(row, "wp_z_m")
         if None in (x, y, z, mx, mz):
             return _miss("S3-03", "missing_loop_columns")
-        if (mx, mz) not in mark_set:
+        if not any(_xz_close(mx, mz, sx, sz) for sx, sz in mark_set):
             return _fail("S3-03", "mark_not_ordered")
         # Punto 13: tramos y recorrido solo dentro de la ventana.
         dtsum = _num(row, "dtsum_ms")
@@ -1234,12 +1348,12 @@ def _eval_s3_03(scen_rows, idx, fixtures=None):
             lx, lz = mark_by_xz[last_arrival_wp]
             if _dist(x, z, lx, lz) >= 1.5:
                 departed = True
-        om = mark_by_xz[(mx, mz)]
+        om = next((m for m in marks if _xz_close(mx, mz, m[0], m[1])), (mx, mz))
         dm = _dist3(x, y, z, om[0], loop_y, om[1])
         if _boundary(dm):
             return _miss("S3-03", "quantization_boundary")
         if dm < 1.5:
-            wp_key = (mx, mz)
+            wp_key = om
             if wp_key != last_arrival_wp:
                 # Punto 13: la llegada inicial a la marca donde ya esta
                 # el actor no cuenta como tramo (sin salida previa).
@@ -1257,6 +1371,12 @@ def _eval_s3_03(scen_rows, idx, fixtures=None):
         return _fail("S3-03", f"path_below_thirty:{path_sum:.6f}")
     if path_sum <= 0.0:
         return _fail("S3-03", "path_constant")
+    for _job_cc, _last_cc in ((hold, _num(hrows[-1], "dtsum_ms")), (loop, _num(lrows[-1], "dtsum_ms"))):
+        _cc = _core_clock_status(_job_cc, _last_cc, build)
+        if _cc == "missing":
+            return _miss("S3-03", "core_clock_missing")
+        if _cc == "fail":
+            return _fail("S3-03", "core_clock_exceeded")
     return _pass("S3-03")
 
 
@@ -1491,7 +1611,7 @@ def _roam_aggregate(job, center):
     }, ""
 
 
-def _eval_s3_05(scen_rows, idx, fixtures):
+def _eval_s3_05(scen_rows, idx, fixtures, build=None):
     rows = [r for r in scen_rows if r.get("check") == "S3-05"]
     urban_rows = [r for r in rows if r.get("kind") == "roam_urban"]
     open_rows = [r for r in rows if r.get("kind") == "roam_open"]
@@ -1597,6 +1717,11 @@ def _eval_s3_05(scen_rows, idx, fixtures):
                 return _miss("S3-05", "urban:not_enough_buildings")
             if isinstance(hi, (int, float)) and buildings > float(hi):
                 return _miss("S3-05", "urban:too_many_buildings")
+        _cc = _core_clock_status(job, _num(job["rows"][-1], "dtsum_ms"), build)
+        if _cc == "missing":
+            return _miss("S3-05", f"{name}:core_clock_missing")
+        if _cc == "fail":
+            return _fail("S3-05", f"{name}:core_clock_exceeded")
         aggs[name] = agg
     return _pass("S3-05")
 
@@ -1636,8 +1761,18 @@ def _combat_stage_check(idx, job, fixtures, expected_dist, inf_point=None):
     # El read del escenario tiene que confirmar la distancia pedida y,
     # si la fixture fija el punto del infectado, su interposicion.
     init_dist = _num(found["num"], "init_dist_m")
-    if expected_dist is not None and init_dist is not None and init_dist != float(expected_dist):
-        return False, "combat_stage_mismatch"
+    # r9-9 (Claude 10): distancia medida, no eco exacto.
+    if expected_dist is not None:
+        if init_dist is None:
+            return None, "combat_stage_read"
+        if abs(init_dist - float(expected_dist)) > COMBAT_DIST_TOL_M:
+            return False, "combat_stage_mismatch"
+        # Coherente (±0,25) con la distancia del P0 acreditado a (inf_x0, inf_z0).
+        _p0 = _accredited_pos(idx, job, actor)
+        _ix, _iz = _num(found["num"], "inf_x0_m"), _num(found["num"], "inf_z0_m")
+        if _p0 is not None and _ix is not None and _iz is not None:
+            if abs(_dist(_p0[0], _p0[2], _ix, _iz) - init_dist) > COMBAT_DIST_TOL_M:
+                return False, "combat_stage_mismatch"
     if inf_point is not None:
         ix, iz = _num(found["num"], "inf_x0_m"), _num(found["num"], "inf_z0_m")
         if ix is None or iz is None:
@@ -1720,7 +1855,7 @@ def _eval_s3_06(scen_rows, idx, fixtures=None):
             mx_r, mz_r = _num(row, "wp_x_m"), _num(row, "wp_z_m")
             if None in (mx_r, mz_r):
                 return _miss("S3-06", f"{name}:missing_mark_position")
-            if (mx_r, mz_r) != (mx_order, mz_order):
+            if not _xz_close(mx_r, mz_r, mx_order, mz_order):
                 return _fail("S3-06", f"{name}:mark_not_ordered")
             x, y, z = _pos3(row)
             if None in (x, y, z):
@@ -1736,7 +1871,7 @@ def _eval_s3_06(scen_rows, idx, fixtures=None):
             point = points.get(pname) or {}
             if not isinstance(point.get("x_m"), (int, float)) or not isinstance(point.get("z_m"), (int, float)):
                 return _miss("S3-06", f"{name}:fixture_mark_missing")
-            if (mx_order, mz_order) != (float(point["x_m"]), float(point["z_m"])):
+            if not _xz_close(mx_order, mz_order, float(point["x_m"]), float(point["z_m"])):
                 return _fail("S3-06", f"{name}:ordered_mark_mismatch")
         last = jrows[-1]
         final_state = _text(last, "mark_state")
@@ -1791,7 +1926,10 @@ def _eval_s3_07(scen_rows, idx, fixtures=None):
     if _arg_str(args, "test_case") != "require_combat":
         return _fail("S3-07", "test_case")
     _ekey7 = _arg_str(args, "emote_key")
-    if _ekey7 is not None and _ekey7 not in APPROVED_EMOTES:
+    # r9-6: emote_key es obligatorio (brief:117).
+    if _ekey7 is None:
+        return _fail("S3-07", "emote_key_missing")
+    if _ekey7 not in APPROVED_EMOTES:
         return _fail("S3-07", "unknown_emote_key")
     if _arg_num(args, "combat_wait_ms") != 5000.0:
         return _fail("S3-07", "combat_wait")
@@ -1836,6 +1974,32 @@ def _eval_s3_07(scen_rows, idx, fixtures=None):
                 _num(row, "raw_p_canceled_b") == 0.0
                 or _text(row, "observed_end_cause") == "cb_normal"):
             return _fail("S3-07", "terminated_under_combat")
+    # r9-6: si alguna fila tiene started_b=1, hace falta despues un
+    # OnFinish(true) de ese callback; sin inicio, la ultima fila queda quieta.
+    started_pos = None
+    started_cb = None
+    for pos, row in enumerate(jrows):
+        sb = _started_b(row)
+        if sb is None:
+            return _miss("S3-07", "missing_columns")
+        if sb:
+            started_pos = pos
+            started_cb = _num(row, "cb_inst_id")
+            break
+    if started_pos is not None:
+        finished = False
+        for row in jrows[started_pos + 1:]:
+            if (_num(row, "on_finish_called_b") == 1.0
+                    and _num(row, "raw_p_canceled_b") == 1.0
+                    and _text(row, "observed_end_cause") == "cb_canceled"
+                    and (started_cb is None or _num(row, "cb_inst_id") == started_cb)):
+                finished = True
+                break
+        if not finished:
+            return _miss("S3-07", "started_without_finish")
+    else:
+        if _num(jrows[-1], "em_is_playing_b") != 0.0 or _num(jrows[-1], "em_cb_present_b") != 0.0:
+            return _miss("S3-07", "no_start_but_playing")
     accepted = [row for row in jrows if _text(row, "emote_state") in ("rechazado", "agotado", "cancelado")]
     if not accepted:
         return _fail("S3-07", "no_rejected_or_exhausted_state")
@@ -2380,6 +2544,38 @@ def _eval_s3_09(scen_rows, idx):
             return _fail("S3-09", f"{kind}:cleanup_before_cancel_tick")
         if cleanup_tick - cancel_tick > DRAIN_MAX_MS:
             return _fail("S3-09", f"{kind}:drain_too_long")
+        # r9-5 (Sol 5): las filas con req_seq_n=0 (ajenas) tras la
+        # limpieza tambien acreditan quietud completa.
+        for row in case.get("foreign_rows") or []:
+            ftick = _num(row, "tick_ms")
+            if ftick is None or ftick < cleanup_tick:
+                continue
+            cp = _num(row, "can_play_emote_b")
+            playing = _num(row, "em_is_playing_b")
+            present = _num(row, "em_cb_present_b")
+            pcc = _num(row, "post_cleanup_cb_count_n")
+            pend = _num(row, "exp_pending_id")
+            if None in (cp, playing, present, pcc, pend):
+                return _miss("S3-09", f"{kind}:missing_columns")
+            if cp != 1.0:
+                return _miss("S3-09", f"{kind}:hands_still_blocked")
+            if playing != 0.0:
+                return _fail("S3-09", f"{kind}:emote_still_playing")
+            if present != 0.0:
+                return _fail("S3-09", f"{kind}:callback_still_present")
+            if pcc != 0.0:
+                return _fail("S3-09", f"{kind}:new_callback_in_quiet_window")
+            if pend != 0.0:
+                return _fail("S3-09", f"{kind}:pending_request_not_cleared")
+        # r9-5: espaciado de la quietud desde la limpieza (paso 250 + frame).
+        _prev_tick = None
+        for row in jrows[cleanup_pos:]:
+            _tk = _num(row, "tick_ms")
+            if _tk is None:
+                return _miss("S3-09", f"{kind}:missing_columns")
+            if _prev_tick is not None and _tk - _prev_tick > 250.0 + FRAME_MS:
+                return _miss("S3-09", f"{kind}:quiet_sample_gap")
+            _prev_tick = _tk
         for row in jrows[cancel_pos:]:
             pcc = _num(row, "post_cleanup_cb_count_n")
             if pcc is None:
@@ -2718,6 +2914,16 @@ def _actor_resource_checks(scen_rows, idx):
             if pages:
                 pages.sort()
                 job, _jerr = _job(idx, start_id, [pid for _pn, pid in pages])
+        # r9-4: todo act_*_run con arranque done necesita su coleccion
+        # terminal legible; un cursor en running no lo es. Los trabajos
+        # del escenario sin coleccion los juzga su propio check.
+        is_scenario_job = start_id in scen_pages_by_start or start_id in scen_actor_by_start
+        terminal = job is not None and job["meta"]["str"].get("state") in (
+            "done", "stopped", "failed", "expired")
+        if job is not None and not terminal and not is_scenario_job:
+            return False, "job_unread"
+        if job is None and not is_scenario_job:
+            return False, "job_unread"
         if job is not None:
             start = _num(job["meta"]["num"], "start_tick_ms")
             end = _num(job["meta"]["num"], "end_tick_ms")
@@ -2725,6 +2931,9 @@ def _actor_resource_checks(scen_rows, idx):
             start = _num(start_payload["num"], "start_tick_ms")
             end = _num(start_payload["num"], "end_tick_ms")
         if start is None:
+            if job is not None:
+                # Intervalo [-inf, +inf) sobre su recurso.
+                intervals.append((f"actor:{actor}", float("-inf"), float("inf")))
             continue
         if end is None or end <= 0.0:
             end = float("inf")
@@ -2869,6 +3078,10 @@ def evaluate(part_dir, *, repo_root: Path | None = None, fixtures_dir: Path | No
             isinstance(_pbo_sha, str) and len(_pbo_sha) == 64
             and all(c in "0123456789abcdefABCDEF" for c in _pbo_sha)):
         return _early("artifact_unverified")
+    # r9 MENOR 17: exp_pbo_sha256 igual al pbo_sha256 del nucleo da missing.
+    _core_pbo_sha = identity.get("pbo_sha256")
+    if isinstance(_pbo_sha, str) and isinstance(_core_pbo_sha, str) and _pbo_sha.lower() == _core_pbo_sha.lower():
+        return _early("artifact_unverified")
 
     ok_params, param_reason = f03_common.verify_eval_params_at_commit(manifest, repo_root=repo_root)
     if not ok_params:
@@ -2889,10 +3102,10 @@ def evaluate(part_dir, *, repo_root: Path | None = None, fixtures_dir: Path | No
     checks = [
         _eval_s3_00(scen_rows, idx, core_pv, exp_pv),
         _eval_s3_01(scen_rows, idx, fixtures),
-        _eval_s3_02(scen_rows, idx, fixtures),
-        _eval_s3_03(scen_rows, idx, fixtures),
+        _eval_s3_02(scen_rows, idx, fixtures, build),
+        _eval_s3_03(scen_rows, idx, fixtures, build),
         _eval_s3_04(scen_rows, idx, fixtures),
-        _eval_s3_05(scen_rows, idx, fixtures),
+        _eval_s3_05(scen_rows, idx, fixtures, build),
         _eval_s3_06(scen_rows, idx, fixtures),
         _eval_s3_07(scen_rows, idx, fixtures),
         _eval_s3_08(scen_rows, idx),
