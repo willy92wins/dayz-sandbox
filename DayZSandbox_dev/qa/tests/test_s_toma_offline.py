@@ -9,6 +9,7 @@ fabricación o el defecto que Sol demostró con «siete verdes»."""
 import copy
 import hashlib
 import json
+import re
 from pathlib import Path
 import sys
 import tempfile
@@ -560,6 +561,8 @@ def _build_positive_take_rows(
                      v2=mark2[1], v3=mark2[2], v5=1, v6=1000 if late_gesture else 1051, v7=1 if late_gesture else 13,
                      v8=11, v9=1 if pend else 0, v10=1 if pend else 0, v11=0))
 
+    srv.append(S(disp_tick - 50.0, "director_sample", "director", "pre_go", frame=disp_f - 1, v1=1.0, v2=1,
+                 v3=allow_dmg_pre_b, v4=0))
     for f_ in range(disp_f, stop_f + 10):
         in_window = f_ < stop_f
         srv.append(S(f_ * 50.0 + 20.0, "director_sample", "director", f"rodando" if in_window else so_term, frame=f_,
@@ -618,7 +621,8 @@ def _build_positive_take_rows(
     stim_h = stim_h_
     press_tick = stim_h + 5.0 + key_delay_ms
     ack_ticks = [press_tick + 250.0 * sq_ + 25.0 for sq_ in ack_seqs] or [press_tick]
-    rel_start = (stop_tick + 20.0) if key_stop or interrupt_at_ms else stim_h + 40.0
+    _last_active_tick = go_deliv_tick + 4.0 + t_cur - 88.0 - cam_advance_ms if frames_active else go_deliv_tick
+    rel_start = max((stop_tick + 20.0) if key_stop or interrupt_at_ms else stim_h + 40.0, _last_active_tick + 80.0)
     rel_end = rel_start + (700.0 if hold_ms > 0 else 200.0)
     released = []
     t_ = rel_start
@@ -770,6 +774,9 @@ def _binding_op(b, op, rows_keys, *, conflict_rows=(), target_key=None, build="1
         "bound_keys_csv": ",".join(rows_keys), "build_version": build, "conflicting_actions_csv": "",
         "selected_alt_key": "kF10", "selected_def_key": "kF9",
     }
+    if op == "audit_candidates":
+        read_s["candidate_keys_csv"] = "kF9,kF10,kBackslash,kRBracket"
+        read_s["unbound_keys_csv"] = "kF10,kBackslash,kRBracket"
     b.emit_op(
         "client", "take_key_op", args_str=args, read_str=read_s,
         read_num={
@@ -805,8 +812,10 @@ def _emit_s0(b, ctx):
         read_str={"adapter_ver": ADAPTER_VER, "observer_stamp": b.probe_ver}, read_num={"observer_ok_b": 1, "scene_ok_b": 1},
     )
     conflict = [("UAGear", "kF9")] if ctx["mutant"] == "conflicto_tecla_ignorado" else []
-    _binding_op(b, "audit_candidates", list(ctx["fixture"]["candidate_keys"]), conflict_rows=[("UAGear", "kG")] + conflict)
+    _binding_op(b, "audit_candidates", ["kF9"], conflict_rows=[("UAGear", "kG")] + conflict)
     _emit_take_meta(b, prefix + "keydef", "S0a", "keydef", 1)
+    _kd_mk = _Mk(400.0, prefix + "keydef")
+    b.emit_take_jobs(prefix + "keydef", _kd_mk.arm(500.0), _kd_mk.directors(550.0, 800.0, step=250.0), [], skip_cli=True)
     _binding_op(b, "bind_key", ["kF10"], target_key="kF10")
 
     b.clock(900.0)
@@ -861,7 +870,8 @@ def _emit_main_series(b, ctx):
                     "server", "act_observe",
                     args_num={"center_x_m": 103.0, "center_z_m": 101.0, "radius_m": 30.0},
                     read_str={"adapter_ver": ADAPTER_VER, "backend_class": "DSBX_QA_ActorAdapterExp", "core_ver": b.probe_ver},
-                    read_num={"backend_available_b": 1}, ncol=ACT_OBS_NCOL, scol=ACT_OBS_SCOL,
+                    read_num={"backend_available_b": 1, "world_props_n": 4, "world_actors_n": 2,
+                              "extra_entities_n": 0}, ncol=ACT_OBS_NCOL, scol=ACT_OBS_SCOL,
                     rows=_make_b6_obs_rows(fixture, skip_reset=(ctx["no_reset_b6"] and rep == 2 and stage == "S1")),
                     frame=_sf(base - 1400.0) + 3,
                 )
@@ -873,12 +883,19 @@ def _emit_main_series(b, ctx):
             )
             b.scenario_rows.append(meta_r)
             b.scenario_rows.extend(stim_r)
-            if mut == "peer_reiniciado_en_toma" and stage == "S1" and rep == 2:
-                # El cambio de epoch se produce a los 1200 ms de la toma y la interrumpe en ese momento.
+            _restart_after = mut == "peer_reiniciado_en_toma" and stage == "S1" and rep == 2
+            b.emit_take_jobs(tid, arm_r, srv_r, cli_r, mode=mode, arm_extra_s={"stop_inject": "none"})
+            if _restart_after:
+                # S9: armado y observacion primero; el reinicio (entregado al tiempo del terminal) la interrumpe.
                 b.emit_op("server", "take_scene_prep", args_str={"op": "restart_epoch"},
                           read_num={"srv_epoch": b.epoch + 1}, deliver_at=base + 1300.0)
                 b.epoch += 1
-            b.emit_take_jobs(tid, arm_r, srv_r, cli_r, mode=mode, arm_extra_s={"stop_inject": "none"})
+            if origin == "web" and stage in ("S1", "S1c"):
+                _term = [r for r in srv_r if r["row_kind"] == "take_terminal"][0]
+                b.emit_op("server", "take_stop", args_str={"take_id": tid, "origin": "web"},
+                          read_str={"take_state": "parada", "take_origin": "web"},
+                          read_num={"srv_frame": int(_term["v1"]), "srv_tick_ms": float(_term["v2"]),
+                                    "transitions_n": 1, "restorations_n": 1})
             b.emit_pings(stage, rep, base, phases=("post",))
 
     def s1_extra(rep):
@@ -986,7 +1003,8 @@ def _emit_s3a(b, ctx):
         cli.append(mk.fs(t, active=1, take_dt=t - L - 1500.0))
         t += 90.0
     cli.append(mk.C(L + 3030.0, "cli_safety_exit", "lease_expired", aux_n=mk.lastf + 1, take_dt=3030.0))
-    cli += [mk.fs(L + 3100.0), mk.fs(L + 3190.0), mk.fs(L + 3300.0)]
+    cli += [mk.fs(L + 3100.0), mk.fs(L + 3190.0), mk.fs(L + 3300.0, yaw=14.5)]
+    _emit_stim(b, tid, "S3a", "conn_drop_after_effects", "look_pulse", L + 3200.0, dx_px=40, sign=1)
     _cut_end(b, L, L + 3500.0)
     b.emit_take_jobs(tid, arm, srv, cli, arm_state="stopped", arm_reason="lease_expired",
                      arm_ticks=(L + 3005.0, L + 3010.0, L + 3012.0))
@@ -1029,7 +1047,8 @@ def _emit_s3b(b, ctx):
     tid = prefix + "nokeys"
     mk = _Mk(241000.0, tid)
     _emit_take_meta(b, tid, "S3b", "no_take_keys", 0)
-    cli = [mk.C(241100.0 + 100.0 * i, "key_edge", d, aux_n=0) for i, d in enumerate(("ignored_no_take", "ignored_menu", "ignored_chat"))]
+    cli = [mk.fs(241050.0, active=1), mk.fs(241150.0, active=1), mk.fs(241250.0, active=1), mk.fs(241350.0, active=1)]
+    cli += [mk.C(241100.0 + 100.0 * i, "key_edge", d, aux_n=0) for i, d in enumerate(("ignored_no_take", "ignored_menu", "ignored_chat"))]
     b.emit_take_jobs(tid, [], [], cli, skip_arm=True, skip_srv=True)
 
     prior = prefix + "prior"
@@ -1046,7 +1065,7 @@ def _emit_s3b(b, ctx):
         mk = _Mk(base, tid)
         Rk = base + 1500.0
         pair_tid = prior if case == "guard_a" else tid
-        attempts = [Rk] if case == "guard_a" else [Rk, Rk + 260.0]
+        attempts = [Rk] if case == "guard_a" else [Rk, Rk + 250.0, Rk + 500.0, Rk + 750.0]
         decision = "repeat_terminal" if case == "guard_a" else "rejected"
         req_epoch = 7 if case == "guard_b" else b.epoch
 
@@ -1075,17 +1094,21 @@ def _emit_s3b(b, ctx):
         if case == "guard_a":
             cli.append(mk.C(Rk + 30.0, "ack_recv", "repeat_ack", ack_req_epoch_n=b.epoch, ack_req_take_id=prior,
                             ack_req_state="parada", ack_req_origin="web", ack_resp_class="repeat_terminal",
-                            ack_cur_epoch_n=b.epoch, ack_cur_take_id=tid, ack_cur_state="rodando", ack_cur_origin="rpc", aux_n=2))
+                            ack_cur_epoch_n=b.epoch, ack_cur_take_id=tid, ack_cur_state="rodando", ack_cur_origin="rpc", aux_n=20 + 10 * i))
         t = base + 120.0
-        cli.append(mk.state_recv(t, "rodando", "rpc", 2, epoch=b.epoch))
+        cli.append(mk.state_recv(t, "rodando", "rpc", 20 + 10 * i, epoch=b.epoch))
         for k in range(1, 6):
-            cli.append(mk.state_recv(base + 120.0 + 500.0 * k, "rodando", "rpc", 2, epoch=b.epoch))
+            cli.append(mk.state_recv(base + 120.0 + 500.0 * k, "rodando", "rpc", 20 + 10 * i, epoch=b.epoch))
         t = Rk + 60.0
         while t <= base + 3200.0:
             cli.append(mk.fs(t, active=0, yaw=14.5 if t >= Rk + 120.0 else 10.0))
             t += 90.0
-        cli.append(mk.state_recv(base + 3050.0, "parada", "web", 3, epoch=b.epoch))
+        cli.append(mk.state_recv(base + 3050.0, "parada", "web", 21 + 10 * i, epoch=b.epoch))
 
+        if case != "guard_a":
+            for _r in cli:
+                if _r["row_kind"] == "frame_sample" and press <= float(_r["cli_tick_ms"]) <= Rk + 750.0:
+                    _r["aux_n"] = int(_r["aux_n"]) | 4
         _emit_take_meta(b, tid, "S3b", case, rep, contemp_yaw_ref_deg=10.0, allow_dmg_pre_b=1, h_start_ms=base)
         _emit_stim(b, tid, "S3b", case, "key_press", press, key="kF9")
         for off in (120.0, 160.0):
@@ -1102,7 +1125,7 @@ def _emit_s3b(b, ctx):
         if case in ("guard_c1", "guard_c2"):
             reg, snd, pay = "qa-uid-dir-other", "qa-uid-real-0001", "dir_main" if case == "guard_c1" else "dir_other"
         _srv_status_op(b, tid, epoch=b.epoch, rejected=0 if case == "guard_a" else len(attempts), reg=reg, sender=snd, payload=pay)
-        _cli_status_op(b, tid, epoch=b.epoch, seq=2)
+        _cli_status_op(b, tid, epoch=b.epoch, seq=20 + 10 * i)
         b.emit_pings("S3b", rep, base, phases=("post",))
 def _key_take(b, ctx, label, case, rep, base, *, flow, inject, arm_n=None, stim_offset=1500.0, origin="juego", ping=False):
     """Toma de S3c con parada por tecla (un `_build_positive_take_rows` corto) y sus ordenes crudas."""
@@ -2165,7 +2188,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
         def last_poll(_m, _b, scen):
             for r in scen:
                 if r.get("kind") == "cut_window" and r.get("case_id") == "conn_drop_no_effects":
-                    r["last_ok_poll_h_ms"] += 500.0
+                    r["last_ok_poll_h_ms"] += 2500.0
 
         self.assertNonPass(_eval_with(last_poll), "TOM-06", "declaration_differs_from_raw_bridge")
 
@@ -2180,7 +2203,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
         self.assertNonPass(_eval_with(identity_lease))
 
     def test_neg_sol09_a_reception_at_the_other_peer_is_not_proof_of_emission(self):
-        """El cliente recibe tarde un TAKE_STATE emitido por el servidor antes de vencer: no es una emision con lease vencido."""
+        """C6: un ACK cuyo contenido (parada:hombre_muerto) no existia antes del vencimiento prueba emision tras el."""
         L2 = 220000.0
 
         def late_reception(_m, bridge, _s):
@@ -2194,7 +2217,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
                                        ack_cur_state="parada", ack_cur_origin="hombre_muerto", aux_n=3)])
 
         verdict = _eval_with(late_reception)
-        self.assertEqual(verdict["exit_code"], 0, verdict)
+        self.assertNonPass(verdict, "TOM-06", "proven_by_reception")
 
     def test_neg_sol09_safety_cleanup_runs_once_and_observers_keep_observing(self):
         L2 = 220000.0
@@ -2665,6 +2688,478 @@ class TestSTomaOracleOffline(unittest.TestCase):
 
         self.assertNonPass(_eval_with(localized), "TOM-03", "audit_candidates_not_enumerated")
 
+    # ---------------------------------------------------------------- ronda final2 (f2)
+    def test_f2_01_s1_honest_poll_wait_1000ms_passes(self):
+        def wait1000(_m, _b, scen):
+            for r in scen:
+                if r.get("kind") == "cut_window":
+                    r["last_ok_poll_h_ms"] += 1000.0
+                    r["last_ok_poll_tick_ms"] += 1000.0
+        self.assertEqual(_eval_with(wait1000)["exit_code"], 0)
+
+    def test_f2_02_s1_scenario_advancing_renewal_does_not_shift_expiry(self):
+        L = 210000.0
+        def fab(_m, bridge, scen):
+            for r in scen:
+                if r.get("kind") == "cut_window" and r.get("case_id") == "conn_drop_no_effects":
+                    r["last_ok_poll_h_ms"] += 200.0
+                    r["last_ok_poll_tick_ms"] += 200.0
+            edit_job(bridge, f"job-take_cli_watch_start-{_tid('cdrop1')}",
+                     lambda rows: rows + [_make_cli_row(_cf(L + 3100.0), L + 3100.0, 0, 0, "rpc_stop_sent", _tid("cdrop1"), aux_n=0)])
+        self.assertNonPass(_eval_with(fab), "TOM-06", "client_emitted_stop_rpc_with_expired_lease")
+
+    def test_f2_03_s6_free_keys_explicitly_unbound_pass(self):
+        def honest(_m, bridge, _s):
+            edit_ops(bridge, "take_key_op", lambda a: a.get("op") == "audit_candidates",
+                     lambda unp: unp.update({"rows": [r for r in unp["rows"] if r.get("key_name") == "kF9" or r.get("action_name") != ACTION]}))
+        self.assertEqual(_eval_with(honest)["exit_code"], 0)
+
+    def test_f2_04_s8_t13_arm_go_before_expiry_is_legitimate(self):
+        import inspect
+        src = inspect.getsource(self.test_e2e_t13_expired_lease_on_fake_peers_blocks_every_take_effect)
+        self.assertIn("_expire_srv", src)
+        self.assertNotIn('self.assertFalse([r for r in rows_arm if r["row_kind"] in ("go_sent", "dispatch")], rows_arm)', src)
+        self.assertEqual(_healthy_verdict()["exit_code"], 0)
+        L = 480000.0
+        def fab(_m, bridge, scen):
+            for r in scen:
+                if r.get("kind") == "cut_window" and r.get("case_id") == "cut_after":
+                    r["last_ok_poll_h_ms"] += 200.0
+                    r["last_ok_poll_tick_ms"] += 200.0
+            edit_job(bridge, f"job-take_srv_observe_start-{_tid('cutaf')}",
+                     lambda rows: rows + [_make_srv_row(_sf(L + 3100.0), L + 3100.0, 4100.0, 4100.0, "key_rpc",
+                                                        _tid("cutaf"), "repeat_terminal", v1=1, v2=0, v3=1)])
+        self.assertNonPass(_eval_with(fab), "TOM-07", "cut_after_late_key_rpc_received_after_lease_expiry")
+
+    def test_f2_05_s11_ping_index_includes_instance_and_generation(self):
+        def collide(_m, bridge, scen):
+            pair = [r for r in scen if r.get("kind") == "clock_pair" and r.get("peer") == "client" and r.get("stage") == "S0b"][0]
+            fix = gate_core.read_json(QA_DIR / "fixtures" / "s_toma_fixture.json")
+            b2 = _SyntheticTraceBuilder(fix, "x", "y", op_nonce="feedfacecafe0011")
+            b2.srv_inst, b2.cli_inst = "srv-inst-1", "cli-inst-9"
+            b2.t_ms = float(pair["h_send_ms"])
+            b2.emit_op("client", "take_clock_ping", args_num={"ping_seq": 99},
+                       read_num={"peer_frame": int(pair["peer_frame"]), "peer_tick_ms": float(pair["peer_tick_ms"]),
+                                 "dtsum_ms": float(pair["peer_tick_ms"]), "lease_ms": 3000.0, "last_ok_poll_ms": 0.0},
+                       read_str={"peer_role": "client", "observer_stamp": b2.probe_ver},
+                       deliver_at=float(pair["h_send_ms"]) + 0.5, rtt_ms=4.0,
+                       frame=int(pair["peer_frame"]), tick_s=float(pair["peer_tick_ms"]) / 1000.0)
+            order = {id(r): i for i, r in enumerate(bridge)}
+            order.update({id(r): len(bridge) + i for i, r in enumerate(b2.bridge_rows)})
+            bridge[:] = sorted(bridge + b2.bridge_rows, key=lambda r: (r["t_ms"], order[id(r)]))
+        self.assertEqual(_eval_with(collide)["exit_code"], 0)
+
+    def test_f2_06_c2_actor2_sample_in_transition_frame_is_pre(self):
+        def pre(_m, bridge, _s):
+            for lab in ("s1-r1", "s1-r2", "s1-r3"):
+                def fn(rows):
+                    f = int([r for r in rows if r["row_kind"] == "take_terminal"][0]["v1"])
+                    for r in rows:
+                        if int(r["srv_frame"]) == f and r["row_kind"] == "act_sample" and r["subject_id"] == "actor_2":
+                            r["v9"], r["v10"], r["state_or_origin"] = 1.0, 1.0, "rodando"
+                    return rows
+                edit_job(bridge, f"job-take_srv_observe_start-{_tid(lab)}", fn)
+        self.assertEqual(_eval_with(pre)["exit_code"], 0)
+
+    def test_f2_07_c2_director_sample_in_transition_frame_is_pre(self):
+        def pre(_m, bridge, _s):
+            for lab in ("s1-r1", "s1-r2", "s1-r3"):
+                def fn(rows):
+                    f = int([r for r in rows if r["row_kind"] == "take_terminal"][0]["v1"])
+                    for r in rows:
+                        if int(r["srv_frame"]) == f and r["row_kind"] == "director_sample":
+                            r["v3"], r["state_or_origin"] = 0.0, "rodando"
+                    return rows
+                edit_job(bridge, f"job-take_srv_observe_start-{_tid(lab)}", fn)
+        self.assertEqual(_eval_with(pre)["exit_code"], 0)
+
+    def test_f2_08_c14_actor1_rest_6cm_from_mark_passes(self):
+        def off(_m, bridge, _s):
+            def obs(rows):
+                for r in rows:
+                    if r.get("row_kind") == "act_sample" and r.get("subject_id") == "actor_1":
+                        r["v3"] = round(float(r["v3"]) + 0.06, 4)
+                return rows
+            assert edit_job_rows(bridge, "job-take_srv_observe_start-", obs) > 0
+            assert edit_ops(bridge, "act_observe", lambda a: True,
+                            lambda unp: [r.update({"z_m": round(float(r["z_m"]) + 0.06, 4)}) for r in unp["rows"] if r.get("actor_id") == "actor_1"]) > 0
+        self.assertEqual(_eval_with(off)["exit_code"], 0)
+
+    def test_f2_09_c15_yaw_response_crossing_180_passes(self):
+        def around(_m, bridge, scen):
+            for r in scen:
+                if r.get("kind") == "take_meta" and r.get("stage") == "S1":
+                    r["contemp_yaw_ref_deg"] = 178.0
+            for lab in ("s1-r1", "s1-r2", "s1-r3"):
+                def fn(rows):
+                    for r in rows:
+                        if r["row_kind"] == "frame_sample" and int(r["sandbox_cam_active_b"]) == 0:
+                            r["cam_yaw_deg"] = -177.5 if float(r["cam_yaw_deg"]) > 12.0 else 178.0
+                    return rows
+                edit_job(bridge, f"job-take_cli_watch_start-{_tid(lab)}", fn)
+        v = _eval_with(around)
+        self.assertEqual(_verdict_checks(v)["TOM-02"]["status"], "pass", v)
+
+    def test_f2_10_s2_fallback_execution_cannot_be_emptied(self):
+        def empty(_m, bridge, _s):
+            for lab in ("s1sel-r1", "s1c-r1", "s2c-r1"):
+                edit_job(bridge, f"job-take_arm-{_tid(lab)}", lambda rows: [])
+                edit_job(bridge, f"job-take_srv_observe_start-{_tid(lab)}", lambda rows: [])
+        self.assertNonPass(_eval_with(empty), "TOM-01", "fallback_series_not_executed")
+
+    def test_f2_11_s2_s0a_keydef_arm_execution_required(self):
+        def drop(_m, bridge, _s):
+            drop_ops(bridge, lambda v, a: v == "take_arm" and a.get("take_id") == _tid("keydef"))
+        self.assertNonPass(_eval_with(drop), "TOM-03", "s0a_keydef_arm_not_executed")
+
+    def test_f2_12_s3_actor1_two_samples_do_not_prove_continuity(self):
+        def two(_m, bridge, _s):
+            def fn(rows):
+                keep = {1500.0, 2000.0}
+                return [r for r in rows if not (r["row_kind"] == "act_sample" and r["subject_id"] == "actor_1"
+                        and 1000.0 < float(r["take_dtsum_ms"]) < 2800.0 and float(r["take_dtsum_ms"]) not in keep)]
+            edit_job(bridge, f"job-take_srv_observe_start-{_tid('s1-r1')}", fn)
+        self.assertNonPass(_eval_with(two), "TOM-02", "actor1_coverage_gap_in_1000_2800ms_window")
+
+    def test_f2_13_s4_state_seq_all_ones_across_guardians_fails(self):
+        def ones(_m, bridge, _s):
+            for lab in ("guardb", "guardc1", "guardc2"):
+                edit_job(bridge, f"job-take_cli_watch_start-{_tid(lab)}",
+                         lambda rows: [dict(r, aux_n=1) if r["row_kind"] == "take_state_recv" else r for r in rows])
+            edit_ops(bridge, "take_cam_prep", lambda a: a.get("op") == "status",
+                     lambda unp: unp["num"].update({"cli_state_seq": 1}))
+        self.assertNonPass(_eval_with(ones), "TOM-07", "state_seq_not_positive_and_monotonic_in_epoch")
+
+    def test_f2_14_s5_simultaneous_entries_must_be_temporally_correlated(self):
+        def shift(_m, bridge, scen):
+            for r in scen:
+                if r.get("kind") == "stimulus" and r.get("take_id") == _tid("sim") and r.get("stim_type") in ("key_press", "key_hold"):
+                    r["h_ms"] += 1000.0
+            def fn(rows):
+                for r in rows:
+                    if r["row_kind"] in ("key_edge", "rpc_stop_sent"):
+                        r["cli_tick_ms"] = float(r["cli_tick_ms"]) + 1000.0
+                return rows
+            edit_job(bridge, f"job-take_cli_watch_start-{_tid('sim')}", fn)
+            edit_job(bridge, f"job-take_srv_observe_start-{_tid('sim')}",
+                     lambda rows: [dict(r, srv_tick_ms=float(r["srv_tick_ms"]) + 1000.0) if r["row_kind"] == "key_rpc" else r for r in rows])
+        self.assertNonPass(_eval_with(shift), "TOM-07", "simultaneous_key_and_web_not_temporally_correlated")
+
+    def test_f2_15_s7_inconsistent_terminal_pages_fail_integrity(self):
+        def bad(_m, bridge, _s):
+            # flip state of first job_read page of s1-r1 by editing its packed read payload
+            done = {"n": 0}
+            def fn2(unp):
+                if done["n"] == 0:
+                    unp["str"]["state"] = "failed"
+                    done["n"] += 1
+                return unp
+            edit_ops(bridge, "job_read", lambda a: "take_srv_observe_start" in a.get("job", "") and "s1-r1" in a.get("job", ""), fn2)
+        v = _eval_with(bad)
+        self.assertEqual(v["exit_code"], 2, v)
+        self.assertIn("job_pages_inconsistent_terminal_state", str(v.get("reasons") or v))
+
+    def test_f2_16_s9_restart_is_causal_after_arm_and_observation(self):
+        br = _build_core("peer_reiniciado_en_toma", "a1b2c3d4e5f60718", (0.0, 0.0, 0.0), False)["bridge"]
+        ops, _j, _h, _p = s_toma_eval._reconstruct_ops_and_jobs(br)
+        restarts = [o for o in ops if o["args_s"].get("op") == "restart_epoch"]
+        arm = [o for o in ops if o["verb"] == "take_arm" and o["args_s"].get("take_id") == _tid("s1-r2")][0]
+        self.assertGreater(restarts[0]["res_idx"], arm["res_idx"])
+        def shifted(_m, bridge, _s):
+            meta = {}
+            for ev in bridge:
+                if ev.get("ev") == "enq":
+                    meta[ev["op_id"]] = wire.unpack_payload(ev["args"])["str"]
+            for ev in bridge:
+                if ev.get("ev") == "result" and meta.get(ev.get("op_id"), {}).get("op") == "restart_epoch":
+                    ev["t_ms"] = float(ev["t_ms"]) + 2000.0
+        self.assertNonPass(_eval_with(shifted, mutant="peer_reiniciado_en_toma"), "TOM-02",
+                           "restart_epoch_without_causal_interrupted_take")
+
+    def test_f2_17_s10_reevaluation_rejects_mixed_pbo_and_bad_nonce(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "ev"
+            build_healthy_part(base / "run", op_nonce="0000000000000001")
+            for idx, mname in enumerate(s_toma_mutants.EXPECTED_MUTANTS, start=2):
+                build_healthy_part(base / f"mut-{mname}", mutant=mname, op_nonce=f"{idx:016x}")
+            man_p = base / "mut-jitter_gt_100ms" / "manifest.json"
+            man = gate_core.read_json(man_p)
+            man["identity"]["pbo_sha256"] = "f" * 64
+            gate_core.write_json(man_p, man)
+            with self.assertRaises(AssertionError) as cm:
+                self._reevaluate_gate_evidence(base, _evaluate)
+            self.assertIn("mixed_parts", str(cm.exception))
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "ev"
+            build_healthy_part(base / "run", op_nonce="0000000000000001")
+            for idx, mname in enumerate(s_toma_mutants.EXPECTED_MUTANTS, start=2):
+                build_healthy_part(base / f"mut-{mname}", mutant=mname, op_nonce=f"{idx:016x}")
+            pj = base / "mut-jitter_gt_100ms" / "part.json"
+            info = gate_core.read_json(pj)
+            info["op_nonce"] = "BAD"
+            gate_core.write_json(pj, info)
+            with self.assertRaises(AssertionError) as cm:
+                self._reevaluate_gate_evidence(base, _evaluate)
+            self.assertIn("missing_part", str(cm.exception))
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "ev"
+            build_healthy_part(base / "run", op_nonce="0000000000000001")
+            def flip(_m, bridge, _s):
+                done = {"n": 0}
+                def fn2(unp):
+                    if done["n"] == 0:
+                        unp["str"]["state"] = "failed"
+                        done["n"] += 1
+                edit_ops(bridge, "job_read",
+                         lambda a: "take_srv_observe_start" in a.get("job", "") and "s1-r1" in a.get("job", ""), fn2)
+            for idx, mname in enumerate(s_toma_mutants.EXPECTED_MUTANTS, start=2):
+                if mname == "jitter_gt_100ms":
+                    build_healthy_part(base / f"mut-{mname}", mutant=mname, op_nonce=f"{idx:016x}", post_mutate=flip)
+                else:
+                    build_healthy_part(base / f"mut-{mname}", mutant=mname, op_nonce=f"{idx:016x}")
+            with self.assertRaises(AssertionError):
+                self._reevaluate_gate_evidence(base, _evaluate)
+        # Pin dependiente del evaluador: la parte con paginas inconsistentes es INCONCLUSO por esa regla.
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = build_healthy_part(Path(tmp) / "run", post_mutate=flip)
+            v = _evaluate(pdir)
+            self.assertEqual(v["exit_code"], 2, v)
+            self.assertIn("job_pages_inconsistent_terminal_state", str(v.get("reasons") or v))
+
+    def test_f2_18_c1_take_clock_scaled_fails_raw_contrast(self):
+        def scale(_m, bridge, _s):
+            for lab in ("s1-r1", "s1-r2", "s1-r3"):
+                def arm(rows):
+                    for r in rows:
+                        r["take_dtsum_ms"] = round(float(r["take_dtsum_ms"]) * 1.15, 3)
+                        r["dtsum_ms"] = round(float(r["dtsum_ms"]) * 1.15, 3)
+                    return rows
+                def srv(rows):
+                    term = [r for r in rows if r["row_kind"] == "take_terminal"][0]
+                    disp_tick = float(term["v2"]) - float(term["v3"])
+                    for r in rows:
+                        r["take_dtsum_ms"] = round(float(r["take_dtsum_ms"]) * 1.15, 3)
+                        r["dtsum_ms"] = round(float(r["dtsum_ms"]) * 1.15, 3)
+                        if r["row_kind"] == "take_terminal":
+                            r["v3"] = round(float(r["v3"]) * 1.15, 3)
+                        if r["row_kind"] == "act_sample" and r["subject_id"] == "actor_2" and float(r["srv_tick_ms"]) - disp_tick >= 4300.0:
+                            r["v6"], r["v7"], r["v8"], r["v11"] = 1050.0, 44.0, 12.0, 1.0
+                    return rows
+                edit_job(bridge, f"job-take_arm-{_tid(lab)}", arm)
+                edit_job(bridge, f"job-take_srv_observe_start-{_tid(lab)}", srv)
+        self.assertNonPass(_eval_with(scale), "TOM-02", "take_dtsum_differs_from_raw_dtsum_or_tick")
+
+    def test_f2_19_c3_gk07_prior_from_raw_not_arm_ready(self):
+        def lie(_m, bridge, _s):
+            # GK-07 real (salud cruda cae con allow=0) oculto tras un arm_ready que declara salud previa 0.
+            edit_job(bridge, f"job-take_arm-{_tid('s1-r1')}",
+                     lambda rows: [dict(r, v2=0.0) if r["row_kind"] == "arm_ready" else r for r in rows])
+            def fn(rows):
+                disp = min(int(r["srv_frame"]) for r in rows if r["row_kind"] == "act_sample")
+                return [dict(r, v1=0.7) if (r["row_kind"] == "director_sample" and int(r["srv_frame"]) >= disp) else r for r in rows]
+            edit_job(bridge, f"job-take_srv_observe_start-{_tid('s1-r1')}", fn)
+        # raw health dropped during protection: GK-07 must fire from raw readings, arm_ready lie cannot hide it
+        v = _eval_with(lie)
+        self.assertNotEqual(_verdict_checks(v)["TOM-04"]["status"], "pass", v)
+
+    def test_f2_20_c4_deadman_without_restore_or_cues_cancelled_fails(self):
+        def keep(_m, bridge, _s):
+            for lab in ("cutnk", "cutaf"):
+                def fn(rows):
+                    tf = None
+                    for r in rows:
+                        if r["row_kind"] == "take_terminal":
+                            r["v8"] = 0.0
+                            tf = int(r["v1"])
+                        if r["row_kind"] == "cleanup_done":
+                            r["v3"] = 0.0
+                    for r in rows:
+                        if r["row_kind"] == "director_sample" and tf is not None and int(r["srv_frame"]) >= tf:
+                            r["v3"] = 0.0
+                    return rows
+                edit_job(bridge, f"job-take_srv_observe_start-{_tid(lab)}", fn)
+        self.assertNonPass(_eval_with(keep), "TOM-07", "deadman_allow_dmg_not_restored")
+
+    def test_f2_21_c5_tom06_raw_effects_fail(self):
+        base = 230000.0
+        def roll(_m, bridge, _s):
+            def obs(rows):
+                for dx, sp in ((0.25, 1.5), (0.5, 1.5)):
+                    rows.append(_make_srv_row(_sf(base + 810.0), base + 810.0, 810.0, 810.0, "act_sample", "actor_1",
+                                              "parada:web", v1=102.0 + dx, v2=10.0, v3=104.0, v4=sp))
+                return rows
+            edit_job(bridge, f"job-take_srv_observe_start-{_tid('s3a1')}", obs)
+        self.assertNonPass(_eval_with(roll), "TOM-06", "rolled_after_stop_in_raw_rows")
+
+    def test_f2_22_c6_reception_proves_emission_after_expiry(self):
+        L = 210000.0
+        def emit(_m, bridge, _s):
+            def srv(rows):
+                return [r for r in rows if r["row_kind"] != "rpc_emit"]
+            def cli(rows):
+                lf = max(int(r["cli_frame"]) for r in rows)
+                for i, tt in enumerate((L + 3100.0, L + 3600.0)):
+                    rows.append(_make_cli_row(lf + 1 + i, tt, tt - (L - 1000.0), tt - (L - 1000.0), "take_state_recv", "dir_main",
+                                              ack_cur_epoch_n=1, ack_cur_take_id=_tid("cdrop1"), ack_cur_state="parada",
+                                              ack_cur_origin="hombre_muerto", aux_n=3 + i))
+                return rows
+            edit_job(bridge, f"job-take_srv_observe_start-{_tid('cdrop1')}", srv)
+            edit_job(bridge, f"job-take_cli_watch_start-{_tid('cdrop1')}", cli)
+        self.assertNonPass(_eval_with(emit), "TOM-06", "proven_by_reception")
+
+    def test_f2_23_c7_frozen_yaw_after_exit_is_not_look_response(self):
+        def frozen(_m, bridge, _s):
+            for lab in ("guarda", "guardb", "guardc1", "guardc2", "cutnk", "cutaf"):
+                def fn(rows):
+                    frames = sorted([r for r in rows if r["row_kind"] == "frame_sample"], key=lambda r: int(r["cli_frame"]))
+                    fa = next((i for i, r in enumerate(frames) if int(r["sandbox_cam_active_b"]) == 1), 0)
+                    for r in frames[fa:]:
+                        if int(r["sandbox_cam_active_b"]) == 0:
+                            r["cam_yaw_deg"] = 14.5
+                    return rows
+                edit_job(bridge, f"job-take_cli_watch_start-{_tid(lab)}", fn)
+        self.assertNonPass(_eval_with(frozen), "TOM-07", "look_response")
+
+    def test_f2_24_c8_rejected_pending_and_retries_watched(self):
+        def never(_m, bridge, _s):
+            for lab in ("guardb", "guardc1", "guardc2"):
+                edit_job(bridge, f"job-take_cli_watch_start-{_tid(lab)}",
+                         lambda rows: [dict(r, aux_n=int(r["aux_n"]) & ~4) if r["row_kind"] == "frame_sample" else r for r in rows])
+        self.assertNonPass(_eval_with(never), "TOM-07", "rejected_pair_pending_not_open")
+
+    def test_f2_25_c9_stale_notify_releasing_b_camera_fails_raw(self):
+        def rel(_m, bridge, _s):
+            stale = [ev for ev in bridge if ev.get("ev") == "enq" and ev.get("verb") == "take_cam_prep"
+                     and wire.unpack_payload(ev["args"])["str"].get("op") == "deliver_stale_msg"]
+            t_inj = float(stale[0]["t_ms"])
+            def fn(rows):
+                # release in the middle of B's running frames, then reactivate
+                act = [r for r in rows if r["row_kind"] == "frame_sample" and int(r["sandbox_cam_active_b"]) == 1]
+                for r in act[3:6]:
+                    r.update(sandbox_cam_active_b=0, hud_hidden_b=0, quickbar_hide_flag_b=0, quickbar_widget_visible_b=1)
+                return rows
+            edit_job(bridge, f"job-take_cli_watch_start-{_tid('stb')}", fn)
+        self.assertNonPass(_eval_with(rel), "TOM-07", "stale_notify_released_camera_of_take_b_in_raw_frames")
+
+    def test_f2_26_c10_reload_not_anchored_between_export_and_s0b_fails(self):
+        def norel(_m, bridge, scen):
+            h2 = [i for i, r in enumerate(bridge) if r.get("ev") == "hello" and r.get("peer") == "client" and r.get("inst") == "cli-inst-2"]
+            proto = dict(bridge[h2[0]])
+            del bridge[h2[0]]
+            for r in bridge:
+                if r.get("inst") == "cli-inst-2":
+                    r["inst"] = "cli-inst-1"
+                if isinstance(r.get("args"), dict) and r["args"].get("inst") == "cli-inst-2":
+                    r["args"]["inst"] = "cli-inst-1"
+            for r in scen:
+                if r.get("inst") == "cli-inst-2":
+                    r["inst"] = "cli-inst-1"
+            proto["t_ms"] = round(max(float(r["t_ms"]) for r in bridge) + 5.0, 3)
+            bridge.append(proto)
+        self.assertNonPass(_eval_with(norel), "TOM-03", "client_not_reloaded_between_s0a_and_s0b")
+
+    def test_f2_27_c11_b6_extra_entity_survives_reset(self):
+        def extra(_m, bridge, _s):
+            seen = {"n": 0}
+            def fn(unp):
+                i = seen["n"]
+                seen["n"] += 1
+                if i in (1, 2):
+                    unp["num"]["world_props_n"] = 5
+            assert edit_ops(bridge, "act_observe", lambda a: True, fn) == 6
+        self.assertNonPass(_eval_with(extra), "TOM-05", "b6_extra_entity_survives_reset")
+
+    def test_f2_28_c12_web_stop_without_raw_order_fails(self):
+        def drop(_m, bridge, _s):
+            drop_ops(bridge, lambda v, a: v == "take_stop" and a.get("take_id", "").endswith("-r1") and "s1-" in a.get("take_id", ""))
+        self.assertNonPass(_eval_with(drop), "TOM-02", "missing_raw_web_take_stop_order")
+
+    def test_f2_29_c13_ui_negative_by_label_only_fails(self):
+        def bad(_m, bridge, _s):
+            def fn(rows):
+                for r in rows:
+                    if r["row_kind"] == "frame_sample":
+                        r["aux_n"] = int(r["aux_n"]) | 4
+                rows.append(_make_cli_row(99999, 241400.0, 400.0, 400.0, "cli_safety_exit", "x", aux_n=99999))
+                return rows
+            edit_job(bridge, f"job-take_cli_watch_start-{_tid('nokeys')}", fn)
+        self.assertNonPass(_eval_with(bad), "TOM-07", "s3b_ui_negative")
+
+    def test_f2_30_c16_stage_negatives_fall_by_their_own_rule(self):
+        # S1sel pattern
+        def s1sel(_m, bridge, _s):
+            def fn(rows):
+                rec = [r for r in rows if r["row_kind"] == "go_recv"][0]
+                for r in rows:
+                    if r["row_kind"] == "go_deliver":
+                        r["cli_tick_ms"] = rec["cli_tick_ms"]
+                return rows
+            edit_job(bridge, f"job-take_cli_watch_start-{_tid('s1sel-r2')}", fn)
+        self.assertNonPass(_eval_with(s1sel, s1_delays=(0.0, 130.0, 0.0)), "TOM-01", "s1sel_go_deliver_delay_pattern_invalid")
+        # S2 HUD window
+        def hud(_m, bridge, _s):
+            def fn(rows):
+                act = [r for r in rows if r["row_kind"] == "frame_sample" and r["sandbox_cam_active_b"] == 1]
+                act[5]["hud_hidden_b"] = 0
+                return rows
+            edit_job(bridge, f"job-take_cli_watch_start-{_tid('s2-r1')}", fn)
+        self.assertNonPass(_eval_with(hud), "TOM-02", "S2_r1_hud_or_quickbar_not_hidden_in_window")
+        # S3a broken prep accepted
+        def broken(_m, bridge, _s):
+            for ev in bridge:
+                if ev.get("ev") == "result" and (ev.get("result") or {}).get("reason") == "actor_incapable":
+                    ev["result"]["status"] = "done"
+                    ev["result"]["reason"] = ""
+        self.assertNonPass(_eval_with(broken), "TOM-06", "take_arm_accepted_broken_prep")
+        # S3b UI counted
+        def ui(_m, bridge, _s):
+            edit_job(bridge, f"job-take_cli_watch_start-{_tid('nokeys')}",
+                     lambda rows: [dict(r, aux_n=1) if r.get("detail") == "ignored_menu" else r for r in rows])
+        self.assertNonPass(_eval_with(ui), "TOM-07", "s3b_ignored_key_counted_as_activation")
+        # C17 en TOM-01: tick de cliente que retrocede dentro de la serie S1sel
+        def backtick(_m, bridge, _s):
+            def fn(rows):
+                fs = sorted([r for r in rows if r["row_kind"] == "frame_sample"], key=lambda r: int(r["cli_frame"]))
+                if len(fs) > 10:
+                    fs[-1]["cli_tick_ms"] = float(fs[-2]["cli_tick_ms"]) - 5.0
+                return rows
+            edit_job(bridge, f"job-take_cli_watch_start-{_tid('s1sel-r2')}", fn)
+        self.assertNonPass(_eval_with(backtick, s1_delays=(0.0, 130.0, 0.0)), "TOM-01",
+                           "S1sel_r2_non_monotonic_frame_ticks")
+        # S3d procdup contaminated
+        def pdup(_m, bridge, _s):
+            jid = job_id_of(bridge, "take_cli_watch_start", _tid("pdup"), nth=1)
+            edit_job(bridge, jid, lambda rows: rows + [_make_cli_row(_cf(496000.0), 496000.0, 0.0, 0.0, "rpc_stop_sent", _tid("pdup"), aux_n=2)])
+        self.assertNonPass(_eval_with(pdup), "TOM-07", "procdup_new_epoch_take_contaminated_by_old_retry")
+
+    def test_f2_31_c17_client_ticks_do_not_go_backwards_in_healthy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = build_healthy_part(Path(tmp) / "run", s1_delays=(0.0, 130.0, 0.0))
+            recs = f03_common.read_jsonl(pdir / "samples" / "bridge.jsonl")
+            ops, jobs, _h, _p = s_toma_eval._reconstruct_ops_and_jobs(recs)
+            for (inst, jid), j in jobs.items():
+                if j["verb"] != "take_cli_watch_start":
+                    continue
+                fs = sorted([r for r in j["rows"] if r.get("row_kind") == "frame_sample"], key=lambda r: int(r["cli_frame"]))
+                bad = [(a["cli_tick_ms"], b["cli_tick_ms"]) for a, b in zip(fs, fs[1:]) if float(b["cli_tick_ms"]) <= float(a["cli_tick_ms"])]
+                self.assertEqual(bad, [], f"{jid}: {bad[:3]}")
+        def backtick(_m, bridge, _s):
+            def fn(rows):
+                fs = sorted([r for r in rows if r["row_kind"] == "frame_sample"], key=lambda r: int(r["cli_frame"]))
+                if len(fs) > 10:
+                    fs[-1]["cli_tick_ms"] = float(fs[-2]["cli_tick_ms"]) - 5.0
+                return rows
+            edit_job(bridge, f"job-take_cli_watch_start-{_tid('s1-r2')}", fn)
+        self.assertNonPass(_eval_with(backtick), "TOM-01", "S1_r2_non_monotonic_frame_ticks")
+
+    def test_f2_32_c18_ammo_type_must_be_fixture_melee_zombie(self):
+        def ammo(_m, bridge, _s):
+            for lab in ("s1-r1", "s1-r2", "s1-r3"):
+                edit_job(bridge, f"job-take_srv_observe_start-{_tid(lab)}",
+                         lambda rows: [dict(r, state_or_origin="ZombieTest_NoExiste") if r["row_kind"] == "melee_hit" else r for r in rows])
+        self.assertNonPass(_eval_with(ammo), "TOM-04", "melee_only_blocked_or_dummy_light")
+
+
     # ---------------------------------------------------------------- 11 mutantes y agregado
     def _check_vector(self, mname, verdict, spec):
         self.assertEqual(verdict["exit_code"], 1, f"{mname}: {verdict}")
@@ -2832,15 +3327,19 @@ class TestSTomaOracleOffline(unittest.TestCase):
         for part in parts:
             man = gate_core.read_json(part / "manifest.json")
             ident = man.get("identity") or {}
+            self.assertEqual(ident.get("build"), man.get("build"), f"mixed_parts: build de identidad != manifiesto en {part}")
             sigs.add((
                 ident.get("git_head"), ident.get("git_dirty"), ident.get("build"),
                 json.dumps(ident.get("params"), sort_keys=True), ident.get("probe_stamp"),
                 json.dumps(ident.get("peer_builds"), sort_keys=True),
+                ident.get("pbo_sha256"), ident.get("product_pbo_sha256"), ident.get("oracle_commit"),
             ))
             pinfo = gate_core.read_json(part / "part.json") if (part / "part.json").is_file() else {}
-            if pinfo.get("op_nonce"):
-                self.assertNotIn(pinfo["op_nonce"], nonces, f"{part}: nonce repetido")
-                nonces.add(pinfo["op_nonce"])
+            nonce = pinfo.get("op_nonce")
+            self.assertTrue(isinstance(nonce, str) and re.fullmatch(r"[0-9a-f]{16}", nonce),
+                            f"missing_part:{part.name}: op_nonce ausente o con formato invalido: {nonce!r}")
+            self.assertNotIn(nonce, nonces, f"missing_part:{part.name}: nonce repetido")
+            nonces.add(nonce)
         self.assertEqual(len(sigs), 1, f"mixed_parts: identidades distintas entre partes: {sigs}")
         v_run = evaluate_fn(run)
         self.assertEqual(v_run["exit_code"], 0, v_run)
@@ -3095,7 +3594,16 @@ class TestSTomaOracleOffline(unittest.TestCase):
                 if st["state"] == "failed":
                     self.assertEqual(st["reason"], "lease_expired", st)
                 rows_arm = st["rows"]
-                self.assertFalse([r for r in rows_arm if r["row_kind"] in ("go_sent", "dispatch")], rows_arm)
+                # S8: common_time envia el GO al armar (brief:117), con el lease aun vigente: esa emision
+                # anterior al vencimiento es legitima. Lo prohibido es todo efecto con tick posterior al
+                # vencimiento acreditado por el poll crudo de cada peer.
+                _polls0 = {p: [e for e in ctx.bridge.events if e.get("peer") == p and e.get("ev") in ("poll", "keepalive") and e.get("http") == 200]
+                           for p in ("server", "client")}
+                _cuts0 = {e["peer"]: e["t_ms"] for e in ctx.bridge.events if e.get("ev") == "cut_start"}
+                _expire_srv = [e for e in _polls0["server"] if e["t_ms"] <= _cuts0["server"]][-1]["tick_s"] * 1000.0 + 3000.0
+                self.assertFalse(
+                    [r for r in rows_arm if r["row_kind"] in ("go_sent", "dispatch") and float(r.get("srv_tick_ms", r.get("v2", 0.0))) > _expire_srv],
+                    rows_arm)
                 rows_s = f03_common.read_job_pages(ctx, "server", obs_s.payload["str"]["job"])["rows"]
                 rows_c = f03_common.read_job_pages(ctx, "client", obs_c.payload["str"]["job"])["rows"]
                 polls = {p: [e for e in ctx.bridge.events if e.get("peer") == p and e.get("ev") in ("poll", "keepalive") and e.get("http") == 200]
