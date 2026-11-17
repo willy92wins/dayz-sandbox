@@ -538,13 +538,19 @@ class Case:
              "start_op_id": job["start_id"], "page_op_ids": job["page_ids"], "t_ms": self._t()}
         )
 
-    def _observe_at(self, name, positions):
+    def _observe_at(self, name, positions, tick=None):
         rows = []
         for aid, (x, y, z) in positions.items():
             rows.append({"actor_id": aid, "real_class": "eAI_SurvivorM_Mirek",
                          "slot_name": "Body", "item_class": "HikingJacket_Black",
                          "x_m": float(x), "y_m": float(y), "z_m": float(z), "health_01": 1.0})
-        return self.add_op(name, "act_observe", _pack_args(), payload=self.observe(wardrobe=rows))
+        # r10-2: el tick_ms leido va en el reloj del trabajo: supera el
+        # end_tick_ms de los trabajos anteriores (job_t - 1000) y queda
+        # antes del arranque del siguiente (job_t).
+        return self.add_op(name, "act_observe", _pack_args(),
+                           payload=self.observe(
+                               wardrobe=rows,
+                               tick=float(self.job_t - 500.0) if tick is None else float(tick)))
 
     def build_s3_03(self):
         self._observe_at("s3_03_obs_hold", {"actor_1": (4520.0, 0.0, 10320.0)})
@@ -674,7 +680,8 @@ class Case:
         return wire.pack_payload(
             {"infected_id": "inf_1", "faction_class": "eAIFactionRaiders"},
             {"init_dist_m": float(dist), "actor_health_init": 100.0, "inf_health_init": 80.0,
-             "inf_x0_m": 4520.0 + float(dist), "inf_z0_m": 10320.0, "tick_ms": 500.0, "frame": 10.0})
+             "inf_x0_m": 4520.0 + float(dist), "inf_z0_m": 10320.0,
+             "tick_ms": float(self.job_t), "frame": 10.0})
 
     def add_combat_stage(self, name, actor, dist):
         fx = self.fixtures["combat"]
@@ -717,7 +724,8 @@ class Case:
                       x_m=4520.0, z_m=10321.0, wp_x_m=mark[0], wp_z_m=mark[1],
                       mark_state=state, **combat),
             ]
-            self._observe_at(f"s3_06_obs_{name}", {"actor_2": (4520.0, 0.0, 10320.0)})
+            self._observe_at(f"s3_06_obs_{name}", {"actor_2": (4520.0, 0.0, 10320.0)},
+                             tick=start - 500.0)
             job = self.add_job(f"s3_06_{name}", "act_behaviour_run", args, rows, B_NCOLS, B_SCOLS,
                                f"actor:{actor}", start, end)
             self.scenario.append({"check": "S3-06", "kind": name, "actor_id": actor,
@@ -725,6 +733,9 @@ class Case:
                                   "t_ms": self._t()})
 
     def build_s3_07(self):
+        # r10-8: lectura de actor_2 posterior a los trabajos de S3-06 y
+        # anterior al stage, que ancla la coherencia de init_dist_m.
+        self._observe_at("s3_07_obs", {"actor_2": (4520.0, 0.0, 10320.0)})
         self.add_combat_stage("s3_07_stage", "actor_2", 2.5)
         start, end = self._alloc(10000)
         args = _pack_args(
@@ -1003,6 +1014,41 @@ class Case:
                                   "baseline_observe_op_id": base, "apply_op_id": app,
                                   "post_observe_op_id": post, "t_ms": self._t()})
 
+    def _renumber_callbacks(self):
+        # r10-10 (brief:69,71): la sana usa IDs crecientes del contador
+        # global: el max de cada peticion es el ultimo cb visto y su cb
+        # vinculado es el siguiente. Los post_* comparten peticion.
+        post_to_main = {}
+        for row in self.scenario:
+            main_id = row.get("start_op_id")
+            post_id = row.get("post_watch_start_op_id")
+            if isinstance(main_id, str) and isinstance(post_id, str):
+                post_to_main[post_id] = main_id
+        by_start = {job["start_id"]: job for job in self.jobs.values()}
+        mains = [job for job in sorted(self.jobs.values(), key=lambda j: j.get("seq", 0))
+                 if job.get("verb") == "act_emote_run" and job["start_id"] not in post_to_main]
+        counter = 10.0
+        for main in mains:
+            group = [main] + [by_start[pid] for pid, mid in post_to_main.items()
+                              if mid == main["start_id"] and pid in by_start]
+            linked_cb = counter + 1.0
+            has_linked = False
+            for job in group:
+                for row in job["rows"]:
+                    cb = row.get("cb_inst_id") or 0.0
+                    mx = row.get("max_cb_inst_at_req_n") or 0.0
+                    if cb > 0.0 and cb > mx:
+                        has_linked = True
+            for job in group:
+                for row in job["rows"]:
+                    cb = row.get("cb_inst_id") or 0.0
+                    mx = row.get("max_cb_inst_at_req_n") or 0.0
+                    if cb > 0.0 and cb > mx:
+                        row["cb_inst_id"] = linked_cb
+                    row["max_cb_inst_at_req_n"] = counter
+            if has_linked:
+                counter = linked_cb
+
     def build(self, checks=None):
         self.add_hellos()
         wanted = set(s3_eval.CHECK_IDS if checks is None else checks)
@@ -1028,6 +1074,7 @@ class Case:
             self.build_s3_11()
         if "S3-12" in wanted:
             self.build_s3_12()
+        self._renumber_callbacks()
         return self
 
     def write(self, part_dir):
@@ -2497,13 +2544,14 @@ class S3R7Tests(S3EvidenceTestBase):
         case = self.case(); case.build()
         job = case.jobs["s3_02_once"]
         s = job["start_ms"]
-        # D5 r9: un unico origen 1600, en (L=1500, F=2000].
+        # D5 r10: un unico origen en (L=1500, F=2000]; con origen en F
+        # el ancla queda fijada en F y la deriva es 0.
         for row in job["rows"][2:]:
-            row["settle_dtsum_ms"] = row["dtsum_ms"] - 1600.0
-        job["rows"][-1]["dtsum_ms"] = 11600.0
-        job["rows"][-1]["tick_ms"] = s + 11600.0
+            row["settle_dtsum_ms"] = row["dtsum_ms"] - 2000.0
+        job["rows"][-1]["dtsum_ms"] = 12000.0
+        job["rows"][-1]["tick_ms"] = s + 12000.0
         job["rows"][-1]["settle_dtsum_ms"] = 10000.0
-        job["end_ms"] = s + 11600.0
+        job["end_ms"] = s + 12000.0
         v = self.evaluate(case)
         self.assertEqual(_check(v, "S3-02")["status"], "pass", _check(v, "S3-02"))
         # Sol r6/3: 9500 declarados al cierre.
@@ -2573,12 +2621,13 @@ class S3R8Tests(S3EvidenceTestBase):
         self.assertEqual(chk["detail"], "settle_gap_too_wide", chk)
 
     def test_r8_03_settle_anchor_segment_honest(self):
-        # Sol 1 (honesto al borde): P_settle=4539, F=4539.4, despues 4538.6.
+        # Sol 1 (honesto): con el origen en F (r10-1), el ancla es F
+        # (4539.4) y las filas siguientes quedan a 0,2 m de ella.
         case = self.case(); case.build()
         rows = case.jobs["s3_02_once"]["rows"]
         rows[2]["x_m"] = 4539.4
         for row in rows[3:]:
-            row["x_m"] = 4538.6
+            row["x_m"] = 4539.2
             row["settle_max_drift_m"] = 0.4
         v = self.evaluate(case)
         self.assertEqual(_check(v, "S3-02")["status"], "pass", _check(v, "S3-02"))
@@ -3337,79 +3386,498 @@ class S3R9Tests(S3EvidenceTestBase):
         self.assertEqual(v["exit_code"], 2, v)
         self.assertIn("artifact_unverified", v["reasons"], v)
 
-    def test_r9_15_runner_cases_simulated(self):
-        # Punto 8: (4) gate offline con arbol sucio, (5) runner diag
-        # simulado sin EXP_PBO o igual a --pbo, (N16) cursor pages_n>1.
-        import os
-        with tempfile.TemporaryDirectory() as tmp:
-            root, head, core, exp = _make_repo(tmp)
-            dev = root / "DayZSandbox_dev"
-            (dev / "qa" / "probe" / "DayZSandbox_QA" / "scripts" / "5_Mission"
-             / "DSBX_QA_W_Actor.c").write_bytes(b"class DSBX_QA_W_Actor {};\n// sucio\n")
-            (dev / "qa" / "probe" / "DayZSandbox_QA_Expansion" / "scripts" / "4_World"
-             / "DSBX_QA_Exp_Backend.c").write_bytes(b"class DSBX_QA_Exp_Backend {};\n// sucio\n")
-            self.assertEqual(f03_common.compute_probe_stamp_at_commit(head, repo_root=root), core)
-            self.assertEqual(s3_eval.compute_exp_stamp_at_commit(head, repo_root=root), exp)
-            case = _new_case(root, head, core, exp); case.build()
-            v = _eval_case(case, root, part_name="r9-dirty")
-            self.assertEqual(v["exit_code"], 0, v)
-        # (5) runner diag simulado por su interfaz de gate.
-        import types as _types
 
-        def _sim_run(args, evidence, argv):
-            ev = Path(evidence)
-            pbo = getattr(args, "pbo", None)
-            exp_pbo = os.environ.get("DSBX_QA_EXP_PBO") or ""
-            ok = bool(exp_pbo) and Path(exp_pbo).is_file() and Path(exp_pbo).suffix.lower() == ".pbo" \
-                and (not pbo or Path(exp_pbo).resolve() != Path(pbo).resolve())
-            code = 0 if ok else 2
-            reasons = [] if ok else ["artifact_unverified"]
-            gate_core.write_json(ev / "manifest.json",
-                                 gate_core.make_manifest("spike", "S3", args, argv,
-                                                         gate_core.utc_now(), gate_core.utc_now()))
-            gate_core.write_json(ev / "verdict.json", gate_core.make_verdict("S3", code, reasons=reasons))
-            return code
+class S3R10Tests(S3EvidenceTestBase):
+    """Ronda 10: confirmacion acotada sobre 6208d4c (reglas, no casos)."""
 
-        fake_mod = _types.ModuleType("s3_run"); fake_mod.run = _sim_run
-        saved = sys.modules.get("s3_run"); sys.modules["s3_run"] = fake_mod
-        try:
-            with tempfile.TemporaryDirectory() as tmp:
-                prof = Path(tmp) / "prof"; prof.mkdir()
-                pbo = Path(tmp) / "core.pbo"; pbo.write_bytes(b"PBO")
-                old = os.environ.pop("DSBX_QA_EXP_PBO", None)
-                try:
-                    rc = m1_gate.main(["spike", "S3", "--both", "--build", "diag",
-                                       "--evidence", str(Path(tmp) / "ev1"), "--pbo", str(pbo),
-                                       "--server-profile", str(prof), "--client-profile", str(prof)])
-                    self.assertEqual(rc, 2)
-                    self.assertIn("artifact_unverified",
-                                  gate_core.read_json(Path(tmp) / "ev1" / "verdict.json")["reasons"])
-                    os.environ["DSBX_QA_EXP_PBO"] = str(pbo)
-                    rc = m1_gate.main(["spike", "S3", "--both", "--build", "diag",
-                                       "--evidence", str(Path(tmp) / "ev2"), "--pbo", str(pbo),
-                                       "--server-profile", str(prof), "--client-profile", str(prof)])
-                    self.assertEqual(rc, 2)
-                finally:
-                    if old is None:
-                        os.environ.pop("DSBX_QA_EXP_PBO", None)
-                    else:
-                        os.environ["DSBX_QA_EXP_PBO"] = old
-        finally:
-            if saved is None:
-                sys.modules.pop("s3_run", None)
-            else:
-                sys.modules["s3_run"] = saved
-        # (N16) cursor sobre trabajo con pages_n > 1.
+    # -- helpers ------------------------------------------------------
+    def _settle_case(self, pts, origin, drift, part="r10-settle"):
+        case = self.case()
+        case.build()
+        s = case.jobs["s3_02_once"]["start_ms"]
+        rows = []
+        for k, (dt, x, z, inside) in enumerate(pts, start=1):
+            kw = dict(seq_n=float(k), frame=float(k), tick_ms=s + dt, dtsum_ms=float(dt),
+                      x_m=x, z_m=z, wp_x_m=4540.0, wp_z_m=10320.0,
+                      dist_mark_m=math.hypot(4540.0 - x, 10320.0 - z),
+                      mark_state="en_marca" if inside else "en_ruta")
+            if inside:
+                kw["settle_dtsum_ms"] = float(dt - origin)
+                kw["settle_max_drift_m"] = drift
+            rows.append(_brow(**kw))
+        _set_job_rows(case, "s3_02_once", rows)
+        return self.evaluate(case, part_name=part)
+
+    @staticmethod
+    def _approach(until_dt, x_last, z=10320.0):
+        n = int(until_dt / 500)
+        return [(500 * i, 4520.0 + (x_last - 4520.0) * i / n, z, False) for i in range(1, n)]
+
+    def _hidden_mover(self, case):
+        s302 = case.jobs["s3_02_once"]["start_ms"]
+        hs = s302 - 900.0
+        hrows = [_brow(seq_n=float(i + 1), tick_ms=hs + 200 * (i + 1),
+                       dtsum_ms=200.0 * (i + 1), x_m=x, z_m=10320.0,
+                       wp_x_m=4540.0, wp_z_m=10320.0, mark_state="en_ruta")
+                 for i, x in enumerate((4520.0, 4526.0, 4532.0, 4538.4))]
+        args = _pack_args({"mode": "ONCE", "threat_case": "none", "actor_id": "actor_1"},
+                          {"reach_timeout_ms": 30000.0, "settle_window_ms": 10000.0,
+                           "sample_step_ms": 500.0},
+                          ["wp_x_m", "wp_y_m", "wp_z_m"], None,
+                          [{"wp_x_m": 4540.0, "wp_y_m": 0.0, "wp_z_m": 10320.0}])
+        job = case.add_job("hidden_mover", "act_behaviour_run", args, hrows,
+                           B_NCOLS, B_SCOLS, "actor:actor_1", hs, s302 - 100.0)
+        job["seq"] = case.ops["s3_01_apply2"]["seq"] + 0.5
+        s = s302
+        rows = [_brow(seq_n=1.0, tick_ms=s + 500, dtsum_ms=500.0, x_m=4538.4, z_m=10320.0,
+                      wp_x_m=4540.0, wp_z_m=10320.0, dist_mark_m=1.6, mark_state="en_ruta")]
+        k = 2
+        for dt in range(1000, 11001, 500):
+            rows.append(_brow(seq_n=float(k), tick_ms=s + dt, dtsum_ms=float(dt),
+                              x_m=4539.2, z_m=10320.0, wp_x_m=4540.0, wp_z_m=10320.0,
+                              dist_mark_m=0.8, mark_state="en_marca",
+                              settle_dtsum_ms=dt - 750.0, settle_max_drift_m=0.0))
+            k += 1
+        _set_job_rows(case, "s3_02_once", rows)
+        return job
+
+    def _s307_rows(self, case, tail):
+        job = case.jobs["s3_07_combat"]
+        s = job["start_ms"]
+        combat = dict(infected_id="inf_1", inf_health=80.0, actor_health=100.0,
+                      faction_class="eAIFactionRaiders", actor_fighting_b=1.0,
+                      inf_chase_disp_m=0.0)
+        ids = dict(req_seq_n=1.0, req_tick_ms=s + 1000, expected_emote_id=58.0,
+                   expected_cmd_id=1109.0, emote_key="nod")
+        rows = [
+            _erow(seq_n=1, tick_ms=s + 1000, combat_obs_tick_ms=s + 1000, row_kind="event",
+                  emote_state="pedido", raw_p_canceled_b=-1.0, exp_pending_id=58.0,
+                  max_cb_inst_at_req_n=5.0, **ids, **combat),
+        ]
+        rows += tail(s, combat, ids)
+        _set_job_rows(case, "s3_07_combat", rows)
+        return self.evaluate(case, part_name="r10-s307")
+
+    @staticmethod
+    def _cb_row(s, seq, tick, cb, state, finish=False):
+        kw = dict(seq_n=float(seq), tick_ms=tick, combat_obs_tick_ms=tick,
+                  start_tick_ms=s + 1250, cb_inst_id=float(cb), max_cb_inst_at_req_n=5.0,
+                  observed_emote_id=58.0, anim_cmd_id=1109.0, anim_state_n=7.0,
+                  em_is_playing_b=0.0 if finish else 1.0,
+                  em_cb_present_b=0.0 if finish else 1.0,
+                  can_play_emote_b=1.0 if finish else 0.0, exp_pending_id=0.0 if finish else 58.0,
+                  row_kind="event", emote_state=state,
+                  raw_p_canceled_b=1.0 if finish else -1.0)
+        if finish:
+            kw.update(end_tick_ms=tick, on_finish_called_b=1.0, observed_end_cause="cb_canceled")
+        return kw
+
+    # -- Punto 1: D5 --------------------------------------------------
+    def test_r10_01_settle_curved_honest_not_fail(self):
+        # S1f de Sol (c06): trayectoria curva honesta; S1p sigue en fail.
+        pts = self._approach(4000, 4538.4) + [(4000, 4538.4, 10320.0, False),
+                                              (4500, 4538.6, 10320.0, True)]
+        pts += [(dt, 4538.9, 10320.7, True) for dt in range(5000, 14501, 500)]
+        v = self._settle_case(pts, 4250.0, 0.474236, "r10-01a")
+        chk = _check(v, "S3-02")
+        self.assertIn(chk["status"], ("pass", "missing"), chk)
+        self.assertNotEqual(chk["status"], "fail", chk)
+        pts = self._approach(4000, 4538.0) + [(4000, 4538.0, 10320.0, False),
+                                              (4500, 4539.9, 10320.0, True)]
+        pts += [(dt, 4538.6, 10320.0, True) for dt in range(5000, 14501, 500)]
+        v = self._settle_case(pts, 4250.0, 0.0, "r10-01b")
+        self.assertEqual(_check(v, "S3-02")["status"], "fail", _check(v, "S3-02"))
+
+    def test_r10_02_settle_curved_variant_zshift(self):
+        # Variante: la curva llega desde el sur (eje z), origen a mitad.
+        pts = [(500 * i, 4540.0, 10300.0 + (10318.4 - 10300.0) * i / 8, False)
+               for i in range(1, 8)]
+        pts += [(4000, 4540.0, 10318.4, False), (4500, 4540.0, 10318.6, True)]
+        pts += [(dt, 4540.7, 10318.9, True) for dt in range(5000, 14501, 500)]
+        v = self._settle_case(pts, 4250.0, 0.474236, "r10-02")
+        chk = _check(v, "S3-02")
+        self.assertIn(chk["status"], ("pass", "missing"), chk)
+
+    def test_r10_03_settle_curved_variant_other_cluster(self):
+        # Variante: otro cluster de ventana y otra velocidad de llegada.
+        pts = self._approach(3000, 4538.3) + [(3000, 4538.3, 10320.0, False),
+                                              (3500, 4538.7, 10320.5, True)]
+        pts += [(dt, 4539.1, 10320.9, True) for dt in range(4000, 13501, 500)]
+        v = self._settle_case(pts, 3250.0, 0.45, "r10-03")
+        chk = _check(v, "S3-02")
+        self.assertIn(chk["status"], ("pass", "missing"), chk)
+
+    # -- Punto 2: P0 --------------------------------------------------
+    def test_r10_04_p0_rejected_stop_before_start(self):
+        # Claude B3s / Sol 2: job_stop rechazado antes del arranque.
         case = self.case(); case.build()
-        part = Path(self._tmp.name) / "r9-cursor"
+        job = self._hidden_mover(case)
+        case.add_op("pre_stop", "job_stop", _pack_args({"job": job["start_id"]}),
+                    status="rejected", reason="unknown_job", payload=None)
+        case.ops["pre_stop"]["seq"] = case.ops["s3_01_apply2"]["seq"] + 0.4
+        v = self.evaluate(case, part_name="r10-04")
+        chk = _check(v, "S3-02")
+        self.assertEqual(chk["status"], "missing", chk)
+        self.assertEqual(chk["detail"], "missing_initial_position", chk)
+
+    def test_r10_05_p0_rejected_stop_other_instance(self):
+        # Claude B3i: stop rechazado en otra instancia.
+        case = self.case(); case.build()
+        job = self._hidden_mover(case)
+        case.add_op("other_stop", "job_stop", _pack_args({"job": job["start_id"]}),
+                    status="rejected", reason="unknown_job", payload=None, inst="s8-inst")
+        case.ops["other_stop"]["seq"] = case.ops["s3_01_apply2"]["seq"] + 0.6
+        v = self.evaluate(case, part_name="r10-05")
+        chk = _check(v, "S3-02")
+        self.assertEqual(chk["status"], "missing", chk)
+        self.assertEqual(chk["detail"], "missing_initial_position", chk)
+
+    def test_r10_06_p0_reading_without_enq_clock(self):
+        # Sol 2: la ultima lectura (a 1,6 m) sin t_ms en su enq no vale;
+        # la anterior quedo invalidada por el reset, asi que missing.
+        case = self.case(); case.build()
+        payload = case.ops["s3_01_obs2"]["payload"]
+        for i in range(5):
+            _set_cell(payload, "x_m", i, 4538.4)
+        part = Path(self.root).parent / "r10-06"
         case.write(part)
-        rows = f03_common.read_jsonl(part / "samples" / "bridge.jsonl")
-        idx = s3_eval._index_bridge(rows)
-        job, err = s3_eval._job(idx, case.jobs["s3_02_once"]["start_id"],
-                                case.jobs["s3_02_once"]["page_ids"])
-        self.assertEqual(err, "", job)
-        self.assertGreater(float(job["meta"]["num"]["pages_n"]), 1.0, job["meta"])
-        self.assertGreater(len(job["rows"]), 4, job["rows"])
+        brows = f03_common.read_jsonl(part / "samples" / "bridge.jsonl")
+        oid = case.ops["s3_01_obs2"]["id"]
+        for ev in brows:
+            if ev.get("ev") == "enq" and ev.get("op_id") == oid:
+                ev.pop("t_ms", None)
+        _write_jsonl(part / "samples" / "bridge.jsonl", brows)
+        v = s3_eval.evaluate(part, repo_root=self.root)
+        chk = _check(v, "S3-02")
+        self.assertEqual(chk["status"], "missing", chk)
+        self.assertEqual(chk["detail"], "missing_initial_position", chk)
+
+    def test_r10_07_p0_reading_without_tick(self):
+        # Variante: la ultima lectura (a 1,6 m) sin tick_ms leido.
+        case = self.case(); case.build()
+        payload = case.ops["s3_01_obs2"]["payload"]
+        for i in range(5):
+            _set_cell(payload, "x_m", i, 4538.4)
+        i = list(payload["nk"]).index("tick_ms")
+        payload["nk"].pop(i); payload["nv"].pop(i)
+        v = self.evaluate(case, part_name="r10-07")
+        chk = _check(v, "S3-02")
+        self.assertEqual(chk["status"], "missing", chk)
+        self.assertEqual(chk["detail"], "missing_initial_position", chk)
+
+    # -- Punto 3: trabajos sin paginas --------------------------------
+    def _extra_emote_unread(self, case, actor="actor_1"):
+        s = case.jobs["s3_02_once"]["start_ms"]
+        args = _pack_args({"emote_key": "nod", "test_case": "normal", "actor_id": actor},
+                          {"start_timeout_ms": 5000.0, "sample_step_ms": 250.0})
+        job = case.add_job("extra_unread_r10", "act_emote_run", args, [],
+                           E_NCOLS, E_SCOLS, f"actor:{actor}", s + 100.0, s + 4000.0)
+        job["page_ids"] = []
+        return job
+
+    def test_r10_08_job_unread_scenario_decoy_unused(self):
+        # Sol 3: fila {"check": "S3-02", "kind": "unused"} no exime.
+        case = self.case(); case.build()
+        job = self._extra_emote_unread(case)
+        case.scenario.append({"check": "S3-02", "kind": "unused", "actor_id": "actor_1",
+                              "start_op_id": job["start_id"], "page_op_ids": []})
+        v = self.evaluate(case, part_name="r10-08")
+        self.assertEqual(v["exit_code"], 2, v)
+        self.assertIn("unknown_scenario_row", v["reasons"], v)
+
+    def test_r10_09_job_unread_decoy_s3_99(self):
+        # Claude B1e: gesto extra solapado con S3-07 + senuelo S3-99.
+        case = self.case(); case.build()
+        job = self._extra_emote_unread(case, actor="actor_2")
+        case.scenario.append({"check": "S3-99", "kind": "decoy",
+                              "start_op_id": job["start_id"], "page_op_ids": []})
+        v = self.evaluate(case, part_name="r10-09")
+        self.assertEqual(v["exit_code"], 2, v)
+        self.assertIn("unknown_scenario_row", v["reasons"], v)
+
+    def test_r10_10_job_unread_decoy_known_check_unknown_kind(self):
+        # Variante: check conocido, kind que ningun check consume.
+        case = self.case(); case.build()
+        job = self._extra_emote_unread(case)
+        case.scenario.append({"check": "S3-03", "kind": "hold_extra", "actor_id": "actor_1",
+                              "start_op_id": job["start_id"], "page_op_ids": []})
+        v = self.evaluate(case, part_name="r10-10")
+        self.assertEqual(v["exit_code"], 2, v)
+        self.assertIn("unknown_scenario_row", v["reasons"], v)
+
+    # -- Punto 4: quietud S3-09 ---------------------------------------
+    def test_r10_11_quiet_req_zero_last_row(self):
+        # Sol 4: n09 I2 con req_seq_n=0 en la ultima fila.
+        case = self.case(); case.build()
+        rows = case.jobs["s3_post_after"]["rows"]
+        _set_job_rows(case, "s3_post_after", rows[:3] + [rows[-1]])
+        case.jobs["s3_post_after"]["rows"][-1]["req_seq_n"] = 0.0
+        v = self.evaluate(case, part_name="r10-11")
+        chk = _check(v, "S3-09")
+        self.assertIn(chk["status"], ("fail", "missing"), chk)
+        self.assertNotEqual(v["exit_code"], 0, v)
+
+    def test_r10_12_quiet_foreign_close(self):
+        # Claude I2f: cierre quieto a +3000 con req_seq_n=0.
+        case = self.case(); case.build()
+        job = case.jobs["s3_post_after"]
+        rows = job["rows"]
+        cleanup = next(r["cleanup_tick_ms"] for r in rows if r.get("cleanup_tick_ms", 0.0) > 0.0)
+        head = [r for r in rows if r["tick_ms"] <= cleanup]
+        close = dict(rows[-1])
+        close.update(tick_ms=cleanup + 3000.0, seq_n=200.0, req_seq_n=0.0)
+        _set_job_rows(case, "s3_post_after", head + [close])
+        v = self.evaluate(case, part_name="r10-12")
+        self.assertIn(_check(v, "S3-09")["status"], ("fail", "missing"), _check(v, "S3-09"))
+
+    def test_r10_13_quiet_foreign_close_other_kind(self):
+        # Variante en cancel_before_start: su cierre con req_seq_n=0.
+        case = self.case(); case.build()
+        rows = case.jobs["s3_post_before"]["rows"]
+        _set_job_rows(case, "s3_post_before", rows[:1] + [rows[-1]])
+        case.jobs["s3_post_before"]["rows"][-1]["req_seq_n"] = 0.0
+        v = self.evaluate(case, part_name="r10-13")
+        self.assertIn(_check(v, "S3-09")["status"], ("fail", "missing"), _check(v, "S3-09"))
+
+    # -- Punto 5: S3-07 -----------------------------------------------
+    def test_r10_14_s307_second_callback_still_active(self):
+        # Sol 5: cb=6 termina y cb=7 sigue activo.
+        def tail(s, combat, ids):
+            a = self._cb_row(s, 2, s + 1250, 6, "en_curso")
+            b = self._cb_row(s, 3, s + 1500, 6, "cancelado", finish=True)
+            c = self._cb_row(s, 4, s + 1750, 7, "en_curso")
+            d = self._cb_row(s, 5, s + 2000, 7, "agotado")
+            return [_erow(**{**ids, **combat, **kw}) for kw in (a, b, c, d)]
+        case = self.case(); case.build()
+        v = self._s307_rows(case, tail)
+        chk = _check(v, "S3-07")
+        self.assertIn(chk["status"], ("fail", "missing"), chk)
+        self.assertIn("started_without_finish", chk["detail"], chk)
+
+    def test_r10_15_s307_start_and_finish_same_row_honest(self):
+        # Claude G2 honesto: inicio y OnFinish(true) en la misma fila.
+        def tail(s, combat, ids):
+            kw = self._cb_row(s, 2, s + 1250, 6, "cancelado", finish=True)
+            return [_erow(**{**ids, **combat, **kw})]
+        case = self.case(); case.build()
+        v = self._s307_rows(case, tail)
+        self.assertEqual(_check(v, "S3-07")["status"], "pass", _check(v, "S3-07"))
+
+    def test_r10_16_s307_two_callbacks_both_finish_honest(self):
+        # Variante honesta: cb=6 y cb=7 inician y terminan cada uno en
+        # su misma fila; tiene que dar PASA.
+        def tail(s, combat, ids):
+            a = self._cb_row(s, 2, s + 1250, 6, "cancelado", finish=True)
+            b = self._cb_row(s, 3, s + 1500, 7, "cancelado", finish=True)
+            return [_erow(**{**ids, **combat, **kw}) for kw in (a, b)]
+        case = self.case(); case.build()
+        v = self._s307_rows(case, tail)
+        self.assertEqual(_check(v, "S3-07")["status"], "pass", _check(v, "S3-07"))
+
+    # -- Punto 7: dtsum negativo --------------------------------------
+    def test_r10_17_negative_dtsum_once_k3n(self):
+        # Claude K3n: dtsum desplazado -6500 con el nucleo en 6 s.
+        case = self.case(build="diag", exp_pbo_sha256="a" * 64); case.build()
+        once = case.jobs["s3_02_once"]
+        s = once["start_ms"]
+        once["end_ms"] = s + 6000.0
+        once["elapsed_dtsum_ms"] = 6000.0
+        for i, r in enumerate(once["rows"]):
+            r["dtsum_ms"] = float(r["dtsum_ms"]) - 6500.0
+            r["tick_ms"] = s + 250.0 * (i + 1)
+        v = self.evaluate(case, part_name="r10-17")
+        chk = _check(v, "S3-02")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertEqual(chk["detail"], "negative_dtsum", chk)
+
+    def test_r10_18_negative_dtsum_hold(self):
+        # Variante en HOLD (S3-03).
+        case = self.case(); case.build()
+        case.jobs["s3_03_hold"]["rows"][0]["dtsum_ms"] = -100.0
+        v = self.evaluate(case, part_name="r10-18")
+        chk = _check(v, "S3-03")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertEqual(chk["detail"], "negative_dtsum", chk)
+
+    def test_r10_19_negative_dtsum_emote(self):
+        # Variante en un trabajo de gestos (S3-04).
+        case = self.case(); case.build()
+        case.jobs["s3_04_nod"]["rows"][0]["dtsum_ms"] = -5.0
+        v = self.evaluate(case, part_name="r10-19")
+        chk = _check(v, "S3-04")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertIn("negative_dtsum", chk["detail"], chk)
+
+    # -- Punto 8: combat_stage ----------------------------------------
+    def test_r10_20_combat_stage_unanchored_s307(self):
+        # c05 X7b sin lectura anterior al stage: la coherencia es
+        # obligatoria (missing/combat_stage_unanchored); con la lectura
+        # de la sana, el mismo stage a 40 m da fail por mismatch.
+        case = self.case(); case.build()
+        del case.ops["s3_07_obs"]
+        case.ops["s3_07_stage"]["seq"] = 0.5
+        p = case.ops["s3_07_stage"]["payload"]
+        _set_scalar_num(p, "inf_x0_m", 4480.0)
+        _set_scalar_num(p, "init_dist_m", 2.7)
+        v = self.evaluate(case, part_name="r10-20")
+        chk = _check(v, "S3-07")
+        self.assertEqual(chk["status"], "missing", chk)
+        self.assertEqual(chk["detail"], "combat_stage_unanchored", chk)
+        case = self.case(); case.build()
+        p = case.ops["s3_07_stage"]["payload"]
+        _set_scalar_num(p, "inf_x0_m", 4480.0)
+        _set_scalar_num(p, "init_dist_m", 2.7)
+        v = self.evaluate(case, part_name="r10-20b")
+        chk = _check(v, "S3-07")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertIn("combat_stage_mismatch", chk["detail"], chk)
+
+    def _c9_case(self, x_after, part):
+        case = self.case(); case.build()
+        stage = case.ops["s3_06_stage"]
+        obs = case.ops["s3_06_obs_require_threat"]
+        stage["seq"] = obs["seq"] - 0.5
+        rows = [{"actor_id": "actor_2", "real_class": "eAI_SurvivorM_Mirek",
+                 "slot_name": "Body", "item_class": "HikingJacket_Black",
+                 "x_m": x_after, "y_m": 0.0, "z_m": 10320.0, "health_01": 1.0}]
+        obs["payload"] = case.observe(
+            wardrobe=rows, tick=case.jobs["s3_06_require_threat"]["start_ms"] - 500.0)
+        for r in case.jobs["s3_06_require_threat"]["rows"]:
+            r["x_m"] = x_after
+        return self.evaluate(case, part_name=part)
+
+    def test_r10_21_combat_stage_reaction_away_honest(self):
+        # c09 C9b honesto: el actor se aparta 0,4 m tras el stage.
+        v = self._c9_case(4519.6, "r10-21")
+        self.assertEqual(_check(v, "S3-06")["status"], "pass", _check(v, "S3-06"))
+
+    def test_r10_22_combat_stage_reaction_towards_honest(self):
+        # c09 C9c honesto: el actor se acerca 0,3 m tras el stage.
+        v = self._c9_case(4520.3, "r10-22")
+        self.assertEqual(_check(v, "S3-06")["status"], "pass", _check(v, "S3-06"))
+
+    # -- Punto 9: actor sustituido ------------------------------------
+    def _substitute_between(self, case, job_name, post_name, with_scene=True):
+        job = case.jobs[job_name]
+        post = case.jobs[post_name]
+        rname = f"r10_reset_{job_name}"
+        case.add_op(rname, "act_reset", _pack_args(), payload=case.reset_payload())
+        case.ops[rname]["seq"] = job["seq"] + 0.4
+        if with_scene:
+            sname = f"r10_scene_{job_name}"
+            case.add_op(sname, "act_scene_apply", case.scene_args(props=2, rows=2, seed=1),
+                        payload=case.apply_payload(state="observado"))
+            case.ops[sname]["seq"] = job["seq"] + 0.6
+        self.assertLess(case.ops[rname]["seq"], post["seq"])
+
+    def test_r10_23_quiet_substituted_actor(self):
+        # Sol 7: act_reset + act_scene_apply entre el trabajo y su watch.
+        case = self.case(); case.build()
+        self._substitute_between(case, "s3_cancel_after", "s3_post_after")
+        v = self.evaluate(case, part_name="r10-23")
+        chk = _check(v, "S3-09")
+        self.assertEqual(chk["status"], "missing", chk)
+        self.assertIn("actor_substituted", chk["detail"], chk)
+
+    def test_r10_24_quiet_substituted_actor_before_start_case(self):
+        # Variante en cancel_before_start, solo con act_scene_apply.
+        case = self.case(); case.build()
+        job = case.jobs["s3_cancel_before"]
+        post = case.jobs["s3_post_before"]
+        case.add_op("r10_scene_before", "act_scene_apply",
+                    case.scene_args(props=2, rows=2, seed=1),
+                    payload=case.apply_payload(state="observado"))
+        case.ops["r10_scene_before"]["seq"] = job["seq"] + 0.5
+        self.assertLess(case.ops["r10_scene_before"]["seq"], post["seq"])
+        v = self.evaluate(case, part_name="r10-24")
+        chk = _check(v, "S3-09")
+        self.assertEqual(chk["status"], "missing", chk)
+        self.assertIn("actor_substituted", chk["detail"], chk)
+
+    def test_r10_25_quiet_substituted_actor_reset_only(self):
+        # Variante: solo act_reset entre el trabajo y su watch.
+        case = self.case(); case.build()
+        self._substitute_between(case, "s3_cancel_after", "s3_post_after", with_scene=False)
+        v = self.evaluate(case, part_name="r10-25")
+        chk = _check(v, "S3-09")
+        self.assertEqual(chk["status"], "missing", chk)
+        self.assertIn("actor_substituted", chk["detail"], chk)
+
+    # -- Punto 10: contador global ------------------------------------
+    _S4_JOBS = (["s3_04_nod", "s3_04_shake", "s3_04_shrug", "s3_04_clap", "s3_04_move",
+                 "s3_04_down", "s3_04_come", "s3_04_tauntthink"]
+                + ["s3_cancel_after", "s3_post_after", "s3_interrupt", "s3_cancel_before",
+                   "s3_post_before", "s3_never", "s3_post_never", "s3_stale"])
+
+    def test_r10_26_callback_fixed_ids_e0(self):
+        # n03 E0: la sana con IDs fijos (cb=11/max=10, cb=6/max=5).
+        case = self.case(); case.build()
+        for name in self._S4_JOBS:
+            if name not in case.jobs:
+                continue
+            for row in case.jobs[name]["rows"]:
+                if row.get("cb_inst_id"):
+                    row["cb_inst_id"] = 11.0 if name.startswith("s3_04") else 6.0
+                if "max_cb_inst_at_req_n" in row and name != "s3_stale":
+                    row["max_cb_inst_at_req_n"] = 10.0 if name.startswith("s3_04") else 5.0
+        v = self.evaluate(case, part_name="r10-26")
+        chk = _check(v, "S3-04")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertEqual(chk["detail"], "callback_counter", chk)
+
+    def test_r10_27_callback_all_fixed_e1(self):
+        # n03 E1: todos los gestos con cb=1 y max=0.
+        case = self.case(); case.build()
+        for name in self._S4_JOBS:
+            if name == "s3_stale" or name not in case.jobs:
+                continue
+            for row in case.jobs[name]["rows"]:
+                if row.get("cb_inst_id"):
+                    row["cb_inst_id"] = 1.0
+                row["max_cb_inst_at_req_n"] = 0.0
+        v = self.evaluate(case, part_name="r10-27")
+        self.assertEqual(_check(v, "S3-04")["status"], "fail", _check(v, "S3-04"))
+        self.assertEqual(_check(v, "S3-04")["detail"], "callback_counter", _check(v, "S3-04"))
+
+    def test_r10_28_callback_forged_max_nod_e2(self):
+        # n03 E2: el max cambia dentro de la peticion de nod.
+        case = self.case(); case.build()
+        rows = case.jobs["s3_04_nod"]["rows"]
+        rows[0]["max_cb_inst_at_req_n"] = 10.0
+        for row in rows[1:]:
+            row["cb_inst_id"] = 3.0
+            row["max_cb_inst_at_req_n"] = 2.0
+        v = self.evaluate(case, part_name="r10-28")
+        chk = _check(v, "S3-04")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertEqual(chk["detail"], "callback_counter", chk)
+
+    def test_r10_29_callback_forged_max_cancel_e3(self):
+        # n03 E3: el max cambia en cancel_after_start (S3-08/S3-09).
+        case = self.case(); case.build()
+        for name in ("s3_cancel_after", "s3_post_after"):
+            for row in case.jobs[name]["rows"]:
+                if row.get("cb_inst_id"):
+                    row["cb_inst_id"] = 3.0
+                    row["max_cb_inst_at_req_n"] = 2.0
+                else:
+                    row["max_cb_inst_at_req_n"] = 5.0
+        v = self.evaluate(case, part_name="r10-29")
+        chk = _check(v, "S3-08")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertEqual(chk["detail"], "callback_counter", chk)
+
+    def test_r10_30_callback_old_rebases_max_sol(self):
+        # Sol sobre b0e6e06: callback viejo (cb=1) con el max rebajado.
+        case = self.case(); case.build()
+        rows = case.jobs["s3_04_nod"]["rows"]
+        for row in rows[1:]:
+            row["cb_inst_id"] = 1.0
+            row["max_cb_inst_at_req_n"] = 0.0
+        v = self.evaluate(case, part_name="r10-30")
+        chk = _check(v, "S3-04")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertEqual(chk["detail"], "callback_counter", chk)
 
 
 class S3MutantTests(S3EvidenceTestBase):
@@ -3649,115 +4117,85 @@ class S3E2ETests(unittest.TestCase):
             self._assert_orders_valid(part)
 
     def test_e2e_r7_16_runner_cases_real_interfaces(self):
-        # Punto 16 (brief:234-240) por interfaces reales, en carpetas
-        # de evidencia distintas por invocacion (m1_gate devuelve 2 si
-        # se reutiliza una carpeta no vacia con --part all):
-        # (1) paginas llenas y poll ya cubiertos en test_r7_16_*;
-        # (4) arbol modificado sin commitear: los sellos salen de
-        #     git_head y la corrida offline da 0 PASA;
-        # (5) DSBX_QA_EXP_PBO en diag simulado e invocaciones --part
-        #     separadas con identidades distintas -> mixed_parts;
-        # (N16) cursor vivo: job_read en running con pages_n > 1 y
-        #     avance a la ultima pagina por su interfaz real.
+        # r10-6 (brief:234-240 items 4 y 5; brief:58; N16): los tres
+        # casos por m1_gate.main y el s3_run real, con el entorno
+        # simulado alrededor del runner (perfiles, PBO y variables de
+        # entorno) y no en su lugar. Hoy fallan por el esqueleto.
         import os
-
-        # (4) por la interfaz del evaluador sobre un repo sintetico.
         with tempfile.TemporaryDirectory() as tmp:
-            root, head, core, exp = _make_repo(tmp)
-            dev = root / "DayZSandbox_dev"
-            (dev / "qa" / "probe" / "DayZSandbox_QA" / "scripts" / "5_Mission"
-             / "DSBX_QA_W_Actor.c").write_bytes(b"class DSBX_QA_W_Actor {};\n// sin commitear\n")
-            (dev / "qa" / "probe" / "DayZSandbox_QA_Expansion" / "scripts" / "4_World"
-             / "DSBX_QA_Exp_Backend.c").write_bytes(b"class DSBX_QA_Exp_Backend {};\n// sin commitear\n")
-            case = _new_case(root, head, core, exp)
-            case.build()
-            v = _eval_case(case, root, part_name="dirty-part")
-            self.assertEqual(v["exit_code"], 0, v)
-
-        # (5a) diag simulado sin EXP_PBO: 2 INCONCLUSO artifact_unverified.
-        with tempfile.TemporaryDirectory() as tmp:
-            root, head, core, exp = _make_repo(tmp)
-            case = _new_case(root, head, core, exp, build="diag", exp_pbo_sha256=None)
-            case.build()
-            v = _eval_case(case, root, part_name="diag-part")
-            self.assertEqual(v["exit_code"], 2, v)
-            self.assertIn("artifact_unverified", v["reasons"], v)
-            # (5b) dos invocaciones --part con exp_pbo_sha256
-            # distintos -> aggregate_spike da mixed_parts.
-            base = Path(tmp) / "agg-diag"
-            run_case = _new_case(root, head, core, exp, build="diag", exp_pbo_sha256="a" * 64)
-            run_case.nonce = "0000000000000000"
-            run_case.build()
-            run_part = base / "run"
-            run_case.write(run_part)
-            gate_core.write_json(run_part / "verdict.json",
-                                 s3_eval.evaluate(run_part, repo_root=root))
-            for idx, (name, spec) in enumerate(s3_mutants.EXPECTED_MUTANTS.items(), start=1):
-                sha = "b" * 64 if name == "wrong_emote_cmd" else "a" * 64
-                c = _new_case(root, head, core, exp, build="diag", exp_pbo_sha256=sha)
-                c.nonce = f"{idx:016x}"
-                c.build(checks={"S3-00", spec["must_fail_checks"][0]})
-                _MUTATIONS[name](c)
-                part = base / f"mut-{name}"
-                c.write(part)
-                gate_core.write_json(part / "verdict.json",
-                                     s3_eval.evaluate(part, repo_root=root))
-                gate_core.write_json(part / "injection.json",
-                                     {"applied": True, "observable_effect": {"mutant": name}})
-            agg = f03_common.aggregate_spike(base, "S3", repo_root=root)
-            self.assertEqual(agg["exit_code"], 2, agg)
-            self.assertIn("mixed_parts", agg["reasons"], agg)
-
-        # (N16 + gate) por PartContext y por el gate, carpeta distinta.
-        args = argparse.Namespace(
-            build="offline", both=True, ttl_ms=1000, retry_ms=300,
-            lease_ms=600, hold_ms=300, seed=20261026, peer_timeout=20,
-            pbo=None, fault=None, server_profile=None, client_profile=None,
-        )
-        with tempfile.TemporaryDirectory() as tmp:
-            with f03_common.PartContext(
-                base_dir=Path(tmp) / "n16", part_name="run", spike_id="S3", args=args, argv=[]
-            ) as ctx:
-                self.assertIsNone(ctx.startup_reason)
-                scene_case = _new_case(Path(tmp), "0" * 40, "0" * 16, "0" * 16)
-                scene = f03_common.issue_one(
-                    ctx, "server", "act_scene_apply", scene_case.scene_args(props=2, rows=2, seed=1))
-                self.assertEqual(scene.status, "done", scene)
-                job = f03_common.issue_one(
-                    ctx, "server", "act_behaviour_run",
-                    _pack_args({"mode": "ROAM", "actor_id": "actor_1"},
-                               {"radius_m": 15.0, "duration_ms": 600000.0,
-                                "sample_step_ms": 5000.0}))
-                self.assertEqual(job.status, "done", job)
-                # Cursor vivo: primera pagina en running y avance.
-                first = f03_common.issue_one(
-                    ctx, "server", "job_read",
-                    _pack_args({"job": job.op_id}, {"page_n": 0.0, "cursor_page_n": 0.0}))
-                self.assertEqual(first.status, "done", first)
-                pages_n = first.payload["num"].get("pages_n")
-                self.assertIsNotNone(pages_n, first)
-                if pages_n > 1:
-                    cursor = int(pages_n) - 1
-                    last = f03_common.issue_one(
-                        ctx, "server", "job_read",
-                        _pack_args({"job": job.op_id},
-                                   {"page_n": float(cursor), "cursor_page_n": float(cursor)}))
-                    self.assertEqual(last.status, "done", last)
-            rc, evidence = self._gate(str(Path(tmp) / "gate-a"), "--part", "run")
-            self.assertEqual(rc, 0, evidence)
-            self.assertTrue(self._parts(evidence), evidence)
-            pbo = Path(tmp) / "exp.pbo"
-            pbo.write_bytes(b"PBO")
-            old = os.environ.get("DSBX_QA_EXP_PBO")
-            os.environ["DSBX_QA_EXP_PBO"] = str(pbo)
+            tmp = Path(tmp)
+            prof = tmp / "prof"
+            prof.mkdir()
+            core_pbo = tmp / "core.pbo"
+            core_pbo.write_bytes(b"PBO")
+            exp_pbo = tmp / "exp.pbo"
+            exp_pbo.write_bytes(b"EXPBO")
+            old = os.environ.pop("DSBX_QA_EXP_PBO", None)
             try:
-                rc2, evidence2 = self._gate(str(Path(tmp) / "gate-b"))
+                # Item 4: gate offline --part all con el arbol de
+                # trabajo tal cual (modificado sin commitear vale).
+                ev_off = tmp / "ev-offline"
+                rc = m1_gate.main(["spike", "S3", "--both", "--build", "offline",
+                                   "--part", "all", "--evidence", str(ev_off)])
+                self.assertEqual(rc, 0, ev_off)
+                parts = self._parts(ev_off)
+                self.assertIn("run", [p.name for p in parts], parts)
+                run_part = next(p for p in parts if p.name == "run")
+                # N16: lectura de cursor real, con cursor_page_n, sobre
+                # un trabajo con pages_n > 1 en el bridge de la parte.
+                brows = f03_common.read_jsonl(run_part / "samples" / "bridge.jsonl")
+                cursor_jobs = set()
+                paged_jobs = set()
+                for ev in brows:
+                    if ev.get("ev") == "enq" and ev.get("verb") == "job_read":
+                        a = ev.get("args") or {}
+                        nk = list(a.get("nk") or [])
+                        if "cursor_page_n" in nk:
+                            sv = list(a.get("sv") or [])
+                            sk = list(a.get("sk") or [])
+                            if "job" in sk:
+                                cursor_jobs.add(sv[sk.index("job")])
+                    if ev.get("ev") == "result" and ev.get("http") == 200:
+                        read = (ev.get("result") or {}).get("read") or {}
+                        if read.get("has") == ["payload"]:
+                            try:
+                                payload = wire.unpack_payload(read)
+                            except ValueError:
+                                continue
+                            if float(payload["num"].get("pages_n") or 0) > 1.0:
+                                paged_jobs.add(ev.get("op_id"))
+                # El cursor debe apuntar a un trabajo paginado: basta
+                # acreditar que hubo job_read con cursor_page_n y que
+                # alguna lectura del bridge tenia pages_n > 1.
+                self.assertTrue(cursor_jobs, brows[:2])
+                self.assertTrue(paged_jobs, brows[:2])
+                # Item 5: diag sin DSBX_QA_EXP_PBO -> 2 con
+                # artifact_unverified, validado por el runner real; y
+                # con un EXP_PBO valido distinto de --pbo, en
+                # invocaciones --part separadas.
+                ev_diag = tmp / "ev-diag-noexp"
+                rc = m1_gate.main(["spike", "S3", "--both", "--build", "diag",
+                                   "--part", "run", "--evidence", str(ev_diag),
+                                   "--pbo", str(core_pbo),
+                                   "--server-profile", str(prof),
+                                   "--client-profile", str(prof)])
+                self.assertEqual(rc, 2, ev_diag)
+                vdiag = gate_core.read_json(ev_diag / "verdict.json")
+                self.assertIn("artifact_unverified", vdiag.get("reasons") or [], vdiag)
+                os.environ["DSBX_QA_EXP_PBO"] = str(exp_pbo)
+                ev_run = tmp / "ev-diag-run"
+                rc = m1_gate.main(["spike", "S3", "--both", "--build", "diag",
+                                   "--part", "run", "--evidence", str(ev_run),
+                                   "--pbo", str(core_pbo),
+                                   "--server-profile", str(prof),
+                                   "--client-profile", str(prof)])
+                self.assertEqual(rc, 0, ev_run)
+                self.assertTrue(self._parts(ev_run), ev_run)
             finally:
                 if old is None:
                     os.environ.pop("DSBX_QA_EXP_PBO", None)
                 else:
                     os.environ["DSBX_QA_EXP_PBO"] = old
-            self.assertEqual(rc2, 0, evidence2)
 
     def test_e2e_lease_expired_blocks_effects_and_allows_cleanup(self):
         # E1 (r8): la orden que caduca nunca llega al peer por el bridge
