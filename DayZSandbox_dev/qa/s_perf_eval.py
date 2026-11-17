@@ -1687,10 +1687,11 @@ def _cp_activity_violations(
             def _creature_move(a: float, b: float) -> float:
                 return _path_len(xz, a, b)
 
-            _move_subs = list(subs)
-            if any(d < CREATURES_MIN_STEP_M - F32_TOL for d in _move_subs):
-                out.append(f"step {step_id}: creature {e_idx} stationary during 5 s sub-step (min={min(_move_subs):.4f} m)")
-                break
+            # No 5 s sub-step chord rule for creatures (brief s5 PRF-02 and
+            # the 2026-11-17 amendment): an oscillating creature can return
+            # to the same x at a checkpoint, so a ~0 chord does not prove
+            # stillness. Creatures are credited only by the quarters and
+            # the 60 s path below, plus the 1 Hz rows judged elsewhere.
             for q, (a, b) in enumerate(bounds, start=1):
                 q_dist = _creature_move(a, b)
                 if q_dist < CREATURES_QUARTER_MIN_M:

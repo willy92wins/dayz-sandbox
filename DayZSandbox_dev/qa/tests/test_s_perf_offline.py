@@ -5856,6 +5856,138 @@ class TestFinal4Regressions(unittest.TestCase):
             _sp.Popen = real_launch
 
 
+# ==============================================================================
+# Final round 4b: the creature 5 s sub-step chord rule is removed (it is not
+# in the brief). PRF-02 credits creatures by the 1 Hz rows and by the quarters
+# and 60 s path from snapshot positions (brief:162, brief:120).
+# ==============================================================================
+class TestFinal4bRegressions(unittest.TestCase):
+    def setUp(self):
+        self.maxDiff = None
+
+    @staticmethod
+    def _f4b_cadence(kind):
+        if kind == "5.3/4.7":
+            offs = [0.0]
+            for k in range(12):
+                offs.append(offs[-1] + (5300.0 if k % 2 == 0 else 4700.0))
+            return offs
+        jit = [0, 40, -30, 25, -45, 10, 35, -20, 15, -35, 30, -10, 0]
+        return [5000.0 * k + jit[k] for k in range(13)]
+
+    @staticmethod
+    def _f4b_zero_chord_phase(offs, period_ms, k):
+        a = 2.0 * math.pi * offs[k] / period_ms
+        b = 2.0 * math.pi * offs[k + 1] / period_ms
+        return (math.pi - a - b) / 2.0
+
+    def _f4b_sway_segment(self, step, offs, period_ms, phase):
+        spec = STEP_SPEC[step]
+
+        def snaps(cp):
+            rows = _build_snap_rows(step, cp_index=cp, total_cps=EXPECTED_SNAP_CHECKPOINTS)
+            for r in rows:
+                k, idx = r["kind_code_n"], r["entity_idx_n"]
+                if k == 4 and r["role_code_n"] == 2:
+                    r["emote_completions_n"] = sum(1 for c in (2, 5, 8, 11) if cp >= c)
+                    continue
+                if k == 2:
+                    bx = s_perf_eval.spawn_pos_infected(idx - spec["objects_n"])[0]
+                elif k == 3:
+                    bx = s_perf_eval.spawn_pos_animal(idx - spec["objects_n"] - spec["infected_n"])[0]
+                else:
+                    continue
+                r["pos_x_m"] = bx + 1.5 * math.sin(2.0 * math.pi * offs[cp] / period_ms + phase)
+            return rows
+        return _step_segment(step, snap_rows=snaps, snap_ticks=offs)
+
+    def _f4b_zero_chord_case(self, kind, period_ms, substep):
+        offs = self._f4b_cadence(kind)
+        phase = self._f4b_zero_chord_phase(offs, period_ms, substep)
+        steps = ("fixture", "inc1", "inc2")
+        segs = {s: self._f4b_sway_segment(s, offs, period_ms, phase) for s in steps}
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(_full_run(segs=segs), td, "cz")
+        self.assertEqual(_chk(v, "PRF-02"), "pass", v["reasons"][:4])
+        self.assertEqual(v["exit_code"], PASA, v["reasons"][:4])
+
+    # r4_cuerda_cero.py: honest sways whose 5 s sub-step chord is ~0.
+    def test_f4b_01_cuerda_cero_53_47_p7_sub0(self):
+        self._f4b_zero_chord_case("5.3/4.7", 7000.0, 0)
+
+    def test_f4b_02_cuerda_cero_53_47_p7_sub5(self):
+        self._f4b_zero_chord_case("5.3/4.7", 7000.0, 5)
+
+    def test_f4b_03_cuerda_cero_53_47_p6_sub0(self):
+        self._f4b_zero_chord_case("5.3/4.7", 6000.0, 0)
+
+    def test_f4b_04_cuerda_cero_53_47_p6_sub5(self):
+        self._f4b_zero_chord_case("5.3/4.7", 6000.0, 5)
+
+    def test_f4b_05_cuerda_cero_53_47_p83_sub0(self):
+        self._f4b_zero_chord_case("5.3/4.7", 8300.0, 0)
+
+    def test_f4b_06_cuerda_cero_53_47_p83_sub5(self):
+        self._f4b_zero_chord_case("5.3/4.7", 8300.0, 5)
+
+    def test_f4b_07_cuerda_cero_jitter_p7_sub0(self):
+        self._f4b_zero_chord_case("5.0+jitter", 7000.0, 0)
+
+    def test_f4b_08_cuerda_cero_jitter_p7_sub5(self):
+        self._f4b_zero_chord_case("5.0+jitter", 7000.0, 5)
+
+    def test_f4b_09_cuerda_cero_jitter_p6_sub0(self):
+        self._f4b_zero_chord_case("5.0+jitter", 6000.0, 0)
+
+    def test_f4b_10_cuerda_cero_jitter_p6_sub5(self):
+        self._f4b_zero_chord_case("5.0+jitter", 6000.0, 5)
+
+    def test_f4b_11_cuerda_cero_jitter_p83_sub0(self):
+        self._f4b_zero_chord_case("5.0+jitter", 8300.0, 0)
+
+    def test_f4b_12_cuerda_cero_jitter_p83_sub5(self):
+        self._f4b_zero_chord_case("5.0+jitter", 8300.0, 5)
+
+    def test_f4b_13_vaiven_7s_cadencia_exacta_toda_fase_pasa(self):
+        # Enmienda del orquestador (2026-11-17) al final del brief: el
+        # vaiven de las criaturas tiene un periodo fijo de 7 s, que no es
+        # conmensurable con la cadencia de ~5 s de los snapshots, y el
+        # desplazamiento de un segundo es el recorrido dentro del segundo.
+        offs = [5000.0 * k for k in range(13)]
+        failures = []
+        for i in range(72):
+            phase = 2.0 * math.pi * i / 72.0
+            seg = self._f4b_sway_segment("fixture", offs, 7000.0, phase)
+            with tempfile.TemporaryDirectory() as td:
+                v = _eval_records(_full_run(segs={"fixture": seg}), td, "sway7")
+            if _chk(v, "PRF-02") != "pass" or v["exit_code"] != PASA:
+                failures.append((i, _chk(v, "PRF-02"), v["exit_code"], v["reasons"][:2]))
+        self.assertEqual(failures, [])
+
+    def test_f4b_14_vaiven_aliasado_5s_falla_por_cuartos(self):
+        # Enmienda del orquestador (2026-11-17) al final del brief: con un
+        # periodo de 5 s los snapshots ven a la criatura siempre en el
+        # mismo sitio y los cuartos de PRF-02 no acreditan el movimiento.
+        offs = [5000.0 * k for k in range(13)]
+        seg = self._f4b_sway_segment("fixture", offs, 5000.0, 0.4)
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(_full_run(segs={"fixture": seg}), td, "alias5")
+        self.assertEqual(_chk(v, "PRF-02"), "fail", v["reasons"][:4])
+        self.assertEqual(v["exit_code"], FALLA, v["reasons"][:4])
+        self.assertIn("Q1 displacement", _chk_detail(v, "PRF-02"))
+
+    def test_f4b_15_vaiven_aliasado_10s_pasos_por_cero_falla_por_cuartos(self):
+        # Enmienda del orquestador (2026-11-17) al final del brief: con un
+        # periodo de 10 s y la fase en los pasos por cero pasa lo mismo.
+        offs = [5000.0 * k for k in range(13)]
+        seg = self._f4b_sway_segment("fixture", offs, 10000.0, 0.0)
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(_full_run(segs={"fixture": seg}), td, "alias10")
+        self.assertEqual(_chk(v, "PRF-02"), "fail", v["reasons"][:4])
+        self.assertEqual(v["exit_code"], FALLA, v["reasons"][:4])
+        self.assertIn("Q1 displacement", _chk_detail(v, "PRF-02"))
+
+
 class TestE2E(unittest.TestCase):
     """m1_gate spike S-perf --both --build offline, wrapped by the independent register.
 
