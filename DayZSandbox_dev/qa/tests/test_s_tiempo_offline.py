@@ -14,6 +14,7 @@ from unittest import mock
 
 import f03_common
 import fake_ext_env
+import fake_peer
 import gate_core
 import m1_gate
 import s_tiempo_eval
@@ -992,9 +993,10 @@ def _build_synthetic_part(
     )
 
     # --- S1: preset_a (con qa_fault en mutantes de S1) + env_watch_start + s1_end_read ---
+    # Siempre despues de la lectura de S0 (aunque s0_read llegue tarde): el reloj del mundo no retrocede (R1.6).
     set_count += 1.0
-    pa_set_tick = 2000.0
-    pa_set_frame = 20.0
+    pa_set_tick = max(2000.0, s0_read_tick + 100.0)
+    pa_set_frame = max(20.0, s0_read_frame + 1.0)
     pa_ov_act = 0.10 if fault == "forecast_only_overcast" else 0.85
     pa_fg_act = 0.05 if fault == "forecast_only_fog" else 0.25
     pa_rn_act = 0.00 if fault == "forecast_only_rain" else 0.60
@@ -1953,6 +1955,89 @@ def _build_synthetic_part(
     }
 
 
+# --- Ayudas para alterar una parte sintetica ya escrita (ronda 3) ---
+
+
+def _write_jsonl(path: Path, rows: list[dict]) -> None:
+    path.write_text("\n".join(json.dumps(r, sort_keys=True) for r in rows) + "\n", encoding="utf-8")
+
+
+def _repack_result(res_ev: dict, unp: dict) -> None:
+    """Reempaqueta el read de un evento result tras tocar su payload y recalcula su body_len."""
+    packed = _pack(num=unp["num"], str_map=unp["str"], rows=unp["rows"], ncol=unp["ncol"], scol=unp["scol"])
+    packed["has"] = ["payload"]
+    res_obj = dict(res_ev["result"])
+    res_obj["read"] = packed
+    res_ev["result"] = res_obj
+    res_ev["body_len"] = len(json.dumps(res_obj, separators=(",", ":"), ensure_ascii=True).encode("utf-8"))
+
+
+def _result_num(pdir: Path, op_id: str) -> dict:
+    for r in f03_common.read_jsonl(pdir / "samples" / "bridge.jsonl"):
+        if r.get("ev") == "result" and r.get("op_id") == op_id:
+            return dict(wire.unpack_payload(r["result"]["read"])["num"])
+    raise AssertionError(f"sin resultado en bridge.jsonl para {op_id}")
+
+
+def _rewrite_result_nums(pdir: Path, updates: dict[str, dict]) -> None:
+    """Cambia escalares del payload de los resultados indicados ({op_id: {clave: valor}}) en bridge.jsonl."""
+    bpath = pdir / "samples" / "bridge.jsonl"
+    rows = f03_common.read_jsonl(bpath)
+    touched = set()
+    for r in rows:
+        if r.get("ev") == "result" and r.get("op_id") in updates:
+            unp = wire.unpack_payload(r["result"]["read"])
+            unp["num"].update(updates[r["op_id"]])
+            _repack_result(r, unp)
+            touched.add(r["op_id"])
+    if touched != set(updates):
+        raise AssertionError(f"resultados no encontrados: {sorted(set(updates) - touched)}")
+    _write_jsonl(bpath, rows)
+
+
+def _drop_ops(pdir: Path, op_ids) -> None:
+    """Quita de bridge.jsonl todos los eventos (enq, poll, deliver, result) de esas ordenes."""
+    drop = set(op_ids)
+    bpath = pdir / "samples" / "bridge.jsonl"
+    rows = [
+        r
+        for r in f03_common.read_jsonl(bpath)
+        if r.get("op_id") not in drop and not drop.intersection(r.get("op_ids") or [])
+    ]
+    _write_jsonl(bpath, rows)
+
+
+def _rewrite_watch_rows(pdir: Path, fn) -> None:
+    """Aplica fn(row) a cada fila de env_watch_start de las paginas job_read de bridge.jsonl y reempaqueta."""
+    bpath = pdir / "samples" / "bridge.jsonl"
+    rows = f03_common.read_jsonl(bpath)
+    jr_ids = {r.get("op_id") for r in rows if r.get("ev") == "enq" and r.get("verb") == "job_read"}
+    for r in rows:
+        if r.get("ev") == "result" and r.get("op_id") in jr_ids:
+            unp = wire.unpack_payload(r["result"]["read"])
+            for row in unp["rows"]:
+                fn(row)
+            _repack_result(r, unp)
+    _write_jsonl(bpath, rows)
+
+
+def _bridge_times(pdir: Path, op_id: str) -> dict[str, float]:
+    """t_ms del enq y del primer result HTTP 200 de una orden (el reloj del bridge, el mismo que h_ms)."""
+    out: dict[str, float] = {}
+    for r in f03_common.read_jsonl(pdir / "samples" / "bridge.jsonl"):
+        if r.get("op_id") != op_id:
+            continue
+        if r.get("ev") == "enq" and "enq_t_ms" not in out:
+            out["enq_t_ms"] = float(r["t_ms"])
+        if r.get("ev") == "result" and r.get("http") == 200 and "res_t_ms" not in out:
+            out["res_t_ms"] = float(r["t_ms"])
+    return out
+
+
+def _checks_by_id(verdict: dict) -> dict[str, tuple[str, str]]:
+    return {c["id"]: (c["status"], c["detail"]) for c in verdict["checks"]}
+
+
 class TestSTiempoOfflineOracle(unittest.TestCase):
     """Pruebas unitarias y de oraculo offline (deben pasar todas ahora mismo)."""
 
@@ -2028,6 +2113,28 @@ class TestSTiempoOfflineOracle(unittest.TestCase):
         self.assertTrue(all(not ok for ok, _ in reasons))
         self.assertEqual([r for _, r in reasons[:6]], ["out_of_range"] * 6)
         self.assertEqual([r for _, r in reasons[6:]], ["bad_date"] * 4)
+
+        # Ronda 3 (fixture, observacion de Sol sobre fe34542): el brief §7 solo prescribe el campo invalido de cada caso.
+        # El resto de cada invalido es preset_b literal, el cambio entre tomas de S3; antes llevaba un overcast = 0.25 sin
+        # respaldo en el brief. preset_b difiere del mundo en S2 (preset_a) en los tres fenomenos y en la fecha, asi que
+        # una fuga parcial de cualquier invalido se ve en la comparacion pre/post de ENV-04 y en su contador.
+        brief_invalid_fields = (
+            ("overcast", -0.10),
+            ("overcast", 1.20),
+            ("fog", -0.01),
+            ("fog", 1.05),
+            ("rain", -0.50),
+            ("rain", 1.50),
+            ("month_n", 13),
+            ("day_n", 31),
+            ("hour_n", 24),
+            ("minute_n", 60),
+        )
+        for case, (key, val) in zip(invalids, brief_invalid_fields):
+            self.assertEqual(case, {**cases["preset_b"], key: val})
+        for p in ("overcast", "fog", "rain"):
+            self.assertNotEqual(cases["preset_b"][p], cases["preset_a"][p])
+        self.assertNotEqual(cases["preset_b"]["hour_n"], cases["preset_a"]["hour_n"])
 
     def test_mutants_contract_and_qa_fault_wire_codes(self) -> None:
         exp = s_tiempo_mutants.EXPECTED_MUTANTS
@@ -2946,80 +3053,295 @@ class TestSTiempoOfflineOracle(unittest.TestCase):
             by_id = {c["id"]: c["status"] for c in v["checks"]}
             self.assertEqual(by_id["ENV-02"], "fail")
 
-    def test_neg_sol6_counters_convergence_not_verified(self) -> None:
-        """BLOQ 6: Fabricacion con env_set_count_n=0, s0_read en 1100ms declarando convergencia en 1999ms."""
+    # --- Ronda 3: PASA falsos que reprodujo Sol sobre fe34542 (_encargo/sol_oraculo_final_fe34542.md). Cada prueba ---
+    # --- falla con el evaluador de fe34542 (da PASA) y pasa con el actual. La negativa mixta del BLOQ 6 de la r1   ---
+    # --- se separa en dos casos aislados, cada uno con su causa (r16a y r16b).                                       ---
+
+    def _assert_only(self, verdict: dict, cid: str, status: str, detail: str) -> None:
+        """Solo `cid` sale de pass, con ese estado y ese detalle exactos; los otros cinco checks pasan."""
+        by_id = _checks_by_id(verdict)
+        self.assertEqual(by_id[cid], (status, detail), by_id)
+        for other in s_tiempo_eval.CHECK_IDS:
+            if other != cid:
+                self.assertEqual(by_id[other][0], "pass", f"{other} no aislado: {by_id}")
+        self.assertEqual(verdict["exit_code"], 1 if status == "fail" else 2, by_id)
+
+    def test_neg_r3_r11_single_restored_read_cannot_credit_three_restorations(self) -> None:
+        """R1.1 (BLOQ): sin las lecturas restauradas de nubes y niebla, y con la marca set_tick_ms, el tick_ms y el
+        contador de sus env_set de restauracion igualados a los de lluvia, la unica lectura restaurada de lluvia
+        acreditaba las tres restauraciones y la parte daba PASA (la busqueda llegaba hasta el final de la traza).
+        Ahora cada busqueda acaba en el cambio siguiente, asi que nubes se queda sin lectura propia (ENV-05 missing), y
+        la marca y el contador de cada operacion se contrastan con las aplicadas antes (ENV-04 fail)."""
         with tempfile.TemporaryDirectory() as tmp:
-            pdir = Path(tmp) / "run_sol6"
-            info = _build_synthetic_part(pdir)
-            
-            # Poner todos los env_set_count_n a 0 en bridge.jsonl
-            bpath = pdir / "samples" / "bridge.jsonl"
-            bridge_rows = f03_common.read_jsonl(bpath)
-            
-            # Encontrar op_ids de env_set y env_read desde los eventos enq
-            env_set_read_op_ids = set()
-            for r in bridge_rows:
-                if r.get("ev") == "enq" and r.get("verb") in ("env_set", "env_read"):
-                    env_set_read_op_ids.add(r.get("op_id"))
-            
-            new_rows = []
-            for r in bridge_rows:
-                if r.get("ev") == "result" and r.get("op_id") in env_set_read_op_ids:
-                    res = r.get("result", {})
-                    if res.get("read", {}).get("has") == ["payload"]:
-                        try:
-                            unp = wire.unpack_payload(res["read"])
-                            unp["num"]["env_set_count_n"] = 0.0
-                            new_read = _pack(
-                                num=unp["num"], str_map=unp["str"],
-                                rows=unp["rows"], ncol=unp["ncol"], scol=unp["scol"]
-                            )
-                            new_read["has"] = ["payload"]
-                            res["read"] = new_read
-                            res_obj = dict(res)
-                            res_bytes = json.dumps(res_obj, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
-                            r["body_len"] = len(res_bytes)
-                            r["result"] = res_obj
-                        except ValueError:
-                            pass
-                    new_rows.append(r)
-                else:
-                    new_rows.append(r)
-            bpath.write_text("\n".join(json.dumps(r, sort_keys=True) for r in new_rows) + "\n", encoding="utf-8")
-            
-            # Tambien modificar s0_read para declarar convergencia en 1999ms (tick_ms=1100, conv_tick_ms=1999)
-            # Buscar el s0_read result y modificar su conv_tick_ms
-            s0_read_id = info["ops"]["s0_read_op_id"]
-            for r in new_rows:
-                if r.get("ev") == "result" and r.get("op_id") == s0_read_id:
-                    res = r.get("result", {})
-                    if res.get("read", {}).get("has") == ["payload"]:
-                        try:
-                            unp = wire.unpack_payload(res["read"])
-                            unp["num"]["conv_tick_ms"] = 1999.0
-                            unp["num"]["conv_dtsum_ms"] = 1999.0
-                            new_read = _pack(
-                                num=unp["num"], str_map=unp["str"],
-                                rows=unp["rows"], ncol=unp["ncol"], scol=unp["scol"]
-                            )
-                            new_read["has"] = ["payload"]
-                            res["read"] = new_read
-                            res_obj = dict(res)
-                            res_bytes = json.dumps(res_obj, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
-                            r["body_len"] = len(res_bytes)
-                            r["result"] = res_obj
-                        except ValueError:
-                            pass
-            
-            # Re-escribir bridge.jsonl con la modificacion adicional
-            bpath.write_text("\n".join(json.dumps(r, sort_keys=True) for r in new_rows) + "\n", encoding="utf-8")
+            pdir = Path(tmp) / "run_r11"
+            ops = _build_synthetic_part(pdir)["ops"]
+            rain_rest = _result_num(pdir, ops["rain_rest_set_op_id"])
+            forged = {k: rain_rest[k] for k in ("set_tick_ms", "tick_ms", "env_set_count_n")}
+            _rewrite_result_nums(pdir, {ops["ov_rest_set_op_id"]: forged, ops["fog_rest_set_op_id"]: forged})
+            _drop_ops(pdir, (ops["ov_restored_read_op_id"], ops["fog_restored_read_op_id"]))
 
             v = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
-            self.assertNotEqual(v["exit_code"], 0, "BLOQ 6: contadores y convergencia fabricados deberian fallar")
-            by_id = {c["id"]: c["status"] for c in v["checks"]}
-            # ENV-00 falla por convergencia declarada fuera de plazo, ENV-04 por env_set_count_n
-            self.assertIn(by_id["ENV-00"], ("fail", "missing"))
-            self.assertIn(by_id["ENV-04"], ("fail", "missing"))
+            by_id = _checks_by_id(v)
+            self.assertEqual(v["exit_code"], 1, by_id)
+            self.assertEqual(by_id["ENV-05"], ("missing", "missing_ov_restored_read_op_id"))
+            self.assertEqual(
+                by_id["ENV-04"], ("fail", "env_set_count_increment_mismatch_at_ov_rest_set:expected_7_got_11")
+            )
+
+    def test_neg_r3_r12_rejections_between_pre_result_and_post_enqueue(self) -> None:
+        """R1.2 (BLOQ): los diez rechazos se admitian en pre.enq < h_ms < post.res; Sol los puso en 302551.5, entre el
+        encolado (302550) y el resultado (302552) de post, y daba PASA. h_ms y t_ms son el mismo reloj
+        (PartContext.now_h_ms() devuelve bridge.now_ms(), f03_common.py:675), asi que ahora tienen que caer entre el
+        resultado de pre y el encolado de post. Control: en los dos bordes exactos pasa."""
+        variants = (
+            ("after_post_enqueue", lambda pre, post, i: post["enq_t_ms"] + 1.5, ("fail", "rejected_gate_outside_pre_post_interval")),
+            ("before_pre_result", lambda pre, post, i: pre["res_t_ms"] - 1.0, ("fail", "rejected_gate_outside_pre_post_interval")),
+            ("at_both_bounds", lambda pre, post, i: pre["res_t_ms"] if i < 5 else post["enq_t_ms"], None),
+        )
+        for label, h_of, expected in variants:
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                pdir = Path(tmp) / f"run_r12_{label}"
+                ops = _build_synthetic_part(pdir)["ops"]
+                pre_t = _bridge_times(pdir, ops["pre_op_id"])
+                post_t = _bridge_times(pdir, ops["post_op_id"])
+                self.assertEqual((pre_t["enq_t_ms"], post_t["enq_t_ms"], post_t["res_t_ms"]), (302300.0, 302550.0, 302552.0))
+
+                def move(rows, h_of=h_of, pre_t=pre_t, post_t=post_t):
+                    rej = [r for r in rows if r.get("ev") == "backend_gate" and r.get("decision") == "rejected"]
+                    self.assertEqual(len(rej), 10)
+                    for i, r in enumerate(rej):
+                        r["h_ms"] = h_of(pre_t, post_t, i)
+
+                self._rewrite_scenario(pdir, move)
+                v = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
+                if expected is None:
+                    self.assertEqual(v["exit_code"], 0, _checks_by_id(v))
+                else:
+                    self._assert_only(v, "ENV-04", *expected)
+
+    def test_neg_r3_r13_accepted_rows_need_full_request_and_their_own_enqueue(self) -> None:
+        """R1.3 (BLOQ): las aceptaciones se comparaban solo en las claves de la solicitud registrada (un subconjunto) y
+        sin tiempo ni paso. Las dos reproducciones de Sol daban PASA: quitar fecha y controles conservando los
+        fenomenos, y poner todas las aceptaciones en step="S999", h_ms=-1. Ahora exigen la solicitud numerica completa
+        del env_set encolado, una decision entre la orden anterior al server y su propio encolado, y el paso del brief de
+        su escenario. Cada variante aislada cae por su causa."""
+        phenomena = ("overcast", "fog", "rain")
+
+        def accepted(rows):
+            return [r for r in rows if r.get("ev") == "backend_gate" and r.get("decision") == "accepted"]
+
+        def only_phenomena(rows):
+            for r in accepted(rows):
+                r["request"] = {k: v for k, v in r["request"].items() if k in phenomena}
+
+        def s999_and_negative_h(rows):
+            for r in accepted(rows):
+                r["step"] = "S999"
+                r["h_ms"] = -1
+
+        def negative_h_only(rows):
+            for r in accepted(rows):
+                r["h_ms"] = -1
+
+        def s3_labeled_s4(rows):
+            for r in accepted(rows):
+                if r.get("step") == "S3":
+                    r["step"] = "S4"
+
+        variants = (
+            ("only_phenomena", only_phenomena, "accepted_row_without_enqueued_env_set"),
+            ("s999_and_negative_h", s999_and_negative_h, "accepted_row_bad_step"),
+            ("negative_h_only", negative_h_only, "accepted_row_not_bound_to_its_enqueue_at_preset_a_set_op_id"),
+            ("s3_labeled_s4", s3_labeled_s4, "accepted_row_step_mismatch_at_b_set_op_id"),
+        )
+        for label, fn, detail in variants:
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                pdir = Path(tmp) / f"run_r13_{label}"
+                _build_synthetic_part(pdir)
+                self._rewrite_scenario(pdir, fn)
+                v = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
+                self._assert_only(v, "ENV-04", "fail", detail)
+
+    def test_neg_r3_r14_event_witness_must_be_its_own_frame(self) -> None:
+        """R1.4 (MEN): en EVENT bastaba un testigo de la rodaja. Sol puso la fila EVENT de tick_ms=76980 con un testigo
+        de 76880 y una fecha coherente con ese instante: PASA. Una fila EVENT es un unico frame (brief §3.2(3)), asi que
+        ahora su testigo tiene que ser ese mismo frame."""
+        cases = s_tiempo_eval.load_cases()
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "run_r14"
+            _build_synthetic_part(pdir, s1_include_event_row=True)
+            touched: list[tuple[float, float, int]] = []
+
+            def witness_from_other_frame(row):
+                if float(row["row_kind_n"]) != s_tiempo_eval.ROW_KIND_EVENT:
+                    return
+                w_tick = float(row["tick_ms"]) - 100.0
+                row["worst_date_tick_ms"] = w_tick
+                # pa_set_tick = 2000.0 en la parte por defecto: fecha coherente con el instante del testigo
+                for k, val in _add_minutes_to_date(cases["preset_a"], (w_tick - 2000.0) / 60000.0).items():
+                    row[f"worst_{k}"] = val
+                touched.append((float(row["tick_ms"]), w_tick, int(float(row["seq_n"]))))
+
+            _rewrite_watch_rows(pdir, witness_from_other_frame)
+            self.assertEqual(touched, [(76980.0, 76880.0, 5)])
+            v = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self._assert_only(v, "ENV-01", "fail", "event_witness_not_own_frame_at_seq_5")
+
+    def test_neg_r3_r15_slice_duration_bound_without_percentage_margin(self) -> None:
+        """R1.5 (BLOQ): la duracion de rodaja se admitia hasta frames * max_dt * 1.05. Sol: 150 frames, maximo 96 ms y
+        15000 ms declarados (maximo matematico 14400): PASA. Ahora la unica holgura es el redondeo de la acumulacion en
+        float32 de la sonda: 150 * 99.999 (0.15 ms por encima de lo posible) cae; 150 * 99.99999 (0.0015 ms, dentro del
+        redondeo de float32 de un acumulador de 15000 ms) pasa."""
+        variants = (
+            ("sol_96ms", 96.0, ("fail", "slice_dur_exceeds_frame_maxdt_at_frame_170")),
+            ("sub_ms_excess", 99.999, ("fail", "slice_dur_exceeds_frame_maxdt_at_frame_170")),
+            ("float32_rounding_only", 99.99999, None),
+        )
+        for label, max_dt, expected in variants:
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                pdir = Path(tmp) / f"run_r15_{label}"
+                _build_synthetic_part(pdir)
+
+                def set_max_dt(row, max_dt=max_dt):
+                    if float(row["row_kind_n"]) in (s_tiempo_eval.ROW_KIND_PERIODIC, s_tiempo_eval.ROW_KIND_FINAL):
+                        row["slice_max_dt_ms"] = max_dt
+
+                _rewrite_watch_rows(pdir, set_max_dt)
+                v = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
+                if expected is None:
+                    self.assertEqual(v["exit_code"], 0, _checks_by_id(v))
+                else:
+                    self._assert_only(v, "ENV-02", *expected)
+
+    def test_neg_r3_r16a_s0_convergence_declared_after_its_own_read(self) -> None:
+        """R1.6 (BLOQ), caso aislado 1: s0_read leido a 1100 ms declara convergencia a 1999 ms, con integracion
+        convergida de 999 ms frente a 100 ms observados y un frame posterior: PASA en fe34542. La guarda de convergencia
+        futura ahora esta tambien en S0 (y en check_env_ready)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "run_r16a"
+            ops = _build_synthetic_part(pdir, s0_delayed_conv_ms=999.0, s0_read_elapsed_ms=100.0)["ops"]
+            s0_read = _result_num(pdir, ops["s0_read_op_id"])
+            self.assertEqual(
+                (s0_read["tick_ms"], s0_read["conv_tick_ms"], s0_read["dtsum_ms"], s0_read["conv_dtsum_ms"]),
+                (1100.0, 1999.0, 100.0, 999.0),
+            )
+            v = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self._assert_only(v, "ENV-00", "fail", "s0_read_conv_outside_observed_interval")
+
+    def test_neg_r3_r16b_env_set_count_contrasted_on_every_read(self) -> None:
+        """R1.6 (BLOQ), caso aislado 2: con solo los contadores de s0_set y s0_read a cero, el recuento global de la
+        ultima lectura no lo veia: PASA en fe34542. Ahora cada env_set aplicado sube el contador en exactamente 1 y cada
+        lectura publica el del ultimo aplicado. Con todos los contadores a cero cae por la misma causa."""
+        for label in ("s0_only", "every_set_and_read"):
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                pdir = Path(tmp) / f"run_r16b_{label}"
+                ops = _build_synthetic_part(pdir)["ops"]
+                if label == "s0_only":
+                    targets = (ops["s0_set_op_id"], ops["s0_read_op_id"])
+                else:
+                    rows = f03_common.read_jsonl(pdir / "samples" / "bridge.jsonl")
+                    targets = tuple(
+                        r["op_id"] for r in rows if r.get("ev") == "enq" and r.get("verb") in ("env_set", "env_read")
+                    )
+                _rewrite_result_nums(pdir, {oid: {"env_set_count_n": 0.0} for oid in targets})
+                v = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
+                self._assert_only(v, "ENV-04", "fail", "env_set_count_increment_mismatch_at_s0_set:expected_1_got_0")
+
+    def test_neg_r3_r16c_check_env_ready_rejects_future_convergence(self) -> None:
+        """R1.6 (BLOQ): check_env_ready aceptaba una convergencia posterior a lo que la lectura ya observo (instante,
+        frame o integracion). Ahora da not_converged, y ENV-03 cae si b_read declara converger 50 ms despues de leerse."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "run_r16c"
+            ops = _build_synthetic_part(pdir)["ops"]
+            bridge_rows = f03_common.read_jsonl(pdir / "samples" / "bridge.jsonl")
+            idx = s_tiempo_eval._index_bridge(bridge_rows)
+            b_set, _ = s_tiempo_eval._resolve_op(idx, ops["b_set_op_id"])
+            b_read, _ = s_tiempo_eval._resolve_op(idx, ops["b_read_op_id"])
+            preset_b = s_tiempo_eval.load_cases()["preset_b"]
+            self.assertEqual(s_tiempo_eval.check_env_ready(preset_b, b_read, b_set, b_set), (True, "ok"))
+            rn = b_read["payload"]["num"]
+            for label, upd in (
+                ("conv_tick_after_read", {"conv_tick_ms": float(rn["tick_ms"]) + 50.0}),
+                ("conv_frame_after_read", {"conv_frame": float(rn["frame"]) + 1.0}),
+                ("conv_dtsum_after_read", {"conv_dtsum_ms": float(rn["dtsum_ms"]) + 1.0}),
+                ("conv_frame_before_set", {"conv_frame": float(b_set["payload"]["num"]["frame"]) - 1.0}),
+            ):
+                with self.subTest(label):
+                    mod = s_tiempo_eval._clone_outcome_with_num(b_read, upd)
+                    self.assertEqual(s_tiempo_eval.check_env_ready(preset_b, mod, b_set, b_set), (False, "not_converged"))
+
+            _rewrite_result_nums(pdir, {ops["b_read_op_id"]: {"conv_tick_ms": float(rn["tick_ms"]) + 50.0}})
+            v = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self._assert_only(v, "ENV-03", "fail", "b_read_check_env_ready_failed")
+
+    def test_neg_r3_stage_isolated_negatives_and_mutants_keep_their_detail(self) -> None:
+        """No aflojar (ronda 3): las negativas aisladas por etapa y los seis mutantes de la matriz de Sol sobre fe34542
+        siguen cayendo solo por su check y con su detalle exacto (los mutantes, ademas, con su allowed_non_pass)."""
+
+        def s0_actual(pdir, ops):
+            _rewrite_result_nums(pdir, {ops["s0_read_op_id"]: {"overcast_actual": 0.50}})
+
+        def s1_weather(pdir, ops):
+            seen = []
+
+            def bump(row):
+                if float(row["row_kind_n"]) == s_tiempo_eval.ROW_KIND_PERIODIC and not seen:
+                    row["ov_max"] = 0.87
+                    seen.append(int(float(row["seq_n"])))
+
+            _rewrite_watch_rows(pdir, bump)
+            self.assertEqual(seen, [1])
+
+        def s2_copy(pdir, ops):
+            def dup(rows):
+                rej = [r for r in rows if r.get("ev") == "backend_gate" and r.get("decision") == "rejected"]
+                rej[1]["request"] = dict(rej[0]["request"])
+
+            self._rewrite_scenario(pdir, dup)
+
+        def s3_actual(pdir, ops):
+            _rewrite_result_nums(pdir, {ops["b_read_op_id"]: {"overcast_actual": 0.17}})
+
+        def s4_forecast(pdir, ops):
+            _rewrite_result_nums(pdir, {ops["ov_div_read_op_id"]: {"overcast_forecast": 0.82}})
+
+        stages = (
+            ("S0", s0_actual, "ENV-00", "s0_read_actual_mismatch"),
+            ("S1_weather", s1_weather, "ENV-02", "slice_extrema_violation_at_seq_1"),
+            ("S2", s2_copy, "ENV-04", "rejected_requests_not_fixture_cases_each_once"),
+            ("S3", s3_actual, "ENV-03", "b_read_mismatch"),
+            ("S4", s4_forecast, "ENV-05", "overcast_div_forecast_mismatch_overcast"),
+        )
+        for label, alter, cid, detail in stages:
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                pdir = Path(tmp) / f"run_stage_{label}"
+                ops = _build_synthetic_part(pdir)["ops"]
+                alter(pdir, ops)
+                self._assert_only(s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT), cid, "fail", detail)
+
+        mutant_details = {
+            "forecast_only_overcast": "conv_timeout_row",
+            "forecast_only_fog": "conv_timeout_row",
+            "forecast_only_rain": "conv_timeout_row",
+            "time_drift": "row_date_drift_at_seq_1",
+            "time_blip": "worst_date_blip_at_seq_1",
+            "bypass_range_gate": "invalid_env_set_enqueued_to_bridge",
+        }
+        self.assertEqual(set(mutant_details), set(s_tiempo_mutants.EXPECTED_MUTANTS))
+        for mname, detail in mutant_details.items():
+            spec = s_tiempo_mutants.EXPECTED_MUTANTS[mname]
+            with self.subTest(mname), tempfile.TemporaryDirectory() as tmp:
+                mdir = Path(tmp) / f"mut-{mname}"
+                _build_synthetic_part(mdir, fault=mname, include_scenario_summary=False)
+                v = s_tiempo_eval.evaluate(mdir, repo_root=REPO_ROOT)
+                by_id = _checks_by_id(v)
+                self.assertEqual(v["exit_code"], 1, by_id)
+                (must_fail,) = spec["must_fail_checks"]
+                self.assertEqual(by_id[must_fail], ("fail", detail), by_id)
+                for cid in s_tiempo_eval.CHECK_IDS:
+                    if cid != must_fail:
+                        allowed = ["pass"] + list(spec["allowed_non_pass"].get(cid, []))
+                        self.assertIn(by_id[cid][0], allowed, by_id)
 
     def test_neg_sol7_e2e_fabricated_runner(self) -> None:
         """BLOQ 7: Runner fabricador que escribe trazas sinteticas sin ejecutar nada."""
@@ -3261,11 +3583,165 @@ class TestSTiempoEndToEndOffline(unittest.TestCase):
                     for ph in ("overcast", "fog", "rain"):
                         self.assertAlmostEqual(num[f"{ph}_actual"], float(base[ph]), delta=0.011)
 
+    def test_e2e_lease_expiry_e1_pending_orders_and_active_job_in_process(self) -> None:
+        """E1 (R1.7, BLOQ de Sol sobre fe34542) con el peer falso en proceso, reloj virtual y sin HTTP, como el E1 congelado
+        de S-persist (test_s_persist_offline.py:3102). Un peer conectado renueva el lease con cada poll valido antes de
+        procesar lo recibido (fake_peer.py:1297), asi que una orden que llega tras reconectar no prueba nada: aqui el lease
+        solo se renueva cuando el test simula un poll, y lo pendiente se procesa de verdad con el lease caducado.
+
+        Exige, con la edad del lease acreditada en el propio peer (lease_age_ms):
+        - control positivo: con lease vigente env_set cambia lo que lee env_read y un env_watch_start emite filas, tambien
+          mientras el lease envejece sin pasar de lease_ms;
+        - E1.1: una orden con efecto pendiente cuando el lease ya ha caducado (env_set) acaba en error/lease_expired;
+        - E1.2: el env_watch_start activo al caducar acaba en failed/lease_expired sin emitir ni una fila mas, cortado en
+          un instante en que la edad ya pasaba de lease_ms. Lo exige con el nucleo tal como esta implementado, que manda
+          sobre la nota comun (spikes-comun, «Precedencia»): TickJobs corta un trabajo "stop" sin lease antes del OnTick
+          de las extensiones (DSBX_QA_Jobs.c:483, DSBX_QA_Probe.c:1073-1080), igual que tick_jobs del peer falso
+          (fake_peer.py:347). Caza un trabajo con deadman "continue" y una extension que declare su propio deadman
+          (ext_handles_deadman) sin mirarlo antes de emitir;
+        - E1.7: ningun efecto despues de caducar, ni en el acto ni diferido al volver el lease (contador, marca, fecha y
+          fenomenos siguen los de preset_a);
+        - E1.4: la limpieza corre con el lease caducado: OnJobEnd y la liberacion de "env" quedan selladas, job_free se
+          acepta y, con el lease de vuelta, otro env_watch_start adquiere "env".
+        Con el esqueleto falla en la primera orden (unknown_verb)."""
+        cases = s_tiempo_eval.load_cases()
+        preset_a = cases["preset_a"]
+        lease_ms = 1000.0
+        frame_ms = 100.0
+        watch_args = {"converge_budget_ms": 1000.0, "duration_ms": 300000.0, "sample_step_ms": 200.0}
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "peer_config.json"
+            cfg_path.write_text(
+                json.dumps({"callback_budget": 2000, "key": "e1-lease", "retry_ms": 2000, "url": "http://127.0.0.1:9/"}),
+                encoding="utf-8",
+            )
+            now = [1000.0]
+            peer = fake_peer.Peer(str(cfg_path), "server", 0, 30.0, "", clock_ms_fn=lambda: now[0])
+            peer.hello_ok = True
+            peer.lease_ms = int(lease_ms)
+            peer.last_ok_ms = now[0]
+            n_orders = [0]
+
+            def order(verb: str, payload: dict | None = None) -> dict:
+                n_orders[0] += 1
+                op = {
+                    "args": f03_common._normalize_new_verb_args(payload, None),
+                    "inst": peer.inst,
+                    "issued_ms": now[0],
+                    "op_id": f"e1lease-{n_orders[0]}",
+                    "ttl_ms": 600000,
+                    "verb": verb,
+                }
+                bucket: list[dict] = []
+                peer._start_op(op, now[0], time.monotonic(), bucket)
+                self.assertEqual(len(bucket), 1, f"{verb}: sin resultado inmediato")
+                return bucket[0]
+
+            def unpacked(body: dict) -> dict:
+                self.assertEqual(body["read"].get("has"), ["payload"], body)
+                return wire.unpack_payload(body["read"])
+
+            def frames(n: int, *, renew: bool) -> None:
+                for _ in range(n):
+                    now[0] += frame_ms
+                    peer.frame += 1
+                    if renew:
+                        peer.last_ok_ms = now[0]
+                    peer._step_extensions_and_jobs(frame_ms / 1000.0)
+
+            def job_read(job_id: str) -> tuple[dict, dict]:
+                body = order("job_read", wire.pack_payload(scalars_str={"job": job_id}, scalars_num={"page_n": 0.0}))
+                self.assertEqual(body["status"], "done", body)
+                u = unpacked(body)
+                return u["str"], u["num"]
+
+            def env_set(values: dict) -> dict:
+                return order("env_set", wire.pack_payload(scalars_num={k: float(v) for k, v in values.items()}))
+
+            # 1) Lease vigente: el env_set se aplica y el trabajo emite filas
+            set_a = env_set(preset_a)
+            self.assertEqual(set_a["status"], "done", f"env_set con lease vigente: {set_a['status']}/{set_a['reason']}")
+            n_set_a = unpacked(set_a)["num"]
+            read_a = order("env_read", wire.pack_payload())
+            self.assertEqual(read_a["status"], "done", f"env_read: {read_a['status']}/{read_a['reason']}")
+            n_a = unpacked(read_a)["num"]
+            for ph in ("overcast", "fog", "rain"):
+                self.assertAlmostEqual(n_a[f"{ph}_forecast"], float(preset_a[ph]), delta=0.001)
+            self.assertGreaterEqual(n_a["env_set_count_n"], 1.0)
+            self.assertEqual(n_a["env_set_count_n"], n_set_a["env_set_count_n"])
+            self.assertEqual(n_a["set_tick_ms"], n_set_a["set_tick_ms"])
+
+            watch = order("env_watch_start", wire.pack_payload(scalars_num=watch_args))
+            self.assertEqual(watch["status"], "done", f"env_watch_start: {watch['status']}/{watch['reason']}")
+            w_str = unpacked(watch)["str"]
+            job_id = w_str.get("job")
+            self.assertTrue(job_id, w_str)
+            self.assertEqual(w_str.get("resource"), "env")
+            frames(6, renew=True)
+            st, nm = job_read(job_id)
+            self.assertEqual(st.get("state"), "running", st)
+            rows_live = nm["rows_total_n"]
+            self.assertGreaterEqual(rows_live, 2.0, "con lease vigente el trabajo tiene que emitir filas")
+
+            # 2) Sin polls el lease envejece; mientras su edad no pasa de lease_ms todo sigue igual
+            last_ok_ms = float(peer.last_ok_ms)
+            frames(int(lease_ms // frame_ms), renew=False)
+            self.assertEqual(peer.lease_age_ms(), lease_ms)
+            self.assertTrue(peer.lease_valid())
+            st, nm = job_read(job_id)
+            self.assertEqual(st.get("state"), "running", st)
+            rows_at_expiry = nm["rows_total_n"]
+            self.assertGreater(rows_at_expiry, rows_live, "mientras el lease vale el trabajo sigue emitiendo")
+
+            # 3) Caduca (edad > lease_ms) con una orden con efecto pendiente y el trabajo activo
+            now[0] += frame_ms
+            self.assertGreater(peer.lease_age_ms(), lease_ms)
+            self.assertFalse(peer.lease_valid())
+            pending = env_set(cases["baseline_init"])
+            self.assertEqual(
+                (pending["status"], pending["reason"]),
+                ("error", "lease_expired"),
+                f"orden pendiente con el lease caducado: {pending['status']}/{pending['reason']}",
+            )
+            frames(5, renew=False)
+            st, nm = job_read(job_id)
+            self.assertEqual((st.get("state"), st.get("reason")), ("failed", "lease_expired"), (st, nm))
+            self.assertEqual(nm["rows_total_n"], rows_at_expiry, "filas emitidas con el lease caducado")
+            self.assertGreater(nm["end_tick_ms"] - last_ok_ms, lease_ms, "trabajo cortado antes de caducar el lease")
+            self.assertLessEqual(nm["end_tick_ms"], now[0])
+            self.assertGreaterEqual(nm["onjobend_tick_ms"], nm["end_tick_ms"], nm)
+            self.assertGreaterEqual(nm["released_tick_ms"], nm["onjobend_tick_ms"], nm)
+            freed = order("job_free", wire.pack_payload(scalars_str={"job": job_id}))
+            self.assertEqual(freed["status"], "done", f"job_free con el lease caducado: {freed['status']}/{freed['reason']}")
+
+            # 4) Vuelve el lease (poll valido simulado): lo bloqueado no se aplica despues y "env" quedo libre
+            peer.last_ok_ms = now[0]
+            frames(3, renew=True)
+            read_c = order("env_read", wire.pack_payload())
+            self.assertEqual(read_c["status"], "done", f"env_read final: {read_c['status']}/{read_c['reason']}")
+            n_c = unpacked(read_c)["num"]
+            for ph in ("overcast", "fog", "rain"):
+                self.assertAlmostEqual(n_c[f"{ph}_forecast"], float(preset_a[ph]), delta=0.001, msg=f"{ph} cambio tras caducar")
+            self.assertEqual(n_c["env_set_count_n"], n_a["env_set_count_n"], "la orden bloqueada conto como aplicada")
+            self.assertEqual(n_c["set_tick_ms"], n_a["set_tick_ms"], "la orden bloqueada fijo una marca nueva")
+            self.assertEqual(n_c["hour_n"], float(preset_a["hour_n"]), "la orden bloqueada cambio la fecha")
+            watch2 = order("env_watch_start", wire.pack_payload(scalars_num=watch_args))
+            self.assertEqual(watch2["status"], "done", f"env no se libero: {watch2['status']}/{watch2['reason']}")
+            job2 = unpacked(watch2)["str"].get("job")
+            self.assertTrue(job2)
+            self.assertEqual(order("job_stop", wire.pack_payload(scalars_str={"job": job2}))["status"], "done")
+            self.assertEqual(order("job_free", wire.pack_payload(scalars_str={"job": job2}))["status"], "done")
+
     def test_e2e_lease_expiry_blocks_effects(self) -> None:
-        """E2E real de lease con peers reales: con lease vigente env_set cambia lo que lee env_read; tras cortar el
-        enlace mas que lease_ms, la orden siguiente solo tiene efecto si se acepta (done) y, si se rechaza, es con
-        lease_expired y sin ningun efecto observable; el testigo comun respalda cada fila de bridge.jsonl. Con el
-        esqueleto falla en la primera orden (unknown_verb)."""
+        """E1 (R1.7) con peers reales, un corte de enlace real y el testigo comun. Como el peer renueva el lease con cada
+        poll valido antes de procesar (fake_peer.py:1297), aqui no se manda ninguna orden con efecto durante el corte: lo
+        que caduca durante el corte es un env_watch_start activo. (1) Con lease vigente env_set cambia lo que lee env_read;
+        (2) el env_watch_start activo cuando el corte (600 ms, lease_ms = 100) caduca el lease acaba en
+        failed/lease_expired, con fin, OnJobEnd y liberacion sellados antes del primer poll 200 tras el corte (como
+        BASE-08); (3) job_free se acepta y env_read no ve ningun efecto; (4) el testigo comun respalda cada fila de
+        bridge.jsonl. Las ordenes pendientes al caducar, la edad acreditada, las filas despues de caducar y el efecto
+        diferido los cubre test_e2e_lease_expiry_e1_pending_orders_and_active_job_in_process. Con el esqueleto falla en
+        la primera orden (unknown_verb)."""
         with tempfile.TemporaryDirectory() as tmp:
             base_dir = Path(tmp) / "s_tiempo_lease"
             base_dir.mkdir(parents=True)
@@ -3310,9 +3786,9 @@ class TestSTiempoEndToEndOffline(unittest.TestCase):
             ) as ctx:
                 self.assertTrue(ctx.wait_for_peers(20.0), "Peers no se registraron a tiempo")
 
-                # 1) lease vigente: el env_set se acepta y env_read lo refleja
+                # 1) lease vigente: el env_set se acepta y env_read lo refleja (una orden hecha no lleva reason)
                 set1 = env_set(ctx, cases["preset_a"])
-                self.assertEqual((set1.status, set1.reason), ("done", "ok"), f"env_set con lease vigente: {set1.status}/{set1.reason}")
+                self.assertEqual(set1.status, "done", f"env_set con lease vigente: {set1.status}/{set1.reason}")
                 read1 = env_read(ctx)
                 self.assertEqual(read1.status, "done", f"env_read: {read1.status}/{read1.reason}")
                 n1 = read1.payload["num"]
@@ -3321,39 +3797,80 @@ class TestSTiempoEndToEndOffline(unittest.TestCase):
                 self.assertAlmostEqual(n1["rain_forecast"], 0.60, delta=0.001)
                 self.assertGreaterEqual(n1["env_set_count_n"], 1.0)
 
-                # 2) enlace cortado mas de lease_ms (100 ms): la siguiente orden (baseline) se entrega tras el corte
+                # 2) trabajo activo cuando el corte caduca el lease
+                watch = f03_common.issue_one(
+                    ctx, "server", "env_watch_start",
+                    wire.pack_payload(
+                        scalars_num={"converge_budget_ms": 1000.0, "duration_ms": 300000.0, "sample_step_ms": 200.0}
+                    ),
+                )
+                self.assertEqual(watch.status, "done", f"env_watch_start: {watch.status}/{watch.reason}")
+                job_id = watch.payload["str"].get("job")
+                self.assertTrue(job_id, watch.payload)
                 ctx.bridge.cut("server", 600)
                 time.sleep(0.4)
-                set2 = env_set(ctx, cases["baseline_init"])
+                jr = f03_common.issue_one(
+                    ctx, "server", "job_read", wire.pack_payload(scalars_str={"job": job_id}, scalars_num={"page_n": 0.0})
+                )
+                self.assertEqual(jr.status, "done", f"job_read tras el corte: {jr.status}/{jr.reason}")
+                j_str, j_num = jr.payload["str"], jr.payload["num"]
+                self.assertEqual(
+                    (j_str.get("state"), j_str.get("reason")), ("failed", "lease_expired"), f"trabajo tras el corte: {j_str}"
+                )
+
+                # 3) limpieza y ningun efecto
+                freed = f03_common.issue_one(ctx, "server", "job_free", wire.pack_payload(scalars_str={"job": job_id}))
+                self.assertEqual(freed.status, "done", f"job_free: {freed.status}/{freed.reason}")
                 read2 = env_read(ctx)
                 self.assertEqual(read2.status, "done", f"env_read final: {read2.status}/{read2.reason}")
                 n2 = read2.payload["num"]
-                if set2.status == "done":
-                    self.assertAlmostEqual(n2["overcast_forecast"], 0.10, delta=0.001, msg="env_set aceptado sin efecto")
-                    self.assertEqual(n2["env_set_count_n"], n1["env_set_count_n"] + 1.0)
-                else:
-                    self.assertEqual((set2.status, set2.reason), ("rejected", "lease_expired"),
-                                     f"orden tras lease caducado: {set2.status}/{set2.reason}")
-                    self.assertAlmostEqual(n2["overcast_forecast"], 0.85, delta=0.001, msg="env_set rechazado con efecto")
-                    self.assertEqual(n2["env_set_count_n"], n1["env_set_count_n"], "env_set rechazado cuenta como aplicado")
+                self.assertAlmostEqual(n2["overcast_forecast"], 0.85, delta=0.001)
+                self.assertEqual(n2["env_set_count_n"], n1["env_set_count_n"])
+                self.assertEqual(n2["set_tick_ms"], n1["set_tick_ms"])
 
-                # 3) registro independiente: las cuatro ordenes y el corte pasaron por el bridge real
+                # 4) registro independiente: las ordenes y el corte pasaron por el bridge real, y el trabajo se corto, se
+                #    cerro y libero "env" antes de que el peer volviera a tener un poll valido (antes de recuperar el lease)
                 ctx.recorder.capture_peer_pids()
                 pids = ctx.recorder.get_peer_pids()
                 self.assertTrue(all(isinstance(pids.get(r), int) and pids[r] > 0 for r in ("server", "client")), pids)
                 events = ctx.recorder.get_events()
                 self.assertEqual(
                     [e["verb"] for e in events if e.get("ev") == "enq"],
-                    ["env_set", "env_read", "env_set", "env_read"],
+                    ["env_set", "env_read", "env_watch_start", "job_read", "job_free", "env_read"],
                 )
-                self.assertTrue(any(e.get("ev") == "cut_start" and e.get("peer") == "server" for e in events))
+                cut_pos = next(
+                    (i for i, e in enumerate(events) if e.get("ev") == "cut_start" and e.get("peer") == "server"), None
+                )
+                self.assertIsNotNone(cut_pos, "el corte del server no paso por el bridge")
+                end_pos = next(
+                    (
+                        i for i, e in enumerate(events)
+                        if i > cut_pos and e.get("ev") == "cut_end" and e.get("peer") == "server"
+                    ),
+                    None,
+                )
+                self.assertIsNotNone(end_pos, "el corte del server no termino en el bridge")
+                reconnect = next(
+                    (
+                        e for e in events[end_pos + 1:]
+                        if e.get("ev") == "poll" and e.get("http") == 200 and e.get("peer") == "server"
+                    ),
+                    None,
+                )
+                self.assertIsNotNone(reconnect, "sin poll 200 del server tras el corte")
+                reconnect_tick_ms = float(reconnect["tick_s"]) * 1000.0
+                self.assertTrue(
+                    j_num["start_tick_ms"] < j_num["end_tick_ms"] <= j_num["onjobend_tick_ms"]
+                    <= j_num["released_tick_ms"] < reconnect_tick_ms,
+                    f"sellos del trabajo frente al primer poll tras el corte ({reconnect_tick_ms}): {j_num}",
+                )
                 for e in events:
                     if e.get("ev") == "enq":
                         self.assertTrue(any(
                             r.get("ev") == "result" and r.get("op_id") == e["op_id"] for r in events
                         ), f"{e['op_id']} sin resultado en el registro")
 
-            # 4) testigo comun, con el contexto ya cerrado (peers parados y su traza copiada): cada fila de bridge.jsonl
+            # 5) testigo comun, con el contexto ya cerrado (peers parados y su traza copiada): cada fila de bridge.jsonl
             #    salio de una orden encolada, de HTTP servido por socket o del corte, y casa con la traza de los peers.
             self.assertEqual(witness.verify(base_dir), [], "testigo comun de los e2e")
 

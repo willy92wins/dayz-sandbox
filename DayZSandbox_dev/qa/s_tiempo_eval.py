@@ -26,7 +26,9 @@ Esquema exacto de las evidencias en ``part_dir / "samples"`` que la implementaci
          lecturas de ``weather.GetWeatherUpdateFrozen()`` (tras ``SetWeatherUpdateFreeze(true)``)
          y ``weather.GetMissionWeather()`` (tras ``MissionWeather(false)``).
        * ``env_set_count_n`` (float entero exacto, conteo ``_n``): contador acumulado de ordenes
-         ``env_set`` validas aplicadas en el servidor.
+         ``env_set`` validas aplicadas en el servidor. Ronda 3 (R1.6): cada ``env_set`` aplicado lo sube
+         en exactamente 1 y cada ``env_read`` publica el del ultimo aplicado, con su ``set_tick_ms``; en
+         ``offline`` parte de 0 con los peers de cada parte y en partida se ancla en la primera lectura.
        * ``tick_ms``, ``dtsum_ms``, ``frame`` (float, ``_ms`` y conteo de frame): reloj de pared
          del peer ``g_Game.GetTickTime() * 1000.0``, integracion ``Sigma(timeslice) * 1000.0`` de
          la sonda y contador ``m_Frame`` del motor en la sonda.
@@ -37,7 +39,8 @@ Esquema exacto de las evidencias en ``part_dir / "samples"`` que la implementaci
          booleano ``_b`` en ``{0.0, 1.0}`` y sellos del primer frame desde el ultimo ``env_set``
          en que ``OnTick(float timeslice)`` observo los 3 ``|GetActual() - GetForecast()| <= 0.01``
          con ``weather_frozen_b == 1.0`` y ``mission_weather_b == 0.0`` (``-1.0`` en los 3 sellos
-         mientras ``conv_b == 0.0``).
+         mientras ``conv_b == 0.0``). Ronda 3 (R1.6): nunca posteriores al ``tick_ms``, al ``frame`` ni
+         a la integracion de la lectura que los publica, ni anteriores al frame del ``env_set``.
 
    - Trabajo ``env_watch_start`` (``resource = "env"``, ``page_size = 4``, ``max_rows = 4096``,
      ``max_duration_ms = 900000.0``, ``deadman = "stop"``) y sus paginas ``job_read``:
@@ -68,13 +71,19 @@ Esquema exacto de las evidencias en ``part_dir / "samples"`` que la implementaci
          ``weather_frozen_b`` y maximo de ``mission_weather_b`` en todos los frames de la rodaja.
        * ``worst_date_tick_ms``, ``worst_year_n``, ``worst_month_n``, ``worst_day_n``,
          ``worst_hour_n``, ``worst_minute_n`` (float): ``tick_ms`` y lectura cruda ``world.GetDate``
-         del frame con mayor error absoluto de fecha dentro de la rodaja.
+         del frame con mayor error absoluto de fecha dentro de la rodaja. Ronda 3 (R1.4): en una fila
+         ``EVENT`` (un unico frame) el testigo es ese mismo frame: mismo ``tick_ms`` y misma fecha.
 
 2. ``samples/scenario.jsonl`` (eventos JSONL registrados por el runner):
    - Eventos de compuerta del backend emitidos por ``submit_env_set`` en ``S0..S4``:
      ``{"ev": "backend_gate", "step": "S0|S1|S2|S3|S4", "case_id": "<str>",
      "decision": "accepted|rejected", "reason": "ok|out_of_range|bad_date|bad_args",
      "request": <dict>, "h_ms": <float>}`` (y opcionalmente ``"op_id": "<str>"`` cuando se acepta).
+     ``h_ms`` es ``PartContext.now_h_ms()``, el mismo reloj que sella ``bridge.jsonl``. Ronda 3: la
+     decision se registra antes de encolar (brief §4). Un ``accepted`` lleva la solicitud numerica
+     completa de su ``env_set`` encolado, el ``step`` de su escenario y un ``h_ms`` entre el resultado
+     de la orden anterior al server y el encolado de la suya (R1.3). Los rechazos de S2 caen entre el
+     resultado de ``pre`` y el encolado de ``post`` (R1.2).
    - Registros opcionales de pasos/lecturas (``pre_op_id``, ``post_op_id``, evaluaciones de
      ``check_env_ready``).
 
@@ -220,6 +229,49 @@ def _is_exact_int_number(val) -> bool:
         return False
     fval = float(val)
     return fval == math.floor(fval)
+
+
+def _f32_ulp(val: float) -> float:
+    """Paso entre dos float32 consecutivos alrededor de |val|.
+
+    La sonda guarda tick_ms, dtsum_ms y los acumuladores de rodaja en float32 y los escribe completos en el cable
+    (F0.3-0 D11: «La sonda escribe los float32 con todos sus decimales»), asi que la unica holgura numerica legitima
+    entre dos magnitudes del cable es el redondeo de float32. Las tolerancias de la ronda 3 (R1.5, R1.6) se derivan de
+    aqui y no de porcentajes.
+    """
+    aval = abs(float(val))
+    if not math.isfinite(aval):
+        return math.inf
+    if aval < 2.0**-126:
+        return 2.0**-149
+    return 2.0 ** (math.frexp(aval)[1] - 24)
+
+
+def _conv_after_observed(read_num: dict, set_num: dict) -> bool:
+    """R1.6: True si la convergencia que declara una lectura es posterior a lo que esa misma lectura ya observo.
+
+    El primer frame convergido desde el ultimo env_set no puede caer despues del instante (tick_ms), del frame ni de la
+    integracion (dtsum_ms) de la lectura que lo publica, ni antes del frame del env_set. La integracion se compara con
+    lo integrado desde el env_set (dtsum de la lectura menos dtsum del env_set), que vale tanto si dtsum_ms cuenta desde
+    el ultimo env_set (el env_set publica 0.0) como si es la integracion global de la sonda; la holgura es el redondeo
+    de float32 acumulado en los frames transcurridos.
+    """
+    conv_tick = float(read_num["conv_tick_ms"])
+    conv_dtsum = float(read_num["conv_dtsum_ms"])
+    conv_frame = float(read_num["conv_frame"])
+    read_frame = float(read_num["frame"])
+    set_frame = float(set_num["frame"])
+    if conv_tick > float(read_num["tick_ms"]):
+        return True
+    if conv_frame > read_frame or conv_frame < set_frame:
+        return True
+    read_dtsum = float(read_num["dtsum_ms"])
+    set_dtsum = float(set_num["dtsum_ms"])
+    # Una integracion global no decrece; si la lectura publica menos que el env_set, su dtsum_ms cuenta desde el env_set.
+    integrated_since_set = read_dtsum - set_dtsum if read_dtsum >= set_dtsum else read_dtsum
+    frames_since_set = max(0.0, read_frame - set_frame)
+    tol = (frames_since_set + 1.0) * _f32_ulp(max(abs(read_dtsum), abs(set_dtsum), abs(conv_dtsum)))
+    return conv_dtsum > integrated_since_set + tol
 
 
 def validate_env_request(request_dict: dict) -> tuple[bool, str]:
@@ -489,13 +541,15 @@ def check_env_ready(
             if abs(actual_val - float(target[p])) > 0.01:
                 return False, "actual_mismatch"
 
-    # 7. Guarda de convergencia local en plazo <= 1000.0 ms (N14, N20)
+    # 7. Guarda de convergencia local en plazo <= 1000.0 ms (N14, N20) y, desde la ronda 3 (R1.6), nunca posterior a
+    #    lo que la propia lectura ya observo (instante, frame e integracion)
     conv_dt_tick = float(read_num["conv_tick_ms"]) - float(read_num["set_tick_ms"])
     conv_dtsum = float(read_num["conv_dtsum_ms"])
     if (
         float(read_num["conv_b"]) != 1.0
         or not (0.0 <= conv_dt_tick <= 1000.0)
         or not (0.0 <= conv_dtsum <= 1000.0)
+        or _conv_after_observed(read_num, set_num)
     ):
         return False, "not_converged"
 
@@ -629,22 +683,38 @@ def _req_matches(n_map: dict[str, float], expected: dict, *, exact_keys: bool = 
 
 def _locate_scenario_ops(idx: dict, scen_rows: list[dict], cases: dict) -> dict:
     """Identifica las operaciones de S0..S4 reconstruyendolas SOLO desde bridge.jsonl
-    (verbos, argumentos y orden). No se fia de los op_id de scenario.jsonl (BLOQ 1)."""
+    (verbos, argumentos y orden). No se fia de los op_id de scenario.jsonl (BLOQ 1).
+
+    Ronda 3 (R1.1):
+    - un env_set de escenario tiene que ser una solicitud valida (validate_env_request);
+    - cada lectura de un escenario se busca solo entre su env_set y el env_set siguiente encolado al server (el cambio
+      siguiente), nunca hasta el final de la traza; s1_end_read, entre env_watch_start y el cambio siguiente a
+      preset_a_set; pre y post (S2), entre a_clean_read y b_set;
+    - esas ventanas no se solapan, asi que cada escenario tiene lecturas propias y ninguna lectura acredita dos.
+    Las marcas y los contadores de cada lectura se contrastan con las operaciones aplicadas en
+    _env_state_sequence_violation (ENV-04)."""
     srv_enqs = [e for e in idx["enq_list"] if e.get("peer") == "server"]
+    n_srv = len(srv_enqs)
+    set_positions = [i for i, e in enumerate(srv_enqs) if e.get("verb") == "env_set"]
+    pos_by_op = {str(e.get("op_id")): i for i, e in enumerate(srv_enqs)}
     baseline_init = cases["baseline_init"]
-    preset_a = cases["preset_a"]
-    preset_b = cases["preset_b"]
     partial_fog = cases["partial_fog"]
 
     def _find_env_set_from(start_idx: int, pred) -> tuple[int, str | None]:
-        for i in range(start_idx, len(srv_enqs)):
+        for i in range(max(0, start_idx), n_srv):
             ev = srv_enqs[i]
             if ev.get("verb") != "env_set":
                 continue
             _s, n_map = _unpack_enq_args(ev)
-            if pred(n_map):
+            if validate_env_request(n_map)[0] and pred(n_map):
                 return i, str(ev["op_id"])
-        return len(srv_enqs), None
+        return n_srv, None
+
+    def _next_change(set_idx: int) -> int:
+        for i in set_positions:
+            if i > set_idx:
+                return i
+        return n_srv
 
     def _resolve_op_num(op_id: str) -> dict | None:
         ro, _ = _resolve_op(idx, op_id)
@@ -652,86 +722,81 @@ def _locate_scenario_ops(idx: dict, scen_rows: list[dict], cases: dict) -> dict:
             return ro["payload"]["num"]
         return None
 
+    def _num(num: dict | None, key: str, default: float) -> float:
+        if not isinstance(num, dict) or not _is_finite_number(num.get(key)):
+            return default
+        return float(num[key])
+
     def _reads_between(lo_idx: int, hi_idx: int) -> list[dict]:
         lo = max(0, lo_idx)
-        hi = min(len(srv_enqs), hi_idx)
+        hi = min(n_srv, hi_idx)
         return [srv_enqs[i] for i in range(lo, hi) if srv_enqs[i].get("verb") == "env_read"]
 
-    def _first_bound(*indices: int) -> int:
-        for ix in indices:
-            if 0 <= ix < len(srv_enqs):
-                return ix
-        return len(srv_enqs)
+    def _first_read_after_set(set_id: str | None, set_idx: int, pred) -> str | None:
+        """Primera lectura entre el env_set y el cambio siguiente con la marca de ese env_set y que cumple pred."""
+        if not set_id:
+            return None
+        set_mark = _num(_resolve_op_num(set_id), "set_tick_ms", math.nan)
+        if not math.isfinite(set_mark):
+            return None
+        for rev in _reads_between(set_idx + 1, _next_change(set_idx)):
+            r_num = _resolve_op_num(str(rev["op_id"]))
+            if r_num and _num(r_num, "set_tick_ms", math.nan) == set_mark and pred(r_num):
+                return str(rev["op_id"])
+        return None
+
+    def _is_preset_a(nm: dict) -> bool:
+        return (
+            nm.get("hour_n") == 12.0
+            and math.isclose(nm.get("overcast", -1.0), 0.85, abs_tol=1e-5)
+            and math.isclose(nm.get("fog", -1.0), 0.25, abs_tol=1e-5)
+            and math.isclose(nm.get("rain", -1.0), 0.60, abs_tol=1e-5)
+        )
 
     # --- S0: baseline_init (hour=8, overcast=0.1, fog=0.05, rain=0.0) ---
     s0_idx, s0_set_id = _find_env_set_from(
         0,
         lambda nm: _req_matches(nm, baseline_init, exact_keys=False) and nm.get("hour_n") == 8.0,
     )
-
-    # --- S1: preset_a (hour=12, overcast=0.85, fog=0.25, rain=0.60) ---
-    pa_idx, preset_a_set_id = _find_env_set_from(
-        (s0_idx + 1) if s0_set_id else 0,
-        lambda nm: (
-            nm.get("hour_n") == 12.0
-            and math.isclose(nm.get("overcast", -1.0), 0.85, abs_tol=1e-5)
-            and math.isclose(nm.get("fog", -1.0), 0.25, abs_tol=1e-5)
-            and math.isclose(nm.get("rain", -1.0), 0.60, abs_tol=1e-5)
-        ),
-    )
-
-    # S0 read: env_read despues de s0_set, antes de preset_a_set
-    s0_reads = _reads_between(s0_idx + 1, _first_bound(pa_idx) if preset_a_set_id else len(srv_enqs)) if s0_set_id else []
+    # S0 read: ultima lectura entre s0_set y el cambio siguiente (poll_env_converged)
+    s0_reads = _reads_between(s0_idx + 1, _next_change(s0_idx)) if s0_set_id else []
     s0_read_id = str(s0_reads[-1]["op_id"]) if s0_reads else None
 
-    # env_watch_start: primer trabajo env_watch_start despues de preset_a_set
-    watch_idx = len(srv_enqs)
+    # --- S1: preset_a (hour=12, overcast=0.85, fog=0.25, rain=0.60) ---
+    pa_idx, preset_a_set_id = _find_env_set_from((s0_idx + 1) if s0_set_id else 0, _is_preset_a)
+    pa_change = _next_change(pa_idx) if preset_a_set_id else n_srv
+
+    # env_watch_start: primer trabajo env_watch_start despues de preset_a_set y antes del cambio siguiente
+    watch_idx = n_srv
     watch_op_id = None
-    for i in range((pa_idx + 1) if preset_a_set_id else 0, len(srv_enqs)):
-        ev = srv_enqs[i]
-        if ev.get("verb") == "env_watch_start":
-            watch_idx = i
-            watch_op_id = str(ev["op_id"])
-            break
+    if preset_a_set_id:
+        for i in range(pa_idx + 1, pa_change):
+            if srv_enqs[i].get("verb") == "env_watch_start":
+                watch_idx = i
+                watch_op_id = str(srv_enqs[i]["op_id"])
+                break
 
-    # a_clean_set: segundo env_set con preset_a (hour=12, overcast=0.85, fog=0.25, rain=0.60)
-    # despues de env_watch_start (o despues de preset_a_set si no hay watch)
-    ac_search_start = (watch_idx + 1) if watch_op_id else ((pa_idx + 1) if preset_a_set_id else 0)
-    ac_idx, a_clean_set_id = _find_env_set_from(
-        ac_search_start,
-        lambda nm: (
-            nm.get("hour_n") == 12.0
-            and math.isclose(nm.get("overcast", -1.0), 0.85, abs_tol=1e-5)
-            and math.isclose(nm.get("fog", -1.0), 0.25, abs_tol=1e-5)
-            and math.isclose(nm.get("rain", -1.0), 0.60, abs_tol=1e-5)
-        ),
-    )
-
-    # a_clean_read: env_read despues de a_clean_set con conv_b==1.0 y preset_a (poll_env_converged)
-    a_clean_read_id = None
-    if a_clean_set_id:
-        a_clean_set_num = _resolve_op_num(a_clean_set_id)
-        if a_clean_set_num:
-            ac_set_tick = float(a_clean_set_num["set_tick_ms"])
-            for rev in _reads_between(ac_idx + 1, _first_bound()):
-                r_num = _resolve_op_num(str(rev["op_id"]))
-                if (r_num and float(r_num.get("conv_b", 0.0)) == 1.0
-                    and float(r_num.get("set_tick_ms", -1.0)) == ac_set_tick
-                    and math.isclose(float(r_num.get("overcast_actual", -1.0)), 0.85, abs_tol=0.02)
-                    and math.isclose(float(r_num.get("fog_actual", -1.0)), 0.25, abs_tol=0.02)
-                    and math.isclose(float(r_num.get("rain_actual", -1.0)), 0.60, abs_tol=0.02)):
-                    a_clean_read_id = str(rev["op_id"])
-                    break
-
-    # s1_end_read: env_read entre watch_start (o preset_a_set) y a_clean_set
+    # s1_end_read: ultima lectura entre env_watch_start (o preset_a_set si no hay watch) y el cambio siguiente
     s1_end_reads = (
-        _reads_between(watch_idx + 1, _first_bound(ac_idx)) if watch_op_id
-        else _reads_between(pa_idx + 1, _first_bound(ac_idx))
+        _reads_between((watch_idx + 1) if watch_op_id else (pa_idx + 1), pa_change) if preset_a_set_id else []
     )
     s1_end_read_id = str(s1_end_reads[-1]["op_id"]) if s1_end_reads else None
 
-    # --- S2: 10 invalid_cases ---
-    # b_set: primer env_set con preset_b (hour=14:30) despues de a_clean_set
+    # a_clean_set: otro env_set con preset_a despues de env_watch_start (o de preset_a_set si no hay watch)
+    ac_search_start = (watch_idx + 1) if watch_op_id else ((pa_idx + 1) if preset_a_set_id else 0)
+    ac_idx, a_clean_set_id = _find_env_set_from(ac_search_start, _is_preset_a)
+    a_clean_read_id = _first_read_after_set(
+        a_clean_set_id,
+        ac_idx,
+        lambda r: (
+            _num(r, "conv_b", 0.0) == 1.0
+            and math.isclose(_num(r, "overcast_actual", -1.0), 0.85, abs_tol=0.02)
+            and math.isclose(_num(r, "fog_actual", -1.0), 0.25, abs_tol=0.02)
+            and math.isclose(_num(r, "rain_actual", -1.0), 0.60, abs_tol=0.02)
+        ),
+    )
+
+    # --- S3: preset_b (hour=14:30, overcast=0.15, fog=0.0, rain=0.0) ---
     b_search_start = (ac_idx + 1) if a_clean_set_id else ac_search_start
     b_idx, b_set_id = _find_env_set_from(
         b_search_start,
@@ -744,21 +809,15 @@ def _locate_scenario_ops(idx: dict, scen_rows: list[dict], cases: dict) -> dict:
         ),
     )
 
-    # pre_op_id: env_read despues de a_clean_read (o a_clean_set), antes de los rechazos S2
-    # Es el primer env_read despues de a_clean_read
+    # --- S2: pre_op_id y post_op_id, lecturas propias entre a_clean_read y b_set ---
     pre_op_id = None
+    post_op_id = None
     if a_clean_read_id:
-        for rev in _reads_between(ac_idx + 1, _first_bound(b_idx)):
-            if str(rev["op_id"]) != a_clean_read_id:
-                pre_op_id = str(rev["op_id"])
-                break
+        s2_reads = _reads_between(pos_by_op[a_clean_read_id] + 1, b_idx)
+        if s2_reads:
+            pre_op_id = str(s2_reads[0]["op_id"])
+            post_op_id = str(s2_reads[-1]["op_id"])
 
-    # post_op_id: env_read despues de los 10 rechazos, antes de b_set
-    # Es el ultimo env_read antes de b_set
-    post_reads = _reads_between((ac_idx + 1) if a_clean_set_id else 0, _first_bound(b_idx))
-    post_op_id = str(post_reads[-1]["op_id"]) if post_reads else None
-
-    # --- S3: preset_b (hour=14:30, overcast=0.15, fog=0.0, rain=0.0) ---
     part_search_start = (b_idx + 1) if b_set_id else b_search_start
     part_idx, partial_set_id = _find_env_set_from(
         part_search_start,
@@ -769,137 +828,66 @@ def _locate_scenario_ops(idx: dict, scen_rows: list[dict], cases: dict) -> dict:
             and "rain" not in nm
         ),
     )
+    b_read_id = _first_read_after_set(b_set_id, b_idx, lambda r: _num(r, "conv_b", 0.0) == 1.0)
+    partial_read_id = _first_read_after_set(
+        partial_set_id,
+        part_idx,
+        lambda r: _num(r, "conv_b", 0.0) == 1.0 and math.isclose(_num(r, "fog_actual", -1.0), 0.40, abs_tol=0.02),
+    )
 
-    # b_read: env_read despues de b_set con conv_b==1.0 (poll_env_converged)
-    b_read_id = None
-    if b_set_id:
-        b_set_num = _resolve_op_num(b_set_id)
-        if b_set_num:
-            b_set_tick = float(b_set_num["set_tick_ms"])
-            for rev in _reads_between(b_idx + 1, _first_bound(part_idx)):
-                r_num = _resolve_op_num(str(rev["op_id"]))
-                if (r_num and float(r_num.get("conv_b", 0.0)) == 1.0
-                    and float(r_num.get("set_tick_ms", -1.0)) == b_set_tick):
-                    b_read_id = str(rev["op_id"])
-                    break
-
-    # partial_read: env_read despues de partial_set con conv_b==1.0 y fog=0.40
-    partial_read_id = None
-    if partial_set_id:
-        partial_set_num = _resolve_op_num(partial_set_id)
-        if partial_set_num:
-            p_set_tick = float(partial_set_num["set_tick_ms"])
-            for rev in _reads_between(part_idx + 1, _first_bound()):
-                r_num = _resolve_op_num(str(rev["op_id"]))
-                if (r_num and float(r_num.get("conv_b", 0.0)) == 1.0
-                    and float(r_num.get("set_tick_ms", -1.0)) == p_set_tick
-                    and math.isclose(float(r_num.get("fog_actual", -1.0)), 0.40, abs_tol=0.02)):
-                    partial_read_id = str(rev["op_id"])
-                    break
-
-    # --- S4: divergencias y restauraciones aisladas por fenomeno ---
+    # --- S4: divergencias y restauraciones aisladas por fenomeno (cada lectura antes del cambio siguiente) ---
     s4_start = (part_idx + 1) if partial_set_id else part_search_start
+
+    def _is_div_read(r: dict) -> bool:
+        return _num(r, "conv_b", 1.0) == 0.0
 
     ov_div_idx, ov_div_set_id = _find_env_set_from(
         s4_start,
         lambda nm: math.isclose(nm.get("overcast", -1.0), 0.85, abs_tol=1e-5) and nm.get("interp_s", 0.0) >= 100.0,
     )
-    ov_div_read_id = None
-    if ov_div_set_id:
-        ov_div_set_num = _resolve_op_num(ov_div_set_id)
-        if ov_div_set_num:
-            ov_div_tick = float(ov_div_set_num["set_tick_ms"])
-            for rev in _reads_between(ov_div_idx + 1, _first_bound()):
-                r_num = _resolve_op_num(str(rev["op_id"]))
-                if (r_num and float(r_num.get("set_tick_ms", -1.0)) == ov_div_tick
-                    and float(r_num.get("conv_b", 1.0)) == 0.0):
-                    ov_div_read_id = str(rev["op_id"])
-                    break
-
+    ov_div_read_id = _first_read_after_set(ov_div_set_id, ov_div_idx, _is_div_read)
     ov_rest_idx, ov_rest_set_id = _find_env_set_from(
         (ov_div_idx + 1) if ov_div_set_id else s4_start,
         lambda nm: math.isclose(nm.get("overcast", -1.0), 0.85, abs_tol=1e-5) and nm.get("interp_s", 0.0) == 0.0,
     )
-    ov_restored_read_id = None
-    if ov_rest_set_id:
-        ov_rest_set_num = _resolve_op_num(ov_rest_set_id)
-        if ov_rest_set_num:
-            ov_rest_tick = float(ov_rest_set_num["set_tick_ms"])
-            for rev in _reads_between(ov_rest_idx + 1, _first_bound()):
-                r_num = _resolve_op_num(str(rev["op_id"]))
-                if (r_num and float(r_num.get("conv_b", 0.0)) == 1.0
-                    and float(r_num.get("set_tick_ms", -1.0)) == ov_rest_tick
-                    and math.isclose(float(r_num.get("overcast_actual", -1.0)), 0.85, abs_tol=0.02)):
-                    ov_restored_read_id = str(rev["op_id"])
-                    break
+    ov_restored_read_id = _first_read_after_set(
+        ov_rest_set_id,
+        ov_rest_idx,
+        lambda r: _num(r, "conv_b", 0.0) == 1.0
+        and math.isclose(_num(r, "overcast_actual", -1.0), 0.85, abs_tol=0.02),
+    )
 
     fog_div_idx, fog_div_set_id = _find_env_set_from(
         (ov_rest_idx + 1) if ov_rest_set_id else s4_start,
         lambda nm: math.isclose(nm.get("fog", -1.0), 0.90, abs_tol=1e-5) and nm.get("interp_s", 0.0) >= 100.0,
     )
-    fog_div_read_id = None
-    if fog_div_set_id:
-        fog_div_set_num = _resolve_op_num(fog_div_set_id)
-        if fog_div_set_num:
-            fog_div_tick = float(fog_div_set_num["set_tick_ms"])
-            for rev in _reads_between(fog_div_idx + 1, _first_bound()):
-                r_num = _resolve_op_num(str(rev["op_id"]))
-                if (r_num and float(r_num.get("set_tick_ms", -1.0)) == fog_div_tick
-                    and float(r_num.get("conv_b", 1.0)) == 0.0):
-                    fog_div_read_id = str(rev["op_id"])
-                    break
-
+    fog_div_read_id = _first_read_after_set(fog_div_set_id, fog_div_idx, _is_div_read)
     fog_rest_idx, fog_rest_set_id = _find_env_set_from(
         (fog_div_idx + 1) if fog_div_set_id else s4_start,
         lambda nm: math.isclose(nm.get("fog", -1.0), 0.40, abs_tol=1e-5) and nm.get("interp_s", 0.0) == 0.0,
     )
-    fog_restored_read_id = None
-    if fog_rest_set_id:
-        fog_rest_set_num = _resolve_op_num(fog_rest_set_id)
-        if fog_rest_set_num:
-            fog_rest_tick = float(fog_rest_set_num["set_tick_ms"])
-            for rev in _reads_between(fog_rest_idx + 1, _first_bound()):
-                r_num = _resolve_op_num(str(rev["op_id"]))
-                if (r_num and float(r_num.get("conv_b", 0.0)) == 1.0
-                    and float(r_num.get("set_tick_ms", -1.0)) == fog_rest_tick
-                    and math.isclose(float(r_num.get("fog_actual", -1.0)), 0.40, abs_tol=0.02)):
-                    fog_restored_read_id = str(rev["op_id"])
-                    break
+    fog_restored_read_id = _first_read_after_set(
+        fog_rest_set_id,
+        fog_rest_idx,
+        lambda r: _num(r, "conv_b", 0.0) == 1.0 and math.isclose(_num(r, "fog_actual", -1.0), 0.40, abs_tol=0.02),
+    )
 
     rain_div_idx, rain_div_set_id = _find_env_set_from(
         (fog_rest_idx + 1) if fog_rest_set_id else s4_start,
         lambda nm: math.isclose(nm.get("rain", -1.0), 0.75, abs_tol=1e-5) and nm.get("interp_s", 0.0) >= 100.0,
     )
-    rain_div_read_id = None
-    if rain_div_set_id:
-        rain_div_set_num = _resolve_op_num(rain_div_set_id)
-        if rain_div_set_num:
-            rain_div_tick = float(rain_div_set_num["set_tick_ms"])
-            for rev in _reads_between(rain_div_idx + 1, _first_bound()):
-                r_num = _resolve_op_num(str(rev["op_id"]))
-                if (r_num and float(r_num.get("set_tick_ms", -1.0)) == rain_div_tick
-                    and float(r_num.get("conv_b", 1.0)) == 0.0):
-                    rain_div_read_id = str(rev["op_id"])
-                    break
-
+    rain_div_read_id = _first_read_after_set(rain_div_set_id, rain_div_idx, _is_div_read)
     rain_rest_idx, rain_rest_set_id = _find_env_set_from(
         (rain_div_idx + 1) if rain_div_set_id else s4_start,
         lambda nm: math.isclose(nm.get("rain", -1.0), 0.0, abs_tol=1e-5) and nm.get("interp_s", 0.0) == 0.0,
     )
-    rain_restored_read_id = None
-    if rain_rest_set_id:
-        rain_rest_set_num = _resolve_op_num(rain_rest_set_id)
-        if rain_rest_set_num:
-            rain_rest_tick = float(rain_rest_set_num["set_tick_ms"])
-            for rev in _reads_between(rain_rest_idx + 1, len(srv_enqs)):
-                r_num = _resolve_op_num(str(rev["op_id"]))
-                if (r_num and float(r_num.get("conv_b", 0.0)) == 1.0
-                    and float(r_num.get("set_tick_ms", -1.0)) == rain_rest_tick
-                    and math.isclose(float(r_num.get("rain_actual", -1.0)), 0.0, abs_tol=0.02)):
-                    rain_restored_read_id = str(rev["op_id"])
-                    break
+    rain_restored_read_id = _first_read_after_set(
+        rain_rest_set_id,
+        rain_rest_idx,
+        lambda r: _num(r, "conv_b", 0.0) == 1.0 and math.isclose(_num(r, "rain_actual", -1.0), 0.0, abs_tol=0.02),
+    )
 
-    return {
+    ops = {
         "a_clean_read_op_id": a_clean_read_id,
         "a_clean_set_op_id": a_clean_set_id,
         "b_read_op_id": b_read_id,
@@ -926,6 +914,7 @@ def _locate_scenario_ops(idx: dict, scen_rows: list[dict], cases: dict) -> dict:
         "s1_end_read_op_id": s1_end_read_id,
         "watch_op_id": watch_op_id,
     }
+    return ops
 
 
 def _collect_watch_pages(idx: dict, watch_op_id: str | None) -> tuple[dict | None, list[dict], str]:
@@ -1071,6 +1060,9 @@ def _eval_env_00(idx: dict, ops: dict, cases: dict) -> dict:
     conv_dt = float(read_num["conv_tick_ms"]) - set_tick_ms
     if not (0.0 <= conv_dt <= 1000.0) or not (0.0 <= float(read_num["conv_dtsum_ms"]) <= 1000.0):
         return _chk("ENV-00", "fail", "s0_read_conv_budget_exceeded")
+    # R1.6: la convergencia que declara s0_read tiene que caer dentro de lo que s0_read ya observo
+    if _conv_after_observed(read_num, set_num):
+        return _chk("ENV-00", "fail", "s0_read_conv_outside_observed_interval")
 
     baseline_init = cases["baseline_init"]
     try:
@@ -1176,8 +1168,10 @@ def _eval_env_01(idx: dict, ops: dict, cases: dict, build: str) -> dict:
             slice_start_tick = row_tick
             slice_start_dtsum = float(row["dtsum_ms"])
         elif row_kind == ROW_KIND_EVENT:
-            if not (slice_start_tick <= worst_tick <= row_tick):
-                return _chk("ENV-01", "fail", f"worst_witness_out_of_slice_at_seq_{idx_r}")
+            # R1.4: una fila EVENT es un unico frame (brief §3.2(3): «extremos/testigo de ese unico frame»), asi que su
+            # testigo es ese mismo frame: mismo tick_ms y misma fecha que la fila
+            if worst_tick != row_tick or any(float(row[f"worst_{k}"]) != float(row[k]) for k in DATE_KEYS):
+                return _chk("ENV-01", "fail", f"event_witness_not_own_frame_at_seq_{idx_r}")
             # EVENT no reinicia la rodaja (N15)
 
         try:
@@ -1495,15 +1489,17 @@ def _eval_env_02(idx: dict, ops: dict) -> tuple[dict, dict]:
             return _chk("ENV-02", "missing", "slice_frames_below_minimum"), metrics
         if slice_max_dt <= 0.0 or slice_max_dt > 1000.0:
             return _chk("ENV-02", "missing", "slice_max_dt_exceeded"), metrics
-        
-        # BLOQ 5: slice_dur_dtsum_ms no puede exceder slice_frames_n * slice_max_dt_ms (con tolerancia)
-        # La duracion maxima posible es frames * max_dt (mas tolerancia numerica)
-        max_possible_dur = slice_frames * slice_max_dt * 1.05  # 5% tolerancia
-        if slice_dur > max_possible_dur:
-            return _chk("ENV-02", "fail", f"slice_dur_exceeds_frame_maxdt_at_frame_{int(cur_frame)}"), metrics
-        
-        # Tambien verificar coherencia con dtsum_ms entre cortes
+
+        # BLOQ 5 y R1.5: la rodaja suma slice_frames_n dt, ninguno mayor que slice_max_dt_ms, asi que su duracion no
+        # puede pasar de frames * max_dt. Sin margen porcentual: la unica holgura es el redondeo de la acumulacion en
+        # float32 de la sonda (m_LastSetDtSumMs, que en la rodaja llega hasta dtsum_ms de la fila); cada suma redondea
+        # como mucho medio ulp y la resta final otro medio (F0.3-0 D11: el cable lleva los float32 completos).
         cur_dtsum = float(pr["dtsum_ms"])
+        acc_tol = 0.5 * (slice_frames + 1.0) * _f32_ulp(max(abs(cur_dtsum), abs(slice_dur)))
+        if slice_dur > slice_frames * slice_max_dt + acc_tol:
+            return _chk("ENV-02", "fail", f"slice_dur_exceeds_frame_maxdt_at_frame_{int(cur_frame)}"), metrics
+
+        # Tambien verificar coherencia con dtsum_ms entre cortes
         expected_dur = cur_dtsum - prev_cut_dtsum
         if abs(slice_dur - expected_dur) > 1.0:
             return _chk("ENV-02", "fail", f"slice_dur_dtsum_mismatch_at_frame_{int(cur_frame)}"), metrics
@@ -1664,7 +1660,102 @@ def _eval_env_03(idx: dict, ops: dict, cases: dict) -> dict:
     return _chk("ENV-03", "pass", "ok")
 
 
-def _eval_env_04(idx: dict, ops: dict, scen_rows: list[dict], cases: dict, wire_cap: int) -> dict:
+def _fmt_num(val: float) -> str:
+    fval = float(val)
+    return str(int(fval)) if _is_exact_int_number(fval) else repr(fval)
+
+
+def _env_state_sequence_violation(idx: dict, ops: dict, build: str) -> str:
+    """R1.1 y R1.6: contrasta, en cada resultado env_set/env_read del server y en orden del bridge, las marcas y el
+    contador que publica con las operaciones aplicadas antes. Devuelve "" si todo casa o el primer detalle que no.
+
+    - Cada env_set aplicado (status "done") sube env_set_count_n en exactamente 1 y fija una marca set_tick_ms nueva,
+      estrictamente posterior a la anterior y no anterior al tick del resultado previo.
+    - Cada env_read publica el contador y la marca del ultimo env_set aplicado.
+    - Un env_set rechazado o con error no aplica nada; uno sin resultado (perdido o caducado) deja el contador y la
+      marca sin anclar hasta la siguiente observacion.
+    - tick_ms y frame nunca retroceden.
+    En offline los peers nacen con cada parte (PartContext los lanza), asi que el contador parte de 0; en partida el
+    servidor es el mismo para todas las partes y el contador se ancla en la primera observacion de la parte.
+    """
+    labels = {
+        str(v): (k[: -len("_op_id")] if k.endswith("_op_id") else k) for k, v in ops.items() if isinstance(v, str) and v
+    }
+    expected_count: float | None = 0.0 if build == "offline" else None
+    last_mark: float | None = None
+    prev_tick: float | None = None
+    prev_frame: float | None = None
+    ordinal = 0
+    for enq_ev in idx["enq_list"]:
+        verb = enq_ev.get("verb")
+        if enq_ev.get("peer") != "server" or verb not in ("env_set", "env_read"):
+            continue
+        ordinal += 1
+        op_id = str(enq_ev.get("op_id"))
+        label = labels.get(op_id, f"{verb}_{ordinal}")
+        ro, _err = _resolve_op(idx, op_id)
+        if ro is None:
+            if verb == "env_set":
+                expected_count = None
+                last_mark = None
+            continue
+        if ro["status"] != "done" or not ro["payload_valid"]:
+            continue
+        num = ro["payload"]["num"]
+        if not _has_exact_24_scalars(num):
+            continue
+        tick = float(num["tick_ms"])
+        frame = float(num["frame"])
+        count = float(num["env_set_count_n"])
+        mark = float(num["set_tick_ms"])
+        if prev_tick is not None and (tick < prev_tick or frame < float(prev_frame)):
+            return f"env_clock_regressed_at_{label}"
+        if not _is_exact_int_number(count) or count < 0.0:
+            return f"env_set_count_not_a_count_at_{label}"
+        if verb == "env_set":
+            if expected_count is not None and count != expected_count + 1.0:
+                return (
+                    f"env_set_count_increment_mismatch_at_{label}:"
+                    f"expected_{_fmt_num(expected_count + 1.0)}_got_{_fmt_num(count)}"
+                )
+            if last_mark is not None and mark <= last_mark:
+                return f"env_set_mark_not_increasing_at_{label}"
+            if prev_tick is not None and mark < prev_tick:
+                return f"env_set_mark_before_previous_op_at_{label}"
+            expected_count = count
+            last_mark = mark
+        else:
+            if expected_count is not None and count != expected_count:
+                return f"env_read_count_mismatch_at_{label}:expected_{_fmt_num(expected_count)}_got_{_fmt_num(count)}"
+            if last_mark is not None and mark != last_mark:
+                return f"env_read_mark_mismatch_at_{label}"
+            if expected_count is None:
+                expected_count = count
+            if last_mark is None:
+                last_mark = mark
+        prev_tick = tick
+        prev_frame = frame
+    return ""
+
+
+# Paso del brief (§4) de cada env_set de escenario; ENV-04 exige que su aceptacion en la compuerta lo declare.
+_SET_KEY_STEPS = {
+    "s0_set_op_id": "S0",
+    "preset_a_set_op_id": "S1",
+    "a_clean_set_op_id": "S1",
+    "b_set_op_id": "S3",
+    "partial_set_op_id": "S3",
+    "ov_div_set_op_id": "S4",
+    "ov_rest_set_op_id": "S4",
+    "fog_div_set_op_id": "S4",
+    "fog_rest_set_op_id": "S4",
+    "rain_div_set_op_id": "S4",
+    "rain_rest_set_op_id": "S4",
+}
+_GATE_STEPS = frozenset({"S0", "S1", "S2", "S3", "S4"})
+
+
+def _eval_env_04(idx: dict, ops: dict, scen_rows: list[dict], cases: dict, wire_cap: int, build: str) -> dict:
     # Ningun enq de env_set en toda la corrida puede llevar fenomenos fuera de [0, 1] o fecha invalida
     for enq_ev in idx["enq_list"]:
         if enq_ev.get("verb") != "env_set":
@@ -1706,14 +1797,18 @@ def _eval_env_04(idx: dict, ops: dict, scen_rows: list[dict], cases: dict, wire_
     if float(pre_num["dtsum_ms"]) >= float(post_num["dtsum_ms"]):
         return _chk("ENV-04", "fail", "pre_post_dtsum_order_violated")
 
-    # Los 10 rechazos del backend deben estar entre pre y post en orden del bridge
+    # Los 10 rechazos del backend deben estar entre pre y post. R1.2: despues del RESULTADO de pre y antes del ENCOLADO
+    # de post. h_ms y t_ms son el mismo reloj (PartContext.now_h_ms() devuelve bridge.now_ms(), f03_common.py:675, y
+    # el bridge sella cada evento con now_ms() en _emit), asi que el orden es verificable sin holgura.
     gate_rows = [r for r in scen_rows if isinstance(r, dict) and r.get("ev") == "backend_gate" and r.get("step") == "S2"]
     rejected_gate_rows = [r for r in gate_rows if r.get("decision") == "rejected"]
     if len(rejected_gate_rows) != 10:
         return _chk("ENV-04", "fail", f"s2_rejected_count:{len(rejected_gate_rows)}")
     for rg in rejected_gate_rows:
-        rg_h_ms = float(rg.get("h_ms", -1.0))
-        if not (float(pre_op["enq_t_ms"]) < rg_h_ms < float(post_op["res_t_ms"])):
+        rg_h_ms = rg.get("h_ms")
+        if not _is_finite_number(rg_h_ms) or not (
+            float(pre_op["res_t_ms"]) <= float(rg_h_ms) <= float(post_op["enq_t_ms"])
+        ):
             return _chk("ENV-04", "fail", "rejected_gate_outside_pre_post_interval")
 
     # En S2 (entre pre_op y post_op) debe haber 0 eventos enq y 0 deliver de env_set en bridge.jsonl
@@ -1735,32 +1830,11 @@ def _eval_env_04(idx: dict, ops: dict, scen_rows: list[dict], cases: dict, wire_
         if abs(float(post_num[f"{p}_forecast"]) - float(pre_num[f"{p}_forecast"])) > 0.001:
             return _chk("ENV-04", "fail", f"s2_{p}_forecast_changed")
 
-    # BLOQ 6: Verificar que env_set_count_n coincide con el numero de env_set aplicados
-    # Contar env_set validos en bridge.jsonl (excluyendo S2 que son rechazados)
-    valid_env_set_count = 0
-    for enq_ev in idx["enq_list"]:
-        if enq_ev.get("verb") != "env_set":
-            continue
-        _s_map, n_map = _unpack_enq_args(enq_ev)
-        ok_req, _reason = validate_env_request(n_map)
-        if ok_req:
-            valid_env_set_count += 1
-    
-    # El ultimo env_read valido (post_op de S4 o similar) debe tener env_set_count_n == valid_env_set_count
-    # Buscar la ultima env_read valida en la corrida
-    last_valid_read_num = None
-    for enq_ev in reversed(idx["enq_list"]):
-        if enq_ev.get("verb") == "env_read":
-            _s_map, n_map = _unpack_enq_args(enq_ev)
-            ro, _ = _resolve_op(idx, str(enq_ev["op_id"]))
-            if ro is not None and ro["status"] == "done" and ro["payload_valid"]:
-                last_valid_read_num = ro["payload"]["num"]
-                break
-    
-    if last_valid_read_num is not None:
-        final_count = float(last_valid_read_num.get("env_set_count_n", -1))
-        if final_count != valid_env_set_count:
-            return _chk("ENV-04", "fail", f"env_set_count_mismatch:expected_{valid_env_set_count}_got_{final_count}")
+    # BLOQ 6 y R1.6: env_set_count_n y set_tick_ms se contrastan en CADA lectura y en cada env_set con las operaciones
+    # aplicadas antes, no solo en la ultima lectura (sustituye al recuento global de fe34542)
+    seq_detail = _env_state_sequence_violation(idx, ops, build)
+    if seq_detail:
+        return _chk("ENV-04", "fail", seq_detail)
 
     # (a) Todas las ordenes env_set validas de S0, S1, S3 y S4 registran decision == "accepted"
     # y tienen su enq y result(status == "done") con body_len <= wire.WIRE_CAP
@@ -1816,35 +1890,55 @@ def _eval_env_04(idx: dict, ops: dict, scen_rows: list[dict], cases: dict, wire_
         req = ar.get("request")
         if not isinstance(req, dict) or validate_env_request(req) != (True, "ok"):
             return _chk("ENV-04", "fail", "invalid_request_marked_accepted")
+        if ar.get("step") not in _GATE_STEPS:
+            return _chk("ENV-04", "fail", "accepted_row_bad_step")
 
-    # BLOQ 3: cada aceptacion registrada debe corresponder, en orden, a un env_set realmente encolado en el bridge
-    # (mismos valores de la solicitud), y cada orden valid_set_keys debe quedar acreditada por una de ellas.
+    # BLOQ 3 y R1.3: cada aceptacion registrada corresponde, en orden, a un env_set realmente encolado en el bridge con
+    # la MISMA solicitud numerica completa (mismas claves y valores, no un subconjunto), y queda atada en el tiempo a esa
+    # orden: la compuerta decide despues de que se resolviera la orden anterior al server y antes de encolar la suya
+    # (brief §4: submit_env_set registra backend_gate y solo entonces invoca issue_one; mismo reloj que en R1.2). Cada
+    # orden de escenario queda acreditada por una aceptacion de su paso del brief.
     def _req_key(req) -> tuple | None:
         try:
             return tuple(sorted((str(k), float(v)) for k, v in req.items()))
         except (TypeError, ValueError, AttributeError):
             return None
 
-    srv_set_enqs = [e for e in idx["enq_list"] if e.get("verb") == "env_set" and e.get("peer") == "server"]
-    enq_nums = [_unpack_enq_args(e)[1] for e in srv_set_enqs]
-    matched_op_ids: set[str] = set()
-    enq_pos = 0
+    srv_enqs = [e for e in idx["enq_list"] if e.get("peer") == "server"]
+    srv_set_positions = [i for i, e in enumerate(srv_enqs) if e.get("verb") == "env_set"]
+    labels = {str(v): k for k, v in ops.items() if isinstance(v, str) and v}
+    matched_row_by_op: dict[str, dict] = {}
+    cursor = 0
     for ar in accepted_rows:
-        req = ar["request"]
-        want = _req_key(req)
+        want = _req_key(ar["request"])
         hit = None
-        for j in range(enq_pos, len(srv_set_enqs)):
-            have = _req_key({k: enq_nums[j].get(k) for k in req})
+        for j in range(cursor, len(srv_set_positions)):
+            have = _req_key(_unpack_enq_args(srv_enqs[srv_set_positions[j]])[1])
             if want is not None and have == want:
                 hit = j
                 break
         if hit is None:
             return _chk("ENV-04", "fail", "accepted_row_without_enqueued_env_set")
-        matched_op_ids.add(str(srv_set_enqs[hit].get("op_id")))
-        enq_pos = hit + 1
+        pos = srv_set_positions[hit]
+        enq_ev = srv_enqs[pos]
+        oid = str(enq_ev.get("op_id"))
+        lower_ms = -math.inf
+        if pos > 0:
+            prev_ev = srv_enqs[pos - 1]
+            prev_res, _prev_err = _resolve_op(idx, str(prev_ev.get("op_id")))
+            lower_ms = float(prev_res["res_t_ms"]) if prev_res is not None else float(prev_ev.get("t_ms", -math.inf))
+        h_ms = ar.get("h_ms")
+        if not _is_finite_number(h_ms) or not (lower_ms <= float(h_ms) <= float(enq_ev.get("t_ms", math.inf))):
+            label = labels.get(oid, f"env_set_{hit + 1}")
+            return _chk("ENV-04", "fail", f"accepted_row_not_bound_to_its_enqueue_at_{label}")
+        matched_row_by_op[oid] = ar
+        cursor = hit + 1
     for vk in valid_set_keys:
-        if str(ops.get(vk)) not in matched_op_ids:
+        ar = matched_row_by_op.get(str(ops.get(vk)))
+        if ar is None:
             return _chk("ENV-04", "fail", f"{vk}_without_matching_accepted_gate_row")
+        if ar.get("step") != _SET_KEY_STEPS[vk]:
+            return _chk("ENV-04", "fail", f"accepted_row_step_mismatch_at_{vk}")
 
     # (b) Los 10 invalid_cases de S2 registran decision == "rejected" (6 "out_of_range", 4 "bad_date")
     expected_invalids = cases["invalid_cases"]
@@ -2135,7 +2229,7 @@ def evaluate(part_dir, *, repo_root: Path | None = None) -> dict:
     c01 = _eval_env_01(idx, ops, cases, str(build))
     c02, env02_metrics = _eval_env_02(idx, ops)
     c03 = _eval_env_03(idx, ops, cases)
-    c04 = _eval_env_04(idx, ops, scen_rows, cases, wire_cap)
+    c04 = _eval_env_04(idx, ops, scen_rows, cases, wire_cap, str(build))
     c05 = _eval_env_05(idx, ops, cases)
 
     checks = [c00, c01, c02, c03, c04, c05]
