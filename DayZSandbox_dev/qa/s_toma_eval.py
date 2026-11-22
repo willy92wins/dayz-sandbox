@@ -1370,19 +1370,33 @@ def _eval_tom_01(bundle, ops, fixture):
                 return _chk("TOM-01", "missing", reason=f"{_pfx}_fallback_series_not_executed"), None
             if not any(r.get("row_kind") == "dispatch" and r.get("subject_id") == "actor_2" for r in _ts["arm_rows"]) \
                     or not any(r.get("row_kind") == "act_sample" and r.get("subject_id") == "actor_2" for r in _ts["srv_rows"]) \
+                    or not any(r.get("row_kind") == "act_sample" and r.get("subject_id") == "actor_1" for r in _ts["srv_rows"]) \
                     or not any(r.get("row_kind") == "director_sample" for r in _ts["srv_rows"]) \
-                    or not any(r.get("row_kind") == "frame_sample" for r in _ts["cli_rows"]):
+                    or not any(r.get("row_kind") == "frame_sample" and int(r.get("sandbox_cam_active_b", 0)) == 1 for r in _ts["cli_rows"]):
                 return _chk("TOM-01", "missing", reason=f"{_pfx}_actor2_execution_not_observed"), None
             _tst_c, _trow_c = _take_terminal(_ts, bundle)
             if _tst_c != "ok":
                 return _chk("TOM-01", "missing", reason=f"{_pfx}_fallback_take_without_terminal"), None
+            if fallback_stage == "S1sel":
+                # El reset de cada toma se busca tras el armado de la toma anterior de la serie
+                # de reserva, tambien para la primera de S1c: no vale cualquier reset anterior.
+                _prev_arm_idx = _ts["arm_job"]["start_op"]["res_idx"]
             if fallback_stage in ("S1c", "S2c"):
                 if not any(r.get("row_kind") == "melee_hit" for r in _ts["srv_rows"]):
                     return _chk("TOM-01", "missing", reason=f"{_pfx}_common_time_replica_missing_melee"), None
-                if _raw_prior_allow(_ts) is None:
+                _prior = _raw_prior_allow(_ts)
+                if _prior is None:
                     return _chk("TOM-01", "missing", reason=f"{_pfx}_common_time_replica_missing_raw_prior"), None
-                if not any(float(r.get("take_dtsum_ms", 0.0)) >= 4800.0 for r in _ts["srv_rows"]
-                           if r.get("row_kind") == "act_sample"):
+                # Los previos de la replica son `true/false/true` por repeticion (T9, brief:380),
+                # no basta con que exista una lectura previa.
+                if int(_prior[0]) != (1 if _rep in (1, 3) else 0):
+                    return _chk("TOM-01", "fail", reason=f"{_pfx}_common_time_replica_prior_not_true_false_true"), None
+                # La vigilancia hasta >= 4800 ms se mide en el tick crudo desde el despacho, no
+                # con el `take_dtsum_ms` declarado por la sonda.
+                _disp_ts = [r for r in _ts["arm_rows"] if r.get("row_kind") == "dispatch"]
+                _watch_end = max([float(r.get("srv_tick_ms", 0.0)) for r in _ts["srv_rows"]
+                                  if r.get("row_kind") in ("act_sample", "director_sample")] or [0.0])
+                if not _disp_ts or _watch_end - float(_disp_ts[0].get("srv_tick_ms", 0.0)) < 4800.0:
                     return _chk("TOM-01", "missing", reason=f"{_pfx}_common_time_replica_watch_lt_4800ms"), None
                 _arm_idx = _ts["arm_job"]["start_op"]["res_idx"]
                 _resets = [op for op in ops if op["verb"] == "take_scene_prep"
@@ -1395,7 +1409,10 @@ def _eval_tom_01(bundle, ops, fixture):
                     if not any(op["verb"] == "take_stop" and op["status"] == "ok"
                                and op["args_s"].get("take_id") == _k[1] for op in ops):
                         return _chk("TOM-01", "missing", reason=f"{_pfx}_common_time_replica_missing_web_stop_order"), None
-                elif not any(r.get("row_kind") == "ack_recv" for r in _ts["cli_rows"]):
+                elif not any(r.get("row_kind") == "ack_recv" and r.get("ack_req_take_id") == _k[1]
+                             and r.get("ack_req_state") == "parada" and r.get("ack_req_origin") == "juego"
+                             and int(r.get("ack_req_epoch_n", 0)) == int(_ts["meta"].get("srv_epoch", 0) or 0)
+                             for r in _ts["cli_rows"]):
                     return _chk("TOM-01", "missing", reason=f"{_pfx}_common_time_replica_missing_key_ack"), None
                 _prev_arm_idx = _arm_idx
 
@@ -1520,11 +1537,18 @@ def _evaluate_stop_repetition(stage_name, rep_idx, tslice, bundle, expected_orig
     srv_cal, cli_cal, cal_err = _calibrate_take(bundle, tslice, stage_name, rep_idx)
     if cal_err is not None:
         return "missing", f"{pref}_{cal_err}"
-    # Reloj de toma (brief :117, :171): `take_dtsum_ms = dtsum_ms - effective_start_dtsum_ms` con
-    # `dtsum_ms` = Σtimeslice y marcas de pared en `tick_ms`. Contraste ACUMULADO fila a fila contra
-    # los dos relojes crudos (servidor y camara), no una tolerancia de 10 ms por par: la deriva se
-    # acumula. No se igualan Σtimeslice y tick entre si (son relojes distintos, :171); cada uno se
-    # contrasta acumulado contra el reloj de toma.
+    if expected_origin == "web":
+        # La entrega del puente se contrasta: `frame_recv`/`frame_done` son autoinforme de la
+        # sonda; la entrega real es el `t_deliver` del puente frente al terminal proyectado.
+        _term_h = _project_interval(float(term_row.get("v2", 0.0)), float(term_row.get("v2", 0.0)), srv_cal)
+        for _wop in [op for op in bundle["ops"] if op["verb"] == "take_stop" and op["status"] == "ok"
+                     and op["args_s"].get("take_id") == take_id and op["args_s"].get("origin") == "web"]:
+            if _wop.get("t_deliver") is not None and float(_wop["t_deliver"]) > _term_h[1]:
+                return "fail", f"{pref}_web_order_delivered_after_terminal"
+    # Reloj de toma (brief :117, :171; F0.3-0:84): `take_dtsum_ms = dtsum_ms - origen` con
+    # `dtsum_ms` = Σtimeslice; el tick es el reloj de pared, distinto. `take_dtsum` se contrasta
+    # con `dtsum` (su propio reloj); entre `dtsum` y el tick solo vale la cota fisica: Σtimeslice
+    # no adelanta a la pared mas de un frame. Nunca se igualan Σtimeslice y pared.
     _srv_sorted = sorted(srv_rows, key=lambda r: int(r.get("srv_frame", 0)))
     _disp_r = [r for r in arm_rows if r.get("row_kind") == "dispatch"]
     if _disp_r:
@@ -1538,9 +1562,9 @@ def _evaluate_stop_repetition(stage_name, rep_idx, tslice, bundle, expected_orig
             _tk = float(_r.get("srv_tick_ms", 0.0))
             if _tk < _d_tick0:
                 continue
-            if abs(float(_r.get("take_dtsum_ms", 0.0)) - (_tk - _d_tick0)) > 10.0:
-                return "fail", f"{pref}_take_dtsum_differs_from_raw_dtsum_or_tick"
             if _d_dtsum0 is not None and abs(float(_r.get("take_dtsum_ms", 0.0)) - (float(_r.get("dtsum_ms", 0.0)) - _d_dtsum0)) > 10.0:
+                return "fail", f"{pref}_take_dtsum_differs_from_raw_dtsum_or_tick"
+            if _d_dtsum0 is not None and (float(_r.get("dtsum_ms", 0.0)) - _d_dtsum0) - (_tk - _d_tick0) > 50.0:
                 return "fail", f"{pref}_take_dtsum_differs_from_raw_dtsum_or_tick"
 
     stim_kind = "web_stop" if expected_origin == "web" else ("key_press", "key_hold")
@@ -1581,15 +1605,18 @@ def _evaluate_stop_repetition(stage_name, rep_idx, tslice, bundle, expected_orig
     ]
     if len(dt_deltas) >= 10 and len(set(dt_deltas)) == 1:
         return "fail", f"{pref}_fabricated_constant_take_dtsum_step"
-    # La camara tambien se contrasta (Sol 3): acumulado de take_dtsum contra el tick crudo del cliente,
-    # anclado en el primer frame activo (el reloj de toma nace en el despacho, no en el previo al GO).
+    # La camara tambien se contrasta (Sol 3): `take_dtsum` contra el `dtsum` crudo del cliente
+    # (su propio reloj, brief :117), anclado en el primer frame activo; frente al tick de pared
+    # solo vale la cota fisica de un frame, nunca la igualdad (brief :171, F0.3-0:84).
     if frame_samples:
         _act0 = next((r for r in frame_samples if int(r.get("sandbox_cam_active_b", 0)) == 1), frame_samples[0])
-        _ct0 = float(_act0["cli_tick_ms"]); _cd0 = float(_act0["take_dtsum_ms"])
+        _ct0 = float(_act0["cli_tick_ms"]); _cd0 = float(_act0["take_dtsum_ms"]); _cs0 = float(_act0.get("dtsum_ms", 0.0))
         for _r in frame_samples:
             if int(_r.get("sandbox_cam_active_b", 0)) != 1:
                 continue
-            if abs((float(_r["take_dtsum_ms"]) - _cd0) - (float(_r["cli_tick_ms"]) - _ct0)) > 10.0:
+            if abs((float(_r["take_dtsum_ms"]) - _cd0) - (float(_r.get("dtsum_ms", 0.0)) - _cs0)) > 10.0:
+                return "fail", f"{pref}_take_dtsum_differs_from_raw_dtsum_or_tick"
+            if (float(_r.get("dtsum_ms", 0.0)) - _cs0) - (float(_r["cli_tick_ms"]) - _ct0) > 100.0:
                 return "fail", f"{pref}_take_dtsum_differs_from_raw_dtsum_or_tick"
 
     pos_cam_idx = None
@@ -1694,6 +1721,20 @@ def _evaluate_stop_repetition(stage_name, rep_idx, tslice, bundle, expected_orig
     _a1_frames = sorted({int(r.get("srv_frame", 0)) for r in pre_stop_a1})
     if _a1_frames and any(b - a != 1 for a, b in zip(_a1_frames, _a1_frames[1:])):
         return "fail", f"{pref}_actor1_coverage_gap_in_1000_2800ms_window"
+    # Fronteras del intervalo exigido y movimiento observado en el: no basta con que haya
+    # muestras; `actor_1` tiene que estar observado hasta la parada y moverse entre 1000 y
+    # 2800 ms de toma.
+    if _a1_frames:
+        _disp_f1 = min(int(r.get("srv_frame", 0)) for r in arm_rows if r.get("row_kind") == "dispatch") if any(r.get("row_kind") == "dispatch" for r in arm_rows) else _a1_frames[0]
+        if _a1_frames[0] > _disp_f1 + 1 or _a1_frames[-1] < stop_srv_frame - 1:
+            return "fail", f"{pref}_actor1_coverage_gap_in_1000_2800ms_window"
+    _win_a1 = [r for r in pre_stop_a1 if 1500.0 < float(r.get("take_dtsum_ms", 0.0)) <= 2800.0]
+    if len(_win_a1) < 2:
+        return "missing", f"{pref}_actor1_movement_not_observed_in_1000_2800ms_window"
+    _moved = max(_dist3([r.get("v1", 0.0), r.get("v2", 0.0), r.get("v3", 0.0)],
+                        [_win_a1[0].get("v1", 0.0), _win_a1[0].get("v2", 0.0), _win_a1[0].get("v3", 0.0)]) for r in _win_a1)
+    if _moved <= 0.05:
+        return "fail", f"{pref}_actor1_no_movement_in_1000_2800ms_window"
     stop_pos_a1 = [post_stop_a1[0].get("v1", 0.0), post_stop_a1[0].get("v2", 0.0), post_stop_a1[0].get("v3", 0.0)]
     for r in post_stop_a1[1:]:
         if float(r.get("v4", 0.0)) > 0.05 or _dist3([r.get("v1", 0.0), r.get("v2", 0.0), r.get("v3", 0.0)], stop_pos_a1) > 0.1:
@@ -1860,13 +1901,16 @@ def _eval_tom_03(bundle, ops, hellos, fixture, ctx):
     # vinculadas, derivadas de esas mismas filas.
     _audit_bindings = _binding_rows(audit)
     enumerated_keys = {key for _act, key in _audit_bindings}
-    if not audit["read_rows"] or (action_name, expected_def) not in _audit_bindings:
+    # La auditoria enumera todas las candidatas: una fila por alternativa, con `key_name` vacio
+    # si no hay vinculacion. Cada candidata tiene que aparecer; sin su fila no hay enumeracion.
+    if not audit["read_rows"] or (action_name, expected_def) not in _audit_bindings \
+            or any(k not in enumerated_keys for k in candidates):
         return _chk("TOM-03", "missing", reason="audit_candidates_not_enumerated")
 
     # Conflictos recalculados de las vinculaciones observadas (no de contadores ni CSV de la sonda).
     conflicts = {}
     for act, key in _binding_rows(audit):
-        if act != action_name and key in candidates:
+        if act and act != action_name and key in candidates:
             conflicts.setdefault(key, set()).add(act)
     free = [k for k in candidates if k not in conflicts]
     if expected_def in conflicts:
@@ -2210,9 +2254,17 @@ def _correlate_and_verify_b6_reset_obs(obs_rows, fixture):
         if _dist3(pos_a, exp_mark) >= 1.5:
             return "fail", f"b6_reset_mark_distance_ge_1_5m_{exp_id}"
 
-        if "net_id_low" in rows_a[0] or "net_id_high" in rows_a[0]:
-            if int(rows_a[0].get("net_id_low", 0)) == 0 and int(rows_a[0].get("net_id_high", 0)) == 0:
-                return "fail", f"b6_reset_zero_entity_net_id_{exp_id}"
+        # Identidad fisica del actor: todas las filas que se le atribuyen comparten su
+        # (`net_id_low`, `net_id_high`). Sin ancla suficiente, INCONCLUSO; con identidades
+        # mezcladas, las filas son de entidades distintas y no acreditan al actor.
+        _net_ids = {(int(r.get("net_id_low", 0)), int(r.get("net_id_high", 0)))
+                    for r in rows_a if "net_id_low" in r or "net_id_high" in r}
+        if not _net_ids:
+            return "missing", f"b6_reset_actor_without_net_id_anchor_{exp_id}"
+        if (0, 0) in _net_ids:
+            return "fail", f"b6_reset_zero_entity_net_id_{exp_id}"
+        if len(_net_ids) > 1:
+            return "fail", f"b6_reset_actor_net_id_mismatch_{exp_id}"
 
         obs_wardrobe = {
             r.get("slot_name", ""): r.get("item_class", "")
@@ -2418,31 +2470,43 @@ def _eval_tom_06(bundle, ops, ctx):
     cut_pairs = _pair_cuts(bundle)
 
     # Un armado rechazado exige observacion cruda que cubra el intento y un plazo despues, atribuida
-    # por frame y no por take_id (un observador de segmento vale); sin ella, missing.
+    # por intervalos observados y no por take_id (un observador de segmento vale, tambien si ya
+    # estaba activo antes del intento); sin cobertura suficiente de los dos peers, missing.
     for _op in broken_prep_ops:
         if _op["status"] == "ok":
             continue
         _f0 = int(_op.get("frame_recv", 0))
-        _srv_starts = [j["start_op"]["res_idx"] for j in bundle["srv_obs_jobs"] if j["start_op"]["res_idx"] > _op["res_idx"]]
+        _meta_tids_s = {k[1] for k in bundle["take_metas"]}
+        _seg_jobs = {j["job_id"] for j in bundle["srv_obs_jobs"] if j.get("take_id") not in _meta_tids_s}
         _cand_srv = [r for r in bundle["srv_obs_rows"]
-                     if any(j["job_id"] == r.get("_watch_job_id") and j["start_op"]["res_idx"] > _op["res_idx"]
-                            for j in bundle["srv_obs_jobs"])
+                     if r.get("_watch_job_id") in _seg_jobs
                      and _f0 <= int(r.get("srv_frame", 0)) <= _f0 + 30]
-        # El observador de segmento acompaña al de servidor: su watch de cliente arranca junto a el,
-        # y sus frames caen en la ventana del intento proyectada a `h_ms`.
-        _cand_cli = [r for r in bundle["cli_watch_rows"]
-                     if any(j["job_id"] == r.get("_watch_job_id")
-                            and any(0 <= j["start_op"]["res_idx"] - _ss <= 40 for _ss in _srv_starts)
-                            for j in bundle["cli_watch_jobs"])]
-        if _cand_cli:
-            _tkc = [float(r.get("cli_tick_ms", 0.0)) for r in _cand_cli]
-            _ccal_obs = _fallback_peer_cal(bundle, "client", min(_tkc), max(_tkc))
-            _t_op = float(_op.get("t_result") or 0.0)
-            def _in_win(_r):
-                _p = _project_interval(float(_r.get("cli_tick_ms", 0.0)), float(_r.get("cli_tick_ms", 0.0)), _ccal_obs)[0] \
-                    if _ccal_obs is not None else float(_r.get("cli_tick_ms", 0.0))
+        # El observador de segmento acompaña al de servidor: sus frames caen en la ventana del
+        # intento proyectada a `h_ms`, haya arrancado antes o despues del intento.
+        _t_op = float(_op.get("t_result") or 0.0)
+        # El watch de cliente que vale es el que acompana al observador de servidor que cubre el
+        # intento (arranquen antes o despues el uno del otro): sus inicios estan proximos.
+        _meta_tids = {k[1] for k in bundle["take_metas"]}
+        _by_watch = {}
+        for _r in bundle["cli_watch_rows"]:
+            _by_watch.setdefault(_r.get("_watch_job_id"), []).append(_r)
+        _cand_cli = []
+        for _job_w in bundle["cli_watch_jobs"]:
+            if _job_w.get("take_id") in _meta_tids:
+                continue  # el observador de segmento no es una toma: no tiene `take_meta`
+            _rows_w = _by_watch.get(_job_w["job_id"], [])
+            _tkc = [float(r.get("cli_tick_ms", 0.0)) for r in _rows_w]
+            _ccal_w = _fallback_peer_cal(bundle, "client", min(_tkc), max(_tkc)) if _tkc else None
+            def _in_win(_r, _cal=_ccal_w):
+                _p = _project_interval(float(_r.get("cli_tick_ms", 0.0)), float(_r.get("cli_tick_ms", 0.0)), _cal)[0] \
+                    if _cal is not None else float(_r.get("cli_tick_ms", 0.0))
                 return _t_op - 100.0 <= _p <= _t_op + 1700.0
-            _cand_cli = [r for r in _cand_cli if _in_win(r)]
+            _in = [r for r in _rows_w if _in_win(r)]
+            if len(_in) >= 2:
+                _cand_cli = _in
+                break
+        if not _cand_cli:
+            return _chk("TOM-06", "missing", reason="rejected_arm_without_raw_observation")
         if not _cand_srv or max(int(r.get("srv_frame", 0)) for r in _cand_srv) - min(int(r.get("srv_frame", 0)) for r in _cand_srv) < 20:
             return _chk("TOM-06", "missing", reason="rejected_arm_without_raw_observation")
         if any(r.get("row_kind") == "act_sample" and (float(r.get("v4", 0.0)) > 0.05 or int(r.get("v5", 0)) != 0) for r in _cand_srv) \
@@ -2458,6 +2522,9 @@ def _eval_tom_06(bundle, ops, ctx):
             return _chk("TOM-06", "fail", reason="rejected_arm_rolled_in_raw_rows")
     key_no = s3a["conn_drop_no_effects"]
     ts_no = _get_take_slice(key_no, bundle, ops)
+    if not any(r.get("row_kind") == "act_sample" for r in ts_no["srv_rows"]) \
+            or not any(r.get("row_kind") == "frame_sample" for r in ts_no["cli_rows"]):
+        return _chk("TOM-06", "missing", reason="conn_drop_no_effects_without_raw_observation")
     if any(r.get("row_kind") in ("go_sent", "dispatch") for r in ts_no["arm_rows"]):
         return _chk("TOM-06", "fail", reason="conn_drop_no_effects_emitted_go_or_dispatch")
     if any(r.get("row_kind") == "act_sample" and r.get("subject_id") == "actor_1" and float(r.get("v4", 0.0)) > 0.05 for r in ts_no["srv_rows"]) \
@@ -2555,6 +2622,9 @@ def _eval_tom_06(bundle, ops, ctx):
 
     for stop_case in ("stop_before_go", "double_stop_at_go", "stop_at_600ms"):
         ts_st = _get_take_slice(s3a[stop_case], bundle, ops)
+        if not any(r.get("row_kind") == "act_sample" for r in ts_st["srv_rows"]) \
+                or not any(r.get("row_kind") == "frame_sample" for r in ts_st["cli_rows"]):
+            return _chk("TOM-06", "missing", reason=f"{stop_case}_without_raw_observation")
         t_state, t_row = _take_terminal(ts_st, bundle)
         if t_state == "duplicate":
             return _chk("TOM-06", "fail", reason=f"{stop_case}_duplicate_take_terminal")
@@ -2831,23 +2901,47 @@ def _eval_tom_07(bundle, ops, ctx, hellos=None):
     if res is not None:
         return _chk("TOM-07", res[0], reason=res[1])
 
-    # T6/S4: la secuencia se reconstruye por epoch en TODA la corrida (TAKE_STATE y el cur_seq del
-    # acuse): +1 por transicion observada; solo se repite al republicar la misma instantanea. Se
-    # contrasta al final para que cada caso de S3b/S3c de su propio `detail` antes que el global.
+    # T6 (brief:365, :17, :70, :360, :370-371): `state_seq` sube en 1 en cada transicion de toma
+    # (armada, rodando y terminal) del epoch. El terminal `hombre_muerto` no se puede publicar
+    # (lease vencido al emitirse), asi que entre instantaneas observadas se admiten huecos: cada
+    # una lleva la base mas las transiciones hasta ella, publicadas o no. Recibir no es aplicar:
+    # una recepcion con `seq` menor que la aplicada es correcta si el cliente no la aplica, lo
+    # que se contrasta con su `status`, su cache y su camara en cada caso; aqui solo se exige que
+    # la progresion aplicada por (epoch, toma) sea coherente y que un `seq` no nombre dos
+    # instantaneas distintas de la misma toma.
     _seq_rows = []
     for _r in bundle["cli_watch_rows"]:
         if _r.get("row_kind") in ("take_state_recv", "ack_recv"):
             _seq_rows.append((float(_r.get("cli_tick_ms", 0.0)), int(_r.get("ack_cur_epoch_n", 0)), int(_r.get("aux_n", 0)),
                               (_r.get("ack_cur_take_id"), _r.get("ack_cur_state"), _r.get("ack_cur_origin"))))
     _seq_rows.sort(key=lambda x: x[0])
-    _last = {}
+    _by_seq = {}
+    _applied = {}
+    _term_seq = {}
     for _tick_s, _ep, _sq, _snap in _seq_rows:
-        if _ep in _last:
-            _lsq, _lsnap = _last[_ep]
-            if _sq < _lsq or (_sq == _lsq and _snap != _lsnap) or (_sq > _lsq and _snap != _lsnap and _sq != _lsq + 1) \
-                    or (_sq > _lsq and _snap == _lsnap):
-                return _chk("TOM-07", "fail", reason="state_seq_not_plus_one_per_transition_in_epoch")
-        _last[_ep] = (_sq, _snap)
+        if _sq <= 0:
+            return _chk("TOM-07", "fail", reason="state_seq_not_plus_one_per_transition_in_epoch")
+        _kseq = (_ep, _snap[0], _sq)
+        if _kseq in _by_seq and _by_seq[_kseq] != _snap:
+            return _chk("TOM-07", "fail", reason="state_seq_not_plus_one_per_transition_in_epoch")
+        _by_seq[_kseq] = _snap
+        _kt = (_ep, _snap[0])
+        if _snap[1] == "parada":
+            _term_seq[_kt] = max(_sq, _term_seq.get(_kt, 0))
+        if _kt in _term_seq and _snap[1] == "rodando" and _sq < _term_seq[_kt]:
+            # Instantanea vieja recibida tras el terminal de su toma: solo es violacion si el
+            # cliente la aplica, y eso lo declara su `status` (cache con ese `seq` y rodando).
+            for _op in ops:
+                if _op["verb"] == "take_cam_prep" and _op["args_s"].get("op") == "status" \
+                        and _op["read_s"].get("cli_cached_take_id") == _snap[0] \
+                        and _op["read_s"].get("cli_cached_state") == "rodando" \
+                        and int(_op["read_n"].get("cli_state_seq", -1)) == _sq:
+                    return _chk("TOM-07", "fail", reason="state_seq_stale_snapshot_applied_by_client")
+            continue
+        if _kt in _applied and _sq < _applied[_kt][0] and _snap != _applied[_kt][1]:
+            continue  # recepcion vieja no aplicada: la juzgan el status, la cache y la camara
+        if _kt not in _applied or _sq >= _applied[_kt][0]:
+            _applied[_kt] = (_sq, _snap)
 
     return _chk("TOM-07", "pass")
 
@@ -3126,7 +3220,13 @@ def _slice_srv_extent(tslice):
 
 
 def _slice_cli_extent(tslice):
-    return _frame_extent(tslice["cli_rows"], "cli_frame", "cli_tick_ms")
+    # Un acuse o un envio registrado en el watch de esta toma (de su par o de otro) no alarga
+    # su ventana ni su calibracion: la extension sale de sus frames y sus recepciones propias.
+    tid = tslice.get("take_id", "")
+    rows = [r for r in tslice["cli_rows"]
+            if r.get("row_kind") in ("frame_sample", "go_recv", "go_deliver", "key_edge", "cli_safety_exit")
+            or (r.get("row_kind") == "take_state_recv" and r.get("ack_cur_take_id") == tid)]
+    return _frame_extent(rows, "cli_frame", "cli_tick_ms")
 
 
 def _calibrate_take(bundle, tslice, stage, rep):
@@ -3378,7 +3478,13 @@ def _verify_lease_discipline(cw, bc, tslice, lease_ms, hold_ms=2000.0, bundle=No
     # Vencimiento como intervalo (D1): [tick_s + lease, tick_s + held_ms + lease + entrega]. La incertidumbre
     # es la espera real del poll (`held_ms` del puente); la entrega se estima del propio registro del poll.
     _held = float(bc.get("last_ok_held_ms", 0.0) or 0.0)
-    _deliv = max(0.0, float(bc["last_ok_t"]) - (float(bc["last_ok_tick"]) + _held))
+    # El vencimiento se calcula en el reloj del peer (F0.3-0:84, V4 :631): `last_ok_t` es `h_ms`
+    # del arnes y nunca se resta de un tick del peer. La cota superior solo suma, en el reloj del
+    # peer, la espera del poll y el ancho de su calibracion (incertidumbre de proyeccion).
+    _cal_peer = None
+    if bundle is not None:
+        _cal_peer = _fallback_peer_cal(bundle, bc["peer"], float(bc["last_ok_tick"]), float(bc["last_ok_tick"]))
+    _deliv = float(_cal_peer["width"]) if _cal_peer is not None else 0.0
     expire = float(bc["last_ok_tick"]) + float(lease_ms)
     expire_hi = float(bc["last_ok_tick"]) + _held + float(lease_ms) + _deliv
     reconn = float(bc["reconnect_tick"])
@@ -3403,13 +3509,9 @@ def _verify_lease_discipline(cw, bc, tslice, lease_ms, hold_ms=2000.0, bundle=No
                 return "fail", "rpc_emitted_after_lease_expiry_proven_by_reception"
     if peer == "server":
         if not any(r.get("row_kind") == "rpc_emit" for r in tslice["srv_rows"]):
-            # Sin `rpc_emit` crudo, una recepcion del cliente tras el vencimiento y dentro del corte
-            # prueba la emision (C6): no es evidencia ausente, es violacion acreditada por recepcion.
-            if any(r.get("row_kind") in ("take_state_recv", "ack_recv")
-                   and r.get("ack_cur_state") == "parada" and r.get("ack_cur_origin") == "hombre_muerto"
-                   and expire < float(r.get("cli_tick_ms", 0.0)) < reconn
-                   for r in tslice["cli_rows"]):
-                return "fail", "rpc_emitted_after_lease_expiry_proven_by_reception"
+            # Sin `rpc_emit` crudo no hay emision del servidor que contrastar: la recepcion del
+            # cliente se compara con el corte del cliente (rama de arriba, proyectada a `h_ms`),
+            # nunca con el vencimiento del servidor en el tick del cliente. Falta evidencia.
             return "missing", "missing_rpc_emit_evidence_in_cut_window"
         for r in tslice["arm_rows"]:
             if r.get("row_kind") in ("go_sent", "dispatch") and expire_hi < float(r.get("srv_tick_ms", 0.0)) < reconn:
@@ -3477,6 +3579,30 @@ def _tom07_ui_negatives(bundle, ops):
         return "fail", "s3b_menu_blocker_not_observed_open"
     if not any(op["args_s"].get("ui_blocker") == "chat" and int(op["read_n"].get("chat_open_b", 0)) == 1 for op in blocker_ops):
         return "fail", "s3b_chat_blocker_not_observed_open"
+    # Cada pulsacion se correlaciona con el bloqueador abierto en ese momento (la ultima orden
+    # `set_ui_blocker` entregada antes de la tecla, en `h_ms`), no con cualquier orden de la
+    # corrida, y con una toma realmente activa (armada y rodando, no un bit de frame).
+    _nk_key = _case_keys(bundle, ("S3b",)).get("no_take_keys")
+    if _nk_key is not None:
+        _ts_nk = _get_take_slice(_nk_key, bundle, ops)
+        _active = _ts_nk["arm_job"] is not None and any(r.get("row_kind") == "go_sent" for r in _ts_nk["arm_rows"])
+        if not _active:
+            return "fail", "s3b_ui_negative_without_active_take"
+        _nk_cal = _fallback_peer_cal(bundle, "client",
+                                     min([float(r.get("cli_tick_ms", 0.0)) for r in _ts_nk["cli_rows"]] or [0.0]),
+                                     max([float(r.get("cli_tick_ms", 0.0)) for r in _ts_nk["cli_rows"]] or [0.0]))
+        if _nk_cal is None:
+            return "missing", "s3b_ui_negative_without_clock_calibration"
+        for _det, _want in (("ignored_menu", "menu"), ("ignored_chat", "chat")):
+            _edges_nk = [r for r in _ts_nk["cli_rows"] if r.get("row_kind") == "key_edge" and r.get("detail") == _det]
+            if not _edges_nk:
+                return "missing", f"s3b_missing_{_det}"
+            _et_nk = float(_edges_nk[0].get("cli_tick_ms", 0.0))
+            _eh_nk = _project_interval(_et_nk, _et_nk, _nk_cal)[1] if _nk_cal is not None else _et_nk
+            _before_ops = sorted([op for op in blocker_ops if op.get("t_result") is not None and float(op["t_result"]) <= _eh_nk],
+                                 key=lambda o: float(o["t_result"]))
+            if not _before_ops or _before_ops[-1]["args_s"].get("ui_blocker") != _want:
+                return "fail", f"s3b_ui_negative_blocker_not_open_at_key_{_want}"
     # C13: menu/chat se acreditan con snapshots crudos antes/despues y una toma activa, no con la etiqueta.
     _nk_rows = [r for r in bundle["cli_watch_rows"] if r.get("_watch_take_id", "").endswith("nokeys")]
     _nk_frames = sorted([r for r in _nk_rows if r.get("row_kind") == "frame_sample"], key=lambda r: int(r.get("cli_frame", 0)))
@@ -3493,8 +3619,9 @@ def _tom07_ui_negatives(bundle, ops):
             return "fail", "s3b_ui_negative_without_active_take"
         if _frame_bits(_before[-1]) != _frame_bits(_after[0]) or _frame_bits(_after[0])[2]:
             return "fail", "s3b_ui_negative_raw_snapshots_differ"
-        # Todos los frames hasta un plazo posterior a la tecla, con el mismo estado y sin pendiente.
-        _win = [r for r in _nk_frames if _et <= float(r.get("cli_tick_ms", 0.0)) <= _et + 500.0]
+        # Todos los frames hasta un plazo posterior a la tecla, con el mismo estado y sin
+        # pendiente. El plazo es el del control del brief (< 1 s), no una ventana inventada.
+        _win = [r for r in _nk_frames if _et <= float(r.get("cli_tick_ms", 0.0)) <= _et + 1000.0]
         for _r in _win:
             if int(_r.get("sandbox_cam_active_b", 0)) != 1 or int(_r.get("hud_hidden_b", 0)) != 1 \
                     or int(_r.get("quickbar_hide_flag_b", 0)) != 1 or int(_r.get("quickbar_widget_visible_b", 1)) != 0 \
@@ -3613,7 +3740,19 @@ def _tom07_rejection_case(bundle, ops, rej, case_id, prior_key):
         _acks_all = [r for r in bundle["cli_watch_rows"]
                      if r["_gen"] == gen and r.get("row_kind") == "ack_recv"
                      and r.get("ack_req_take_id") == pair_tid and int(r.get("ack_req_epoch_n", 0)) == req_epoch]
-        if _acks_all:
+        # El acuse `repeat_terminal` del par, posterior al terminal de su guardiana (al restaurar
+        # `dir_main`), es la primera causa de cierre de #33 (brief:357, :434): cierra el pendiente
+        # en ese instante y no es un acuse indebido. Su fila de servidor tiene que existir y ser
+        # tambien posterior al terminal; cualquier otro acuse del par si es violacion.
+        _term_tick = float(term.get("v2", 0.0))
+        _ack_closure = None
+        for _ack in sorted(_acks_all, key=lambda r: float(r.get("cli_tick_ms", 0.0))):
+            _srv_ack = [r for r in pair_rows if r.get("state_or_origin") == "repeat_terminal"
+                        and int(r.get("v2", -1)) == int(_ack.get("aux_n", -2)) or
+                        (r.get("state_or_origin") == "repeat_terminal" and float(r.get("srv_tick_ms", 0.0)) > _term_tick)]
+            if _ack.get("ack_resp_class") == "repeat_terminal" and _srv_ack:
+                _ack_closure = float(_ack.get("cli_tick_ms", 0.0))
+                break
             return "fail", f"{pref}_rejected_pair_received_an_ack"
         if any(r.get("state_or_origin") not in ("rejected", "repeat_terminal") for r in pair_rows):
             return "fail", f"{pref}_server_accepted_or_answered_a_rejected_pair"
@@ -3634,8 +3773,12 @@ def _tom07_rejection_case(bundle, ops, rej, case_id, prior_key):
                         if r["_gen"] == gen and r.get("row_kind") == "take_state_recv"
                         and int(r.get("ack_cur_epoch_n", 0)) > req_epoch
                         and float(r.get("cli_tick_ms", 0.0)) >= _first_sent_t)
-        _closure_t = _newer[0] if _newer else None
-        _live = [r for r in _sent_sorted if _closure_t is None or float(r.get("cli_tick_ms", 0.0)) <= _closure_t + 350.0]
+        # Causas de cierre del par (brief:432-439, :452): su acuse o ver un epoch mas nuevo. Lo
+        # decide el reloj del emisor: un envio anterior a ver la causa iba en vuelo y no viola;
+        # uno posterior al cierre si (sin tolerancia inventada).
+        _closures = [t for t in (_newer[0] if _newer else None, _ack_closure) if t is not None]
+        _closure_t = min(_closures) if _closures else None
+        _live = [r for r in _sent_sorted if _closure_t is None or float(r.get("cli_tick_ms", 0.0)) <= _closure_t]
         if _closure_t is not None and len(_live) != len(_sent_sorted):
             return "fail", f"{pref}_rejected_pair_retries_after_new_epoch"
         # La cadencia se exige dentro de cada segmento observado; entre guardianas hay huecos sin
@@ -3659,6 +3802,18 @@ def _tom07_rejection_case(bundle, ops, rej, case_id, prior_key):
         _pend_end = _closure_t if _closure_t is not None else (
             max(float(r.get("cli_tick_ms", 0.0)) for r in _frames_r) if _frames_r else _press_t)
         _frames_win = [r for r in _frames_r if _press_t <= float(r.get("cli_tick_ms", 0.0)) <= _pend_end]
+        # Pendientes solapados (T14, brief:439): el bit `pending_stop_b` es unico para todos los
+        # pares. Si otro par tiene su pendiente vivo en esta ventana y el bit ya estaba a 1 antes
+        # de la pulsacion de este caso (sin transicion de apertura que lo atribuya a este par),
+        # los campos no separan los pendientes: `missing`, nunca `pass` ni `fail`.
+        _other_live = any(
+            r.get("row_kind") == "rpc_stop_sent" and r.get("detail") not in ("", pair_tid)
+            and _press_t <= float(r.get("cli_tick_ms", 0.0)) <= _pend_end
+            for r in bundle["cli_watch_rows"] if r["_gen"] == gen)
+        _pre_frames = [r for r in _frames_r if float(r.get("cli_tick_ms", 0.0)) < _press_t]
+        if _other_live and _pre_frames and _frame_bits(_pre_frames[-1])[2] \
+                and not any(not _frame_bits(r)[2] for r in _frames_win[:1]):
+            return "missing", f"{pref}_rejected_pair_pending_of_other_pair_not_separable"
         if not any(_frame_bits(r)[2] for r in _frames_win):
             return "fail", f"{pref}_rejected_pair_pending_not_open"
         if any(not _frame_bits(r)[2] for r in _frames_win):
@@ -3682,7 +3837,12 @@ def _tom07_rejection_case(bundle, ops, rej, case_id, prior_key):
     if int(snap["read_n"].get("transitions_n", 0)) != 0 or snap["read_s"].get("take_state") != "rodando":
         return "fail", f"{pref}_guardian_not_intact_in_server_snapshot"
     if case_id != "old_take_same_epoch":
-        rejected_rows = sum(1 for r in slice_pair_rows if r.get("state_or_origin") == "rejected")
+        # El contador del `status` es el de cuando se lee (brief:353; T10 :385-388; T2 :344):
+        # filas `key_rpc` del par recibidas antes de la lectura, con el `recv_ms` del `status`
+        # en el reloj del servidor. Los reintentos posteriores no cuentan.
+        _read_tick = float(snap.get("recv_ms", 0.0) or 0.0)
+        rejected_rows = sum(1 for r in pair_rows if r.get("state_or_origin") == "rejected"
+                            and float(r.get("srv_tick_ms", 0.0)) <= _read_tick)
         if int(snap["read_n"].get("srv_key_rpc_rejected_n", 0)) != rejected_rows:
             return "fail", f"{pref}_server_rejected_counter_differs_from_raw_record_count"
     if case_id in ("other_director_c1", "other_director_c2"):
@@ -3695,7 +3855,9 @@ def _tom07_rejection_case(bundle, ops, rej, case_id, prior_key):
             or rs.get("payload_sender_id") != want_payload
         ):
             return "fail", f"{pref}_engine_uid_or_payload_precondition_invalid"
-        rejected_rows = sum(1 for r in slice_pair_rows if r.get("state_or_origin") == "rejected")
+        _read_tick2 = float(snap.get("recv_ms", 0.0) or 0.0)
+        rejected_rows = sum(1 for r in pair_rows if r.get("state_or_origin") == "rejected"
+                            and float(r.get("srv_tick_ms", 0.0)) <= _read_tick2)
         if int(snap["read_n"].get("srv_key_rpc_rejected_n", 0)) != rejected_rows:
             return "fail", f"{pref}_server_rejected_counter_differs_from_raw_record_count"
 
@@ -3951,9 +4113,24 @@ def _tom07_stale_notify(bundle, ops, key_a, key_b):
     # el reloj del cliente), con camara activa, HUD y barra ocultos y sin pendiente; una suelta sin
     # reactivar tambien es efecto del NOTIFY viejo.
     _first_act = next((int(r.get("cli_frame", 0)) for r in _bf if int(r.get("sandbox_cam_active_b", 0)) == 1), None)
+    # El terminal de B en el cliente es el suyo: su terminal crudo proyectado, o una recepcion
+    # con `ack_cur_take_id == B` y su epoch. Nunca la recepcion `parada` de otro par.
+    _b_epoch = int(ts_b["meta"].get("srv_epoch", 0) or 0)
     _stop_recvs = [float(r.get("cli_tick_ms", 0.0)) for r in ts_b["cli_rows"]
-                   if r.get("row_kind") == "take_state_recv" and r.get("ack_cur_state") == "parada"]
-    _term_cli = min(_stop_recvs) if _stop_recvs else float("inf")
+                   if r.get("row_kind") == "take_state_recv" and r.get("ack_cur_state") == "parada"
+                   and r.get("ack_cur_take_id") == key_b[1]
+                   and (not _b_epoch or int(r.get("ack_cur_epoch_n", 0)) == _b_epoch)]
+    if _stop_recvs:
+        _term_cli = min(_stop_recvs)
+    else:
+        _tst_b, _trow_b = _take_terminal(ts_b, bundle)
+        _srv_cal_b = _fallback_peer_cal(bundle, "server", float(_trow_b.get("v2", 0.0)), float(_trow_b.get("v2", 0.0)), gen=key_b[0]) if _tst_b == "ok" else None
+        _cli_cal_b = _fallback_peer_cal(bundle, "client", min([float(r.get("cli_tick_ms", 0.0)) for r in _bf] or [0.0]),
+                                        max([float(r.get("cli_tick_ms", 0.0)) for r in _bf] or [0.0])) if _bf else None
+        if _srv_cal_b is None or _cli_cal_b is None:
+            return "missing", "stale_take_b_terminal_without_identity_anchor"
+        _h_lo, _h_hi = _project_interval(float(_trow_b.get("v2", 0.0)), float(_trow_b.get("v2", 0.0)), _srv_cal_b)
+        _term_cli = _h_hi - float(_cli_cal_b["theta_lo"])
     for _r in _bf:
         if _first_act is None or int(_r.get("cli_frame", 0)) < _first_act \
                 or float(_r.get("cli_tick_ms", 0.0)) > _term_cli:
@@ -4019,14 +4196,47 @@ def _tom07_epoch_cases(bundle, ops, k1, k2, label, restarted_by_process):
     if t_state != "missing":
         _so = str(_row.get("state_or_origin", ""))
         if _so.startswith("terminada"):
-            pass
-        elif _so.startswith("parada:") and any(
-                op["verb"] == "take_stop" and op["status"] == "ok" and op["args_s"].get("take_id") == k2[1]
-                for op in ops):
-            pass
+            # Fin natural: solo tras acreditar su duracion y su ejecucion; la etiqueta no basta.
+            if float(_row.get("v3", 0.0)) < 4000.0 or not any(
+                    r.get("row_kind") in ("act_sample", "director_sample") for r in t2["srv_rows"]):
+                return "fail", f"{label}_new_epoch_take_natural_end_not_accredited"
+        elif _so.startswith("parada:"):
+            # La parada necesita su orden como causa: misma generacion, mismo origen que el
+            # terminal y su frame dentro del sobre de la orden, como en S1.
+            _origin = _so.split(":", 1)[1]
+            _linked = any(
+                op["verb"] == "take_stop" and op["status"] == "ok" and op["gen"] == k2[0]
+                and op["args_s"].get("take_id") == k2[1] and op["args_s"].get("origin") == _origin
+                and int(op.get("frame_recv", -1)) <= int(_row.get("v1", -2)) <= int(op.get("frame_done", -1))
+                for op in ops)
+            if not _linked:
+                return "fail", f"{label}_new_epoch_take_stopped_by_old_retry"
         else:
             return "fail", f"{label}_new_epoch_take_stopped_by_old_retry"
-    if any(r.get("row_kind") in ("ack_recv", "rpc_stop_sent") for r in t2["cli_rows"]):
+    # Reintentos viejos (brief:432-439, :452): cada `rpc_stop_sent` se atribuye a su par por
+    # `retry_seq` y el `key_rpc.v1` del servidor. Hay contaminacion solo si un reintento del par
+    # viejo es posterior a la primera recepcion del epoch nuevo en el cliente, o hay un efecto
+    # del par nuevo. Si no se puede atribuir, `missing`.
+    _new_epoch = None
+    _recvs_new = [float(r.get("cli_tick_ms", 0.0)) for r in t2["cli_rows"]
+                  if r.get("row_kind") == "take_state_recv" and int(r.get("ack_cur_epoch_n", 0)) > 0]
+    if _recvs_new:
+        _new_epoch = min(_recvs_new)
+    _srv_seqs = {}
+    for _kr in bundle["srv_obs_rows"]:
+        if _kr["_gen"] == k2[0] and _kr.get("row_kind") == "key_rpc" and _kr.get("subject_id") == k2[1]:
+            _srv_seqs[int(_kr.get("v2", -1))] = int(_kr.get("v1", 0))
+    _old_epoch = int(_srv_seqs[min(_srv_seqs)]) if _srv_seqs else None
+    for _sr in [r for r in t2["cli_rows"] if r.get("row_kind") == "rpc_stop_sent"]:
+        _sent_t = float(_sr.get("cli_tick_ms", 0.0))
+        _seq_r = int(_sr.get("aux_n", -1))
+        if _new_epoch is not None and _sent_t > _new_epoch:
+            return "fail", f"{label}_new_epoch_take_contaminated_by_old_retry"
+        if _seq_r not in _srv_seqs:
+            if _new_epoch is None or _sent_t <= _new_epoch:
+                return "missing", f"{label}_old_retry_not_attributable_to_a_pair"
+            return "fail", f"{label}_new_epoch_take_contaminated_by_old_retry"
+    if any(r.get("row_kind") == "ack_recv" for r in t2["cli_rows"]):
         return "fail", f"{label}_new_epoch_take_contaminated_by_old_retry"
     if any(r["_gen"] == k2[0] and r.get("row_kind") == "key_rpc" and r.get("subject_id") == k2[1] and r.get("state_or_origin") == "accepted"
            for r in bundle["srv_obs_rows"]):
