@@ -1910,48 +1910,107 @@ def _cadence_gap_detail(cad: dict) -> str:
 
 
 def _cadence_deadline_detail(cad: dict) -> str:
-    """Ronda 9 (Sol 3, cambio 4 de Sol): cada vencimiento de la pagina 0 tiene su consulta, con la tolerancia aplicada a
-    cada vencimiento y no a cada hueco, para que no se acumule.
+    """Ronda 9 (Sol 3, cambio 4 de Sol) y ronda 10 (hallazgo 1 de Sol sobre 7573d0d, la fase de los vencimientos): cada
+    vencimiento de una misma serie de 5000 ms tiene su consulta de la pagina 0, con la tolerancia aplicada a cada
+    vencimiento y no a cada hueco, para que no se acumule, y la fase de la serie es libre dentro del primer periodo.
 
     El brief fija el periodo de los sondeos (5000 ms, §4 S1, :110) y el runner lo cumple por plazo fijo en su reloj, el
     del bridge (contrato de la r7). La fase no la fija: el runner empieza a sondear cuando tiene el job, desde el
-    resultado de env_watch_start (S). Asi que los vencimientos son absolutos a partir de la primera consulta de la pagina
-    0 en running, e_1, que tiene que llegar en el primer vencimiento (e_1 - S <= 5000 ms + la tolerancia; si no, falta la
-    primera: el mismo detalle que el hueco de la r8): D_k = e_1 + 5000 k. Cada D_k cuya ventana se cerro antes de que se
-    encolara la primera consulta terminal (D_k + tolerancia < su encolado) tiene una consulta de la pagina 0 en running,
-    del trabajo y con su respuesta acreditada (_watch_job_read_cadence), encolada en [D_k - tolerancia, D_k +
-    tolerancia]. Si no, falta: missing running_job_read_cadence_gap_after_N (N: consultas encoladas antes de esa
-    ventana), nunca pass.
+    resultado de env_watch_start (S). Regla de la r10: existe una fase comun phi tal que
+    - S <= phi <= S + 5000 ms + la tolerancia: el primer vencimiento cae en el primer periodo desde el arranque, con la
+      cota que la r9 daba a la primera consulta. La primera consulta en running, e_1, sigue acotada como en la r9 y en
+      el hueco de la r8: si e_1 - S pasa de 5000 ms y la tolerancia, falta la primera
+      (running_job_read_cadence_gap_after_0);
+    - cada vencimiento D_k = phi + 5000 k (k >= 0) cuya ventana se cerro antes de que se encolara la primera consulta
+      terminal (D_k + tolerancia < su encolado: el criterio de fin de la r9) tiene una consulta de la pagina 0 en
+      running, del trabajo y con su respuesta acreditada (_watch_job_read_cadence), encolada en [D_k - tolerancia, D_k +
+      tolerancia]. Cada vencimiento tiene la suya: con la tolerancia por debajo de medio periodo, las ventanas de una
+      misma phi no se solapan, asi que una consulta no sirve a dos vencimientos.
+    Si no existe ninguna phi, falta: missing running_job_read_cadence_gap_after_N, nunca pass. N se cuenta como en la
+    r9: las consultas encoladas antes de la ventana del primer vencimiento sin consulta de la serie que sale de la
+    primera consulta (phi = e_1). Esa serie es una de las candidatas, asi que, si no vale ninguna phi, tampoco vale
+    ella.
 
-    Por que no desde S + 5000 k (la lectura literal del encargo): con esa fase, las trazas honestas de la suite que
-    sondean con otra fase dentro del periodo (r7_drift_0p8_retail_reads_at_5000k_plus_2600, consultas en S + 2593 +
-    5000 k, y la B1 de N1 de la pasada conf6) se quedarian sin consulta en el primer vencimiento y darian INCONCLUSO
-    sobre evidencia valida. Con la fase de la primera consulta ninguna traza honesta de la suite ni de la bateria cambia
-    (_encargo/r9/analiza_cadencia.py) y la holgura sigue sin acumularse: a lo sumo una tolerancia en la primera.
+    Por que (Sol, conf8 sobre 7573d0d, hallazgo 1 y «Fase de los vencimientos»): la r9 anclaba la fase en la primera
+    consulta (D_k = e_1 + 5000 k), y una primera que llega tarde dentro de su tolerancia arrastra todos los
+    vencimientos. En diag, con plazos S + 5000 k, la primera desplazada +900 ms y la tercera -500 ms (S + 5900, 10000,
+    14500, 20000...), con los resultados en orden y una sola orden en vuelo, la r9 esperaba la tercera en S + 15900 y
+    daba missing(running_job_read_cadence_gap_after_3): un INCONCLUSO falso sobre evidencia valida, porque con phi en
+    [S + 4900, S + 5500] cada vencimiento tiene su consulta a 1000 ms o menos. Una fase libre dentro del primer periodo
+    es compatible con el brief (:110, :143) si existe una fase comun compatible con todas las ventanas. La lectura
+    literal, S + 5000 k (phi = S), daria INCONCLUSO en trazas honestas que sondean con otra fase dentro del periodo
+    (_encargo/r9/cual_rompe_s_salida.txt).
+
+    Lo que la r9 aceptaba se sigue aceptando: primero se mira la serie de la r9 (phi = e_1, con su mismo calculo), y si
+    cubre cada vencimiento no hace falta buscar; es una fase comun (si e_1 < S, tambien lo es e_1 mas los periodos
+    enteros que la lleven a [S, S + 5000]). Si no la cubre, se busca phi de forma exacta, sin barrido. Para una
+    asignacion de consultas a vencimientos, las phi validas son la interseccion de los intervalos [e - 5000 k - tol,
+    e - 5000 k + tol] con [S, S + 5000 + tol] y con el tramo en que el numero de vencimientos exigidos no cambia (cambia
+    en phi = encolado terminal - tol - 5000 k). Si esa interseccion no es vacia, contiene su extremo inferior, que es S
+    o uno de esos puntos. Basta, pues, con probar cada extremo que cae en [S, S + 5000 + tol], con aritmetica exacta:
+    Fraction convierte cada t_ms sin redondeo.
 
     La tolerancia es la de la r8 (_RUNNING_READ_ENQUEUE_TOL_MS, 1000 ms: la cota de un frame del brief, slice_max_dt_ms
-    <= 1000, ENV-02(c), :143), ahora por vencimiento. Cubre el retraso con que el runner despierta y encola, y que las
-    ayudas sinteticas sellen el encolado en el tick del frame que procesa la consulta (hasta un frame de 1000 ms despues
-    de su plazo). Con un periodo de 5900 ms la consulta k llega 900 k ms tarde y el tercer vencimiento ya queda sin
-    consulta; la r8, que aplicaba la tolerancia a cada hueco, lo acumulaba durante los cinco minutos. Una consulta de
-    otra pagina no cuenta (_job_read_is_page_0). La regla del hueco de la r8 (_cadence_gap_detail) se sigue aplicando."""
+    <= 1000, ENV-02(c), :143), por vencimiento. Cubre el retraso con que el runner despierta y encola, y que las ayudas
+    sinteticas sellen el encolado en el tick del frame que procesa la consulta. Con un periodo de 5900 ms hay menos
+    consultas que vencimientos y no vale ninguna phi; la r8, que aplicaba la tolerancia a cada hueco, la acumulaba
+    durante los cinco minutos. Una consulta de otra pagina no cuenta (_job_read_is_page_0). La regla del hueco de la r8
+    (_cadence_gap_detail) se sigue aplicando."""
     start = cad.get("start_t_ms")
     term = cad.get("terminal_enq_t_ms")
     enqs = [float(m[2]) for m in cad["running"]]
     if start is None or term is None or not enqs or not math.isfinite(float(term)):
         return ""
     tol = _RUNNING_READ_ENQUEUE_TOL_MS
+    period = _RUNNING_READ_CADENCE_MS
     first = enqs[0]
-    if first - float(start) > _RUNNING_READ_CADENCE_MS + tol:
+    if first - float(start) > period + tol:
         return "running_job_read_cadence_gap_after_0"
+    # La serie de la r9 (phi = e_1), con su mismo calculo: si cubre cada vencimiento, pass; si no, da el detalle.
+    detail = ""
     k = 1
     while True:
-        due = first + _RUNNING_READ_CADENCE_MS * k
+        due = first + period * k
         if due + tol >= float(term):
-            return ""
+            break
         if not any(due - tol <= e <= due + tol for e in enqs):
-            return f"running_job_read_cadence_gap_after_{sum(1 for e in enqs if e < due - tol)}"
+            detail = f"running_job_read_cadence_gap_after_{sum(1 for e in enqs if e < due - tol)}"
+            break
         k += 1
+    if not detail or not math.isfinite(float(start)) or not all(math.isfinite(e) for e in enqs):
+        return detail
+    # Ronda 10: otra fase comun en [S, S + 5000 + tol], probada en los extremos de los intervalos, sin redondeo.
+    from fractions import Fraction
+
+    q = sorted(Fraction(e) for e in enqs)
+    p_f, tol_f, end_f = Fraction(period), Fraction(tol), Fraction(float(term))
+    lo = Fraction(float(start))
+    hi = lo + p_f + tol_f
+
+    def every_deadline_has_its_read(phi: Fraction) -> bool:
+        i = 0
+        n = 0
+        while phi + p_f * n + tol_f < end_f:
+            due_f = phi + p_f * n
+            while i < len(q) and q[i] < due_f - tol_f:
+                i += 1
+            if i == len(q) or q[i] > due_f + tol_f:
+                return False
+            i += 1  # la consulta de este vencimiento no sirve a otro
+            n += 1
+        return True
+
+    cands = {lo, hi}
+    for e in q:
+        for n in range(max(0, math.ceil((e - tol_f - hi) / p_f)), math.floor((e + tol_f - lo) / p_f) + 1):
+            cands.update(c for c in (e - p_f * n - tol_f, e - p_f * n + tol_f) if lo <= c <= hi)
+    for n in range(max(0, math.ceil((end_f - tol_f - hi) / p_f)), math.floor((end_f - tol_f - lo) / p_f) + 1):
+        c = end_f - tol_f - p_f * n
+        if lo <= c <= hi:
+            cands.add(c)
+    if any(every_deadline_has_its_read(phi) for phi in sorted(cands)):
+        return ""
+    return detail
 
 
 def _window_result_nums(idx: dict, set_op_id: str | None) -> list[dict]:

@@ -3068,6 +3068,109 @@ def _r9_set_terminal_pages(pdir: Path, end_tick_delta, envelope: dict | None = N
     return hits
 
 
+# --- Ayudas de la ronda 10 ---
+
+
+def _r10_runner_reads(
+    pdir: Path, ops: dict, s1: dict, *, first_deadline_ms: float, jitter_ms=None, period_ms: float = 5000.0
+) -> dict:
+    """Ronda 10 (hallazgo 1 de Sol sobre 7573d0d): el runner de plazo fijo de la r8 (_r8_runner_reads) con el encolado
+    de la consulta j desplazado jitter_ms(j) ms de su plazo d_j = first_deadline_ms + period_ms * j: despierta antes o
+    despues (Sol: +900 ms la primera y -500 ms la tercera), o cambia de fase. La traza se construye ya desplazada, asi
+    que es causal: la orden llega al nucleo en su encolado (el constructor pone el reloj del bridge igual al tick) y se
+    procesa en el primer frame de S1 con tick >= su llegada; su poll y su deliver van 1 ms despues del encolado, y su
+    resultado, 2 ms despues del frame que la procesa. Una sola orden en vuelo, como el runner (F0.3-0, issue_one): cada
+    consulta se encola despues del resultado de la anterior, y la primera, despues del de env_watch_start; si no,
+    AssertionError. La primera que cae en el frame de FINAL o despues ve el trabajo terminado: es la terminal,
+    encolada en su plazo desplazado, y _r8_place_terminal_pages la pone en las paginas terminales. Devuelve los
+    encolados de las consultas en running y el de la terminal, relativos al resultado de env_watch_start (S), y la
+    terminal."""
+    rows = s1["rows"]
+    frames = s1["frames"]
+    final_k = s1["cuts"][-1]
+    job_id = _r8_watch_job_id(pdir, ops)
+    pa_tick = float(_result_num(pdir, ops["preset_a_set_op_id"])["tick_ms"])
+    pa_h = float(_bridge_times(pdir, ops["preset_a_set_op_id"])["enq_t_ms"])
+    start = float(_bridge_times(pdir, ops["watch_op_id"])["res_t_ms"])
+    tb = _BridgeTraceBuilder(op_nonce="a10a10a10a10a10a")
+    tb.seq = 940
+    running_rel: list[float] = []
+    in_flight_until = start
+    j = 0
+    while True:
+        enq = first_deadline_ms + period_ms * j + (float(jitter_ms(j)) if jitter_ms is not None else 0.0)
+        if enq <= in_flight_until:
+            raise AssertionError(f"consulta {j} encolada en {enq} con otra orden en vuelo hasta {in_flight_until}")
+        arrival = pa_tick + (enq - pa_h)
+        k = next((i for i, (_f, t) in enumerate(frames) if t >= arrival), len(frames))
+        if k >= final_k:
+            terminal = {"deadline_ms": enq, "frame": float(frames[final_k][0]), "tick": float(frames[final_k][1])}
+            break
+        frame, done = frames[k]
+        seen = sum(1 for r in rows if float(r["frame"]) <= frame)
+        oid = tb.add_op(
+            verb="job_read",
+            enq_str={"job": job_id},
+            enq_num={"page_n": 0.0},
+            res_str={"job": job_id, "reason": "", "state": "running"},
+            res_num={
+                "page_n": 0.0,
+                "page_size_n": 4.0,
+                "pages_n": float(math.ceil(seen / 4)),
+                "rows_total_n": float(seen),
+                "truncated_b": 0.0,
+            },
+            res_rows=[dict(r) for r in rows[0 : min(4, seen)]],
+            ncol=s_tiempo_eval.ENV_WATCH_COLS,
+            frame_done=int(frame),
+            recv_ms=done,
+            done_ms=done,
+            t_ms=enq,
+        )
+        in_flight_until = enq + (done - arrival) + 2.0
+        for ev in tb.bridge_rows:
+            if ev.get("op_id") == oid and ev["ev"] == "result":
+                ev["t_ms"] = in_flight_until
+        running_rel.append(enq - start)
+        j += 1
+    _insert_bridge_after(pdir, ops["watch_op_id"], tb.bridge_rows)
+    return {"running": running_rel, "terminal_rel": terminal["deadline_ms"] - start, "terminal": terminal}
+
+
+def _r10_partida(
+    pdir: Path, build: str, *, first_after_ms: float, jitter_ms=None, period_ms: float = 5000.0
+) -> tuple[dict, dict]:
+    """Ronda 10: parte con S1 a 10 fps (_r8_partida_s1), las consultas de _r10_runner_reads desde el primer plazo S +
+    first_after_ms y las paginas terminales con el end_tick_ms de FINAL, como lo publica la sonda (MEN 6 de la r9). En
+    offline la parte conserva los sim_*, y ENV-02 no juzga la cadencia, que solo se mira en partida."""
+    ops, s1 = _r8_partida_s1(pdir, build, [100.0] * 3000)
+    start = _bridge_times(pdir, ops["watch_op_id"])["res_t_ms"]
+    reads = _r10_runner_reads(
+        pdir, ops, s1, first_deadline_ms=start + first_after_ms, jitter_ms=jitter_ms, period_ms=period_ms
+    )
+    _r8_place_terminal_pages(pdir, reads["terminal"])
+    _r9_set_terminal_pages(pdir, lambda _page: 0.0)
+    return ops, reads
+
+
+def _r10_cadence(pdir: Path, ops: dict) -> dict:
+    """Ronda 10: la cadencia que mide el evaluador (_watch_job_read_cadence) sobre el bridge de la parte."""
+    rows = f03_common.read_jsonl(pdir / "samples" / "bridge.jsonl")
+    return s_tiempo_eval._watch_job_read_cadence(s_tiempo_eval._index_bridge(rows), ops["watch_op_id"])
+
+
+def _r10_sway_950(at: int | None = None, value: float = 0.0):
+    """Ronda 10: desplazamientos de un vaiven de +-950 ms alrededor de cada plazo: +950, 0, -950, 0... (huecos de 4050 y
+    5950 ms). Con at, la consulta at (desde 0; una de las que tocan 0) va desplazada value ms."""
+    return lambda j: value if j == at else (950.0, 0.0, -950.0, 0.0)[j % 4]
+
+
+def _r10_phase_change(at: int, size: float, steps: int = 1):
+    """Ronda 10: desplazamientos de un cambio de fase de size ms desde la consulta at (desde 0), repartido en steps
+    consultas iguales."""
+    return lambda j: 0.0 if j < at else size * min(steps, j - at + 1) / steps
+
+
 class TestSTiempoOfflineOracle(unittest.TestCase):
     """Pruebas unitarias y de oraculo offline (deben pasar todas ahora mismo)."""
 
@@ -7139,6 +7242,153 @@ class TestSTiempoOfflineOracle(unittest.TestCase):
                     self.assertEqual(ps["set_tick_ms"] - bs["set_tick_ms"], 1300.0)
                     self.assertGreaterEqual(pr["tick_ms"] - bs["set_tick_ms"], 125000.0)
                 self._assert_checks(s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT), expected)
+
+    # --- Ronda 10: hallazgo 1 de Sol sobre 7573d0d (LAST_sol_s_tiempo_conf8.md), la fase de los vencimientos ---
+
+    def _r10_eval(self, label: str, build: str, first_after_ms: float, jitter_ms=None, period_ms: float = 5000.0):
+        """Ronda 10: evalua una parte de _r10_partida; devuelve (veredicto, cadencia, consultas)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / f"run_r10_{label}"
+            ops, reads = _r10_partida(
+                pdir, build, first_after_ms=first_after_ms, jitter_ms=jitter_ms, period_ms=period_ms
+            )
+            return s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT), _r10_cadence(pdir, ops), reads
+
+    def test_pos_r10_cadence_sol_first_read_plus_900_third_minus_500(self) -> None:
+        """Hallazgo 1 de Sol sobre 7573d0d (INCONCLUSO falso sobre evidencia valida, en el delta): con plazos S + 5000
+        k, la primera consulta encolada +900 ms y la tercera -500 ms (S + 5900, 10000, 14500, 20000...), con los
+        resultados en orden y una sola orden en vuelo. Cada vencimiento tiene su consulta a 1000 ms o menos, pero la r9
+        anclaba la fase en la primera consulta, esperaba la tercera en S + 15900 y daba
+        missing(running_job_read_cadence_gap_after_3). Regla de la r10: basta una fase comun phi en [S, S + 6000] con
+        una consulta distinta a 1000 ms o menos de cada phi + 5000 k; aqui vale cualquier phi en [S + 4900, S + 5500].
+        PASA en diag y en retail. En offline ENV-02 no juzga la cadencia y la parte ya pasaba con 7573d0d; la regla,
+        mirada sola, tambien la acepta ahora."""
+        sol = lambda j: {0: 900.0, 2: -500.0}.get(j, 0.0)  # noqa: E731
+        for build in ("diag", "retail", "offline"):
+            with self.subTest(build):
+                verdict, cad, reads = self._r10_eval(f"sol_{build}", build, 5000.0, sol)
+                self.assertEqual(reads["running"][:5], [5900.0, 10000.0, 14500.0, 20000.0, 25000.0])
+                self.assertEqual((len(reads["running"]), reads["terminal_rel"]), (59, 300000.0))
+                self.assertEqual(s_tiempo_eval._cadence_gap_detail(cad), "")
+                self.assertEqual(s_tiempo_eval._cadence_deadline_detail(cad), "")
+                self._assert_checks(verdict, {})
+
+    def test_pos_r10_cadence_common_phase_inside_the_first_period(self) -> None:
+        """Encargo r10: la fase de la serie es libre dentro del primer periodo y la tolerancia va por vencimiento, sin
+        anclar la fase en la primera consulta. PASA, en diag y en retail: una fase uniforme (S + 2500 + 5000 k, y S +
+        6000 + 5000 k, la cota del primer periodo); un vaiven de +-950 ms alrededor de S + 5000 + 5000 k que empieza en
+        +950 (huecos de 4050 y 5950 ms; phi en [S + 4950, S + 5050]); el mismo con la consulta 30 a +1050 ms, que solo
+        admite phi = S + 5050 (un unico punto, que un barrido grueso perderia); y un cambio de fase de 1900 ms, por
+        debajo de dos tolerancias, desde la consulta 31: adelante en dos pasos de 950 ms y atras de golpe (cabe una phi
+        entre las dos fases). Con 7573d0d pasan las uniformes; las demas daban missing, porque la serie de la primera
+        consulta pierde algun vencimiento."""
+        variants = (
+            # (etiqueta, build, primer plazo tras S, desplazamiento de cada encolado, primeros encolados tras S)
+            ("uniform_phase_2500_diag", "diag", 2500.0, None, [2500.0, 7500.0, 12500.0]),
+            ("uniform_phase_6000_bound_retail", "retail", 6000.0, None, [6000.0, 11000.0, 16000.0]),
+            ("sway_950_diag", "diag", 5000.0, _r10_sway_950(), [5950.0, 10000.0, 14050.0]),
+            ("sway_950_read_30_at_plus_1050_retail", "retail", 5000.0, _r10_sway_950(29, 1050.0),
+             [5950.0, 10000.0, 14050.0]),
+            ("phase_forward_1900_in_two_steps_diag", "diag", 2000.0, _r10_phase_change(30, 1900.0, 2),
+             [2000.0, 7000.0, 12000.0]),
+            ("phase_back_1900_retail", "retail", 4100.0, _r10_phase_change(30, -1900.0), [4100.0, 9100.0, 14100.0]),
+        )
+        for label, build, first_after, jitter, head in variants:
+            with self.subTest(label):
+                verdict, cad, reads = self._r10_eval(label, build, first_after, jitter)
+                self.assertEqual(reads["running"][:3], head)
+                if label.startswith("sway_950_read_30"):
+                    self.assertEqual(reads["running"][28:31], [145950.0, 151050.0, 154050.0])
+                self.assertEqual(s_tiempo_eval._cadence_gap_detail(cad), "")
+                self.assertEqual(s_tiempo_eval._cadence_deadline_detail(cad), "")
+                self._assert_checks(verdict, {})
+
+    def test_neg_r10_cadence_phase_jump_without_a_common_phase(self) -> None:
+        """Encargo r10 (lo que no se afloja): un cambio de fase de 2100 ms a mitad de serie, desde la consulta 31, por
+        encima de dos tolerancias, no admite fase comun: ninguna phi deja a 1000 ms o menos las consultas de antes y las
+        de despues. De S + 2000 + 5000 k a S + 4100 + 5000 k de golpe (el hueco de 7100 ms tambien lo caza la regla del
+        hueco de la r8, que da el detalle de ENV-02) o en tres pasos de 700 ms (huecos de 5700 ms: solo lo caza la fase
+        comun); y el simetrico hacia atras, de S + 4100 + 5000 k a S + 2000 + 5000 k de golpe (un hueco de 2900 ms).
+        missing, nunca pass, en ENV-02 y en la regla mirada sola. 7573d0d tambien los caza: la r10 solo acepta trazas
+        que la r9 no aceptaba."""
+        gap = lambda n: f"running_job_read_cadence_gap_after_{n}"  # noqa: E731
+        variants = (
+            # (etiqueta, build, primer plazo tras S, desplazamiento, detalle de ENV-02, de la regla, del hueco de la r8)
+            ("forward_2100_at_once_diag", "diag", 2000.0, _r10_phase_change(30, 2100.0), gap(30), gap(30), gap(30)),
+            ("forward_2100_in_three_steps_retail", "retail", 2000.0, _r10_phase_change(30, 2100.0, 3), gap(31),
+             gap(31), ""),
+            ("back_2100_at_once_diag", "diag", 4100.0, _r10_phase_change(30, -2100.0), gap(31), gap(31), ""),
+        )
+        for label, build, first_after, jitter, env02, rule, r8_gap in variants:
+            with self.subTest(label):
+                verdict, cad, _reads = self._r10_eval(label, build, first_after, jitter)
+                self.assertEqual(s_tiempo_eval._cadence_gap_detail(cad), r8_gap)
+                self.assertEqual(s_tiempo_eval._cadence_deadline_detail(cad), rule)
+                self._assert_checks(verdict, {"ENV-02": ("missing", env02)})
+
+    def test_neg_r10_cadence_window_without_its_read(self) -> None:
+        """Encargo r10 (lo que no se afloja): un vencimiento sin consulta en su ventana, para toda phi admisible, es
+        missing. Sin la consulta 31 de una serie uniforme (un hueco de 10000 ms, que tambien caza la regla del hueco de
+        la r8); y, con el vaiven de +-950 ms, que deja phi en [S + 4950, S + 5050], la consulta 30 a +1100 ms en vez de
+        0 (huecos de 5150 y 2950 ms: solo lo caza la fase comun; con +1050 ms pasa, en
+        test_pos_r10_cadence_common_phase_inside_the_first_period). El detalle cuenta las consultas como la r9, desde la
+        serie de la primera consulta. missing en ENV-02 y en la regla mirada sola."""
+        gap = lambda n: f"running_job_read_cadence_gap_after_{n}"  # noqa: E731
+        variants = (
+            ("read_31_omitted_diag", "diag", 5000.0, lambda j: 0.0 if j < 30 else 5000.0, gap(30), gap(30), gap(30)),
+            ("sway_950_read_30_at_plus_1100_retail", "retail", 5000.0, _r10_sway_950(29, 1100.0), gap(3), gap(3), ""),
+        )
+        for label, build, first_after, jitter, env02, rule, r8_gap in variants:
+            with self.subTest(label):
+                verdict, cad, reads = self._r10_eval(label, build, first_after, jitter)
+                if label.startswith("sway"):
+                    self.assertEqual(reads["running"][28:31], [145950.0, 151100.0, 154050.0])
+                self.assertEqual(s_tiempo_eval._cadence_gap_detail(cad), r8_gap)
+                self.assertEqual(s_tiempo_eval._cadence_deadline_detail(cad), rule)
+                self._assert_checks(verdict, {"ENV-02": ("missing", env02)})
+
+    def test_neg_r10_cadence_two_windows_cannot_share_one_read(self) -> None:
+        """Encargo r10 (lo que no se afloja): cada vencimiento tiene su propia consulta; una no sirve a dos. Las
+        consultas 31 y 32 de una serie uniforme cambiadas por una sola a mitad de camino entre sus plazos (huecos de
+        7500 ms, que tambien caza la regla del hueco de la r8); y siete vencimientos con seis consultas sin pasar el
+        limite de la r8: desde la consulta 31, cinco huecos de 6000 ms, y la serie sigue en su fase un periodo despues.
+        Una regla que mirara cada vencimiento por separado, con su propia fase, contaria una consulta para dos; con una
+        fase comun las ventanas no se solapan y falta una. missing en ENV-02 y en la regla mirada sola."""
+        gap = lambda n: f"running_job_read_cadence_gap_after_{n}"  # noqa: E731
+        midway = lambda j: 0.0 if j < 30 else (2500.0 if j == 30 else 5000.0)  # noqa: E731
+        six_for_seven = lambda j: 0.0 if j < 30 else (1000.0 * (j - 29) if j < 34 else 5000.0)  # noqa: E731
+        variants = (
+            ("reads_31_and_32_as_one_midway_diag", "diag", 5000.0, midway, gap(30), gap(30), gap(30)),
+            ("six_reads_for_seven_deadlines_gaps_6000_retail", "retail", 5000.0, six_for_seven, gap(31), gap(31), ""),
+        )
+        for label, build, first_after, jitter, env02, rule, r8_gap in variants:
+            with self.subTest(label):
+                verdict, cad, reads = self._r10_eval(label, build, first_after, jitter)
+                if label.startswith("six"):
+                    self.assertEqual(reads["running"][29:36], [150000.0, 156000.0, 162000.0, 168000.0, 174000.0,
+                                                               180000.0, 185000.0])
+                self.assertEqual(s_tiempo_eval._cadence_gap_detail(cad), r8_gap)
+                self.assertEqual(s_tiempo_eval._cadence_deadline_detail(cad), rule)
+                self._assert_checks(verdict, {"ENV-02": ("missing", env02)})
+
+    def test_neg_r10_cadence_period_5900_still_missing(self) -> None:
+        """Encargo r10 (lo que no se afloja): con la fase libre, la tolerancia sigue sin acumularse. Un periodo de 5900
+        ms deja menos consultas que vencimientos, empiece donde empiece (S + 5000, como en la r9, o S + 1000); y uno de
+        5050 ms llega a 2900 ms de deriva entre la primera y la ultima consulta, mas de dos tolerancias, asi que ninguna
+        phi sirve a todos los vencimientos. missing con el detalle de la r9, en ENV-02 y en la regla mirada sola."""
+        gap = lambda n: f"running_job_read_cadence_gap_after_{n}"  # noqa: E731
+        variants = (
+            ("period_5900_diag", "diag", 5000.0, 5900.0, 50, gap(2)),
+            ("period_5900_first_at_1000_retail", "retail", 1000.0, 5900.0, 51, gap(2)),
+            ("period_5050_diag", "diag", 4000.0, 5050.0, 59, gap(21)),
+        )
+        for label, build, first_after, period, n_reads, detail in variants:
+            with self.subTest(label):
+                verdict, cad, reads = self._r10_eval(label, build, first_after, period_ms=period)
+                self.assertEqual(len(reads["running"]), n_reads)
+                self.assertEqual(s_tiempo_eval._cadence_gap_detail(cad), "")
+                self.assertEqual(s_tiempo_eval._cadence_deadline_detail(cad), detail)
+                self._assert_checks(verdict, {"ENV-02": ("missing", detail)})
 
     def test_neg_sol7_e2e_fabricated_runner(self) -> None:
         """BLOQ 7: Runner fabricador que escribe trazas sinteticas sin ejecutar nada."""
