@@ -1080,7 +1080,9 @@ def _build_synthetic_part(
         op_id=pa_set_id,
     )
 
-    job_id = f"{op_nonce}-job1"
+    # Ronda 9 (Sol 2): el trabajo es el que crea la orden, con su op_id (brief §3.2 watch(1), :90: StartJob(this,
+    # op.op_id, ...); el nucleo lo publica en el resultado, DSBX_QA_Jobs.c:261-270). Hasta la r8 era un "-job1" aparte.
+    job_id = f"{tb.op_nonce}-{tb.seq + 1}"
     watch_op_id = tb.add_op(
         verb="env_watch_start",
         enq_num={"converge_budget_ms": 1000.0, "duration_ms": 300000.0, "sample_step_ms": 15000.0, "sim_run_ms": 300000.0},
@@ -1092,6 +1094,8 @@ def _build_synthetic_part(
         done_ms=pa_set_tick + s1_watch_start_lag_ms,
         t_ms=pa_set_tick + 5.0 + s1_watch_start_lag_ms,
     )
+    if watch_op_id != job_id:
+        raise AssertionError(f"el trabajo {job_id} no es el op_id de env_watch_start {watch_op_id}")
 
     # Construir las filas de env_watch_start
     watch_rows: list[dict[str, float]] = []
@@ -2845,6 +2849,223 @@ def _r8_cut_after_gate_row(pdir: Path, case_id: str) -> None:
     brows = f03_common.read_jsonl(bpath)
     enq_pos = next(i for i, r in enumerate(brows) if r.get("ev") == "enq" and r.get("op_id") == oid)
     _write_jsonl(bpath, brows[:enq_pos])
+
+
+# --- Ayudas de la ronda 9 ---
+
+
+def _r9_cut_at_deliver(pdir: Path, op_id: str) -> None:
+    """Ronda 9: corrida que acaba con la orden op_id entregada y sin resultado ni lost (cae el runner o el bridge
+    mientras el peer la tiene): del bridge queda lo anterior a su encolado, su enq, su poll y su deliver; de
+    scenario.jsonl, lo que el runner escribio antes de encolarla."""
+    _r8_cut_at_lost(pdir, op_id)
+    bpath = pdir / "samples" / "bridge.jsonl"
+    brows = f03_common.read_jsonl(bpath)
+    if brows[-1].get("ev") != "lost" or brows[-1].get("op_id") != op_id:
+        raise AssertionError(f"se esperaba el lost de {op_id} al final")
+    _write_jsonl(bpath, brows[:-1])
+
+
+def _r9_cut_before_enqueue(pdir: Path, op_id: str) -> None:
+    """Ronda 9: corrida que se corta justo antes de encolar op_id: del bridge, todo lo anterior a su enq; de
+    scenario.jsonl, lo que el runner registro antes de ese instante (las filas con h_ms anterior)."""
+    bpath = pdir / "samples" / "bridge.jsonl"
+    brows = f03_common.read_jsonl(bpath)
+    pos = next(i for i, r in enumerate(brows) if r.get("ev") == "enq" and r.get("op_id") == op_id)
+    cut_ms = float(brows[pos]["t_ms"])
+    _write_jsonl(bpath, brows[:pos])
+    spath = pdir / "samples" / "scenario.jsonl"
+    srows = f03_common.read_jsonl(spath)
+    _write_jsonl(spath, [r for r in srows if not (isinstance(r.get("h_ms"), (int, float)) and r["h_ms"] >= cut_ms)])
+
+
+def _r9_set_watch_job(pdir: Path, ops: dict, job: str | None) -> int:
+    """Ronda 9 (Sol 2): el resultado de env_watch_start publica otro job (job None: ninguno). Con un job, todas las
+    ordenes job_read del trabajo y sus respuestas pasan a ese job, coherentes entre si: lo que haria un runner que
+    consulta el trabajo que le dio el arranque. Devuelve cuantas job_read cambio."""
+    bpath = pdir / "samples" / "bridge.jsonl"
+    brows = f03_common.read_jsonl(bpath)
+    old_job = _r8_watch_job_id(pdir, ops)
+    jr_ids = set()
+    if job is not None:
+        for r in brows:
+            if r.get("ev") == "enq" and r.get("verb") == "job_read":
+                k = r["args"]["sk"].index("job")
+                if r["args"]["sv"][k] == old_job:
+                    r["args"]["sv"][k] = job
+                    jr_ids.add(r["op_id"])
+    for r in brows:
+        if r.get("ev") != "result" or (r.get("op_id") != ops["watch_op_id"] and r.get("op_id") not in jr_ids):
+            continue
+        unp = wire.unpack_payload(r["result"]["read"])
+        if job is None:
+            unp["str"].pop("job", None)
+        else:
+            unp["str"]["job"] = job
+        _repack_result(r, unp)
+    _write_jsonl(bpath, brows)
+    return len(jr_ids)
+
+
+def _r9_late_watch_start(pdir: Path, ops: dict, *, res_h_ms: float, done_ms: float, frame_done: int) -> None:
+    """Ronda 9 (Sol 4): el peer recoge env_watch_start tarde (poll y deliver 100 ms antes de procesarla), la procesa en
+    frame_done con su sobre en done_ms y el resultado llega al bridge en res_h_ms. El encolado sigue junto a
+    preset_a_set: es el arranque inmediato del brief (§4 S1, :110) con un transporte lento."""
+    bpath = pdir / "samples" / "bridge.jsonl"
+    brows = f03_common.read_jsonl(bpath)
+    watch = ops["watch_op_id"]
+    for r in brows:
+        if r.get("op_id") != watch and watch not in (r.get("op_ids") or []):
+            continue
+        if r["ev"] in ("poll", "deliver"):
+            r["t_ms"] = done_ms - 100.0
+        elif r["ev"] == "result":
+            r["t_ms"] = res_h_ms
+            res_obj = dict(r["result"])
+            res_obj.update({"done_ms": done_ms, "recv_ms": done_ms - 100.0})
+            res_obj.update({"frame_done": int(frame_done), "frame_recv": int(frame_done) - 1})
+            r["result"] = res_obj
+            r["body_len"] = len(json.dumps(res_obj, separators=(",", ":"), ensure_ascii=True).encode("utf-8"))
+    _write_jsonl(bpath, brows)
+
+
+def _r9_running_read_page(pdir: Path, n: int, *, request: bool, response: bool) -> str:
+    """Ronda 9 (Sol 3): la consulta en running n (desde 0, en orden del bridge) pide la pagina 1 (request) y/o su
+    respuesta publica la pagina 1 con las filas 4 a 7 que ya existian (response): una consulta del trabajo, en running y
+    coherente, que no es un sondeo de la pagina 0. Devuelve su op_id."""
+    bpath = pdir / "samples" / "bridge.jsonl"
+    brows = f03_common.read_jsonl(bpath)
+    term = set(_terminal_job_read_ids(brows))
+    running = [r for r in brows if r.get("ev") == "enq" and r.get("verb") == "job_read" and r["op_id"] not in term]
+    enq = running[n]
+    oid = enq["op_id"]
+    if request:
+        enq["args"]["nv"][enq["args"]["nk"].index("page_n")] = 1.0
+    if response:
+        rows = _watch_rows(pdir)
+        for r in brows:
+            if r.get("ev") == "result" and r.get("op_id") == oid:
+                unp = wire.unpack_payload(r["result"]["read"])
+                seen = int(unp["num"]["rows_total_n"])
+                if seen <= 4:
+                    raise AssertionError("la consulta no ve la pagina 1")
+                unp["num"]["page_n"] = 1.0
+                unp["rows"] = [dict(x) for x in rows[4 : min(8, seen)]]
+                _repack_result(r, unp)
+    _write_jsonl(bpath, brows)
+    return oid
+
+
+def _r9_env_set_in_s2_at(pdir: Path, ops: dict, after_pre_result_ms: float) -> str:
+    """Ronda 9 (MEN 5 de Sol): un env_set valido (el fog que ya hay) encolado after_pre_result_ms despues del resultado de
+    pre, con su fila backend_gate aceptada un ms antes y su resultado coherente (contador + 1, sus marcas y su
+    convergencia en su frame). Se escribe donde cae por tiempo, entre los rechazos de S2 o despues. Devuelve su op_id."""
+    pre = _result_num(pdir, ops["pre_op_id"])
+    pre_res = _bridge_times(pdir, ops["pre_op_id"])["res_t_ms"]
+    enq_ms = float(pre_res) + float(after_pre_result_ms)
+    tick = float(pre["tick_ms"]) + float(after_pre_result_ms)
+    frame = float(pre["frame"]) + 1.0
+    num = dict(pre)
+    num.update(
+        {
+            "tick_ms": tick,
+            "frame": frame,
+            "dtsum_ms": 0.0,
+            "env_set_count_n": float(pre["env_set_count_n"]) + 1.0,
+            "set_tick_ms": tick,
+            "conv_b": 1.0,
+            "conv_tick_ms": tick,
+            "conv_dtsum_ms": 0.0,
+            "conv_frame": frame,
+        }
+    )
+    tb = _BridgeTraceBuilder(op_nonce="77aa77aa77aa77aa")
+    tb.seq = 990
+    request = {"fog": 0.25}
+    oid = tb.add_op(
+        verb="env_set",
+        enq_str={"qa_fault": wire.QA_FAULT_NONE},
+        enq_num=dict(request),
+        res_num=num,
+        frame_done=int(frame),
+        recv_ms=tick,
+        done_ms=tick,
+        t_ms=enq_ms,
+    )
+    _insert_bridge_after(pdir, ops["pre_op_id"], tb.bridge_rows)
+    spath = pdir / "samples" / "scenario.jsonl"
+    srows = f03_common.read_jsonl(spath)
+    row = {"case_id": "r9_env_set_in_s2", "decision": "accepted", "ev": "backend_gate", "h_ms": enq_ms - 1.0,
+           "op_id": oid, "reason": "ok", "request": dict(request), "step": "S2"}
+    at = next((i for i, r in enumerate(srows) if isinstance(r.get("h_ms"), (int, float)) and r["h_ms"] > enq_ms - 1.0),
+              len(srows))
+    srows.insert(at, row)
+    _write_jsonl(spath, srows)
+    return oid
+
+
+def _r9_partial_set_early(pdir: Path, ops: dict, after_b_set_ms: float) -> None:
+    """Ronda 9 (fuera del delta, atk33): el runner no espera y envia partial_set after_b_set_ms despues de b_set (su
+    resultado con esa marca, sus sellos y la fecha 14:30); partial_read se queda donde estaba (unos 125 s despues de
+    b_set), con la marca y los sellos de partial_set y el origen de fecha de b_set. Desaparece la lectura del avance."""
+    ids = _env_op_ids(pdir)
+    between = ids[ids.index(ops["b_read_op_id"]) + 1 : ids.index(ops["partial_set_op_id"])]
+    _drop_ops(pdir, between)
+    bs = _result_num(pdir, ops["b_set_op_id"])
+    pr = _result_num(pdir, ops["partial_read_op_id"])
+    tick = float(bs["tick_ms"]) + float(after_b_set_ms)
+    frame = float(bs["frame"]) + max(1.0, round(float(after_b_set_ms) / 100.0))
+    stamps = {"set_tick_ms": tick, "conv_tick_ms": tick, "conv_dtsum_ms": 0.0, "conv_frame": frame}
+    _rewrite_result_nums(
+        pdir,
+        {
+            ops["partial_set_op_id"]: dict(stamps, tick_ms=tick, frame=frame, dtsum_ms=0.0, minute_n=30.0),
+            ops["partial_read_op_id"]: dict(stamps, dtsum_ms=float(pr["tick_ms"]) - tick),
+        },
+    )
+
+
+def _r9_order_in_s2(pdir: Path, ops: dict, verb: str, num: dict, after_pre_result_ms: float) -> str:
+    """Ronda 9 (fuera del delta, menores3/m4): una orden de otro verbo encolada al server after_pre_result_ms despues del
+    resultado de pre (ambient_set con fog = 1.05, que el nucleo rechaza con bad_args). Devuelve su op_id."""
+    pre = _result_num(pdir, ops["pre_op_id"])
+    t = float(_bridge_times(pdir, ops["pre_op_id"])["res_t_ms"]) + float(after_pre_result_ms)
+    tb = _BridgeTraceBuilder(op_nonce="66bb66bb66bb66bb")
+    tb.seq = 990
+    oid = tb.add_op(verb=verb, enq_str={}, enq_num=dict(num), status="rejected", reason="bad_args",
+                    frame_done=int(float(pre["frame"])) + 1, recv_ms=t, done_ms=t, t_ms=t)
+    _insert_bridge_after(pdir, ops["pre_op_id"], tb.bridge_rows)
+    return oid
+
+
+def _r9_set_terminal_pages(pdir: Path, end_tick_delta, envelope: dict | None = None) -> int:
+    """Ronda 9 (MEN 6 de Sol): cada pagina terminal publica end_tick_ms = tick de FINAL + end_tick_delta(pagina) (None:
+    no lo publica); envelope {pagina: (frames, ms)} mueve el sobre de esa pagina respecto de FINAL. Devuelve cuantas
+    paginas toco."""
+    bpath = pdir / "samples" / "bridge.jsonl"
+    brows = f03_common.read_jsonl(bpath)
+    final = _watch_rows(pdir)[-1]
+    ids = _terminal_job_read_ids(brows)
+    hits = 0
+    for page, oid in enumerate(ids):
+        for r in brows:
+            if r.get("ev") != "result" or r.get("op_id") != oid:
+                continue
+            res_obj = dict(r["result"])
+            if envelope and page in envelope:
+                d_frames, d_ms = envelope[page]
+                frame = int(float(final["frame"]) + d_frames)
+                tick = float(final["tick_ms"]) + d_ms
+                res_obj.update({"frame_done": frame, "frame_recv": frame, "done_ms": tick, "recv_ms": tick})
+            r["result"] = res_obj
+            unp = wire.unpack_payload(res_obj["read"])
+            delta = end_tick_delta(page)
+            if delta is not None:
+                unp["num"]["end_tick_ms"] = float(final["tick_ms"]) + float(delta)
+            _repack_result(r, unp)
+            hits += 1
+    _write_jsonl(bpath, brows)
+    return hits
 
 
 class TestSTiempoOfflineOracle(unittest.TestCase):
@@ -6598,6 +6819,325 @@ class TestSTiempoOfflineOracle(unittest.TestCase):
                 pdir = Path(tmp) / f"run_r8_f1_{label}"
                 _partida_part(pdir, build=build)
                 alter(pdir)
+                self._assert_checks(s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT), expected)
+
+    # --- Ronda 9: _encargo/sol_oraculo_final_02cde61.md (Sol 1 a 6 y lo de fuera del delta) ---
+
+    def test_pos_r9_cut_inside_s1_is_inconclusive(self) -> None:
+        """Sol 1 (FALLA falso, fuera del delta): un corte en S1 daba fail en ENV-01 y ENV-02. Con la traza hasta el lost
+        de env_watch_start, fail(result_lost); con el deliver como ultimo evento, fail(result_timeout); tras recibir la
+        pagina terminal 0, 1 o 4 de 6 y antes de encolar la siguiente, fail(incomplete_job_pages). Regla (E1 y el
+        contrato de transporte, la de la r8 en S2-S4): lo que no llego a ocurrir por un corte es missing. Honestas,
+        INCONCLUSO sin ningun fail, en offline y en diag. Controles que siguen en FALLA: una pagina saltada con la
+        corrida seguida despues, el drenaje cortado con un job_free encolado detras (el escenario siguio) y un
+        env_watch_start rechazado (un resultado observado, no una falta)."""
+
+        def at_watch_lost(pdir, ops):
+            _r8_cut_at_lost(pdir, ops["watch_op_id"])
+
+        def at_watch_delivered(pdir, ops):
+            _r9_cut_at_deliver(pdir, ops["watch_op_id"])
+
+        def after_page(k):
+            def alter(pdir, ops):
+                pages = _terminal_job_read_ids(f03_common.read_jsonl(pdir / "samples" / "bridge.jsonl"))
+                self.assertEqual(len(pages), 6)
+                _r8_cut_after(pdir, pages[k])
+
+            return alter
+
+        def page_3_skipped(pdir, ops):
+            _drop_ops(pdir, [_terminal_job_read_ids(f03_common.read_jsonl(pdir / "samples" / "bridge.jsonl"))[3]])
+
+        def drain_cut_then_job_free(pdir, ops):
+            after_page(1)(pdir, ops)
+            bpath = pdir / "samples" / "bridge.jsonl"
+            brows = f03_common.read_jsonl(bpath)
+            job = _r8_watch_job_id(pdir, ops)
+            t = float(brows[-1]["t_ms"]) + 10.0
+            brows.append({"args": {"deadline_ms": 60000, "nk": [], "nv": [], "op_id": "9999aaaa9999aaaa-1", "peer":
+                          "server", "sk": ["job"], "sv": [job], "verb": "job_free"}, "ev": "enq",
+                          "op_id": "9999aaaa9999aaaa-1", "peer": "server", "t_ms": t, "verb": "job_free"})
+            _write_jsonl(bpath, brows)
+
+        def watch_rejected_busy(pdir, ops):
+            bpath = pdir / "samples" / "bridge.jsonl"
+            brows = f03_common.read_jsonl(bpath)
+            for r in brows:
+                if r.get("ev") == "result" and r.get("op_id") == ops["watch_op_id"]:
+                    res_obj = dict(r["result"], status="rejected", reason="busy")
+                    res_obj["read"] = {"has": [], "ncell": [], "ncol": [], "nk": [], "nv": [], "rows": 0, "scell": [],
+                                       "scol": [], "sk": [], "sv": []}
+                    r["result"] = res_obj
+                    r["body_len"] = len(json.dumps(res_obj, separators=(",", ":"), ensure_ascii=True).encode("utf-8"))
+            _write_jsonl(bpath, brows)
+
+        variants = (
+            ("watch_start_lost", at_watch_lost, ("missing", "result_lost")),
+            ("watch_start_delivered_without_result", at_watch_delivered, ("missing", "result_timeout")),
+            ("after_terminal_page_0_of_6", after_page(0), ("missing", "job_pages_cut_at_trace_end:1/6")),
+            ("after_terminal_page_1_of_6", after_page(1), ("missing", "job_pages_cut_at_trace_end:2/6")),
+            ("after_terminal_page_4_of_6", after_page(4), ("missing", "job_pages_cut_at_trace_end:5/6")),
+            ("control_page_3_skipped_and_run_continued", page_3_skipped, ("fail", "incomplete_job_pages")),
+            ("control_drain_cut_then_job_free", drain_cut_then_job_free, ("fail", "incomplete_job_pages")),
+            ("control_watch_start_rejected_busy", watch_rejected_busy, ("fail", "watch_start_failed:rejected/busy")),
+        )
+        for build in ("offline", "diag"):
+            for label, alter, expected in variants:
+                with self.subTest(f"{build}_{label}"), tempfile.TemporaryDirectory() as tmp:
+                    pdir = Path(tmp) / f"run_r9_s1cut_{label}"
+                    if build == "offline":
+                        ops = _build_synthetic_part(pdir)["ops"]
+                    else:
+                        ops = _partida_part(pdir, build=build)["ops"]
+                    alter(pdir, ops)
+                    verdict = s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
+                    by_id = _checks_by_id(verdict)
+                    self.assertEqual((by_id["ENV-01"], by_id["ENV-02"]), (expected, expected), verdict)
+                    if expected[0] == "missing":
+                        self._r8_assert_inconclusive(verdict)
+                    else:
+                        self.assertEqual(verdict["exit_code"], 1, verdict)
+
+    def test_pos_r9_first_slice_covered_from_the_watch_start(self) -> None:
+        """Sol 4 (INCONCLUSO falso, en el delta y ya en la r7): con los eventos del puente en orden y el arranque del
+        trabajo lento (env_watch_start encolado junto a preset_a_set, procesado a +6200 ms y con su resultado en h =
+        9600), la primera consulta se encola en su plazo, 14600 (S + 5000), y el nucleo la procesa 27 frames despues, a
+        tick 17300, tras el primer corte (17000); su resultado llega a 17302, antes del siguiente encolado (19600). La
+        cadencia se cumple desde el arranque y ENV-02 daba missing(running_job_read_missing_before_seq_1) porque ninguna
+        consulta se habia procesado antes de la primera rodaja. Regla: sin consulta procesada antes de una rodaja, su
+        extremo inicial es el resultado acreditado de env_watch_start y la primera consulta tiene que caer en el primer
+        vencimiento (S + 5000 ms y la tolerancia). PASA en diag y en retail. Controles: con la primera consulta dentro de
+        la primera rodaja (14 frames de retraso) pasa con los dos; con la primera consulta 7000 ms despues del arranque
+        sigue en missing."""
+        missing_1 = {"ENV-02": ("missing", "running_job_read_missing_before_seq_1")}
+        variants = (
+            ("first_read_after_first_cut_diag", "diag", 5000.0, 27, True, {}),
+            ("first_read_after_first_cut_retail", "retail", 5000.0, 27, True, {}),
+            ("control_first_read_inside_first_slice", "diag", 5000.0, 14, False, {}),
+            ("control_first_read_7000ms_after_start", "diag", 7000.0, 27, True, missing_1),
+        )
+        for label, build, first_after, delay, after_cut, expected in variants:
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                pdir = Path(tmp) / f"run_r9_first_{label}"
+                ops, s1 = _r8_partida_s1(pdir, build, [100.0] * 3000)
+                _r9_late_watch_start(pdir, ops, res_h_ms=9600.0, done_ms=8200.0, frame_done=82)
+                start = _bridge_times(pdir, ops["watch_op_id"])["res_t_ms"]
+                self.assertEqual(start, 9600.0)
+                reads = _r8_runner_reads(
+                    pdir, ops, s1, first_deadline_ms=start + first_after,
+                    delay_frames=(lambda d: (lambda j: d if j == 0 else 2))(delay),
+                )
+                _r8_place_terminal_pages(pdir, reads["terminal"])
+                first_cut = float(s1["rows"][1]["tick_ms"])
+                self.assertEqual(first_cut, 17000.0)
+                self.assertEqual(reads["marks"][0][1] > first_cut, after_cut)
+                first_id = next(r["op_id"] for r in f03_common.read_jsonl(pdir / "samples" / "bridge.jsonl")
+                                if r.get("ev") == "enq" and r.get("verb") == "job_read")
+                times = _bridge_times(pdir, first_id)
+                self.assertEqual(times["enq_t_ms"], start + first_after)
+                self.assertLess(times["res_t_ms"], reads["deadlines"][1])
+                self._assert_checks(s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT), expected)
+
+    def test_neg_r9_identity_watch_job_is_its_op_id(self) -> None:
+        """Sol 2 (ancla de identidad): con el op_id de env_watch_start intacto y el job de su resultado y el de todas las
+        ordenes y respuestas job_read cambiados a otro id, coherentes entre si, daba seis pass: el ancla de la r8 solo
+        ataba las respuestas al job que publico el arranque. El brief crea el trabajo con op.op_id (:90) y el nucleo
+        lo publica en el resultado (DSBX_QA_Jobs.c:261-270): el trabajo esperado sale del op_id. Ahora ENV-01 y ENV-02
+        salen missing(watch_job_not_its_op_id), en diag y en offline, y tambien con el resultado del arranque sin job.
+        El constructor sintetico usa ya ese op_id (antes, un "-job1" aparte). Lo que no se afloja: con otro job y una
+        violacion de clima en las filas, ENV-02 sigue en fail."""
+        missing = {
+            "ENV-01": ("missing", "watch_job_not_its_op_id"),
+            "ENV-02": ("missing", "watch_job_not_its_op_id"),
+        }
+
+        def overcast_off_at_seq_10(row):
+            if int(float(row["seq_n"])) == 10:
+                row["overcast_actual"] = 0.70
+
+        violation = {
+            "ENV-01": ("missing", "watch_job_not_its_op_id"),
+            "ENV-02": ("fail", "point_weather_violation_at_seq_10"),
+        }
+        variants = (
+            ("start_and_reads_other_job_diag", "diag", "deaddeaddeaddead-5", None, missing),
+            ("start_and_reads_other_job_offline", "offline", "deaddeaddeaddead-4", None, missing),
+            ("start_without_job_reads_with_its_op_id_retail", "retail", None, None, missing),
+            ("control_constructor_job_is_the_op_id", "diag", "", None, {}),
+            ("control_other_job_with_a_weather_violation", "diag", "deaddeaddeaddead-5", overcast_off_at_seq_10,
+             violation),
+        )
+        for label, build, job, rows_fn, expected in variants:
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                pdir = Path(tmp) / f"run_r9_id_{label}"
+                if build == "offline":
+                    ops = _build_synthetic_part(pdir)["ops"]
+                else:
+                    ops = _partida_part(pdir, build=build)["ops"]
+                self.assertEqual(_r8_watch_job_id(pdir, ops), ops["watch_op_id"])
+                if job != "":
+                    changed = _r9_set_watch_job(pdir, ops, job)
+                    self.assertGreaterEqual(changed, 6 if job is not None else 0)
+                if rows_fn is not None:
+                    _rewrite_watch_rows(pdir, rows_fn)
+                self._assert_checks(s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT), expected)
+
+    def test_neg_r9_cadence_each_deadline_has_its_page_0_read(self) -> None:
+        """Sol 3 (PASA falso, en el delta): la r8 aplicaba la tolerancia de 1000 ms a cada hueco entre encolados, y se
+        acumulaba: con un periodo de 5900 ms hay 50 sondeos en vez de 59 y daba PASA. Y una consulta de la pagina 1 del
+        mismo trabajo en el lugar del sondeo 30 contaba como sondeo. Regla (brief :110: la pagina 0 cada 5000 ms): cada
+        vencimiento, a 5000 k ms de la primera consulta (que llega en el primer vencimiento desde el arranque), tiene su
+        consulta de la pagina 0 a 1000 ms o menos; la tolerancia va por vencimiento y no se acumula. Variantes, missing:
+        periodos de 5900 y de 5700 ms, la consulta 30 de la pagina 1 (pedida y publicada) y la 30 pedida de la pagina 0
+        con respuesta de la pagina 1. Controles que pasan con los dos: periodo de 5000 ms; la primera consulta 900 ms
+        tarde y despues cada 5000 ms; y otra fase dentro del periodo (la primera a S + 2600)."""
+        gap = lambda n: {"ENV-02": ("missing", f"running_job_read_cadence_gap_after_{n}")}  # noqa: E731
+        variants = (
+            # (etiqueta, build, primera tras S, periodo, consulta en running cambiada de pagina, esperado)
+            ("period_5900_diag", "diag", 5000.0, 5900.0, None, gap(2)),
+            ("period_5700_retail", "retail", 5000.0, 5700.0, None, gap(2)),
+            ("read_30_of_page_1", "diag", 5000.0, 5000.0, (29, True, True), gap(29)),
+            ("read_30_asked_page_0_answered_page_1", "diag", 5000.0, 5000.0, (29, False, True), gap(29)),
+            ("control_period_5000", "diag", 5000.0, 5000.0, None, {}),
+            ("control_first_900ms_late_then_period_5000", "retail", 5900.0, 5000.0, None, {}),
+            ("control_phase_2600", "diag", 2600.0, 5000.0, None, {}),
+        )
+        for label, build, first_after, period, page, expected in variants:
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                pdir = Path(tmp) / f"run_r9_due_{label}"
+                ops, s1 = _r8_partida_s1(pdir, build, [100.0] * 3000)
+                start = _bridge_times(pdir, ops["watch_op_id"])["res_t_ms"]
+                reads = _r8_runner_reads(pdir, ops, s1, first_deadline_ms=start + first_after, period_ms=period)
+                _r8_place_terminal_pages(pdir, reads["terminal"])
+                if period == 5900.0:
+                    self.assertEqual(len(reads["marks"]), 50)
+                if page is not None:
+                    _r9_running_read_page(pdir, page[0], request=page[1], response=page[2])
+                self._assert_checks(s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT), expected)
+
+    def test_neg_r9_s2_single_read_still_bounds_rejections_and_orders(self) -> None:
+        """MEN 5 de Sol (en el delta): con los diez rechazos y la traza cortada justo antes de encolar post, el rechazo
+        sellado a pre.res_t_ms - 0,01 y el env_set de mas entre los rechazos pasaban de FALLA a
+        missing(missing_distinct_s2_reads). Regla: con una sola lectura de S2 encolada antes de los rechazos (pre, sin
+        post), su resultado sigue acotando los rechazos por abajo, y un env_set encolado antes de un rechazo posterior
+        (el testigo de que S2 seguia abierto) es una orden durante S2. Variantes, FALLA, en offline y en diag. Controles:
+        el corte solo sigue en missing, y un env_set despues del ultimo rechazo (sin testigo) tambien."""
+
+        def first_before_pre_result(pdir, ops):
+            spath = pdir / "samples" / "scenario.jsonl"
+            srows = f03_common.read_jsonl(spath)
+            rej = [r for r in srows if r.get("ev") == "backend_gate" and r.get("decision") == "rejected"]
+            rej[0]["h_ms"] = _bridge_times(pdir, ops["pre_op_id"])["res_t_ms"] - 0.01
+            _write_jsonl(spath, srows)
+
+        def env_set_between_rejections(pdir, ops):
+            _r9_env_set_in_s2_at(pdir, ops, 108.0)
+
+        def env_set_after_last_rejection(pdir, ops):
+            _r9_env_set_in_s2_at(pdir, ops, 220.0)
+
+        cut = {"ENV-03": ("missing", "missing_b_set_op_id"), "ENV-05": ("missing", "missing_b_set_op_id")}
+        variants = (
+            ("first_rejection_before_pre_result", first_before_pre_result,
+             ("fail", "rejected_gate_outside_pre_post_interval")),
+            ("env_set_between_rejections", env_set_between_rejections, ("fail", "env_set_enq_during_s2")),
+            ("control_cut_before_post_alone", None, ("missing", "missing_distinct_s2_reads")),
+            ("control_env_set_after_the_last_rejection", env_set_after_last_rejection,
+             ("missing", "missing_distinct_s2_reads")),
+        )
+        for build in ("offline", "diag"):
+            for label, fault, env04 in variants:
+                with self.subTest(f"{build}_{label}"), tempfile.TemporaryDirectory() as tmp:
+                    pdir = Path(tmp) / f"run_r9_s2one_{label}"
+                    if build == "offline":
+                        ops = _build_synthetic_part(pdir)["ops"]
+                    else:
+                        ops = _partida_part(pdir, build=build)["ops"]
+                    if fault is not None:
+                        fault(pdir, ops)
+                    _r9_cut_before_enqueue(pdir, ops["post_op_id"])
+                    rejected = [r for r in f03_common.read_jsonl(pdir / "samples" / "scenario.jsonl")
+                                if r.get("ev") == "backend_gate" and r.get("decision") == "rejected"]
+                    self.assertEqual(len(rejected), 10)
+                    self._assert_checks(s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT), dict(cut, **{"ENV-04": env04}))
+
+    def test_neg_r9_terminal_pages_publish_the_same_end_tick_as_final(self) -> None:
+        """MEN 6 de Sol (en el delta): con FINAL y la pagina 0 en 302000 ms y end_tick_ms de la pagina 1 en 301000 ms daba
+        seis pass: la r8 solo contrastaba la primera consulta terminal. EndJob fija end_tick_ms una sola vez, en el
+        OnTick de FINAL (DSBX_QA_Jobs.c:381 y :397; brief :96), y la sonda lo publica en cada pagina
+        (DSBX_QA_Probe.c:1584 y :1592). Regla: cada pagina terminal que acredita se procesa en el frame de FINAL o despues
+        y publica el mismo end_tick_ms, el de FINAL (50 ms de holgura). Variantes, FALLA: la pagina 1 1000 ms antes; la
+        pagina 3 20 ms despues de las demas (dentro de la holgura, pero distinta); todas 200 ms despues de FINAL; y el
+        sobre de la pagina 2 diez frames y 1000 ms antes de FINAL. Control: todas en el tick de FINAL, PASA."""
+        variants = (
+            ("page_1_end_tick_1000ms_before_final", lambda p: -1000.0 if p == 1 else 0.0, None,
+             "job_end_tick_before_final_row"),
+            ("page_3_end_tick_20ms_after_the_others", lambda p: 20.0 if p == 3 else 0.0, None,
+             "job_end_tick_differs_between_pages"),
+            ("all_pages_end_tick_200ms_after_final", lambda p: 200.0, None, "job_end_tick_after_final_row"),
+            ("page_2_processed_ten_frames_before_final", lambda p: 0.0, {2: (-10.0, -1000.0)},
+             "terminal_job_read_before_final_row"),
+            ("control_all_pages_end_tick_at_final", lambda p: 0.0, None, None),
+        )
+        for label, delta, envelope, detail in variants:
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                pdir = Path(tmp) / f"run_r9_end_{label}"
+                _partida_part(pdir, build="diag")
+                self.assertEqual(_r9_set_terminal_pages(pdir, delta, envelope), 6)
+                expected = {"ENV-02": ("fail", detail)} if detail else {}
+                self._assert_checks(s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT), expected)
+
+    def test_neg_r9_out_of_delta_partial_set_mark_and_orders_during_s2(self) -> None:
+        """Fuera del delta (Sol los mantiene de las pasadas): atk33 y menores3/m4 daban PASA. atk33: partial_set a +1,3 s
+        de b_set y partial_read a +125,3 s cumplian ENV-03(c), que miraba el avance en partial_read; el brief lo pide
+        «entre b_set y partial_set» (ENV-03(c), :144) y el runner espera >= 125000 ms antes de enviar partial_set
+        (:117). Regla: tambien en la marca de partial_set, con el umbral de 120000 ms. m4: un ambient_set con fog = 1.05
+        encolado al server entre pre y post; en S2 el runner solo registra los rechazos (:114) y ENV-04 cuenta solo los
+        env_set. Regla: entre pre y post no se encola ninguna orden de otro verbo (salvo env_read). Variantes, FALLA:
+        las dos, m4 tambien con post sin resultado y con la traza cortada antes de post. Control honesto: PASA."""
+        ambient = {"fog": 1.05}
+
+        def early_partial(pdir, ops):
+            _r9_partial_set_early(pdir, ops, 1300.0)
+
+        def ambient_in_s2(pdir, ops):
+            _r9_order_in_s2(pdir, ops, "ambient_set", ambient, 30.0)
+
+        def ambient_post_without_result(pdir, ops):
+            ambient_in_s2(pdir, ops)
+            _r7_drop_result(pdir, ops["post_op_id"])
+
+        def ambient_post_cut(pdir, ops):
+            ambient_in_s2(pdir, ops)
+            _r9_cut_before_enqueue(pdir, ops["post_op_id"])
+
+        m4 = ("fail", "order_during_s2:ambient_set")
+        cut = {"ENV-03": ("missing", "missing_b_set_op_id"), "ENV-05": ("missing", "missing_b_set_op_id")}
+        variants = (
+            ("atk33_partial_set_1300ms_after_b_set", "offline", early_partial,
+             {"ENV-03": ("fail", "partial_set_before_2min_from_b_set")}),
+            ("m4_ambient_set_between_pre_and_post_offline", "offline", ambient_in_s2, {"ENV-04": m4}),
+            ("m4_ambient_set_between_pre_and_post_diag", "diag", ambient_in_s2, {"ENV-04": m4}),
+            ("m4_ambient_set_post_without_result", "offline", ambient_post_without_result, {"ENV-04": m4}),
+            ("m4_ambient_set_post_cut", "diag", ambient_post_cut, dict(cut, **{"ENV-04": m4})),
+            ("control_honest_offline", "offline", None, {}),
+        )
+        for label, build, alter, expected in variants:
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                pdir = Path(tmp) / f"run_r9_out_{label}"
+                if build == "offline":
+                    ops = _build_synthetic_part(pdir)["ops"]
+                else:
+                    ops = _partida_part(pdir, build=build)["ops"]
+                if alter is not None:
+                    alter(pdir, ops)
+                if label.startswith("atk33"):
+                    bs = _result_num(pdir, ops["b_set_op_id"])
+                    ps = _result_num(pdir, ops["partial_set_op_id"])
+                    pr = _result_num(pdir, ops["partial_read_op_id"])
+                    self.assertEqual(ps["set_tick_ms"] - bs["set_tick_ms"], 1300.0)
+                    self.assertGreaterEqual(pr["tick_ms"] - bs["set_tick_ms"], 125000.0)
                 self._assert_checks(s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT), expected)
 
     def test_neg_sol7_e2e_fabricated_runner(self) -> None:
