@@ -548,27 +548,18 @@ def interpolate_patch_surface(
     )
 
 
-def patch_surface_witness(
+def _patch_cell(
     samples_256: list[tuple[float, float]] | list[list[float]],
     roi_px: list[int] | tuple[int, int, int, int],
     x_m: float,
     z_m: float,
-) -> tuple[float, float] | None:
-    """Superficie interpolada en ``(x_m, z_m)`` y cota del error de modelo.
-
-    Devuelve ``(valor, eps)`` donde ``eps`` acota la diferencia entre el
-    bilineal entre muestras y un motor que triangula la celda (o cuantiza la
-    posicion en el cable).  La cota no es un umbral fijo: sale de los propios
-    datos certificados de la celda.
-    """
+) -> tuple[float, float, float, float, float, float] | None:
+    """Devuelve ``(a, b, c, d, fx, fy)`` de la celda que contiene ``(x_m, z_m)``."""
     if not isinstance(samples_256, list) or len(samples_256) != 256:
         return None
     if not isinstance(roi_px, (list, tuple)) or len(roi_px) != 4:
         return None
     if not (_is_finite_num(x_m) and _is_finite_num(z_m)):
-        return None
-    value = interpolate_patch_surface(samples_256, roi_px, x_m, z_m)
-    if value is None:
         return None
     u = float(x_m) / GRID_STEP_M
     v = (WORLD_SIZE_M - float(z_m)) / GRID_STEP_M
@@ -591,21 +582,98 @@ def patch_surface_witness(
         if not (_is_finite_num(cell[0]) and _is_finite_num(cell[1])):
             return None
         vals[(rr, cc)] = float(cell[0])
-    a = vals[(r0, c0)]
-    b = vals[(r0, c1)]
-    c = vals[(r1, c0)]
-    d = vals[(r1, c1)]
-    # Diferencia entre el plano bilineal y la triangulacion de la celda.  La
-    # cota |a-b-c+d|/4 es demasiado floja en una cima (V3); el peso depende de
-    # la posicion dentro de la celda y del lado de la diagonal que se elija.
-    tri = abs(a - b - c + d)
-    if fx + fy <= 1.0:
-        tri_weight = max(min(fx, fy) * (1.0 - max(fx, fy)), fx * fy)
+    return (
+        vals[(r0, c0)],
+        vals[(r0, c1)],
+        vals[(r1, c0)],
+        vals[(r1, c1)],
+        fx,
+        fy,
+    )
+
+
+def triangulation_surface_bounds(
+    samples_256: list[tuple[float, float]] | list[list[float]],
+    roi_px: list[int] | tuple[int, int, int, int],
+    x_m: float,
+    z_m: float,
+) -> tuple[float, float] | None:
+    """Las dos superficies trianguladas posibles de la celda en ``(x_m, z_m)``.
+
+    El motor no tiene por que interpolar bilinealmente: puede triangular la
+    celda por cualquiera de sus dos diagonales.  El intervalo de superficies
+    plausibles es ``[min(T_ad, T_bc), max(T_ad, T_bc)]``; la incertidumbre de
+    la interpolacion es su anchura.  No se anade cuantizacion de posicion: por
+    N29 las alturas y la colocacion viajan como el ``float`` que lee la sonda.
+    """
+    cell = _patch_cell(samples_256, roi_px, x_m, z_m)
+    if cell is None:
+        return None
+    a, b, c, d, fx, fy = cell
+    if fx >= fy:
+        t_ad = a + (b - a) * fx + (d - b) * fy
     else:
-        tri_weight = max(min(fx, fy) * (1.0 - max(fx, fy)), (1.0 - fx) * (1.0 - fy))
-    grad = max(abs(a - b), abs(a - c), abs(c - d), abs(b - d)) / GRID_STEP_M
-    eps = tri * tri_weight + grad * math.sqrt(2.0) / 128.0
-    return (value, eps)
+        t_ad = a + (c - a) * fy + (d - c) * fx
+    if fx + fy <= 1.0:
+        t_bc = a + (b - a) * fx + (c - a) * fy
+    else:
+        t_bc = d + (c - d) * (1.0 - fx) + (b - d) * (1.0 - fy)
+    return (t_ad, t_bc)
+
+
+def patch_surface_witness(
+    samples_256: list[tuple[float, float]] | list[list[float]],
+    roi_px: list[int] | tuple[int, int, int, int],
+    x_m: float,
+    z_m: float,
+) -> tuple[float, float] | None:
+    """Superficie interpolada en ``(x_m, z_m)`` y cota del error de modelo.
+
+    Devuelve ``(valor, eps)`` donde ``eps`` es la anchura del intervalo de las
+    dos triangulaciones posibles de la celda certificada.  El bilineal se usa
+    como estimacion central; la anchura acota lo que puede separarse de el una
+    triangulacion del motor.  No incluye cuantizacion de posicion (N29).
+    """
+    value = interpolate_patch_surface(samples_256, roi_px, x_m, z_m)
+    if value is None:
+        return None
+    bounds = triangulation_surface_bounds(samples_256, roi_px, x_m, z_m)
+    if bounds is None:
+        return None
+    t_ad, t_bc = bounds
+    return (value, abs(t_ad - t_bc))
+
+
+def local_ground_slope(
+    grid_samples: dict[tuple[int, int], tuple[float, float]],
+    x_m: float,
+    z_m: float,
+) -> float:
+    """Cota local de pendiente a partir de las muestras certificadas de 480 m.
+
+    La rejilla global del brief tiene paso de 480 m: ``x = 480 * c`` y
+    ``z = 15360 - 480 * r``.  Se toma la mayor diferencia entre las cuatro
+    muestras de la celda que contiene el punto, dividida por el paso.  Si la
+    celda no esta completa, se usa la mayor diferencia disponible; sin datos,
+    la pendiente es 0 (no se supone un ``g = 1``).
+    """
+    if not isinstance(grid_samples, dict) or not grid_samples:
+        return 0.0
+    if not (_is_finite_num(x_m) and _is_finite_num(z_m)):
+        return 0.0
+    c = float(x_m) / 480.0
+    r = (WORLD_SIZE_M - float(z_m)) / 480.0
+    c0 = int(math.floor(c))
+    r0 = int(math.floor(r))
+    vals: list[float] = []
+    for rr in (r0, r0 + 1):
+        for cc in (c0, c0 + 1):
+            cell = grid_samples.get((rr, cc))
+            if cell is not None and _is_finite_num(cell[0]):
+                vals.append(float(cell[0]))
+    if len(vals) < 2:
+        return 0.0
+    return (max(vals) - min(vals)) / 480.0
 
 
 def det_2d(
@@ -1611,33 +1679,101 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
             if not isinstance(oid, str) or oid not in ops:
                 return _inconclusive(f"missing_op_in_bridge:{req_s}")
 
-    # Claude 2: se juzgan todos los intentos.  Cada paso admite exactamente una
-    # orden por verbo y punto, toda orden ``map_*`` del puente pertenece a un
-    # unico paso y ninguna orden queda fuera del guion.  Un reintento que pise
-    # al intento anterior no puede ocultar un fallo.
+    # Claude 2 / N2: cada paso tiene una firma exacta (verbo, punto y
+    # cardinalidad).  Solo los 8 nombres del escenario son validos; una orden
+    # sobrante, la de otro paso o un paso extra no pueden quedar sin juzgar.
+    allowed_step_names = set(required_steps)
+    for sname in steps_by_name:
+        if sname not in allowed_step_names:
+            return _inconclusive(f"unexpected_step:{sname}")
+
+    # La contabilidad sale de las filas ``enq`` con verbo ``map_*`` del puente,
+    # no de ``ops``: un ``done`` sin payload desaparece de ``ops`` y antes se
+    # escapaba de la regla de pertenencia.
+    enq_map_ops: dict[str, tuple[str, str]] = {}
+    for row in bridge_rows:
+        if row.get("ev") != "enq":
+            continue
+        verb = row.get("verb")
+        if not isinstance(verb, str) or not verb.startswith("map_"):
+            continue
+        oid = row.get("op_id")
+        if not isinstance(oid, str) or not oid:
+            continue
+        raw_args = row.get("args")
+        if not isinstance(raw_args, dict):
+            return _inconclusive(f"incomplete_map_op:{oid}")
+        try:
+            pid = wire.unpack_payload(raw_args)["str"].get("point_id", "")
+        except ValueError:
+            return _inconclusive(f"incomplete_map_op:{oid}")
+        enq_map_ops[oid] = (verb, pid)
+
+    allowed_signatures: dict[str, set[tuple[str, str]]] = {
+        "world_and_relief_read": {("map_world_read", "")},
+        "calibrate_C1_C3": {
+            ("map_feature_locate", "C1"),
+            ("map_feature_locate", "C2"),
+            ("map_feature_locate", "C3"),
+        },
+        "verify_and_place_V1_V3": {
+            ("map_feature_locate", "V1"),
+            ("map_feature_locate", "V2"),
+            ("map_feature_locate", "V3"),
+            ("map_place_ground", "V1"),
+            ("map_place_ground", "V2"),
+            ("map_place_ground", "V3"),
+        },
+        "place_ground_P_GROUND": {("map_place_ground", "P_GROUND")},
+        "neg_inverted_axis": {
+            ("map_feature_locate", "V1"),
+            ("map_feature_locate", "V2"),
+            ("map_feature_locate", "V3"),
+        },
+        "neg_out_of_map": {("map_place_ground", "P_OUT")},
+        "neg_bridge": {("map_place_ground", "P_BRIDGE")},
+        "neg_roof": {("map_place_ground", "P_ROOF")},
+    }
+
     seen_map_op: dict[str, str] = {}
     for sname, srow in steps_by_name.items():
+        expected = allowed_signatures[sname]
         seen_step_keys: set[tuple[str, str]] = set()
+        listed: set[tuple[str, str]] = set()
         for oid in srow["op_ids"]:
-            op = ops.get(oid)
-            if op is None:
+            if not isinstance(oid, str):
                 continue
-            verb = op["verb"]
-            if not isinstance(verb, str) or not verb.startswith("map_"):
-                continue
+            if oid not in enq_map_ops:
+                if oid in ops:
+                    continue
+                return _inconclusive(f"incomplete_map_op:{oid}")
+            verb, pid = enq_map_ops[oid]
             if oid in seen_map_op:
                 return _inconclusive(f"unaccounted_map_op:{oid}")
             seen_map_op[oid] = sname
-            if verb in ("map_feature_locate", "map_place_ground"):
-                pid = op["args"]["str"].get("point_id", "")
-                key = (verb, pid)
-                if key in seen_step_keys:
-                    return _inconclusive(f"duplicate_step_op:{sname}:{pid}")
-                seen_step_keys.add(key)
-    for oid, op in ops.items():
-        verb = op["verb"]
-        if isinstance(verb, str) and verb.startswith("map_") and oid not in seen_map_op:
-            return _inconclusive(f"unaccounted_map_op:{oid}")
+            key = (verb, pid)
+            if sname == "world_and_relief_read":
+                # 320 lecturas comparten (verbo, punto); su cardinalidad exacta
+                # se comprueba mas abajo con las listas de procedencia.
+                if verb != "map_world_read":
+                    return _inconclusive(f"unexpected_step_op:{sname}:{verb}:{pid}")
+                listed.add(key)
+                continue
+            if key in seen_step_keys:
+                return _inconclusive(f"duplicate_step_op:{sname}:{pid}")
+            seen_step_keys.add(key)
+            if key not in expected:
+                return _inconclusive(f"unexpected_step_op:{sname}:{verb}:{pid}")
+            listed.add(key)
+        if sname != "world_and_relief_read":
+            for key in expected - listed:
+                return _inconclusive(f"missing_step_op:{sname}:{key[0]}:{key[1]}")
+
+    for oid in enq_map_ops:
+        if oid not in seen_map_op:
+            return _inconclusive(f"incomplete_map_op:{oid}")
+        if oid not in ops:
+            return _inconclusive(f"incomplete_map_op:{oid}")
 
     # Reconstruir las 128 ordenes grid_row y 192 ordenes patch_row del Paso 1
     step1_op_ids = steps_by_name["world_and_relief_read"]["op_ids"]
@@ -2275,6 +2411,7 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
     # MAP-03: Colocacion de plantilla en suelo en V1..V3 y P_GROUND (< 0.2 m, N29)
     # =========================================================================
     map03_ok = True
+    map03_status = "pass"
     map03_detail = "ok"
     place_positive_ops = [(vid, ver_place_ops[vid]) for vid in VER_IDS] + [("P_GROUND", pground_op)]
     place_negative_ops = [("P_OUT", pout_op), ("P_BRIDGE", pbridge_op), ("P_ROOF", proof_op)]
@@ -2318,6 +2455,57 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
             counters_ok = False
             counters_detail = f"cleanup_count_mismatch:{cpid}:{exact_vals['pre_count_n']}->{exact_vals['post_count_n']}"
             break
+        # Sol MEN 5: los recuentos solos no acreditan la ausencia de restos.
+        # Si la evidencia trae el censo por identidad (filas ``phase_s``/``id_n``),
+        # se comprueba que el objeto propio desaparece y que los previos siguen.
+        census_rows = cop["read"].get("rows") or []
+        pre_ids: set[int] = set()
+        post_ids: set[int] = set()
+        has_ids = False
+        marker = cop["read"]["num"].get("census_ids_b")
+        if marker is not None:
+            if not _same_num(marker, 1.0, 1e-6):
+                counters_ok = False
+                counters_detail = f"non_boolean:{cpid}:census_ids_b"
+                break
+            has_ids = True
+        for crow in census_rows:
+            if not isinstance(crow, dict) or "id_n" not in crow or "phase_s" not in crow:
+                continue
+            id_val = _exact_int(crow.get("id_n"))
+            phase = crow.get("phase_s")
+            if id_val is None or id_val < 0 or phase not in ("pre", "post"):
+                counters_ok = False
+                counters_detail = f"invalid_census_identity:{cpid}"
+                break
+            has_ids = True
+            if phase == "pre":
+                pre_ids.add(id_val)
+            else:
+                post_ids.add(id_val)
+        if not counters_ok:
+            break
+        if has_ids:
+            own_id = exact_vals["ent_id_n"]
+            if len(pre_ids) != exact_vals["pre_count_n"] or len(post_ids) != exact_vals["post_count_n"]:
+                counters_ok = False
+                counters_detail = f"census_identity_count_mismatch:{cpid}"
+                break
+            if not pre_ids <= post_ids:
+                counters_ok = False
+                counters_detail = f"cleanup_identity_lost:{cpid}"
+                break
+            if own_id > 0 and own_id in post_ids:
+                counters_ok = False
+                counters_detail = f"cleanup_own_object_remains:{cpid}:{own_id}"
+                break
+            leaked = post_ids - pre_ids
+            if own_id > 0:
+                leaked.discard(own_id)
+            if leaked:
+                counters_ok = False
+                counters_detail = f"cleanup_leaked_object:{cpid}:{sorted(leaked)}"
+                break
         if prev_post is not None and exact_vals["seq_pre_n"] != prev_post:
             counters_ok = False
             counters_detail = f"spawn_seq_not_continuous:{cpid}:{exact_vals['seq_pre_n']}!={prev_post}"
@@ -2419,6 +2607,22 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
             map03_detail = f"positive_elevated_surface:{pid}"
             break
 
+        # Claude N5: los campos ``_b`` son booleanos exactos.  Un ``ray_hit_b``
+        # fuera de {0, 1} no puede decidir la elevacion como si fuera 1; y un
+        # raycast sin impacto no puede traer clase.
+        for bkey, bval in p_num.items():
+            if isinstance(bkey, str) and bkey.endswith("_b"):
+                if not (_same_num(bval, 0.0, 1e-6) or _same_num(bval, 1.0, 1e-6)):
+                    map03_ok = False
+                    map03_detail = f"non_boolean:{pid}:{bkey}"
+                    break
+        if not map03_ok:
+            break
+        if _same_num(p_num.get("ray_hit_b"), 0.0, 1e-6) and p_str.get("hit_class_id", "") != "":
+            map03_ok = False
+            map03_detail = f"non_boolean:{pid}:hit_class_id"
+            break
+
         # El contacto declarado se mide en la posicion observada contra la
         # superficie observada alli (SurfaceY(obs_x, obs_z)); se comprueba antes
         # del testigo independiente para conservar el detalle historico cuando
@@ -2485,11 +2689,22 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
                 break
             indep_surf_y, indep_eps = obs_w
             indep_contact_err = abs(obs_y + bbox_min_y - indep_surf_y)
-            if indep_contact_err > 0.2 + indep_eps:
+            # El contacto es un intervalo: el bilineal es la estimacion central
+            # y ``indep_eps`` la anchura de las triangulaciones plausibles.  Se
+            # falla solo si el incumplimiento supera la incertidumbre; en la
+            # banda intermedia el contacto queda indeterminado.
+            if indep_contact_err < 0.2:
+                pass
+            elif indep_contact_err > 0.2 + indep_eps:
                 map03_ok = False
                 map03_detail = (
                     f"contact_vs_independent_surface:{pid}:{indep_contact_err:.6f}"
                 )
+                break
+            else:
+                map03_ok = False
+                map03_detail = f"contact_uncertain:{pid}:{indep_contact_err:.6f}"
+                map03_status = "missing"
                 break
             # Claude MEN: el testigo de terreno se contrasta con la superficie
             # interpolada en la posicion PEDIDA, no con la altura del rasgo (el
@@ -2532,15 +2747,26 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
                 map03_detail = "pground_certified_drift"
                 break
             # La superficie certificada en la posicion pedida es la lectura
-            # independiente del contacto; el desplazamiento observado se
-            # tolera con la pendiente maxima declarada (g = 1).
+            # independiente del contacto.  La pendiente local NO se supone: sale
+            # de las muestras certificadas de 480 m.  El desplazamiento observado
+            # se acota con esa pendiente, no con un g = 1 de comentario.
             cap_y = float(cap_surf["terrain_y_m"])
             pground_contact_err = abs(obs_y + bbox_min_y - cap_y)
-            if pground_contact_err > 0.2 + math.hypot(obs_x - req_x, obs_z - req_z):
+            pground_drift = math.hypot(obs_x - req_x, obs_z - req_z)
+            pground_slope = local_ground_slope(grid_samples, req_x, req_z)
+            pground_tol = 0.2 + pground_slope * pground_drift
+            if pground_contact_err < 0.2:
+                pass
+            elif pground_contact_err > pground_tol:
                 map03_ok = False
                 map03_detail = (
                     f"contact_vs_independent_surface:{pid}:{pground_contact_err:.6f}"
                 )
+                break
+            else:
+                map03_ok = False
+                map03_detail = f"contact_uncertain:{pid}:{pground_contact_err:.6f}"
+                map03_status = "missing"
                 break
 
         # La posicion observada tiene que coincidir con la proyeccion independiente
@@ -2570,7 +2796,11 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
             map03_detail = "non_increasing_seq_post_n"
 
     metrics_out["max_contact_err_y_m"] = round(max_contact_err, 6)
-    checks_out.append({"id": "MAP-03", "status": "pass" if map03_ok else "fail", "detail": map03_detail})
+    if map03_ok:
+        map03_status = "pass"
+    elif map03_status != "missing":
+        map03_status = "fail"
+    checks_out.append({"id": "MAP-03", "status": map03_status, "detail": map03_detail})
 
     # =========================================================================
     # MAP-04: Rechazo explicito de eje vertical invertido (neg_inverted_axis)
