@@ -1,6 +1,6 @@
 """Evaluador puro y ciego de S-tiempo (brief §5, F0.3-0 §5.2, §6.1(12), Arbitraje N21-N22).
 
-Contrato de orden y solicitudes que las rondas 4 a 7 hacen explicito (el runner y la sonda lo tienen que cumplir):
+Contrato de orden y solicitudes que las rondas 4 a 8 hacen explicito (el runner y la sonda lo tienen que cumplir):
 
 - Cada ``env_set`` de escenario se encola con la solicitud del brief: ``baseline_init``, ``preset_a`` (dos veces),
   ``preset_b`` y ``partial_fog`` de la fixture (§7), y las seis de S4 (§4 S4a-S4c). Se comparan en forma efectiva: si
@@ -42,14 +42,29 @@ Contrato de orden y solicitudes que las rondas 4 a 7 hacen explicito (el runner 
   mientras el trabajo corre): cada rodaja, de CONV al primer corte y entre cortes consecutivos, tiene al menos uno por
   el ``frame_done`` de su sobre; si falta, ENV-02 sale missing, nunca pass. ``sim_run_ms`` y ``sim_dt_ms`` son solo de
   ``offline`` (brief §3.1). Ronda 7 (Sol BLOQ 1 = MEN de Claude, atk31): la cadencia es de reloj, no por rodaja. El
-  runner encola la consulta cada 5000 ms por plazo fijo (no 5000 ms despues de recibir la anterior), y el nucleo la
-  procesa en el primer frame tras su llegada. Una rodaja mas corta que 5000 ms y un frame (su ``slice_max_dt_ms``)
-  puede no tener consulta dentro; basta con que la consulta en running anterior caiga a esa misma ventana de su
-  inicio, medida con el ``done_ms`` de su sobre frente al ``tick_ms`` de la fila que abre la rodaja. Una rodaja de esa
-  longitud o mas, tambien la que acaba en FINAL, sigue necesitando una consulta dentro.
+  runner encola la consulta cada 5000 ms por plazo fijo (no 5000 ms despues de recibir la anterior), en su reloj, que
+  es el del bridge. Ronda 8 (Sol 1, Sol 2 y N1): la cadencia se mide donde la fija el runner, en los ``t_ms`` de los
+  encolados (_watch_job_read_cadence), no en el tick ni en los frames del peer. Desde el resultado de
+  ``env_watch_start``, pasando por cada consulta en running, hasta la primera que ve el trabajo terminado, ningun hueco
+  entre encolados pasa de 5000 ms y una tolerancia fija de encolado (1000 ms); si no, falta una consulta y ENV-02 sale
+  missing, nunca pass. Una rodaja sin consulta dentro solo queda cubierta si la consulta anterior a ella y la siguiente
+  de esa secuencia (la terminal, para la rodaja que acaba en FINAL) cumplen ese hueco.
+- Identidad de cada respuesta de ``job_read`` (Ronda 8, Sol 3 y Sol 6): una respuesta, en running o terminal, solo
+  acredita si su ``read.str.job`` es el trabajo que pidio la orden (``DSBX_QA_Probe.c:1571-1576``). Ausente o ajena, no
+  cuenta como consulta de la cadencia ni como la consulta que ve el trabajo terminado antes de ``s1_end_read``, y con
+  una respuesta asi ENV-02 (y ENV-01, si es una pagina terminal) sale missing, nunca pass. Sus filas siguen pudiendo
+  contradecir las del trabajo: fail.
 - Cobertura y fallos (Ronda 6, punto 6): en ENV-01 y ENV-02 una falta de cobertura (missing) no tapa un fail posterior;
   se anota y se siguen mirando las reglas de fail, y solo si no hay ninguna sale missing. Ronda 7 (punto 2): en ENV-04
   tambien, con cualquier falta (lecturas de S2, ordenes de escenario sin op_id o sin resultado, el ancla del contador).
+  Ronda 8 (Sol 5): una lectura de S2 a medias (sin resultado, solo etiqueta) solo salta las reglas que la usan; su
+  encolado y la otra lectura siguen acotando los rechazos y las ordenes de S2 (cada limite con su propia evidencia).
+- Trazas cortadas (Ronda 8, Sol 4; E1 y el contrato de transporte): una corrida que acaba en un ``lost`` o en un corte
+  del peer o del runner deja un prefijo de la traza. Lo que no llego a ocurrir es missing, nunca fail por su ausencia:
+  los recuentos de rechazos de S2 solo se exigen completos si la traza paso de S2 (post encolado u otro env_set tras
+  ``a_clean_set``); el de aceptaciones, si se encolo la ultima orden de S4; y una aceptacion sin su encolado es fail
+  solo si despues hay mas filas de la compuerta o mas encolados al server (si no, es el corte: ``issue_one`` lanza
+  ``peer slot busy`` entre la compuerta y el encolado). Uno de mas es fail siempre.
 - S3 (Ronda 6, MEN 3 de Sol): el avance antes de ``partial_fog`` se mide desde ``b_set`` (``partial_read.tick_ms -
   b_set.set_tick_ms >= 120000`` y fecha ``>= 14:32``, brief §4 S3 y §5 ENV-03(c)), no desde ``b_read``.
 - Sobre del nucleo (Ronda 5, C4): en ``retail``/``diag`` todo resultado ``env_set``/``env_read`` publica ``tick_ms`` a
@@ -929,7 +944,12 @@ def _locate_scenario_ops(idx: dict, scen_rows: list[dict], cases: dict) -> dict:
     s1_end_read_id = str(s1_end_reads[-1]["op_id"]) if s1_end_reads else None
 
     # a_clean_set: otro env_set con preset_a despues de env_watch_start (o de preset_a_set si no hay watch)
-    ac_search_start = (watch_idx + 1) if watch_op_id else ((pa_idx + 1) if preset_a_set_id else 0)
+    # Ronda 8 (Sol 4): sin preset_a_set, despues de s0_set y no desde el principio. Todo lo de S1 a S4 va detras de S0 en
+    # el orden del brief; buscarlo desde el principio tomaba s0_set (rain = 0.0, interp_s = 0.0) por rain_rest_set en una
+    # traza cortada en S0, y la regla de esa orden daba fail por lo que nunca llego a encolarse.
+    ac_search_start = (
+        (watch_idx + 1) if watch_op_id else ((pa_idx + 1) if preset_a_set_id else ((s0_idx + 1) if s0_set_id else 0))
+    )
     ac_idx, a_clean_set_id = _find_env_set_from(ac_search_start, _is_preset_a)
     a_clean_read_id = _closing_read_after_set(a_clean_set_id, ac_idx)
 
@@ -1038,8 +1058,29 @@ def _locate_scenario_ops(idx: dict, scen_rows: list[dict], cases: dict) -> dict:
     return ops
 
 
+# Ronda 8 (Sol 3 y Sol 6, ancla de identidad): detalle de la falta cuando en la parte hay respuestas de job_read pedidas
+# para el trabajo que no se identifican con el.
+_JOB_READ_NOT_FOR_WATCH_JOB = "job_read_response_not_for_watch_job"
+
+
+def _job_read_response_is_for(jr: dict, job_id: str) -> bool:
+    """Ronda 8 (Sol 3 y Sol 6, ancla de identidad): la respuesta de un job_read, en running o terminal, solo acredita si
+    su read.str.job es el trabajo que pidio la orden (el job del encolado, que el llamante ya filtro). La sonda lo
+    publica en toda respuesta done de job_read (DSBX_QA_Probe.c:1571-1576: sk "job" con job.m_JobId). Ausente o ajeno, no
+    acredita: no cuenta como consulta en running de la cadencia ni como la primera consulta que ve el trabajo terminado,
+    y con una respuesta asi ENV-02 (y ENV-01, si es una pagina terminal) no pueden dar pass: missing. No se usa como
+    evidencia positiva, pero sus filas siguen pudiendo contradecir las del trabajo pedido (fail): las paginas terminales
+    entran en las reglas de las filas y las consultas en running en el ancla de la r5."""
+    job = jr["payload"]["str"].get("job")
+    return isinstance(job, str) and job == job_id
+
+
 def _collect_watch_pages(idx: dict, watch_op_id: str | None) -> tuple[dict | None, list[dict], str]:
-    """Recupera las paginas terminales de job_read para env_watch_start."""
+    """Recupera las paginas terminales de job_read para env_watch_start.
+
+    Ronda 8 (Sol 6): las paginas se siguen tomando por el job de su encolado, tambien las que no se identifican con el
+    trabajo pedido, para que sus filas puedan contradecir (fail). Esas no acreditan: ENV-01 y ENV-02 no pueden dar pass
+    con una pagina asi (_watch_job_read_cadence, unaccredited_terminal y unaccredited; missing)."""
     if not isinstance(watch_op_id, str) or not watch_op_id:
         return None, [], "missing_watch_op"
     w_res, w_err = _resolve_op(idx, watch_op_id)
@@ -1110,6 +1151,10 @@ def _collect_watch_pages(idx: dict, watch_op_id: str | None) -> tuple[dict | Non
         return terminal_meta, [], "watch_row_count_mismatch"
 
     return terminal_meta, all_rows, ""
+
+
+# Faltas de _collect_watch_pages que son missing (falta evidencia); el resto de sus errores son fail.
+_WATCH_ERR_MISSING = ("missing_watch_op", "missing_watch_result", "missing_terminal_job_read", "empty_watch_rows")
 
 
 def _check_envelope_clock(op_info: dict, build: str) -> tuple[bool, str]:
@@ -1258,7 +1303,7 @@ def _eval_env_01(idx: dict, ops: dict, cases: dict, build: str) -> dict:
     if watch_err:
         if watch_err.startswith("tech:"):
             return _chk("ENV-01", "missing", watch_err.split(":", 1)[1])
-        if watch_err in ("missing_watch_op", "missing_watch_result", "missing_terminal_job_read", "empty_watch_rows"):
+        if watch_err in _WATCH_ERR_MISSING:
             return _chk("ENV-01", "missing", watch_err)
         return _chk("ENV-01", "fail", watch_err)
     assert watch_meta is not None
@@ -1433,6 +1478,16 @@ def _eval_env_01(idx: dict, ops: dict, cases: dict, build: str) -> dict:
     terminal_pos = _first_terminal_job_read_pos(idx, ops.get("watch_op_id"))
     if terminal_pos is None or int(s1_end["bridge_pos"]) < terminal_pos:
         return _chk("ENV-01", "fail", "s1_end_read_before_terminal_job_read")
+    # Ronda 8 (Sol 3 y Sol 6): una pagina terminal que no se identifica con el trabajo pedido no acredita las filas, y el
+    # orden solo queda acreditado por una respuesta que si lo hace. Si falta eso, falta evidencia (missing), no hay
+    # contradiccion: las filas de esas paginas ya se han mirado arriba y pueden dar fail.
+    accredited_terminal_pos = _first_terminal_job_read_pos(idx, ops.get("watch_op_id"), accredited_only=True)
+    if (
+        _watch_job_read_cadence(idx, ops.get("watch_op_id"))["unaccredited_terminal"]
+        or accredited_terminal_pos is None
+        or int(s1_end["bridge_pos"]) < accredited_terminal_pos
+    ):
+        pending_missing = pending_missing or _JOB_READ_NOT_FOR_WATCH_JOB
 
     # Ronda 4 (S1/C1): todo resultado env_set/env_read del server desde s0_set publica applied_time_mult == 1.0; la fecha
     # de S0 a S4 se mide con factor 1.0 (brief §2(2), D1).
@@ -1496,8 +1551,11 @@ def _envelope_clock_violation(idx: dict, ops: dict, build: str) -> str:
     return ""
 
 
-def _first_terminal_job_read_pos(idx: dict, watch_op_id: str | None) -> int | None:
-    """Posicion en bridge.jsonl del primer job_read del trabajo de env_watch_start que lo ve en estado terminal."""
+def _first_terminal_job_read_pos(idx: dict, watch_op_id: str | None, *, accredited_only: bool = False) -> int | None:
+    """Posicion en bridge.jsonl del primer job_read del trabajo de env_watch_start que lo ve en estado terminal.
+
+    Ronda 8 (Sol 3 y Sol 6): con accredited_only, solo cuenta una respuesta que se identifica con el trabajo pedido
+    (_job_read_response_is_for)."""
     if not isinstance(watch_op_id, str) or not watch_op_id:
         return None
     w_res, _w_err = _resolve_op(idx, watch_op_id)
@@ -1512,6 +1570,8 @@ def _first_terminal_job_read_pos(idx: dict, watch_op_id: str | None) -> int | No
             continue
         jr, _jr_err = _resolve_op(idx, str(enq_ev.get("op_id")))
         if jr is None or jr["status"] != "done" or not jr["payload_valid"]:
+            continue
+        if accredited_only and not _job_read_response_is_for(jr, job_id):
             continue
         if str(jr["payload"]["str"].get("state") or "") in f03_common.TERMINAL_JOB_STATES:
             return int(enq_ev.get("_bridge_pos", -1))
@@ -1594,17 +1654,68 @@ def _conv_predicate_holds(obs: dict) -> bool:
     return float(obs["weather_frozen_b"]) == 1.0 and float(obs["mission_weather_b"]) == 0.0
 
 
-def _running_job_read_marks(idx: dict, watch_op_id: str | None) -> list[tuple[float, float]]:
-    """Ronda 6 (Claude 1): frame_done de cada job_read del trabajo de env_watch_start hecho con el trabajo en running.
-    Ronda 7: con su done_ms, el reloj del nucleo en ese frame (NowMs() = GetTickTime() * 1000, el mismo reloj que el
-    tick_ms de las filas). Pares (frame_done, done_ms) en orden del bridge."""
+# Ronda 7 (Sol BLOQ 1 = MEN de Claude, atk31): cadencia de los job_read en running (brief §4 S1, :110: la pagina 0 cada
+# 5000 ms mientras el trabajo corre). El runner la fija por plazo fijo, en su reloj (docstring del modulo).
+_RUNNING_READ_CADENCE_MS = 5000.0
+# Ronda 8 (Sol 1, Sol 2 y N1): tolerancia fija de encolado de esa cadencia, en el reloj del bridge (t_ms de los enq, el
+# mismo que h_ms). Ver _watch_job_read_cadence.
+_RUNNING_READ_ENQUEUE_TOL_MS = 1000.0
+
+
+def _watch_job_read_cadence(idx: dict, watch_op_id: str | None) -> dict:
+    """Ronda 8 (Sol 1, Sol 2 y N1): las consultas del trabajo de env_watch_start, medidas donde el runner fija la cadencia.
+
+    El runner encola un job_read de la pagina 0 cada 5000 ms por plazo fijo mientras el trabajo corre (brief §4 S1,
+    :110; contrato de la r7 en el docstring del modulo), y el que ve el trabajo terminado es el de su plazo. El plazo
+    vive en el reloj del runner, que es el del bridge: PartContext.now_h_ms() devuelve bridge.now_ms() y el bridge sella
+    cada evento con ese reloj (el mismo argumento que R1.2 en ENV-04). Por eso la cadencia se mide en los t_ms de los
+    encolados y no en el tick ni en los frames del peer: no depende del retraso con que el nucleo procese cada consulta
+    (N1 A), ni del ritmo del tick frente al reloj del runner (N1 B; ENV-01 admite hasta un 5 %), ni de cuanto avance el
+    tick el frame que cierra la ultima rodaja (Sol 1). La r7 la media en el tick, con un frame de holgura, y ninguna de
+    esas tres causas cabe en un frame.
+
+    Devuelve un dict:
+    - "running": (frame_done, done_ms, enq_t_ms) de cada job_read en running que acredita (pedido y respuesta del
+      trabajo, _job_read_response_is_for) encolado antes de la primera consulta terminal que acredita, ordenados por el
+      t_ms de su encolado (a igualdad, por su posicion en el bridge): la cadencia es del reloj del runner, no del orden
+      de las lineas del fichero, que en una traza real es el mismo;
+    - "terminal_enq_t_ms": t_ms del encolado de esa primera consulta terminal, la de encolado mas temprano (None si no
+      la hay), y "terminal": su frame_done, su done_ms y su cabecera (num);
+    - "start_t_ms": t_ms del resultado de env_watch_start, desde el que el runner puede consultar (necesita el job);
+    - "unaccredited": hay alguna respuesta done de job_read pedida para el trabajo que no se identifica con el, y
+      "unaccredited_terminal": alguna de esas ve un estado terminal (una pagina terminal que no acredita).
+
+    La regla (ENV-02 en partida) mira la secuencia inicio, consultas en running, primera terminal:
+    - ningun hueco entre encolados consecutivos pasa de 5000 ms y la tolerancia fija de encolado; si no, falta una
+      consulta y ENV-02 sale missing, nunca pass;
+    - una rodaja sin consulta en running dentro (por frame_done) queda cubierta si la consulta anterior a la rodaja y la
+      siguiente de la secuencia (la terminal, para la rodaja que acaba en FINAL) cumplen ese hueco.
+
+    La tolerancia (_RUNNING_READ_ENQUEUE_TOL_MS) es fija y no sale de los frames. Una consulta omitida deja un hueco de dos
+    periodos (unos 10000 ms), asi que cualquier tolerancia por debajo de un periodo la caza (Sol 2). La de 1000 ms es la
+    cota de un frame que el brief ya usa (slice_max_dt_ms <= 1000, ENV-02(c)); cubre el retraso con que el runner
+    despierta y encola (planificador, GIL, los dos peers en la misma maquina) y las trazas honestas de la suite, cuyo
+    constructor encola la consulta terminal en FINAL + 10 ms, hasta 810 ms despues de su plazo
+    (r7_final_5500ms_with_1000ms_final_frame). Deja las anclas a menos de 6 s en el reloj del runner, frente a los ~30 s
+    que admitia la regla de la r6 entre dos rodajas largas. Una consulta procesada con retraso no rompe la cadencia; el
+    hueco sin anclas en el tick queda por debajo de dos periodos, como en la r7."""
+    out = {
+        "running": [],
+        "start_t_ms": None,
+        "terminal_enq_t_ms": None,
+        "terminal": None,
+        "unaccredited": False,
+        "unaccredited_terminal": False,
+    }
     if not isinstance(watch_op_id, str) or not watch_op_id:
-        return []
+        return out
     w_res, _w_err = _resolve_op(idx, watch_op_id)
     if w_res is None or w_res["status"] != "done" or not w_res["payload_valid"]:
-        return []
+        return out
+    out["start_t_ms"] = float(w_res["res_t_ms"])
     job_id = str(w_res["payload"]["str"].get("job") or watch_op_id)
-    marks: list[tuple[float, float]] = []
+    running: list[tuple[float, int, float, float]] = []
+    terminals: list[tuple[float, int, float, float, dict]] = []
     for enq_ev in idx["enq_list"]:
         if enq_ev.get("peer") != "server" or enq_ev.get("verb") != "job_read":
             continue
@@ -1614,43 +1725,80 @@ def _running_job_read_marks(idx: dict, watch_op_id: str | None) -> list[tuple[fl
         jr, _jr_err = _resolve_op(idx, str(enq_ev.get("op_id")))
         if jr is None or jr["status"] != "done" or not jr["payload_valid"]:
             continue
-        if str(jr["payload"]["str"].get("state") or "") == "running":
-            marks.append((float(jr["frame_done"]), float(jr["done_ms"])))
-    return marks
+        state = str(jr["payload"]["str"].get("state") or "")
+        if not _job_read_response_is_for(jr, job_id):
+            out["unaccredited"] = True
+            if state in f03_common.TERMINAL_JOB_STATES:
+                out["unaccredited_terminal"] = True
+            continue
+        key = (float(jr["enq_t_ms"]), int(enq_ev.get("_bridge_pos", -1)))
+        if state == "running":
+            running.append(key + (float(jr["frame_done"]), float(jr["done_ms"])))
+        elif state in f03_common.TERMINAL_JOB_STATES:
+            terminals.append(key + (float(jr["frame_done"]), float(jr["done_ms"]), jr["payload"]["num"]))
+    if terminals:
+        first = min(terminals, key=lambda t: (t[0], t[1]))
+        out["terminal_enq_t_ms"] = first[0]
+        out["terminal"] = {"enq_t_ms": first[0], "frame_done": first[2], "done_ms": first[3], "num": first[4]}
+        running = [r for r in running if (r[0], r[1]) < (first[0], first[1])]
+    out["running"] = [(frame_done, done_ms, enq_t_ms) for enq_t_ms, _pos, frame_done, done_ms in sorted(running)]
+    return out
 
 
-# Ronda 7 (Sol BLOQ 1 = MEN de Claude, atk31): cadencia de los job_read en running (brief §4 S1, :110: la pagina 0 cada
-# 5000 ms mientras el trabajo corre).
-_RUNNING_READ_CADENCE_MS = 5000.0
+# Ronda 8 (punto 5): holgura entre el done_ms de un sobre (o el end_tick_ms de la cabecera de job_read) y el tick_ms de
+# una fila del mismo frame: la de ENV-01 entre el tick_ms del payload y el done_ms del sobre (Ronda 5, C4).
+_TERMINAL_CLOCK_TOL_MS = 50.0
 
 
-def _short_slice_within_cadence(
-    run_marks: list[tuple[float, float]], start_frame: float, start_tick: float, end_tick: float, frame_ms: float
-) -> bool:
-    """Ronda 7 (Sol BLOQ 1 = MEN de Claude, atk31): una rodaja sin job_read en running dentro queda cubierta por la
-    cadencia si y solo si es mas corta que la ventana de la cadencia (5000 ms y un frame) y la ultima consulta en
-    running del mismo trabajo anterior a la rodaja cae, como mucho, a esa ventana de su inicio.
+def _terminal_job_read_final_violation(cad: dict, last_row: dict) -> str:
+    """Ronda 8 (punto 5 del encargo, F1 de la pasada conf6): en partida, la primera consulta que ve el trabajo terminado
+    (la de _watch_job_read_cadence, que acredita) no es anterior a la fila FINAL.
 
-    El brief no acota la rodaja que acaba en FINAL: PERIODIC solo mira la integracion (dtsum - p_start >=
-    sample_step_ms, brief:97) y FINAL pide a la vez la integracion y el tick (brief:96), asi que el ultimo corte puede
-    llegar a cualquier distancia de FINAL, por el exceso de los frames que cierran las rodajas (Sol) o por la deriva
-    entre dtsum y tick (atk31). Una consulta cada 5000 ms (brief:110) se procesa en el primer frame del nucleo tras su
-    llegada, asi que dos consultas seguidas distan menos de 5000 ms y un frame: toda rodaja de esa longitud o mas tiene
-    una dentro (la regla de la r6, que se queda), y una mas corta puede no tenerla, pero entonces la consulta anterior
-    cae a menos de esa ventana de su inicio. El frame es el slice_max_dt_ms de la rodaja (su frame mas largo, que
-    incluye el de su corte), acotado a 1000 ms como en ENV-02(c). La consulta se mide por su sobre (frame_done y
-    done_ms) frente al tick de la fila que abre la rodaja: los dos son GetTickTime() * 1000 del nucleo. Sin consulta
-    anterior, o mas lejos, la rodaja sigue en missing: la cadencia no se rompe en ningun punto de la ventana, y el hueco
-    sin anclas alrededor de una rodaja corta es menor que dos ventanas, por debajo de lo que la regla de la r6 ya admite
-    entre dos rodajas largas."""
-    window = _RUNNING_READ_CADENCE_MS + min(max(float(frame_ms), 0.0), 1000.0)
-    if not (end_tick - start_tick < window):
-        return False
-    before = [m for m in run_marks if m[0] < start_frame]
-    if not before:
-        return False
-    _last_frame, last_done_ms = max(before)
-    return last_done_ms <= start_tick and start_tick - last_done_ms <= window
+    La sonda emite FINAL y llama a EndJob en el mismo OnTick (brief §3.2 watch(3), :96), y EndJob fija el estado
+    terminal y end_tick_ms = NowMs() en ese frame (DSBX_QA_Jobs.c:379-397). Un job_read corre en ProcessStep, despues del
+    OnTick de su frame (el ancla de la r5), asi que el que ve el trabajo terminado se procesa en el frame de FINAL o
+    despues: frame_done >= frame de FINAL y done_ms (NowMs() de ese frame) >= tick_ms de FINAL. Si la cabecera publica
+    end_tick_ms (0.0 en running y > 0 en un trabajo terminal, plans/2026-11-14-m1-f0.3-0-brief.md:161 y :178; la sonda
+    lo publica, DSBX_QA_Probe.c:1584 y :1592), tampoco es anterior al tick_ms de FINAL, y eso no depende de cuando llegue
+    la consulta. Una sonda que cierra el trabajo antes y escribe en FINAL el frame o el tick que tocarian (por ejemplo,
+    origin + duration como tick al cumplirse solo la integracion) lo incumple: fail. Los relojes se comparan con la
+    holgura del sobre de ENV-01 (50 ms, C4); los frames, exactos."""
+    term = cad.get("terminal")
+    if term is None or float(last_row["row_kind_n"]) != ROW_KIND_FINAL:
+        return ""
+    final_frame = float(last_row["frame"])
+    final_tick = float(last_row["tick_ms"])
+    if term["frame_done"] < final_frame or term["done_ms"] < final_tick - _TERMINAL_CLOCK_TOL_MS:
+        return "terminal_job_read_before_final_row"
+    end_tick = term["num"].get("end_tick_ms")
+    if _is_finite_number(end_tick) and float(end_tick) > 0.0 and float(end_tick) < final_tick - _TERMINAL_CLOCK_TOL_MS:
+        return "job_end_tick_before_final_row"
+    return ""
+
+
+def _cadence_sequence(cad: dict) -> list[float]:
+    """Ronda 8: t_ms de los encolados de la secuencia de la cadencia: las consultas en running que acreditan, en el orden
+    de sus encolados, y la primera terminal que acredita."""
+    seq = [m[2] for m in cad["running"]]
+    if cad["terminal_enq_t_ms"] is not None:
+        seq.append(float(cad["terminal_enq_t_ms"]))
+    return seq
+
+
+def _cadence_gap_detail(cad: dict) -> str:
+    """Ronda 8 (Sol 2: una consulta que falta da missing, nunca pass): primer hueco de la secuencia inicio (resultado de
+    env_watch_start), consultas en running, primera terminal que pasa de 5000 ms y la tolerancia de encolado. El detalle
+    dice cuantas consultas acreditadas van antes del hueco (0: desde el arranque del trabajo)."""
+    limit = _RUNNING_READ_CADENCE_MS + _RUNNING_READ_ENQUEUE_TOL_MS
+    seq = _cadence_sequence(cad)
+    if cad["terminal_enq_t_ms"] is None:
+        return f"running_job_read_cadence_gap_after_{len(cad['running'])}"
+    points = ([float(cad["start_t_ms"])] if cad["start_t_ms"] is not None else []) + seq
+    offset = 0 if cad["start_t_ms"] is not None else 1
+    for i in range(1, len(points)):
+        if points[i] - points[i - 1] > limit:
+            return f"running_job_read_cadence_gap_after_{i - 1 + offset}"
+    return ""
 
 
 def _window_result_nums(idx: dict, set_op_id: str | None) -> list[dict]:
@@ -1754,7 +1902,7 @@ def _eval_env_02(idx: dict, ops: dict, cases: dict, build: str) -> tuple[dict, d
     if watch_err:
         if watch_err.startswith("tech:"):
             return _chk("ENV-02", "missing", watch_err.split(":", 1)[1]), metrics
-        if watch_err in ("missing_watch_op", "missing_watch_result", "missing_terminal_job_read", "empty_watch_rows"):
+        if watch_err in _WATCH_ERR_MISSING:
             return _chk("ENV-02", "missing", watch_err), metrics
         return _chk("ENV-02", "fail", watch_err), metrics
     assert watch_meta is not None
@@ -1959,6 +2107,12 @@ def _eval_env_02(idx: dict, ops: dict, cases: dict, build: str) -> tuple[dict, d
     # detalle que antes) y se siguen mirando las reglas de fail posteriores; un fail gana (brief §5 ENV-02(c): missing solo
     # si no hay violacion).
     pending_missing = ""
+    # Ronda 8 (Sol 3 y Sol 6, ancla de identidad): una respuesta de job_read pedida para el trabajo que no se identifica
+    # con el no acredita nada; si la hay, ENV-02 no puede dar pass (missing). No tapa un fail: sus filas siguen pasando
+    # por el ancla de la r5.
+    cadence = _watch_job_read_cadence(idx, ops.get("watch_op_id"))
+    if cadence["unaccredited"]:
+        pending_missing = pending_missing or _JOB_READ_NOT_FOR_WATCH_JOB
     last_row = watch_rows[-1]
     tick_ms_end = float(last_row["tick_ms"])
     dtsum_ms_end = float(last_row["dtsum_ms"])
@@ -1985,27 +2139,42 @@ def _eval_env_02(idx: dict, ops: dict, cases: dict, build: str) -> tuple[dict, d
         # 5000 ms mientras el trabajo corre). Cada rodaja, de CONV al primer corte y entre cortes consecutivos, tiene al
         # menos uno, contado por el frame_done de su sobre (m_Frame del nucleo). Si falta, la cobertura frente al contador
         # independiente no esta acreditada: missing, nunca pass.
-        # Ronda 7 (Sol BLOQ 1 = MEN de Claude, atk31): salvo una rodaja mas corta que la ventana de la cadencia (5000
-        # ms y un frame), cuya consulta anterior cae a esa ventana de su inicio (_short_slice_within_cadence). Cuentan
-        # solo los job_read del mismo trabajo; las filas siguen saliendo de sus paginas terminales y casando con cada
-        # consulta en running (el ancla de abajo), y s1_end_read sigue acotando la fila FINAL y el ritmo de frames.
-        run_marks = _running_job_read_marks(idx, ops.get("watch_op_id"))
+        # Ronda 8 (Sol 1, Sol 2 y N1; sustituye a la ventana en el tick de la r7): la cadencia se mide en los encolados
+        # del bridge (_watch_job_read_cadence). Una rodaja sin consulta dentro solo queda cubierta si la consulta en
+        # running anterior a la rodaja y la siguiente de la secuencia (la terminal, para la que acaba en FINAL) distan
+        # como mucho 5000 ms y la tolerancia de encolado; y ningun hueco de la secuencia pasa de eso (una consulta que
+        # falta da missing, nunca pass). Cuentan solo los job_read del mismo trabajo cuya respuesta se identifica con
+        # el; las filas siguen saliendo de sus paginas terminales y casando con cada consulta en running (el ancla de
+        # abajo), y s1_end_read sigue acotando la fila FINAL y el ritmo de frames.
+        run_marks = cadence["running"]
+        cad_seq = _cadence_sequence(cadence)
+        cad_limit = _RUNNING_READ_CADENCE_MS + _RUNNING_READ_ENQUEUE_TOL_MS
         slice_start = conv_frame
-        slice_start_tick = conv_tick_ms
         for pr in periodic_final:
             slice_end = float(pr["frame"])
-            if not any(slice_start <= f < slice_end for f, _t in run_marks) and not _short_slice_within_cadence(
-                run_marks, slice_start, slice_start_tick, float(pr["tick_ms"]), float(pr["slice_max_dt_ms"])
-            ):
-                seq_label = int(float(pr["seq_n"]))
-                pending_missing = pending_missing or f"running_job_read_missing_before_seq_{seq_label}"
-                break
+            if not any(slice_start <= m[0] < slice_end for m in run_marks):
+                before = [i for i, m in enumerate(run_marks) if m[0] < slice_start]
+                covered = (
+                    bool(before)
+                    and before[-1] + 1 < len(cad_seq)
+                    and cad_seq[before[-1] + 1] - cad_seq[before[-1]] <= cad_limit
+                )
+                if not covered:
+                    seq_label = int(float(pr["seq_n"]))
+                    pending_missing = pending_missing or f"running_job_read_missing_before_seq_{seq_label}"
+                    break
             slice_start = slice_end
-            slice_start_tick = float(pr["tick_ms"])
+        cadence_gap = _cadence_gap_detail(cadence)
+        if cadence_gap:
+            pending_missing = pending_missing or cadence_gap
         # Ronda 5 (C3): cada job_read hecho con el trabajo en running ancla las filas al m_Frame del nucleo.
         anchor_detail = _running_job_read_anchor_violation(idx, ops.get("watch_op_id"), watch_rows)
         if anchor_detail:
             return _chk("ENV-02", "fail", anchor_detail), metrics
+        # Ronda 8 (punto 5, F1 de la pasada conf6): la consulta terminal, contra FINAL.
+        final_detail = _terminal_job_read_final_violation(cadence, last_row)
+        if final_detail:
+            return _chk("ENV-02", "fail", final_detail), metrics
 
     total_slice_dur = sum(float(r["slice_dur_dtsum_ms"]) for r in periodic_final)
     if abs(total_slice_dur - (dtsum_ms_end - conv_dtsum_ms)) > 1.0:
@@ -2393,6 +2562,108 @@ _SET_KEY_STEPS = {
     "rain_rest_set_op_id": "S4",
 }
 _GATE_STEPS = frozenset({"S0", "S1", "S2", "S3", "S4"})
+# Ronda 8 (Sol 4): ordenes de escenario posteriores a S2 en el orden del brief (§4 S3 y S4).
+_POST_S2_SET_KEYS = (
+    "b_set_op_id",
+    "partial_set_op_id",
+    "ov_div_set_op_id",
+    "ov_rest_set_op_id",
+    "fog_div_set_op_id",
+    "fog_rest_set_op_id",
+    "rain_div_set_op_id",
+    "rain_rest_set_op_id",
+)
+
+
+def _s2_read_parts(idx: dict, op_id: str) -> dict:
+    """Ronda 8 (Sol 5): lo que una lectura de S2 deja en la traza, por separado. enq_pos y enq_t_ms de su encolado (None
+    si no se encolo), res_t_ms de su resultado HTTP 200 (None si no llego: perdida, caducada o sin respuesta), num con
+    sus 24 escalares si es done y completa, y cls: "ok", "no_result", "not_done", "label_only" o "bad_keys"."""
+    enq_ev = idx["enq_by_op"].get(op_id)
+    parts = {
+        "cls": "no_result",
+        "enq_pos": int(enq_ev.get("_bridge_pos", -1)) if enq_ev else None,
+        "enq": enq_ev,
+        "enq_t_ms": float(enq_ev.get("t_ms", 0.0)) if enq_ev else None,
+        "num": None,
+        "res_t_ms": None,
+    }
+    op, _err = _resolve_op(idx, op_id)
+    if op is None:
+        return parts
+    parts["res_t_ms"] = float(op["res_t_ms"])
+    if op["status"] != "done" or not op["payload_valid"]:
+        parts["cls"] = "not_done"
+    elif _is_label_only_num(op["payload"]["num"]):
+        parts["cls"] = "label_only"
+    elif not _has_exact_24_scalars(op["payload"]["num"]):
+        parts["cls"] = "bad_keys"
+    else:
+        parts["cls"] = "ok"
+        parts["num"] = op["payload"]["num"]
+    return parts
+
+
+def _s2_conv_stamps_violation(idx: dict, ops: dict, labeled_nums: list[tuple[str, dict]]) -> str:
+    """Ronda 4 (S3), por lectura: si una lectura de S2 declara convergencia, sus sellos no caen despues de lo que ella
+    misma observo (instante, frame e integracion) ni antes del env_set que la produjo (a_clean_set). Ronda 8 (Sol 5): se
+    aplica a cada lectura entera aunque a la otra le falte el resultado."""
+    ac_set_id = ops.get("a_clean_set_op_id")
+    ac_set = _resolve_op(idx, ac_set_id)[0] if ac_set_id else None
+    if (
+        ac_set is None
+        or ac_set["status"] != "done"
+        or not ac_set["payload_valid"]
+        or not _has_exact_24_scalars(ac_set["payload"]["num"])
+    ):
+        return ""
+    ac_num = ac_set["payload"]["num"]
+    for s2_label, s2_num in labeled_nums:
+        if float(s2_num["conv_b"]) == 1.0 and (
+            float(s2_num["conv_tick_ms"]) < float(ac_num["set_tick_ms"]) or _conv_after_observed(s2_num, ac_num)
+        ):
+            return f"s2_{s2_label}_conv_outside_observed_interval"
+    return ""
+
+
+def _trace_past_s2_rejections(idx: dict, ops: dict) -> bool:
+    """Ronda 8 (Sol 4 y la pasada; E1 y el contrato de transporte: una traza cortada por lost o por un corte del peer
+    da missing en lo que no llego a ocurrir). True si la traza llego mas alla del tramo en que el runner registra los
+    10 rechazos de S2, que van entre el resultado de pre y el encolado de post (R1.2):
+    - post se encolo y es una lectura distinta de pre; o
+    - despues de a_clean_set (la ultima orden de S1) se encolo otro env_set al server, que en el orden del brief es de
+      S3 o S4 (los rechazos de S2 no encolan nada; el mutante que se salta la compuerta ya es fail antes); o
+    - sin a_clean_set, con preset_a_set localizado, se localizo alguna orden de S3 o S4 (el localizador las busca
+      despues de preset_a_set; sin el, despues de s0_set, o desde el principio si tampoco esta s0_set, y entonces una
+      orden de S0 o anterior podria pasar por rain_rest_set).
+    Si no, un recuento corto es el del corte: missing, no fail."""
+    pre_id = ops.get("pre_op_id")
+    post_id = ops.get("post_op_id")
+    if pre_id and post_id and pre_id != post_id and post_id in idx["enq_by_op"]:
+        return True
+    srv = [e for e in idx["enq_list"] if e.get("peer") == "server"]
+    ac_id = ops.get("a_clean_set_op_id")
+    ac_pos = next((i for i, e in enumerate(srv) if str(e.get("op_id")) == str(ac_id)), None) if ac_id else None
+    if ac_pos is not None:
+        return any(e.get("verb") == "env_set" for e in srv[ac_pos + 1 :])
+    return bool(ops.get("preset_a_set_op_id")) and any(ops.get(k) for k in _POST_S2_SET_KEYS)
+
+
+def _gate_row_is_trace_end(gate_row: dict, gate_rows: list[dict], idx: dict) -> bool:
+    """Ronda 8 (Sol 4, ampliado por la pasada): el runner registra la fila backend_gate aceptada antes de encolar (brief
+    §4, submit_env_set), e issue_one lanza RuntimeError("peer slot busy") si la orden anterior al mismo peer sigue sin
+    resultado (F0.3-0 §5.3): un runner que no lo captura deja una aceptacion sin su encolado como lo ultimo de la corrida.
+    Es el corte si despues de esa fila no hay mas filas de la compuerta ni mas encolados al server (por t_ms frente a su
+    h_ms); si los hay, la corrida siguio y la aceptacion sin encolado es fail."""
+    pos = next((i for i, r in enumerate(gate_rows) if r is gate_row), None)
+    if pos is None or pos + 1 < len(gate_rows):
+        return False
+    h_ms = gate_row.get("h_ms")
+    if not _is_finite_number(h_ms):
+        return False
+    return not any(
+        e.get("peer") == "server" and float(e.get("t_ms", math.inf)) > float(h_ms) for e in idx["enq_list"]
+    )
 
 
 def _eval_env_04(idx: dict, ops: dict, scen_rows: list[dict], cases: dict, wire_cap: int, build: str) -> dict:
@@ -2415,6 +2686,8 @@ def _eval_env_04(idx: dict, ops: dict, scen_rows: list[dict], cases: dict, wire_
     # cortar las reglas de la compuerta, que solo saltan lo que necesita su op_id.
     pending_missing = ""
     s2_reads: tuple[dict, dict, dict, dict] | None = None
+    # Ronda 8 (Sol 5): con pre y post distintas pero sin las dos completas, cada una por separado (_s2_read_parts).
+    s2_partial: tuple[dict, dict] | None = None
     pre_id = ops.get("pre_op_id")
     post_id = ops.get("post_op_id")
     if not pre_id or not post_id:
@@ -2441,6 +2714,21 @@ def _eval_env_04(idx: dict, ops: dict, scen_rows: list[dict], cases: dict, wire_
             return _chk("ENV-04", "fail", "bad_s2_read_24_keys")
         else:
             s2_reads = (pre_op, post_op, pre_op["payload"]["num"], post_op["payload"]["num"])
+        if s2_reads is None and pre_id != post_id:
+            # Ronda 8 (Sol 5 y su ampliacion): las faltas de S2 solo saltan las reglas que usan lo que falta. Una
+            # lectura de S2 que no esta completa deja en la traza su encolado (posicion y t_ms del bridge) y, si llego,
+            # el t_ms de su resultado; la otra puede estar entera. Lo que una lectura contradice por si sola sigue siendo
+            # fail aunque a la otra le falte el resultado (no done, sin las 24 claves).
+            pre_parts = _s2_read_parts(idx, pre_id)
+            post_parts = _s2_read_parts(idx, post_id)
+            if pre_parts["cls"] == "not_done" or post_parts["cls"] == "not_done":
+                return _chk("ENV-04", "fail", "s2_pre_or_post_not_done")
+            if pre_parts["cls"] == "bad_keys" or post_parts["cls"] == "bad_keys":
+                return _chk("ENV-04", "fail", "bad_s2_read_24_keys")
+            if pre_parts["cls"] == "label_only" or post_parts["cls"] == "label_only":
+                pending_missing = pending_missing or "label_only_s2_read"
+            if pre_parts["enq"] is not None and post_parts["enq"] is not None:
+                s2_partial = (pre_parts, post_parts)
 
     if s2_reads is not None:
         pre_op, post_op, pre_num, post_num = s2_reads
@@ -2457,8 +2745,46 @@ def _eval_env_04(idx: dict, ops: dict, scen_rows: list[dict], cases: dict, wire_
     # el bridge sella cada evento con now_ms() en _emit), asi que el orden es verificable sin holgura.
     gate_rows = [r for r in scen_rows if isinstance(r, dict) and r.get("ev") == "backend_gate" and r.get("step") == "S2"]
     rejected_gate_rows = [r for r in gate_rows if r.get("decision") == "rejected"]
-    if len(rejected_gate_rows) != 10:
+    # Ronda 8 (Sol 4 y la pasada: una traza cortada por lost o por un corte del peer da missing en lo que no llego a
+    # ocurrir, nunca fail por la ausencia de lo que vendria despues). Los diez rechazos se registran antes del encolado
+    # de post (R1.2): el recuento solo se exige completo si la traza llego mas alla (_trace_past_s2_rejections). Uno
+    # de mas es fail siempre.
+    past_s2 = _trace_past_s2_rejections(idx, ops)
+    if len(rejected_gate_rows) > 10 or (past_s2 and len(rejected_gate_rows) != 10):
         return _chk("ENV-04", "fail", f"s2_rejected_count:{len(rejected_gate_rows)}")
+    if len(rejected_gate_rows) < 10:
+        pending_missing = pending_missing or f"s2_rejections_cut_before_post:{len(rejected_gate_rows)}"
+
+    if s2_partial is not None:
+        # Ronda 8 (Sol 5 y su ampliacion): cada limite con su propia evidencia. Los rechazos caen despues del resultado
+        # de pre (si no llego, despues de su encolado, que es anterior) y antes del encolado de post; ningun env_set se
+        # encola entre los encolados de pre y post, ni se entrega entre el encolado de pre y el resultado de post (si no
+        # llego, su encolado); y los sellos de la lectura que este entera se miran por si solos. Las comparaciones de
+        # valores entre pre y post (relojes, contador y previsiones) necesitan las dos y se saltan.
+        pre_parts, post_parts = s2_partial
+        lower_ms = pre_parts["res_t_ms"] if pre_parts["res_t_ms"] is not None else pre_parts["enq_t_ms"]
+        upper_ms = post_parts["enq_t_ms"]
+        for rg in rejected_gate_rows:
+            rg_h_ms = rg.get("h_ms")
+            if not _is_finite_number(rg_h_ms) or not (float(lower_ms) <= float(rg_h_ms) <= float(upper_ms)):
+                return _chk("ENV-04", "fail", "rejected_gate_outside_pre_post_interval")
+        for enq_ev in idx["enq_list"]:
+            bpos = int(enq_ev.get("_bridge_pos", -1))
+            if pre_parts["enq_pos"] < bpos < post_parts["enq_pos"] and enq_ev.get("verb") == "env_set":
+                return _chk("ENV-04", "fail", "env_set_enq_during_s2")
+        deliver_end_ms = post_parts["res_t_ms"] if post_parts["res_t_ms"] is not None else post_parts["enq_t_ms"]
+        for oid, deliv_list in idx["deliver_by_op"].items():
+            enq_ev = idx["enq_by_op"].get(oid) or {}
+            if enq_ev.get("verb") == "env_set":
+                for dev in deliv_list:
+                    t_ms = float(dev.get("t_ms", -1.0))
+                    if float(pre_parts["enq_t_ms"]) <= t_ms <= float(deliver_end_ms):
+                        return _chk("ENV-04", "fail", "env_set_delivered_during_s2")
+        stamps_detail = _s2_conv_stamps_violation(
+            idx, ops, [(lbl, p["num"]) for lbl, p in (("pre", pre_parts), ("post", post_parts)) if p["num"] is not None]
+        )
+        if stamps_detail:
+            return _chk("ENV-04", "fail", stamps_detail)
 
     if s2_reads is not None:
         pre_op, post_op, pre_num, post_num = s2_reads
@@ -2491,20 +2817,9 @@ def _eval_env_04(idx: dict, ops: dict, scen_rows: list[dict], cases: dict, wire_
         # Ronda 4 (S3): R1.6 tambien en las lecturas de S2. Si pre o post declaran convergencia, sus sellos no pueden
         # caer despues de lo que esa misma lectura observo (instante, frame e integracion) ni antes del env_set que la
         # produjo.
-        ac_set_id = ops.get("a_clean_set_op_id")
-        ac_set = _resolve_op(idx, ac_set_id)[0] if ac_set_id else None
-        if (
-            ac_set is not None
-            and ac_set["status"] == "done"
-            and ac_set["payload_valid"]
-            and _has_exact_24_scalars(ac_set["payload"]["num"])
-        ):
-            ac_num = ac_set["payload"]["num"]
-            for s2_label, s2_num in (("pre", pre_num), ("post", post_num)):
-                if float(s2_num["conv_b"]) == 1.0 and (
-                    float(s2_num["conv_tick_ms"]) < float(ac_num["set_tick_ms"]) or _conv_after_observed(s2_num, ac_num)
-                ):
-                    return _chk("ENV-04", "fail", f"s2_{s2_label}_conv_outside_observed_interval")
+        stamps_detail = _s2_conv_stamps_violation(idx, ops, [("pre", pre_num), ("post", post_num)])
+        if stamps_detail:
+            return _chk("ENV-04", "fail", stamps_detail)
 
     # BLOQ 6 y R1.6: env_set_count_n y set_tick_ms se contrastan en CADA lectura y en cada env_set con las operaciones
     # aplicadas antes, no solo en la ultima lectura (sustituye al recuento global de fe34542). Ronda 4: tambien la marca
@@ -2567,7 +2882,14 @@ def _eval_env_04(idx: dict, ops: dict, scen_rows: list[dict], cases: dict, wire_
     accepted_rows = [r for r in gate_rows if r.get("decision") == "accepted"]
     rejected_rows = [r for r in gate_rows if r.get("decision") == "rejected"]
 
-    if len(accepted_rows) < len(valid_set_keys):
+    # Ronda 8 (Sol 4): las once aceptaciones se registran antes del encolado de la ultima orden de S4 (rain_rest_set). El
+    # recuento solo se exige si la traza llego a encolarla; si no, las ordenes que faltan ya son missing (missing_<orden>)
+    # y una aceptacion de menos es la del corte. Una corrida que se salta justo esa ultima orden y acaba no se distingue
+    # de un corte ahi: missing, como con 7b90449. Con preset_a_set localizado: sin el, el localizador busca S4 desde
+    # s0_set (o desde el principio si tampoco esta), y una orden de S0 o anterior (baseline_init tiene rain = 0.0 e
+    # interp_s = 0.0) podria pasar por rain_rest_set.
+    reached_last_s4 = bool(ops.get("rain_rest_set_op_id")) and bool(ops.get("preset_a_set_op_id"))
+    if len(accepted_rows) < len(valid_set_keys) and reached_last_s4:
         return _chk("ENV-04", "fail", f"accepted_gate_count:{len(accepted_rows)}")
     for ar in accepted_rows:
         req = ar.get("request")
@@ -2601,6 +2923,11 @@ def _eval_env_04(idx: dict, ops: dict, scen_rows: list[dict], cases: dict, wire_
                 hit = j
                 break
         if hit is None:
+            # Ronda 8 (Sol 4, ampliado): una aceptacion sin su encolado como lo ultimo de la corrida es el corte (missing);
+            # con mas filas de la compuerta o mas encolados al server despues, la corrida siguio y es fail.
+            if _gate_row_is_trace_end(ar, gate_rows, idx):
+                pending_missing = pending_missing or "accepted_gate_row_without_enqueue_at_trace_end"
+                break
             return _chk("ENV-04", "fail", "accepted_row_without_enqueued_env_set")
         pos = srv_set_positions[hit]
         enq_ev = srv_enqs[pos]
@@ -2636,8 +2963,10 @@ def _eval_env_04(idx: dict, ops: dict, scen_rows: list[dict], cases: dict, wire_
                 return _chk("ENV-04", "fail", f"env_set_without_gate_row_at_{env_labels.get(oid, oid)}")
 
     # (b) Los 10 invalid_cases de S2 registran decision == "rejected" (6 "out_of_range", 4 "bad_date")
+    # Ronda 8 (Sol 4): completos solo si la traza paso del tramo de los rechazos (past_s2, arriba); antes, los que hay
+    # tienen que ser casos de la fixture, cada uno una vez y con su motivo, y uno de mas es fail siempre.
     expected_invalids = cases["invalid_cases"]
-    if len(rejected_rows) != len(expected_invalids):
+    if len(rejected_rows) > len(expected_invalids) or (past_s2 and len(rejected_rows) != len(expected_invalids)):
         return _chk("ENV-04", "fail", f"rejected_gate_count:{len(rejected_rows)}")
 
     out_of_range_n = 0
@@ -2655,14 +2984,21 @@ def _eval_env_04(idx: dict, ops: dict, scen_rows: list[dict], cases: dict, wire_
         elif reason == "bad_date":
             bad_date_n += 1
 
-    if out_of_range_n != 6 or bad_date_n != 4:
+    if out_of_range_n > 6 or bad_date_n > 4 or (past_s2 and (out_of_range_n != 6 or bad_date_n != 4)):
         return _chk("ENV-04", "fail", f"rejected_reason_counts:{out_of_range_n}/{bad_date_n}")
 
     # BLOQ 3: los rechazos son EXACTAMENTE los invalid_cases de la fixture, cada uno una vez (no copias del mismo caso)
-    if sorted(map(repr, (_req_key(rr["request"]) for rr in rejected_rows))) != sorted(
-        map(repr, (_req_key(c) for c in expected_invalids))
-    ):
-        return _chk("ENV-04", "fail", "rejected_requests_not_fixture_cases_each_once")
+    got_keys = sorted(map(repr, (_req_key(rr["request"]) for rr in rejected_rows)))
+    want_keys = sorted(map(repr, (_req_key(c) for c in expected_invalids)))
+    if past_s2:
+        if got_keys != want_keys:
+            return _chk("ENV-04", "fail", "rejected_requests_not_fixture_cases_each_once")
+    else:
+        remaining = list(want_keys)
+        for key in got_keys:
+            if key not in remaining:
+                return _chk("ENV-04", "fail", "rejected_requests_not_fixture_cases_each_once")
+            remaining.remove(key)
 
     if pending_missing:
         return _chk("ENV-04", "missing", pending_missing)
