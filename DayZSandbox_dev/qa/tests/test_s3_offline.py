@@ -3927,7 +3927,7 @@ class S3R11Tests(S3EvidenceTestBase):
     """Ronda 11: confirmacion acotada sobre 9edf4b8 (reglas, no casos)."""
 
     # -- Punto 1: D5 ----------------------------------------------------
-    def _settle_eval(self, samples, origin, reported, part):
+    def _settle_eval(self, samples, origin, reported, part, *, mark=(4540.0, 10320.0)):
         case = self.case()
         case.build()
         base = case.jobs["s3_02_once"]["start_ms"]
@@ -3939,8 +3939,8 @@ class S3R11Tests(S3EvidenceTestBase):
                 "seq_n": float(number), "frame": float(number),
                 "tick_ms": base + float(dt), "dtsum_ms": float(dt),
                 "x_m": float(x), "z_m": float(z),
-                "wp_x_m": 4540.0, "wp_z_m": 10320.0,
-                "dist_mark_m": math.hypot(float(x) - 4540.0, float(z) - 10320.0),
+                "wp_x_m": mark[0], "wp_z_m": mark[1],
+                "dist_mark_m": math.hypot(float(x) - mark[0], float(z) - mark[1]),
                 "mark_state": "en_marca" if inside else "en_ruta",
             }
             if inside:
@@ -4010,8 +4010,10 @@ class S3R11Tests(S3EvidenceTestBase):
         case.build()
         moved_x = 4519.6
         neg1 = case.jobs["s3_06_unreachable"]
-        for row in neg1["rows"][1:]:
-            row["x_m"] = moved_x
+        for pos in range(len(neg1["rows"])):
+            if pos == 0:
+                continue
+            neg1["rows"][pos]["x_m"] = moved_x
         stage = case.ops["s3_06_stage"]
         stage["seq"] = neg1["seq"] + 0.25
         _set_scalar_num(stage["payload"], "inf_x0_m", moved_x + 4.0)
@@ -4110,8 +4112,7 @@ class S3R11Tests(S3EvidenceTestBase):
             cols, scols = B_NCOLS, B_SCOLS
         job = case.add_job(name, verb, args, [], cols, scols, f"actor:{actor}",
                            anchor_job["start_ms"] + offset, anchor_job["start_ms"] + 4000.0)
-        job["page_ids"] = []
-        job["seq"] = anchor_job["seq"] + 0.5
+        job.update(page_ids=[], seq=anchor_job["seq"] + 1 / 2.0)
         return job
 
     def test_r11_07_post_watch_decoy_on_s307(self):
@@ -4139,11 +4140,11 @@ class S3R11Tests(S3EvidenceTestBase):
         self.assertIn("unknown_scenario_row", v["reasons"], v)
 
     # -- Punto 4: contador por (peer, inst) ------------------------------
-    def _move_emotes_to_instance(self, case, names, inst, first_max):
+    def _move_emotes_to_instance(self, case, names, destino, *, first_max):
         counter = float(first_max)
         for name in names:
             job = case.jobs[name]
-            job["inst"] = inst
+            job["inst"] = destino
             original = [(r.get("cb_inst_id") or 0.0, r.get("max_cb_inst_at_req_n") or 0.0)
                         for r in job["rows"]]
             linked = counter + 1.0
@@ -4159,7 +4160,7 @@ class S3R11Tests(S3EvidenceTestBase):
         case = self.case()
         case.build()
         names = [f"s3_04_{e['emote_key']}" for e in case.fixtures["emotes"]["catalog"]]
-        self._move_emotes_to_instance(case, names[4:], "s9-inst", 0.0)
+        self._move_emotes_to_instance(case, names[4:], "s9-inst", first_max=0.0)
         v = self.evaluate(case, part_name="r11-09")
         self.assertEqual(_check(v, "S3-04")["status"], "pass", _check(v, "S3-04"))
 
@@ -4167,7 +4168,7 @@ class S3R11Tests(S3EvidenceTestBase):
         case = self.case()
         case.build()
         names = [f"s3_04_{e['emote_key']}" for e in case.fixtures["emotes"]["catalog"]]
-        self._move_emotes_to_instance(case, names[2:4], "s8-inst", 0.0)
+        self._move_emotes_to_instance(case, names[2:4], "s8-inst", first_max=0.0)
         v = self.evaluate(case, part_name="r11-10")
         self.assertEqual(_check(v, "S3-04")["status"], "pass", _check(v, "S3-04"))
 
@@ -4185,10 +4186,11 @@ class S3R11Tests(S3EvidenceTestBase):
             "inf_health": 80.0, "actor_fighting_b": 1.0, "inf_chase_disp_m": 0.0,
         }
         rows = []
-        for number, spec in enumerate(specs, start=1):
+        for pos in range(len(specs)):
+            spec = specs[pos]
             merged = dict(shared)
             merged.update(spec)
-            merged["seq_n"] = float(number)
+            merged["seq_n"] = float(pos + 1)
             merged.setdefault("combat_obs_tick_ms", merged["tick_ms"])
             rows.append(_erow(**merged))
         _set_job_rows(case, "s3_07_combat", rows)
@@ -4203,7 +4205,7 @@ class S3R11Tests(S3EvidenceTestBase):
             for row in case.jobs[name]["rows"]:
                 mx = row.get("max_cb_inst_at_req_n") or 0.0
                 cb = row.get("cb_inst_id") or 0.0
-                row["max_cb_inst_at_req_n"] = mx - 8.0
+                row.update(max_cb_inst_at_req_n=mx + -8.0)
                 if cb > mx:
                     row["cb_inst_id"] = cb - 8.0
         v = self.evaluate(case, part_name="r11-11")
@@ -4293,21 +4295,26 @@ class S3R11Tests(S3EvidenceTestBase):
 
     # -- Punto 7: sustitucion durante la vigilancia ----------------------
     def _substitute(self, case, job_name, post_name, after_post, with_scene, only_reset=False):
-        job = case.jobs[job_name]
-        post = case.jobs[post_name]
-        base_seq = post["seq"] if after_post else job["seq"]
-        reset_name = f"r11_reset_{job_name}"
-        case.add_op(reset_name, "act_reset", _pack_args(), payload=case.reset_payload())
-        case.ops[reset_name]["seq"] = base_seq + 0.4
-        if after_post:
-            case.ops[reset_name]["t"] = (post["start_ms"] + post["end_ms"]) / 2.0
+        # La sustitucion se acredita en el reloj del servidor: el
+        # tick_ms de la respuesta es el tick de ejecucion, a mitad de
+        # la ventana de la vigilancia cuando cae dentro de ella.
+        principal = case.jobs[job_name]
+        vigilancia = case.jobs[post_name]
+        ancla = vigilancia if after_post else principal
+        mitad = vigilancia["start_ms"] + (vigilancia["end_ms"] - vigilancia["start_ms"]) / 2.0
+        reset_payload = case.reset_payload()
+        _set_scalar_num(reset_payload, "tick_ms", mitad)
+        rname = f"r11_reset_{job_name}"
+        case.add_op(rname, "act_reset", _pack_args(), payload=reset_payload)
+        case.ops[rname].update(seq=ancla["seq"] + 0.4, t=mitad if after_post else case.ops[rname]["t"])
         if with_scene:
-            scene_name = f"r11_scene_{job_name}"
-            case.add_op(scene_name, "act_scene_apply", case.scene_args(props=2, rows=2, seed=1),
-                        payload=case.apply_payload(state="observado"))
-            case.ops[scene_name]["seq"] = base_seq + 0.6
-            if after_post:
-                case.ops[scene_name]["t"] = (post["start_ms"] + post["end_ms"]) / 2.0 + 1.0
+            scene_payload = case.apply_payload(state="observado")
+            _set_scalar_num(scene_payload, "tick_ms", mitad + 1.0)
+            sname = f"r11_scene_{job_name}"
+            case.add_op(sname, "act_scene_apply", case.scene_args(props=2, rows=2, seed=1),
+                        payload=scene_payload)
+            case.ops[sname].update(seq=ancla["seq"] + 0.6,
+                                   t=mitad + 1.0 if after_post else case.ops[sname]["t"])
 
     def test_r11_15_substitution_during_post_watch_after(self):
         case = self.case()
@@ -4332,6 +4339,271 @@ class S3R11Tests(S3EvidenceTestBase):
         case.build()
         self._substitute(case, "s3_never", "s3_post_never", False, True)
         v = self.evaluate(case, part_name="r11-17")
+        chk = _check(v, "S3-09")
+        self.assertEqual(chk["status"], "missing", chk)
+        self.assertIn("actor_substituted", chk["detail"], chk)
+
+
+class S3R12Tests(S3EvidenceTestBase):
+    """Ronda 12: los cuatro bloqueos de Sol sobre 9a5b74c."""
+
+    # -- Utilidades propias ---------------------------------------------
+    def _muestras_desde_hitos(self, hitos, cierre):
+        muestras = []
+        momento = 500.0
+        while momento < cierre:
+            x = hitos[-1][1]
+            for indice in range(len(hitos) - 1):
+                t0, x0 = hitos[indice]
+                t1, x1 = hitos[indice + 1]
+                if t0 <= momento <= t1:
+                    x = x0 + (x1 - x0) * (momento - t0) / (t1 - t0)
+                    break
+            muestras.append((momento, x, 10320.0, 4540.0 - x < 1.5))
+            momento += 500.0
+        muestras.append((float(cierre), hitos[-1][1], 10320.0, True))
+        return muestras
+
+    def _lectura_extra(self, case, nombre, trabajo, pagina, filas, estado, total, paginas, orden):
+        spec = case.jobs[trabajo]
+        carga = wire.pack_payload(
+            {"state": estado},
+            {"rows_total_n": float(total), "pages_n": float(paginas),
+             "start_tick_ms": float(spec["start_ms"]), "end_tick_ms": float(spec["end_ms"]),
+             "elapsed_dtsum_ms": float(spec["end_ms"] - spec["start_ms"]),
+             "onjobend_tick_ms": float(spec["end_ms"])},
+            spec["ncols"], spec["scols"], filas)
+        case.add_op(nombre, "job_read",
+                    _pack_args({"job": spec["start_id"]}, {"page_n": float(pagina)}),
+                    payload=carga)
+        case.ops[nombre]["seq"] = orden
+        return nombre
+
+    def _caso_stage_movido(self, infectado_en_fixture=False):
+        case = self.case()
+        case.build()
+        destino_x = 4519.6
+        neg = case.jobs["s3_06_unreachable"]
+        for pos in range(len(neg["rows"])):
+            if pos:
+                neg["rows"][pos]["x_m"] = destino_x
+        etapa = case.ops["s3_06_stage"]
+        etapa["seq"] = neg["seq"] + 0.25
+        inf_x = 4524.0 if infectado_en_fixture else destino_x + 4.0
+        _set_scalar_num(etapa["payload"], "inf_x0_m", inf_x)
+        obs = case.ops["s3_06_obs_require_threat"]
+        filas_obs = [{"actor_id": "actor_2", "real_class": "eAI_SurvivorM_Mirek",
+                      "slot_name": "Body", "item_class": "HikingJacket_Black",
+                      "x_m": destino_x, "y_m": 0.0, "z_m": 10320.0, "health_01": 1.0}]
+        obs["payload"] = case.observe(
+            wardrobe=filas_obs, tick=case.jobs["s3_06_require_threat"]["start_ms"] - 500.0)
+        for fila in case.jobs["s3_06_require_threat"]["rows"]:
+            fila["x_m"] = destino_x
+        return case
+
+    def _fila_previa(self, tick, req_tick):
+        return _erow(seq_n=0.0, tick_ms=tick, req_tick_ms=0.0, req_seq_n=0.0,
+                     cb_inst_id=0.0, max_cb_inst_at_req_n=0.0,
+                     row_kind="periodic", emote_state="pedido",
+                     expected_emote_id=58.0, expected_cmd_id=1109.0,
+                     combat_obs_tick_ms=tick, infected_id="inf_1",
+                     faction_class="eAIFactionRaiders", actor_health=100.0,
+                     inf_health=80.0, actor_fighting_b=1.0)
+
+    def _orden_tardia(self, case, nombre, verbo, trabajo, vigilancia, t_puente, tick_servidor):
+        post = case.jobs[vigilancia]
+        if verbo == "act_reset":
+            carga = case.reset_payload()
+            argumentos = _pack_args()
+        else:
+            carga = case.apply_payload(state="observado")
+            argumentos = case.scene_args(props=2, rows=2, seed=1)
+        case.add_op(nombre, verbo, argumentos, payload=carga)
+        _set_scalar_num(case.ops[nombre]["payload"], "tick_ms", float(tick_servidor))
+        case.ops[nombre].update(seq=post["seq"] + 0.4, t=float(t_puente))
+        return nombre
+
+    def _asentamiento(self, muestras, origen, declarada, parte, *, marca=(4540.0, 10320.0)):
+        caso = self.case()
+        caso.build()
+        base = caso.jobs["s3_02_once"]["start_ms"]
+        filas = []
+        for indice, (dt, x, z, dentro) in enumerate(muestras):
+            fila = _brow(seq_n=float(indice + 1), frame=float(indice + 1),
+                         tick_ms=base + float(dt), dtsum_ms=float(dt),
+                         x_m=float(x), z_m=float(z), wp_x_m=marca[0], wp_z_m=marca[1],
+                         dist_mark_m=math.hypot(float(x) - marca[0], float(z) - marca[1]),
+                         mark_state="en_marca" if dentro else "en_ruta")
+            if dentro:
+                fila["settle_dtsum_ms"] = float(dt) - float(origen)
+                fila["settle_max_drift_m"] = float(declarada)
+            filas.append(fila)
+        _set_job_rows(caso, "s3_02_once", filas)
+        return self.evaluate(caso, part_name=parte)
+
+    # -- Punto 1: D5 ------------------------------------------------------
+    def test_r12_01_settle_first_tick_inside_samples_passes(self):
+        hitos = [(0.0, 4520.0), (22000.0, 4538.455), (22500.0, 4538.780),
+                 (23000.0, 4539.005), (24000.0, 4539.005)]
+        muestras = self._muestras_desde_hitos(hitos, 32050.0)
+        v = self._asentamiento(muestras, 22050.0, 0.493652, "r12-01")
+        chk = _check(v, "S3-02")
+        self.assertEqual(chk["status"], "pass", chk)
+
+    def test_r12_02_settle_faster_than_chords_passes(self):
+        muestras = []
+        momento = 500.0
+        while momento <= 19000.0:
+            muestras.append((momento, 4520.0 + max(momento - 600.0, 0.0) / 1000.0,
+                             10320.0, False))
+            momento += 500.0
+        muestras.append((19500.0, 4538.6, 10320.0, True))
+        momento = 20000.0
+        while momento < 29250.0:
+            if momento <= 21000.0:
+                frac = (momento - 19500.0) / 1500.0
+                x, z = 4538.6 + 0.3 * frac, 10320.0 + 0.7 * frac
+            else:
+                x, z = 4538.9, 10320.7
+            muestras.append((momento, x, z, True))
+            momento += 500.0
+        muestras.append((29250.0, 4538.9, 10320.7, True))
+        deriva = math.hypot(4538.9 - 4538.55, 10320.7 - 10320.38)
+        v = self._asentamiento(muestras, 19250.0, deriva, "r12-02")
+        chk = _check(v, "S3-02")
+        self.assertEqual(chk["status"], "pass", chk)
+
+    def test_r12_03_settle_declared_zero_but_window_spread_fails(self):
+        # Control deshonesto: la sonda declara deriva cero, pero sus
+        # propias filas de la ventana se reparten entre dos posiciones
+        # a 0,62 m; cualquier primer tick a menos de 1,5 m de la marca
+        # queda a 0,31 m o mas de una de ellas.
+        muestras = []
+        momento = 500.0
+        while momento <= 4000.0:
+            muestras.append((momento, 4520.0 + 18.4 * momento / 4000.0, 10320.0, False))
+            momento += 500.0
+        muestras.append((4500.0, 4538.8, 10320.0, True))
+        momento = 5000.0
+        while momento <= 14000.0:
+            x = 4539.42 if int(momento // 500) % 2 else 4538.8
+            muestras.append((momento, x, 10320.0, True))
+            momento += 500.0
+        muestras.append((14250.0, 4539.42, 10320.0, True))
+        v = self._asentamiento(muestras, 4250.0, 0.0, "r12-03")
+        chk = _check(v, "S3-02")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertEqual(chk["detail"], "settle_max_drift_below_observed", chk)
+
+    # -- Punto 2: pagina 0 repetida o en marcha ---------------------------
+    def test_r12_04_running_page_zero_keeps_terminal_anchor(self):
+        case = self._caso_stage_movido()
+        neg = case.jobs["s3_06_unreachable"]
+        self._lectura_extra(case, "r12_sondeo", "s3_06_unreachable", 0, [],
+                            "running", len(neg["rows"]), 1, neg["seq"] + 0.15)
+        v = self.evaluate(case, part_name="r12-04")
+        self.assertEqual(_check(v, "S3-06")["status"], "pass", _check(v, "S3-06"))
+
+    def test_r12_05_terminal_page_zero_read_twice_keeps_anchor(self):
+        case = self._caso_stage_movido()
+        neg = case.jobs["s3_06_unreachable"]
+        self._lectura_extra(case, "r12_relectura", "s3_06_unreachable", 0,
+                            list(neg["rows"][:4]), "done", len(neg["rows"]), 1,
+                            neg["seq"] + 0.15)
+        v = self.evaluate(case, part_name="r12-05")
+        self.assertEqual(_check(v, "S3-06")["status"], "pass", _check(v, "S3-06"))
+
+    def test_r12_06_moved_stage_at_fixture_point_still_fails(self):
+        # Control deshonesto con el sondeo legal presente: el stage
+        # declara 4,0 m pero el infectado queda a 4,4 m del actor.
+        case = self._caso_stage_movido(infectado_en_fixture=True)
+        neg = case.jobs["s3_06_unreachable"]
+        self._lectura_extra(case, "r12_sondeo_malo", "s3_06_unreachable", 0, [],
+                            "running", len(neg["rows"]), 1, neg["seq"] + 0.15)
+        v = self.evaluate(case, part_name="r12-06")
+        chk = _check(v, "S3-06")
+        self.assertEqual(chk["status"], "fail", chk)
+
+    # -- Punto 3: contador por peticion acreditada ------------------------
+    def test_r12_07_pre_request_sample_in_combat_gesture_passes(self):
+        case = self.case()
+        case.build()
+        spec = case.jobs["s3_07_combat"]
+        arranque = spec["start_ms"]
+        filas = [self._fila_previa(arranque + 750.0, arranque + 1000.0)]
+        filas.extend(spec["rows"])
+        filas[1]["seq_n"] = 2.0
+        _set_job_rows(case, "s3_07_combat", filas)
+        v = self.evaluate(case, part_name="r12-07")
+        self.assertEqual(_check(v, "S3-07")["status"], "pass", _check(v, "S3-07"))
+
+    def test_r12_08_pre_request_sample_in_cancel_after_passes(self):
+        case = self.case()
+        case.build()
+        spec = case.jobs["s3_cancel_after"]
+        arranque = spec["start_ms"]
+        filas = [self._fila_previa(arranque + 250.0, arranque + 500.0)]
+        filas.extend(spec["rows"])
+        _set_job_rows(case, "s3_cancel_after", filas)
+        _set_scalar_num(case.ops["s3_stop_after"]["payload"], "rows_total_n", float(len(filas)))
+        v = self.evaluate(case, part_name="r12-08")
+        self.assertEqual(_check(v, "S3-08")["status"], "pass", _check(v, "S3-08"))
+        self.assertEqual(_check(v, "S3-09")["status"], "pass", _check(v, "S3-09"))
+
+    def test_r12_09_later_request_lower_max_still_fails(self):
+        # Control global: tras la muestra previa honesta, una peticion
+        # posterior acreditada rebaja su max por debajo de lo ya visto.
+        case = self.case()
+        case.build()
+        spec = case.jobs["s3_07_combat"]
+        arranque = spec["start_ms"]
+        filas = [self._fila_previa(arranque + 750.0, arranque + 1000.0)]
+        filas.extend(spec["rows"])
+        filas[1]["seq_n"] = 2.0
+        _set_job_rows(case, "s3_07_combat", filas)
+        for nombre in ("s3_cancel_after", "s3_post_after"):
+            for fila in case.jobs[nombre]["rows"]:
+                fila["max_cb_inst_at_req_n"] = 0.0
+        v = self.evaluate(case, part_name="r12-09")
+        chk = _check(v, "S3-08")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertEqual(chk["detail"], "callback_counter", chk)
+
+    # -- Punto 4: ventana de identidad en el reloj del servidor -----------
+    def test_r12_10_reset_executed_after_watch_keeps_pass(self):
+        case = self.case()
+        case.build()
+        post = case.jobs["s3_post_after"]
+        mitad = (post["start_ms"] + post["end_ms"]) / 2.0
+        self._orden_tardia(case, "r12_reset_tardio", "act_reset",
+                           "s3_cancel_after", "s3_post_after", mitad,
+                           post["end_ms"] + 20000.0)
+        v = self.evaluate(case, part_name="r12-10")
+        self.assertEqual(_check(v, "S3-08")["status"], "pass", _check(v, "S3-08"))
+        self.assertEqual(_check(v, "S3-09")["status"], "pass", _check(v, "S3-09"))
+
+    def test_r12_11_scene_executed_after_never_watch_keeps_pass(self):
+        case = self.case()
+        case.build()
+        post = case.jobs["s3_post_never"]
+        mitad = (post["start_ms"] + post["end_ms"]) / 2.0
+        self._orden_tardia(case, "r12_escena_tardia", "act_scene_apply",
+                           "s3_never", "s3_post_never", mitad,
+                           post["end_ms"] + 20000.0)
+        v = self.evaluate(case, part_name="r12-11")
+        self.assertEqual(_check(v, "S3-09")["status"], "pass", _check(v, "S3-09"))
+
+    def test_r12_12_reset_executed_during_watch_still_substitutes(self):
+        # Control: el encolado en el puente cae fuera de la ventana,
+        # pero la ejecucion en el servidor cae dentro.
+        case = self.case()
+        case.build()
+        post = case.jobs["s3_post_after"]
+        mitad = (post["start_ms"] + post["end_ms"]) / 2.0
+        self._orden_tardia(case, "r12_reset_dentro", "act_reset",
+                           "s3_cancel_after", "s3_post_after",
+                           post["end_ms"] + 30000.0, mitad)
+        v = self.evaluate(case, part_name="r12-12")
         chk = _check(v, "S3-09")
         self.assertEqual(chk["status"], "missing", chk)
         self.assertIn("actor_substituted", chk["detail"], chk)
@@ -4591,7 +4863,8 @@ class S3E2ETests(unittest.TestCase):
                 reads.append({"op": ev.get("op_id"), "job": sv[sk.index("job")],
                               "cursor": nv[nk.index("cursor_page_n")]})
             elif ev.get("ev") == "result" and ev.get("http") == 200:
-                body = ev.get("result") or {}
+                result = ev.get("result")
+                body = result if isinstance(result, dict) else {}
                 read = body.get("read") or {}
                 if body.get("status") != "done" or read.get("has") != ["payload"]:
                     continue
@@ -4731,7 +5004,8 @@ class S3E2ETests(unittest.TestCase):
                                    "--server-profile", str(prof),
                                    "--client-profile", str(prof)])
                 self.assertEqual(rc, 0, ev_mix)
-                agg = f03_common.aggregate_spike(ev_mix, "S3", repo_root=REPO_TOP)
+                agg_kwargs = {"repo_root": REPO_TOP}
+                agg = f03_common.aggregate_spike(ev_mix, "S3", **agg_kwargs)
                 self.assertEqual(agg["exit_code"], 2, agg)
                 self.assertIn("mixed_parts", agg["reasons"], agg)
             finally:

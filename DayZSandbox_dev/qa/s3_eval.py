@@ -313,11 +313,29 @@ def _cb_scan(requests_rows):
     la primera peticion que rompe la historia: el max es constante y
     >= 0 dentro de la peticion, no decrece entre peticiones y es >=
     que todo cb visto antes; los cb vinculados crecen estrictamente.
-    Un max ausente es ``missing``, no se salta la peticion."""
+    Un max ausente es ``missing``, no se salta la peticion.
+
+    r12-3 (brief:71): el contraste de cada peticion usa solo sus filas
+    acreditadas, desde el tick en que se pide el gesto. Una muestra
+    periodica anterior a la peticion (sin ``req_seq_n`` ni
+    ``req_tick_ms``, o con su ``tick_ms`` antes de pedirla) no lleva el
+    max de esa peticion y no puede romper su constancia; el control
+    global entre peticiones se conserva sobre las acreditadas."""
     seen_cb = None
     prev_linked_max = None
     prev_max = None
-    for pos, rows in enumerate(requests_rows):
+    for pos, given in enumerate(requests_rows):
+        rows = []
+        for r in given:
+            req_seq = _num(r, "req_seq_n")
+            req_tick = _num(r, "req_tick_ms")
+            tick = _num(r, "tick_ms")
+            if req_seq is None or req_tick is None or tick is None:
+                continue
+            if req_seq > 0.0 and req_tick > 0.0 and tick >= req_tick:
+                rows.append(r)
+        if not rows:
+            return pos, "missing"
         maxs = [_num(r, "max_cb_inst_at_req_n") for r in rows]
         if any(m is None for m in maxs):
             return pos, "missing"
@@ -1023,8 +1041,17 @@ def _job_not_done(job):
 
 
 def _terminal_behaviour_job(idx, start_id, peer, inst):
-    """Coleccion terminal de un trabajo, reconstruida desde sus job_read."""
-    pages = []
+    """Coleccion terminal de un trabajo, reconstruida desde sus job_read.
+
+    r12-2 (F0.3-0 brief:161): el puente admite sondeos ``job_read``
+    mientras el trabajo sigue en marcha y lecturas repetidas de una
+    misma pagina. La coleccion que acredita es la terminal coherente:
+    una sola respuesta por ordinal, todas con el mismo estado
+    terminal, el mismo total de filas y un ``pages_n`` que cubre los
+    ordinales presentes. Los sondeos con estado no terminal y las
+    repeticiones quedan fuera; si ninguna combinacion cierra, no hay
+    coleccion."""
+    by_ordinal = {}
     for pid, penq in idx["enq"].items():
         if penq.get("verb") != "job_read":
             continue
@@ -1033,22 +1060,63 @@ def _terminal_behaviour_job(idx, start_id, peer, inst):
         if _arg_str(penq.get("args") or {}, "job") != start_id:
             continue
         page_n = _arg_int(penq.get("args") or {}, "page_n")
-        if page_n is not None:
-            pages.append((page_n, pid))
-    if not pages:
-        return None
-    pages.sort()
-    job, _err = _job(idx, start_id, [pid for _n, pid in pages])
-    if job is None:
-        return None
-    if job["meta"]["str"].get("state") not in ("done", "stopped", "failed"):
-        return None
-    last_pid = pages[-1][1]
-    job["_last_page_seq"] = (idx["enq"].get(last_pid) or {}).get("_seq")
-    return job
+        if page_n is None or page_n < 0:
+            continue
+        payload, _perr = _done_payload(idx, pid)
+        if payload is None:
+            continue
+        state = payload["str"].get("state")
+        if state not in ("done", "stopped", "failed"):
+            continue
+        total = _num(payload["num"], "rows_total_n")
+        count = _num(payload["num"], "pages_n")
+        if total is None or count is None:
+            continue
+        if total != int(total) or count != int(count) or int(count) < 1:
+            continue
+        key = (state, int(total), int(count))
+        seq = penq.get("_seq")
+        by_ordinal.setdefault(page_n, []).append(
+            (seq if isinstance(seq, int) else -1, pid, key, len(payload["rows"])))
+    # Cada clave coherente candidata se prueba de la mas reciente a
+    # la mas antigua: tiene que cubrir 0..pages_n-1 y sumar el total.
+    keys = []
+    for options in by_ordinal.values():
+        for _seq, _pid, key, _n in options:
+            if key not in keys:
+                keys.append(key)
+    keys.sort(key=lambda k: max(
+        s for options in by_ordinal.values() for s, _p, kk, _n in options if kk == k),
+        reverse=True)
+    for key in keys:
+        _state, total, count = key
+        covered = sorted(o for o, opts in by_ordinal.items()
+                         if any(kk == key for _s, _p, kk, _n in opts))
+        if covered != list(range(count)):
+            continue
+        chosen = []
+        summed = 0
+        for ordinal in range(count):
+            options = [o for o in by_ordinal[ordinal] if o[2] == key]
+            if not options:
+                chosen = []
+                break
+            options.sort()
+            chosen.append(options[0])
+            summed += options[0][3]
+        if not chosen or summed != total:
+            continue
+        job, _err = _job(idx, start_id, [pid for _s, pid, _k, _n in chosen])
+        if job is None:
+            continue
+        if job["meta"]["str"].get("state") not in ("done", "stopped", "failed"):
+            continue
+        job["_last_page_seq"] = chosen[-1][0] if chosen[-1][0] >= 0 else None
+        return job
+    return None
 
 
-def _accredited_pos_at(idx, peer, inst, actor_id, anchor_seq, anchor_t, anchor_tick):
+def _posicion_vigente(idx, peer, inst, actor_id, ancla):
     """Ultima lectura real del actor anterior al ancla (r11-2).
 
     Misma acreditacion que P0: mismo peer e instancia, anterior al
@@ -1067,6 +1135,10 @@ def _accredited_pos_at(idx, peer, inst, actor_id, anchor_seq, anchor_t, anchor_t
     llama devuelve ``missing``, nunca compara contra una obsoleta.
     """
     if not isinstance(actor_id, str) or not actor_id:
+        return None
+    try:
+        anchor_seq, anchor_t, anchor_tick = ancla
+    except (TypeError, ValueError):
         return None
     if not isinstance(anchor_seq, int) or anchor_t is None or anchor_tick is None:
         return None
@@ -1192,9 +1264,9 @@ def _accredited_pos(idx, job, actor_id):
     start_seq = start_enq.get("_seq")
     if not isinstance(start_seq, int):
         return None
-    return _accredited_pos_at(
-        idx, job.get("peer"), job.get("inst"), actor_id, start_seq,
-        _num(start_enq, "t_ms"), _num(job["meta"]["num"], "start_tick_ms"))
+    marca = (start_seq, _num(start_enq, "t_ms"),
+             _num(job["meta"]["num"], "start_tick_ms"))
+    return _posicion_vigente(idx, job.get("peer"), job.get("inst"), actor_id, marca)
 
 
 def _accredited_xz(idx, job, actor_id):
@@ -1530,24 +1602,76 @@ def _eval_s3_02(scen_rows, idx, fixtures=None, build=None):
     _sphere_cands = [_on_sphere(_mark, 1.5, q, False) for q in _queries]
     _cross_min = min(_refine_sphere(p) for p in _sphere_cands)
 
-    if not _feas:
-        # Un conjunto calculado vacio no es ambiguedad: el P_settle
-        # real existe fuera de la cota de cuerdas.
-        if _cross_min >= 0.5:
-            return _fail("S3-02", f"settle_drift:{_cross_min:.6f}")
-        return _miss("S3-02", "settle_anchor_ambiguous")
-    _scored = sorted((_drift(p), p) for p in _feas)
-    observed_drift = min([_scored[0][0]] + [_refine(p, False) for _v, p in _scored[:4]])
-    worst_drift = max([_scored[-1][0]] + [_refine(p, True) for _v, p in _scored[-4:]])
-    if _boundary(observed_drift):
+    # r12-1 (brief:85): P_settle es la posicion del primer tick dentro
+    # de 1,5 m, no el cruce continuo con la esfera ni un punto a la
+    # velocidad de las cuerdas entre muestras. Esas dos reconstrucciones
+    # no certifican un FALLA: el tick real puede ir mas deprisa o mas
+    # curvo que las cuerdas y quedar dentro de la bola. Un FALLA por
+    # deriva solo sale de la bola acreditada (todo punto a menos de
+    # 1,5 m de la marca queda a 0,5 m o mas de alguna fila de la
+    # ventana) o de la propia fila de la sonda. Si la bola no cierra,
+    # manda la deriva que la sonda midio por tick en su fila de
+    # cierre, contrastada con las cotas que las filas si acreditan.
+    def _hacia_la_bola(p):
+        d = _dist3(*p, *_mark)
+        if d <= 1.5 or d < 1e-12:
+            return tuple(p)
+        f = 1.5 / d
+        return tuple(_mark[i] + (p[i] - _mark[i]) * f for i in range(3))
+
+    def _bola_min(p0):
+        p = list(_hacia_la_bola(p0))
+        best = _drift(p)
+        step = 0.25
+        while step > 1e-5:
+            improved = False
+            for axis in range(3):
+                for sign in (1.0, -1.0):
+                    q = list(p)
+                    q[axis] += sign * step
+                    q = list(_hacia_la_bola(q))
+                    val = _drift(q)
+                    if val < best - 1e-12:
+                        p, best, improved = q, val, True
+            if not improved:
+                step *= 0.5
+        return best
+
+    _ball_min = min([_cross_min] + [_bola_min(p) for p in _sphere_cands + list(win_pos)])
+    if _boundary(_ball_min):
         return _miss("S3-02", "quantization_boundary")
-    if observed_drift >= 0.5:
-        if _cross_min >= 0.5:
-            return _fail("S3-02", f"settle_drift:{observed_drift:.6f}")
-        return _miss("S3-02", "settle_anchor_ambiguous")
-    if worst_drift >= 0.5 or _boundary(worst_drift):
-        return _miss("S3-02", "settle_anchor_ambiguous")
+    if _ball_min >= 0.5:
+        return _fail("S3-02", f"settle_drift:{_ball_min:.6f}")
+    observed_drift = None
+    worst_drift = None
+    if _feas:
+        _scored = sorted((_drift(p), p) for p in _feas)
+        observed_drift = min([_scored[0][0]] + [_refine(p, False) for _v, p in _scored[:4]])
+        worst_drift = max([_scored[-1][0]] + [_refine(p, True) for _v, p in _scored[-4:]])
+        if _boundary(observed_drift) or _boundary(worst_drift):
+            return _miss("S3-02", "quantization_boundary")
+    _sin_ancla_unica = (not _feas or observed_drift >= 0.5 or worst_drift >= 0.5)
     reported = _num(jrows[-1], "settle_max_drift_m")
+    if _sin_ancla_unica:
+        # Sin ancla unica de muestras, la fila de la sonda es la que
+        # acredita el primer tick: su deriva manda si ninguna cota
+        # acreditada la contradice mas alla del epsilon de contraste.
+        if reported is None:
+            return _miss("S3-02", "missing_settle_drift")
+        if _boundary(reported):
+            return _miss("S3-02", "quantization_boundary")
+        if reported >= 0.5:
+            return _fail("S3-02", "settle_max_drift")
+        if reported + MAX_DIST_EPS_M < _ball_min:
+            return _fail("S3-02", "settle_max_drift_below_observed")
+        if reported + MAX_DIST_EPS_M < _cross_min:
+            return _fail("S3-02", "settle_max_drift_below_observed")
+        _cc = _core_clock_status(job, z_dtsum, build)
+        if _cc == "missing":
+            return _miss("S3-02", "core_clock_missing")
+        if _cc == "fail":
+            return _fail("S3-02", "core_clock_exceeded")
+        return _pass("S3-02")
     if reported is None:
         return _miss("S3-02", "missing_settle_drift")
     if _boundary(reported):
@@ -2155,10 +2279,10 @@ def _combat_stage_check(idx, job, fixtures, expected_dist, inf_point=None):
         if _ix is None or _iz is None:
             return None, "combat_stage_read"
         _stage_seq = found_enq.get("_seq") if found_enq else None
-        _p0 = _accredited_pos_at(
-            idx, job.get("peer"), job.get("inst"), actor, _stage_seq,
-            _num(found_enq, "t_ms") if found_enq else None,
-            _num(job["meta"]["num"], "start_tick_ms"))
+        _p0 = _posicion_vigente(
+            idx, job.get("peer"), job.get("inst"), actor,
+            (_stage_seq, _num(found_enq, "t_ms") if found_enq else None,
+             _num(job["meta"]["num"], "start_tick_ms")))
         if _p0 is None:
             return None, "combat_stage_unanchored"
         if abs(_dist(_p0[0], _p0[2], _ix, _iz) - init_dist) > COMBAT_DIST_TOL_M:
@@ -2591,8 +2715,17 @@ def _actor_substituted(idx, job, case, arg_actor):
     o su ``post_stop_watch`` posterior del mismo actor. Un
     ``act_reset`` aceptado, o un ``act_scene_apply`` que recrea al
     actor, entre el arranque y el arranque de la vigilancia (orden
-    del bridge) o con su enq dentro de la ventana de ticks, invalida
-    la quietud del actor original."""
+    del bridge) o ejecutado dentro de la ventana, invalida la
+    quietud del actor original.
+
+    r12-4 (brief:151): la ejecucion se mide con el ``tick_ms`` que la
+    propia orden devuelve, que va en el reloj del servidor. Una
+    ejecucion acreditada despues del cierre de la vigilancia veta a
+    la orden, aunque su encolado en el puente cayera dentro de la
+    ventana en el otro reloj; una ejecucion dentro de la ventana
+    acredita la sustitucion aunque el encolado cayera fuera. La
+    ventana se cierra en el ultimo ``tick_ms`` de la coleccion
+    terminal de la vigilancia, leida al cierre."""
     job_seq = (idx["enq"].get(job.get("start_id") or "") or {}).get("_seq")
     if not isinstance(job_seq, int):
         return False
@@ -2625,6 +2758,9 @@ def _actor_substituted(idx, job, case, arg_actor):
     watch_seq = None
     if watch is not None:
         watch_seq = (idx["enq"].get(watch.get("start_id") or "") or {}).get("_seq")
+    # La busqueda queda acotada por el cierre acreditado por la
+    # lectura terminal de la vigilancia: su ultimo tick_ms, en el
+    # reloj del servidor, es el fin de la ventana de ejecucion.
     for oid, enq in idx["enq"].items():
         seq = enq.get("_seq")
         if not isinstance(seq, int) or seq <= job_seq:
@@ -2641,11 +2777,18 @@ def _actor_substituted(idx, job, case, arg_actor):
             actors = _arg_col_values(enq.get("args") or {}, "actor_id")
             if not actors or arg_actor not in actors:
                 continue
-        between = isinstance(watch_seq, int) and seq < watch_seq
+        between = isinstance(watch_seq, int) and job_seq < seq < watch_seq
+        exec_tick = _num(payload["num"], "tick_ms")
+        # Una ejecucion acreditada despues del cierre veta a la
+        # orden: ni su encolado dentro de la ventana la sustituye.
+        if exec_tick is not None and last_tick is not None and exec_tick > last_tick:
+            continue
+        during = (exec_tick is not None and start_tick is not None and last_tick is not None
+                  and start_tick <= exec_tick <= last_tick)
         enq_t = _num(enq, "t_ms")
-        during = (enq_t is not None and start_tick is not None and last_tick is not None
-                  and start_tick <= enq_t <= last_tick)
-        if between or during:
+        enqueued = (enq_t is not None and start_tick is not None and last_tick is not None
+                    and start_tick <= enq_t <= last_tick)
+        if between or during or enqueued:
             return True
     return False
 
