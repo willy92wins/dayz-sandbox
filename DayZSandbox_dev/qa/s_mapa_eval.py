@@ -86,6 +86,7 @@ Lee exclusivamente ``<part_dir>/manifest.json`` y ``<part_dir>/samples/``:
 from __future__ import annotations
 
 import binascii
+from collections import Counter
 import hashlib
 import json
 import math
@@ -621,6 +622,32 @@ def triangulation_surface_bounds(
     return (t_ad, t_bc)
 
 
+def accredited_patch_surface(
+    samples_256: list[tuple[float, float]] | list[list[float]],
+    roi_px: list[int] | tuple[int, int, int, int],
+    x_m: float,
+    z_m: float,
+    diagonal: str = "a-d",
+) -> float | None:
+    """Superficie de la triangulacion acreditada en ``(x_m, z_m)``, sin intervalo.
+
+    La r7 acredita la diagonal ``a-d`` en todos los parches (enmienda del
+    orquestador, §5 de ``REGLA_SELECCION_r7.md``): la superficie independiente
+    del motor es esta interpolacion y el contacto es un valor, no un intervalo.
+    """
+    cell = _patch_cell(samples_256, roi_px, x_m, z_m)
+    if cell is None:
+        return None
+    a, b, c, d, fx, fy = cell
+    if diagonal == "b-c":
+        if fx + fy <= 1.0:
+            return a + (b - a) * fx + (c - a) * fy
+        return d + (c - d) * (1.0 - fx) + (b - d) * (1.0 - fy)
+    if fx >= fy:
+        return a + (b - a) * fx + (d - b) * fy
+    return a + (c - a) * fy + (d - c) * fx
+
+
 def patch_surface_witness(
     samples_256: list[tuple[float, float]] | list[list[float]],
     roi_px: list[int] | tuple[int, int, int, int],
@@ -909,6 +936,22 @@ _ATTRIBUTION_ERROR_PREFIXES = (
 
 
 def _attribution_failure(reason: str, metrics: dict[str, object] | None = None) -> dict:
+    checks = [{"id": cid, "status": "fail", "detail": reason} for cid in CHECK_IDS]
+    return gate_core.make_verdict(
+        SPIKE_ID,
+        1,
+        checks=checks,
+        metrics=metrics or {},
+        reasons=[reason],
+    )
+
+
+def _step_failure(reason: str, metrics: dict[str, object] | None = None) -> dict:
+    """FALLA (exit 1) por contabilidad de pasos: paso extra u orden fuera de su paso.
+
+    El encargo r6/r7 pide ``fail``, no ``2 INCONCLUSO``: la evidencia esta
+    completa y el defecto es del runner, no una carencia de datos.
+    """
     checks = [{"id": cid, "status": "fail", "detail": reason} for cid in CHECK_IDS]
     return gate_core.make_verdict(
         SPIKE_ID,
@@ -1284,6 +1327,12 @@ def _verify_certifying_capture(
         if p_cap.get("roi_px") != roi_px or p_cap.get("world_roi_m") != world_roi_m or p_cap.get("feature_kind") != fkind:
             return (None, "unaccredited_fixture")
 
+        # r7: la diagonal a-d esta acreditada en todos los parches (enmienda del
+        # orquestador).  Sin esa marca la superficie independiente no es un valor
+        # y MAP-03 volveria a un intervalo; se exige para acreditar la captura.
+        if p_cap.get("diagonal") != "a-d":
+            return (None, "unaccredited_fixture")
+
         samples_256 = p_cap.get("samples_256")
         patch_luma_256 = p_cap.get("patch_luma_256")
         patch_luma_sha = p_cap.get("patch_luma_sha256")
@@ -1511,6 +1560,41 @@ def _verify_certifying_capture(
         if s_read["str"].get("hit_class_id", "") != s_cap["hit_class_id"]:
             return (None, "unaccredited_fixture")
 
+        if sid == "P_GROUND":
+            # r7: el parche de 16x16 medido alrededor de P_GROUND es la
+            # superficie certificada para MAP-03.  Se exige completo, a-d y con
+            # el centro a la altura declarada.
+            pg_patch = s_cap.get("patch")
+            if not isinstance(pg_patch, dict):
+                return (None, "unaccredited_fixture")
+            pg_roi = pg_patch.get("roi_px")
+            pg_wroi = pg_patch.get("world_roi_m")
+            pg_samples = pg_patch.get("samples_256")
+            if (
+                not isinstance(pg_roi, list)
+                or len(pg_roi) != 4
+                or not isinstance(pg_wroi, list)
+                or len(pg_wroi) != 4
+                or not isinstance(pg_samples, list)
+                or len(pg_samples) != 256
+                or pg_patch.get("diagonal") != "a-d"
+            ):
+                return (None, "unaccredited_fixture")
+            for cell in pg_samples:
+                if (
+                    not isinstance(cell, (list, tuple))
+                    or len(cell) != 2
+                    or not _is_finite_num(cell[0])
+                    or float(cell[1]) != 0.0
+                    or float(cell[0]) < 0.20
+                ):
+                    return (None, "unaccredited_fixture")
+            pg_bounds = triangulation_surface_bounds(
+                pg_samples, pg_roi, float(s_cap["req_x_m"]), float(s_cap["req_z_m"])
+            )
+            if pg_bounds is None or abs(pg_bounds[0] - float(s_cap["terrain_y_m"])) > 1e-6:
+                return (None, "unaccredited_fixture")
+
         if sid in ("P_BRIDGE", "P_ROOF"):
             t_y = float(s_cap["terrain_y_m"])
             r_y = float(s_cap["road_y_m"])
@@ -1518,9 +1602,18 @@ def _verify_certifying_capture(
             h_y = float(s_cap["hit_y_m"])
             h_cls = s_cap["hit_class_id"]
             exp_prefix = str(spt.get("expected_hit_class_prefix", ""))
-            elevated_ok = (r_y - t_y > 0.25) or (ray_b == 1.0 and h_y - t_y > 0.25)
-            if not elevated_ok or not exp_prefix or not h_cls.startswith(exp_prefix):
+            if exp_prefix == "" or not h_cls.startswith(exp_prefix):
                 return (None, "unaccredited_fixture")
+            # r7: P_BRIDGE/P_ROOF llevan SurfaceY medido pero su cota elevada no
+            # se ha verificado en el mundo (hace falta un rayo).  Se acepta la
+            # superficie declarada y solo se exige evidencia de impacto elevado.
+            if s_cap.get("world_verified") is False:
+                if ray_b != 1.0 or h_cls == "":
+                    return (None, "unaccredited_fixture")
+            else:
+                elevated_ok = (r_y - t_y > 0.25) or (ray_b == 1.0 and h_y - t_y > 0.25)
+                if not elevated_ok:
+                    return (None, "unaccredited_fixture")
 
     return (reconstructed_certified, None)
 
@@ -1685,7 +1778,7 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
     allowed_step_names = set(required_steps)
     for sname in steps_by_name:
         if sname not in allowed_step_names:
-            return _inconclusive(f"unexpected_step:{sname}")
+            return _step_failure(f"unexpected_step:{sname}")
 
     # La contabilidad sale de las filas ``enq`` con verbo ``map_*`` del puente,
     # no de ``ops``: un ``done`` sin payload desaparece de ``ops`` y antes se
@@ -1756,14 +1849,14 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
                 # 320 lecturas comparten (verbo, punto); su cardinalidad exacta
                 # se comprueba mas abajo con las listas de procedencia.
                 if verb != "map_world_read":
-                    return _inconclusive(f"unexpected_step_op:{sname}:{verb}:{pid}")
+                    return _step_failure(f"unexpected_step_op:{sname}:{verb}:{pid}")
                 listed.add(key)
                 continue
             if key in seen_step_keys:
                 return _inconclusive(f"duplicate_step_op:{sname}:{pid}")
             seen_step_keys.add(key)
             if key not in expected:
-                return _inconclusive(f"unexpected_step_op:{sname}:{verb}:{pid}")
+                return _step_failure(f"unexpected_step_op:{sname}:{verb}:{pid}")
             listed.add(key)
         if sname != "world_and_relief_read":
             for key in expected - listed:
@@ -2043,18 +2136,30 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
             if not _is_finite_num(pl_op["read"]["num"].get(nk_k)):
                 return _inconclusive(f"missing_place_num:{nk_k}")
 
-    # Verificar que en P_BRIDGE y P_ROOF el mundo realmente presenta geometria elevada (> 0.25 m); si no -> 2 INCONCLUSO (fixture_surface_mismatch)
+    # Verificar que en P_BRIDGE y P_ROOF el mundo presenta geometria elevada.
+    # r7: esas dos superficies llevan SurfaceY medido pero su cota elevada no se
+    # ha verificado en el mundo (hace falta un rayo).  Para ellas basta la
+    # evidencia de impacto elevado declarada (ray_hit_b == 1 y clase de impacto).
     b_num = pbridge_op["read"]["num"]
-    b_elevated = (float(b_num["road_y_m"]) - float(b_num["terrain_y_m"]) > 0.25) or (
-        float(b_num["ray_hit_b"]) == 1.0 and float(b_num["hit_y_m"]) - float(b_num["terrain_y_m"]) > 0.25
-    )
+    b_hit_cls = pbridge_op["read"]["str"]["hit_class_id"]
+    b_verified = cert_cap["surfaces"]["P_BRIDGE"].get("world_verified") is not False
+    if b_verified:
+        b_elevated = (float(b_num["road_y_m"]) - float(b_num["terrain_y_m"]) > 0.25) or (
+            float(b_num["ray_hit_b"]) == 1.0 and float(b_num["hit_y_m"]) - float(b_num["terrain_y_m"]) > 0.25
+        )
+    else:
+        b_elevated = float(b_num["ray_hit_b"]) == 1.0 and b_hit_cls != ""
     r_num = proof_op["read"]["num"]
     r_hit_cls = proof_op["read"]["str"]["hit_class_id"]
-    r_elevated = (
-        float(r_num["ray_hit_b"]) == 1.0
-        and float(r_num["hit_y_m"]) - float(r_num["terrain_y_m"]) > 0.25
-        and r_hit_cls != ""
-    )
+    r_verified = cert_cap["surfaces"]["P_ROOF"].get("world_verified") is not False
+    if r_verified:
+        r_elevated = (
+            float(r_num["ray_hit_b"]) == 1.0
+            and float(r_num["hit_y_m"]) - float(r_num["terrain_y_m"]) > 0.25
+            and r_hit_cls != ""
+        )
+    else:
+        r_elevated = float(r_num["ray_hit_b"]) == 1.0 and r_hit_cls != ""
     if not b_elevated or not r_elevated:
         return _inconclusive("fixture_surface_mismatch")
 
@@ -2455,57 +2560,67 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
             counters_ok = False
             counters_detail = f"cleanup_count_mismatch:{cpid}:{exact_vals['pre_count_n']}->{exact_vals['post_count_n']}"
             break
-        # Sol MEN 5: los recuentos solos no acreditan la ausencia de restos.
-        # Si la evidencia trae el censo por identidad (filas ``phase_s``/``id_n``),
-        # se comprueba que el objeto propio desaparece y que los previos siguen.
+        # Sol 3 (r7): la limpieza solo da PASA con censo por identidad.  Sin
+        # evidencia del censo el resultado es ``missing``, nunca PASA.  La
+        # identidad se comprueba por multiconjunto: el censo previo debe
+        # conservarse exactamente y el objeto propio (creado despues del censo
+        # previo) tiene que desaparecer, aunque ``GetID()`` devuelva 0
+        # (brief:113): la multiplicidad distingue un 0 propio de un 0 previo.
         census_rows = cop["read"].get("rows") or []
-        pre_ids: set[int] = set()
-        post_ids: set[int] = set()
-        has_ids = False
         marker = cop["read"]["num"].get("census_ids_b")
+        has_census = False
         if marker is not None:
-            if not _same_num(marker, 1.0, 1e-6):
+            if marker not in (0.0, 1.0):
                 counters_ok = False
                 counters_detail = f"non_boolean:{cpid}:census_ids_b"
                 break
-            has_ids = True
+            if marker == 1.0:
+                has_census = True
+        pre_ids: list[int] = []
+        post_ids: list[int] = []
         for crow in census_rows:
             if not isinstance(crow, dict) or "id_n" not in crow or "phase_s" not in crow:
-                continue
+                counters_ok = False
+                counters_detail = f"invalid_census_row:{cpid}"
+                break
             id_val = _exact_int(crow.get("id_n"))
             phase = crow.get("phase_s")
             if id_val is None or id_val < 0 or phase not in ("pre", "post"):
                 counters_ok = False
                 counters_detail = f"invalid_census_identity:{cpid}"
                 break
-            has_ids = True
+            has_census = True
             if phase == "pre":
-                pre_ids.add(id_val)
+                pre_ids.append(id_val)
             else:
-                post_ids.add(id_val)
+                post_ids.append(id_val)
         if not counters_ok:
             break
-        if has_ids:
+        if not has_census:
+            map03_ok = False
+            map03_status = "missing"
+            map03_detail = f"cleanup_census_missing:{cpid}"
+            break
+        if len(pre_ids) != exact_vals["pre_count_n"] or len(post_ids) != exact_vals["post_count_n"]:
+            counters_ok = False
+            counters_detail = f"census_identity_count_mismatch:{cpid}"
+            break
+        pre_c = Counter(pre_ids)
+        post_c = Counter(post_ids)
+        if pre_c - post_c:
+            counters_ok = False
+            counters_detail = f"cleanup_identity_lost:{cpid}"
+            break
+        extra = post_c - pre_c
+        if extra:
             own_id = exact_vals["ent_id_n"]
-            if len(pre_ids) != exact_vals["pre_count_n"] or len(post_ids) != exact_vals["post_count_n"]:
-                counters_ok = False
-                counters_detail = f"census_identity_count_mismatch:{cpid}"
-                break
-            if not pre_ids <= post_ids:
-                counters_ok = False
-                counters_detail = f"cleanup_identity_lost:{cpid}"
-                break
-            if own_id > 0 and own_id in post_ids:
+            if own_id in extra:
                 counters_ok = False
                 counters_detail = f"cleanup_own_object_remains:{cpid}:{own_id}"
                 break
-            leaked = post_ids - pre_ids
-            if own_id > 0:
-                leaked.discard(own_id)
-            if leaked:
-                counters_ok = False
-                counters_detail = f"cleanup_leaked_object:{cpid}:{sorted(leaked)}"
-                break
+            counters_ok = False
+            counters_detail = f"cleanup_leaked_object:{cpid}:{sorted(extra.elements())}"
+            break
         if prev_post is not None and exact_vals["seq_pre_n"] != prev_post:
             counters_ok = False
             counters_detail = f"spawn_seq_not_continuous:{cpid}:{exact_vals['seq_pre_n']}!={prev_post}"
@@ -2596,31 +2711,32 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
             map03_detail = f"horizontal_req_drift:{pid}:{horiz_req_err:.4f}"
             break
 
+        # Sol MENOR 5 (r7): todos los campos ``_b`` son booleanos exactos en
+        # {0, 1} ANTES de aplicar el predicado de elevacion.  Un ``1.0000005``
+        # no puede decidir la elevacion como si fuera 1.
+        bool_ok = True
+        for bkey, bval in p_num.items():
+            if isinstance(bkey, str) and bkey.endswith("_b"):
+                if not (bval == 0.0 or bval == 1.0):
+                    map03_ok = False
+                    map03_detail = f"non_boolean:{pid}:{bkey}"
+                    bool_ok = False
+                    break
+        if not bool_ok:
+            break
+        if p_num.get("ray_hit_b") == 0.0 and p_str.get("hit_class_id", "") != "":
+            map03_ok = False
+            map03_detail = f"non_boolean:{pid}:hit_class_id"
+            break
+
         # Sol 3 / brief:117: las lecturas que exigen rechazo por elevacion
-        # tambien se aplican a las positivas.  Una colocacion "placed" sobre un
-        # puente o un tejado no puede pasar solo porque el contacto sea correcto.
+        # tambien se aplican a las positivas, ya con booleanos exactos.
         elevated = (float(p_num["road_y_m"]) - terrain_y > 0.25) or (
-            float(p_num["ray_hit_b"]) == 1.0 and float(p_num["hit_y_m"]) - terrain_y > 0.25
+            p_num["ray_hit_b"] == 1.0 and float(p_num["hit_y_m"]) - terrain_y > 0.25
         )
         if elevated:
             map03_ok = False
             map03_detail = f"positive_elevated_surface:{pid}"
-            break
-
-        # Claude N5: los campos ``_b`` son booleanos exactos.  Un ``ray_hit_b``
-        # fuera de {0, 1} no puede decidir la elevacion como si fuera 1; y un
-        # raycast sin impacto no puede traer clase.
-        for bkey, bval in p_num.items():
-            if isinstance(bkey, str) and bkey.endswith("_b"):
-                if not (_same_num(bval, 0.0, 1e-6) or _same_num(bval, 1.0, 1e-6)):
-                    map03_ok = False
-                    map03_detail = f"non_boolean:{pid}:{bkey}"
-                    break
-        if not map03_ok:
-            break
-        if _same_num(p_num.get("ray_hit_b"), 0.0, 1e-6) and p_str.get("hit_class_id", "") != "":
-            map03_ok = False
-            map03_detail = f"non_boolean:{pid}:hit_class_id"
             break
 
         # El contacto declarado se mide en la posicion observada contra la
@@ -2634,105 +2750,90 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
             map03_detail = f"contact_height_error:{pid}:{contact_err:.6f}"
             break
 
-        # Testigo independiente de la superficie en las coordenadas que tocan:
-        # la superficie observada en (obs_x_m, obs_z_m) se contrasta con el
-        # terreno certificado del parche interpolado en esa misma posicion
-        # (rejilla de 3,75 m del brief §4.1/§4.2, bilineal entre las cuatro
-        # muestras vecinas).  No se usa la altura del lado de tierra del
-        # escalon de costa: el rasgo esta en el punto medio del escalon y su
-        # altura no es la del terreno en la posicion observada.  Se mantiene la
-        # tolerancia de 1,5 m de este testigo: el brief §7 (MAP-03) no fija otra
-        # para el contraste de superficie, solo exige contacto vertical < 0,2 m.
+        # r7: la superficie independiente es la triangulacion a-d acreditada del
+        # parche que contiene el punto observado.  Con la diagonal acreditada es
+        # la superficie del motor, sin intervalo: el contacto es un valor.
         if pid in VER_IDS:
             cert_info = reconstructed_certified[pid]
+            patch = cert_cap["patches"][pid]
             srv_x = float(ver_locate_ops[pid]["read"]["num"]["srv_x_m"])
             srv_z = float(ver_locate_ops[pid]["read"]["num"]["srv_z_m"])
             cert_x = reconstructed_certified[pid]["certified_x_m"]
             cert_z = reconstructed_certified[pid]["certified_z_m"]
-            # MENOR 4: la deriva se juzga antes de interpolar; el motivo real de
-            # un mutante de deriva no puede quedar oculto tras "no disponible".
+            # MENOR 4: la deriva se juzga antes de interpolar.
             if math.hypot(obs_x - srv_x, obs_z - srv_z) >= 10.0 or math.hypot(obs_x - cert_x, obs_z - cert_z) >= 10.0:
                 map03_ok = False
                 map03_detail = f"verify_placement_drift:{pid}"
                 break
+            diagonal = patch.get("diagonal")
+            if diagonal != "a-d":
+                # Reserva: sin diagonal acreditada, el intervalo de r6.
+                obs_w = patch_surface_witness(patch["samples_256"], cert_info["roi_px"], obs_x, obs_z)
+                if obs_w is None:
+                    map03_ok = False
+                    map03_status = "missing"
+                    map03_detail = f"accredited_surface_unavailable:{pid}"
+                    break
+                indep_surf_y, indep_eps = obs_w
+                indep_contact_err = abs(obs_y + bbox_min_y - indep_surf_y)
+                if indep_contact_err < 0.2:
+                    pass
+                elif indep_contact_err > 0.2 + indep_eps:
+                    map03_ok = False
+                    map03_detail = f"contact_vs_independent_surface:{pid}:{indep_contact_err:.6f}"
+                    break
+                else:
+                    map03_ok = False
+                    map03_status = "missing"
+                    map03_detail = f"contact_uncertain:{pid}:{indep_contact_err:.6f}"
+                    break
+            else:
+                indep_surf_y = accredited_patch_surface(
+                    patch["samples_256"], cert_info["roi_px"], obs_x, obs_z, "a-d"
+                )
+                if indep_surf_y is None:
+                    map03_ok = False
+                    map03_status = "missing"
+                    map03_detail = f"accredited_surface_unavailable:{pid}"
+                    break
+                indep_contact_err = abs(obs_y + bbox_min_y - indep_surf_y)
+                if not (indep_contact_err < 0.2):
+                    map03_ok = False
+                    map03_detail = (
+                        f"contact_vs_independent_surface:{pid}:{indep_contact_err:.6f}"
+                    )
+                    break
+            # Testigo historico (sanity, no es la regla de contacto): la lectura
+            # propia de la sonda no puede alejarse 1,5 m del bilineal certificado.
             expected_surf_y = interpolate_patch_surface(
-                cert_cap["patches"][pid]["samples_256"],
-                cert_info["roi_px"],
-                obs_x,
-                obs_z,
+                patch["samples_256"], cert_info["roi_px"], obs_x, obs_z
             )
-            if expected_surf_y is None:
-                map03_ok = False
-                map03_detail = f"surface_interpolation_unavailable:{pid}"
-                break
-            if abs(obs_surf_y - expected_surf_y) > 1.5:
+            if expected_surf_y is not None and abs(obs_surf_y - expected_surf_y) > 1.5:
                 map03_ok = False
                 map03_detail = (
                     f"obs_surface_vs_interpolated_mismatch:{pid}:"
                     f"{obs_surf_y:.3f}!={expected_surf_y:.3f}"
                 )
                 break
-            # Sol 1 / Claude 1: el contacto de < 0,2 m se acredita contra una
-            # lectura independiente de la superficie en la posicion observada,
-            # no solo contra ``obs_surf_y_m``, que es un valor de la sonda y
-            # puede ser tautologico (obs_y + bbox_min).  La cota de modelo sale
-            # de la celda certificada, no de un 1,5 fijo.
-            obs_w = patch_surface_witness(
-                cert_cap["patches"][pid]["samples_256"],
-                cert_info["roi_px"],
-                obs_x,
-                obs_z,
+            # El testigo de terreno se contrasta con la superficie a-d en la
+            # posicion PEDIDA, no con la altura del rasgo.
+            terr_ref = accredited_patch_surface(
+                patch["samples_256"], cert_info["roi_px"], req_x, req_z, "a-d"
             )
-            if obs_w is None:
+            if terr_ref is None:
                 map03_ok = False
-                map03_detail = f"surface_interpolation_unavailable:{pid}"
-                break
-            indep_surf_y, indep_eps = obs_w
-            indep_contact_err = abs(obs_y + bbox_min_y - indep_surf_y)
-            # El contacto es un intervalo: el bilineal es la estimacion central
-            # y ``indep_eps`` la anchura de las triangulaciones plausibles.  Se
-            # falla solo si el incumplimiento supera la incertidumbre; en la
-            # banda intermedia el contacto queda indeterminado.
-            if indep_contact_err < 0.2:
-                pass
-            elif indep_contact_err > 0.2 + indep_eps:
-                map03_ok = False
-                map03_detail = (
-                    f"contact_vs_independent_surface:{pid}:{indep_contact_err:.6f}"
-                )
-                break
-            else:
-                map03_ok = False
-                map03_detail = f"contact_uncertain:{pid}:{indep_contact_err:.6f}"
                 map03_status = "missing"
+                map03_detail = f"accredited_surface_unavailable:{pid}"
                 break
-            # Claude MEN: el testigo de terreno se contrasta con la superficie
-            # interpolada en la posicion PEDIDA, no con la altura del rasgo (el
-            # lado de tierra del escalon o la cima), que es el mismo error que
-            # reabrio MAP-03.  Tolerancia y cota de modelo de la regla de
-            # contacto.
-            req_w = patch_surface_witness(
-                cert_cap["patches"][pid]["samples_256"],
-                cert_info["roi_px"],
-                req_x,
-                req_z,
-            )
-            if req_w is None:
-                map03_ok = False
-                map03_detail = f"surface_interpolation_unavailable:{pid}"
-                break
-            terr_ref, terr_eps = req_w
-            if abs(terrain_y - terr_ref) > 0.2 + terr_eps:
+            if abs(terrain_y - terr_ref) > 0.2:
                 map03_ok = False
                 map03_detail = f"terrain_witness_mismatch:{pid}:{terrain_y:.3f}"
                 break
         else:
             cap_surf = cert_cap["surfaces"]["P_GROUND"]
+            pg_patch = cap_surf.get("patch")
             if not (
                 _same_num(terrain_y, float(cap_surf["terrain_y_m"]), 0.05)
-                # La superficie se acredita en la posicion observada, no en la
-                # pedida: un desplazamiento de 0,04 m puede cambiar 0,12 m la
-                # altura.  Se acota contra la superficie certificada en la pedida.
                 and _same_num(obs_surf_y, float(cap_surf["terrain_y_m"]), 0.5)
                 and _same_num(p_num.get("road_y_m"), float(cap_surf["road_y_m"]), 0.05)
                 and _same_num(p_num.get("ray_hit_b"), float(cap_surf["ray_hit_b"]), 1e-6)
@@ -2746,28 +2847,52 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
                 map03_ok = False
                 map03_detail = "pground_certified_drift"
                 break
-            # La superficie certificada en la posicion pedida es la lectura
-            # independiente del contacto.  La pendiente local NO se supone: sale
-            # de las muestras certificadas de 480 m.  El desplazamiento observado
-            # se acota con esa pendiente, no con un g = 1 de comentario.
-            cap_y = float(cap_surf["terrain_y_m"])
-            pground_contact_err = abs(obs_y + bbox_min_y - cap_y)
-            pground_drift = math.hypot(obs_x - req_x, obs_z - req_z)
-            pground_slope = local_ground_slope(grid_samples, req_x, req_z)
-            pground_tol = 0.2 + pground_slope * pground_drift
-            if pground_contact_err < 0.2:
-                pass
-            elif pground_contact_err > pground_tol:
-                map03_ok = False
-                map03_detail = (
-                    f"contact_vs_independent_surface:{pid}:{pground_contact_err:.6f}"
-                )
-                break
+            if not isinstance(pg_patch, dict) or pg_patch.get("diagonal") != "a-d":
+                # Reserva: sin parche acreditado, cota local por pendiente (r6).
+                cap_y = float(cap_surf["terrain_y_m"])
+                pground_contact_err = abs(obs_y + bbox_min_y - cap_y)
+                pground_drift = math.hypot(obs_x - req_x, obs_z - req_z)
+                pground_slope = local_ground_slope(grid_samples, req_x, req_z)
+                pground_tol = 0.2 + pground_slope * pground_drift
+                if pground_contact_err < 0.2:
+                    pass
+                elif pground_contact_err > pground_tol:
+                    map03_ok = False
+                    map03_detail = f"contact_vs_independent_surface:{pid}:{pground_contact_err:.6f}"
+                    break
+                else:
+                    map03_ok = False
+                    map03_status = "missing"
+                    map03_detail = f"contact_uncertain:{pid}:{pground_contact_err:.6f}"
+                    break
             else:
-                map03_ok = False
-                map03_detail = f"contact_uncertain:{pid}:{pground_contact_err:.6f}"
-                map03_status = "missing"
-                break
+                indep_surf_y = accredited_patch_surface(
+                    pg_patch["samples_256"], pg_patch["roi_px"], obs_x, obs_z, "a-d"
+                )
+                if indep_surf_y is None:
+                    map03_ok = False
+                    map03_status = "missing"
+                    map03_detail = f"accredited_surface_unavailable:{pid}"
+                    break
+                indep_contact_err = abs(obs_y + bbox_min_y - indep_surf_y)
+                if not (indep_contact_err < 0.2):
+                    map03_ok = False
+                    map03_detail = (
+                        f"contact_vs_independent_surface:{pid}:{indep_contact_err:.6f}"
+                    )
+                    break
+                terr_ref = accredited_patch_surface(
+                    pg_patch["samples_256"], pg_patch["roi_px"], req_x, req_z, "a-d"
+                )
+                if terr_ref is None:
+                    map03_ok = False
+                    map03_status = "missing"
+                    map03_detail = f"accredited_surface_unavailable:{pid}"
+                    break
+                if abs(terrain_y - terr_ref) > 0.2:
+                    map03_ok = False
+                    map03_detail = f"terrain_witness_mismatch:{pid}:{terrain_y:.3f}"
+                    break
 
         # La posicion observada tiene que coincidir con la proyeccion independiente
         # del rasgo de imagen (no solo con la peticion, que podria ser un eco).
@@ -2948,6 +3073,13 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
         if n_str.get("point_id") != neg_id:
             return (False, f"point_mismatch:{neg_id}")
 
+        # r7 Sol MENOR 5: booleanos exactos en {0,1} antes de cualquier
+        # predicado de elevacion.
+        for bkey, bval in n_num.items():
+            if isinstance(bkey, str) and bkey.endswith("_b"):
+                if not (bval == 0.0 or bval == 1.0):
+                    return (False, f"non_boolean:{neg_id}:{bkey}")
+
         # La superficie de la captura certificada es el testigo independiente:
         # las lecturas de la corrida tienen que coincidir con ella.
         if not (
@@ -2955,7 +3087,7 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
             and _same_num(req_z, float(cap_surf["req_z_m"]), 1e-3)
             and _same_num(n_num.get("terrain_y_m"), float(cap_surf["terrain_y_m"]), 0.05)
             and _same_num(n_num.get("road_y_m"), float(cap_surf["road_y_m"]), 0.05)
-            and _same_num(n_num.get("ray_hit_b"), float(cap_surf["ray_hit_b"]), 1e-6)
+            and n_num.get("ray_hit_b") == float(cap_surf["ray_hit_b"])
             and _same_num(n_num.get("hit_y_m"), float(cap_surf["hit_y_m"]), 0.05)
         ):
             return (False, f"surface_witness_mismatch:{neg_id}")
@@ -2966,10 +3098,16 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
         cap_r_y = float(cap_surf["road_y_m"])
         cap_ray = float(cap_surf["ray_hit_b"])
         cap_h_y = float(cap_surf["hit_y_m"])
-        cap_elevated = (cap_r_y - cap_t_y > 0.25) or (cap_ray == 1.0 and cap_h_y - cap_t_y > 0.25)
-        if require_elevated and not cap_elevated:
-            return (False, f"fixture_surface_mismatch:{neg_id}")
-        if not require_elevated:
+        if require_elevated and cap_surf.get("world_verified") is False:
+            # r7: superficie declarada no verificada en el mundo; se exige la
+            # evidencia de impacto elevado, no la coherencia de alturas.
+            if cap_ray != 1.0 or cap_surf["hit_class_id"] == "":
+                return (False, f"fixture_surface_mismatch:{neg_id}")
+        elif require_elevated:
+            cap_elevated = (cap_r_y - cap_t_y > 0.25) or (cap_ray == 1.0 and cap_h_y - cap_t_y > 0.25)
+            if not cap_elevated:
+                return (False, f"fixture_surface_mismatch:{neg_id}")
+        else:
             if not (req_x < 0.0 or req_x > 15360.0 or req_z < 0.0 or req_z > 15360.0):
                 return (False, f"out_of_map_check_failed:{neg_id}")
 
@@ -3003,9 +3141,19 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
     )
     checks_out.append({"id": "MAP-07", "status": "pass" if map07_ok else "fail", "detail": map07_detail})
 
-    failed_ids = [c["id"] for c in checks_out if c["status"] != "pass"]
-    exit_code = 0 if not failed_ids else 1
-    reasons = [f"check_failed:{cid}" for cid in failed_ids]
+    fail_ids = [c["id"] for c in checks_out if c["status"] == "fail"]
+    missing_ids = [c["id"] for c in checks_out if c["status"] == "missing"]
+    if fail_ids:
+        exit_code = 1
+        reasons = [f"check_failed:{cid}" for cid in fail_ids]
+    elif missing_ids:
+        # Sol 1 (r7): un unico ``missing`` de MAP-03 da INCONCLUSO (2), nunca
+        # FALLA global.
+        exit_code = 2
+        reasons = [f"check_missing:{cid}" for cid in missing_ids]
+    else:
+        exit_code = 0
+        reasons = []
     return gate_core.make_verdict(
         SPIKE_ID,
         exit_code,
