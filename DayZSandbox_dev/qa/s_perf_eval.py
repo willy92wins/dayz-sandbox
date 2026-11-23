@@ -207,7 +207,7 @@ EXPECTED ``samples/`` SCHEMA AND ENFORCE API PROVENANCE
         "budget_exceeded:children_total", "budget_exceeded:combined_roots",
         "budget_exceeded:combined_entities"}``.
 
-   F) S3 actor driving (D2, r4 points 2-3)
+   F) S3 actor driving (D2, r6: brief amendment of 2026-11-22)
       - Driving is credited only by ``act_behaviour_run`` (ROAM/LOOP) and
         ``act_emote_run`` (clap) of the S3 adapter; ``act_observe`` never
         drives and the S-perf extension must not serve ``act_*`` verbs.
@@ -215,15 +215,33 @@ EXPECTED ``samples/`` SCHEMA AND ENFORCE API PROVENANCE
         (``resource == "actor:<actor_id>"``, ack state ``running``, issued
         before the first checkpoint, never stopped/freed before the last,
         and a post-window ``job_read`` still covering the window).
-      - Every ``actor_id`` must link to an actor observed in the step's
-        scene: an ``act_observe`` row (``actor_id``, ``real_class``,
-        ``x_m``/``z_m`` matching a census actor) or, without such rows, the
-        checkpoint census (actors in ``entity_idx_n`` order are
-        ``a0..aN-1``; even ordinals roam/Mirek, odd emote/Eva).
-      - ``act_observe`` certifies only with ``backend_available_b == 1`` and
-        ``adapter_ver == "dsbx-qa-exp1+" + <seal recomputed from the
-        adapter sources at the manifest git_head>``; when that seal cannot
-        be verified the step is ``missing``, never ``pass``.
+      - Linkage (zone, at the row's own instant; never against cp0): each
+        row of a DRIVEN id links to the declared actor ``a`` whose zone
+        contains its own ``(x_m, z_m)`` -- the patrol square of 6.0 m per
+        side around ``spawn_pos_actor(a)`` for even (roam) actors, the
+        point itself for odd (emote) actors, each plus a 1.0 m margin --
+        and whose class is exactly its ``real_class`` (even:
+        ``eAI_SurvivorM_Mirek``; odd: ``eAI_SurvivorF_Eva``). No id is
+        linked by the census or by elimination; no naming is imposed.
+      - ``missing``: a row without ``real_class`` (or empty), a row of a
+        declared class falling outside every zone of its class but less
+        than 5.0 m from one, a driven id with no linking row while the
+        linked zones do not cover every declared actor, a non-driven id
+        landing in the zone of an actor that already has a driven id,
+        or rows only from an uncertified / badly-schemed ``act_observe``.
+      - ``fail``: a class that is not exactly a declared one, a position
+        5.0 m or more from every zone of its class, a class contradicting
+        the zone it falls in, one driven id linking to two actors, two
+        driven ids linking to one actor, or a driven id absent from rows
+        covering every declared actor.
+      - Rows of ids that are not driven in the step are not judged by
+        themselves; a non-driven row that links counts for coverage.
+      - ``act_observe`` links only when certified (``backend_available_b
+        == 1`` and ``adapter_ver == "dsbx-qa-exp1+" + <seal recomputed
+        from the adapter sources at the manifest git_head>``, or the
+        explicit synthetic stamp offline) and its ``scol`` is exactly
+        ``actor_id, real_class, slot_name, item_class`` (S3 brief:113);
+        when the seal cannot be verified the step is ``missing``.
       - Admitted identity write styles in ``DSBX_QA_X_Perf.c``: direct
         ``PutNum``/``PutStr`` payload writes, the core ``nk``/``nv``
         ``Insert`` pair, members fed from ``GetID()``/``GetNetworkID(out)``
@@ -816,7 +834,7 @@ _PERF_HELPER_CALL_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*\(.*\)$")
 _PERF_GETNET_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_.]*\.GetNetworkID\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:,[^)]*)?\)")
 _PERF_OWN_DEF_RE = re.compile(r"(?<![A-Za-z0-9_.])(?:int|void|bool|float|string)\s+(GetID|GetNetworkID)\s*\([^;{}]*\)\s*\{")
 _PERF_PUT_RE = re.compile(r"\b\w+\s*\([^;]*?\"(foreign_chest_id_n|foreign_garment_id_n|census_foreign_id_n)\"\s*,\s*([^;]*)\)\s*;")
-_PERF_NK_RE = re.compile(r"\.nk\s*\.\s*Insert\s*\(\s*\"(foreign_chest_id_n|foreign_garment_id_n|census_foreign_id_n)\"\s*\)")
+_PERF_NK_RE = re.compile(r"\.nk\s*\.\s*Insert\s*\(\s*\"([^\"]+)\"\s*\)")
 _PERF_NV_RE = re.compile(r"\.nv\s*\.\s*Insert\s*\(([^;]*)\)\s*;")
 _PERF_FUNC_RE = re.compile(r"(?<![A-Za-z0-9_.])([A-Za-z_][A-Za-z0-9_]*)\s*\([^;{}]*\)\s*\{")
 _PERF_RETURN_RE = re.compile(r"\breturn\s+([^;]+);")
@@ -1039,12 +1057,18 @@ def scan_perf_enforcescript_source(text: str) -> list[str]:
         _nk_nv.append((m.start(), "nk", m.group(1), ""))
     for m in _PERF_NV_RE.finditer(no_comments):
         _nk_nv.append((m.start(), "nv", "", m.group(1).strip()))
+    # Pair EVERY key with the next value of the same payload (FIFO over
+    # all keys, r6 point 2), and only then select the identity fields: a
+    # queue holding only identity keys misaligns every value after a
+    # foreign key (metric_n between the two identities).
     _queue: list[str] = []
     for pos, kind, key, rhs in sorted(_nk_nv):
         if kind == "nk":
             _queue.append(key)
         elif _queue:
-            _add_write(pos, _queue.pop(0), rhs)
+            _wire = _queue.pop(0)
+            if _wire in ("foreign_chest_id_n", "foreign_garment_id_n", "census_foreign_id_n"):
+                _add_write(pos, _wire, rhs)
         else:
             unrecognized_write = True
 
@@ -1535,6 +1559,16 @@ def _cp_rows_violations(spec: dict[str, int], cp_idx: int, cp: dict[str, Any]) -
     if set(kind_n) - set(KIND_COUNT_KEY):
         out.append(f"{tag}: unknown kind_code_n {sorted(set(kind_n) - set(KIND_COUNT_KEY))}")
     roam = emote = 0
+    # Role by ordinal (brief:84, r6 point 10): the k-th actor (by
+    # entity_idx_n order) is roam (1) when k is even, emote (2) when odd,
+    # whatever the row itself declares coherently with swapped orders.
+    _actor_rows = sorted((r for r in rows if int(r["kind_code_n"]) == 4),
+                         key=lambda r: int(r["entity_idx_n"]))
+    for _k, _r in enumerate(_actor_rows):
+        _exp_role = 1 if _k % 2 == 0 else 2
+        if int(_r["role_code_n"]) != _exp_role:
+            out.append(f"{tag}: actor ordinal {_k} (entity {_r['entity_idx_n']}) has role_code_n={_r['role_code_n']} != {_exp_role} for its ordinal")
+            break
     for r in rows:
         kind, role = int(r["kind_code_n"]), int(r["role_code_n"])
         if kind in ROLE_OF_KIND and role not in ROLE_OF_KIND[kind]:
@@ -1789,9 +1823,11 @@ def _cp_activity_violations(
             _gaps = [b[0] - a[0] for a, b in zip(xz, xz[1:])]
             _cadence_ok = not any(g < 4000.0 - 1e-9 or g > 6000.0 + 1e-9 for g in _gaps)
             _still = all(math.hypot(x - xz[0][1], z - xz[0][2]) <= 0.01 for _t, x, z in xz)
-            if _still and not _cadence_ok:
-                # Out-of-cadence snapshots cannot prove stillness (the
-                # aliasing case): missing, never fail.
+            if not _cadence_ok:
+                # Cadence is checked unconditionally, before any motion
+                # is credited (r6 point 3): out-of-cadence snapshots can
+                # neither prove stillness nor accredit movement, moving
+                # positions included: missing, never pass/fail.
                 unresolved = True
                 out_creature_missing.append(
                     f"step {step_id}: creature {e_idx} creature_motion_unresolved_by_snapshots: snapshot gap outside [4000, 6000] ms")
@@ -2111,19 +2147,27 @@ def evaluate(
     # Build without the S3 adapter addon (r5 point 8, brief:313): missing
     # DayZSandbox_QA_Expansion is actor_driver_unavailable, not a PRF-01 fail.
     _s3_addon_missing = False
+    # Without the adapter the comparison target is the canonical list
+    # minus DayZSandbox_QA_Expansion: same order, patches_n - 1 and its
+    # own modset_sig (r6 point 9). Only a build matching THAT exactly is
+    # actor_driver_unavailable; any other difference stays a PRF-01 fail.
+    _no_adapter_addons = [t.strip() for t in canonical_addons_csv.split(",")
+                          if t.strip() and t.strip() != "DayZSandbox_QA_Expansion"]
+    _no_adapter_csv = ",".join(_no_adapter_addons)
+    _no_adapter_patches = canonical_patches_n - 1
+    _no_adapter_sig = f"world={canonical_world};addons={_no_adapter_csv};patches_n={_no_adapter_patches}"
     if "DayZSandbox_QA_Expansion" in canonical_addons_csv:
         for _op in ops:
             if _op["verb"] == "perf_preflight" and _op["status"] == "done":
                 _csv = _op["payload"]["str"].get("loaded_addons_csv") or ""
-                if "DayZSandbox_QA_Expansion" not in [t.strip() for t in _csv.split(",")]:
-                    # Only a coherent build without the adapter (its own
-                    # sig matches its own addons/patches) counts; an
-                    # incoherent modset mismatch stays a PRF-01 fail.
-                    _sig = _op["payload"]["str"].get("modset_sig") or ""
-                    _pn = _op["payload"]["num"].get("cfg_patches_total_n")
-                    _wn = _op["payload"]["str"].get("world_name") or ""
-                    if _sig == f"world={_wn};addons={_csv};patches_n={int(_pn) if _pn is not None else -1}":
-                        _s3_addon_missing = True
+                _sig = _op["payload"]["str"].get("modset_sig") or ""
+                _pn = _op["payload"]["num"].get("cfg_patches_total_n")
+                if _csv == _no_adapter_csv and _sig == _no_adapter_sig \
+                        and _pn is not None and int(_pn) == _no_adapter_patches:
+                    _s3_addon_missing = True
+    _target_addons_csv = _no_adapter_csv if _s3_addon_missing else canonical_addons_csv
+    _target_patches_n = _no_adapter_patches if _s3_addon_missing else canonical_patches_n
+    _target_modset_sig = _no_adapter_sig if _s3_addon_missing else canonical_modset_sig
 
     for op in ops:
         verb = op["verb"]
@@ -2182,17 +2226,17 @@ def evaluate(
                     prf01_violations.append(
                         f"op {op['op_id']}: world_name={world_name!r} != {canonical_world!r}"
                     )
-                if addons_csv != canonical_addons_csv and not _s3_addon_missing:
+                if addons_csv != _target_addons_csv:
                     prf01_violations.append(
-                        f"op {op['op_id']}: loaded_addons_csv={addons_csv!r} != {canonical_addons_csv!r}"
+                        f"op {op['op_id']}: loaded_addons_csv={addons_csv!r} != {_target_addons_csv!r}"
                     )
-                if patches_n != canonical_patches_n and not _s3_addon_missing:
+                if patches_n != _target_patches_n:
                     prf01_violations.append(
-                        f"op {op['op_id']}: cfg_patches_total_n={patches_n} != {canonical_patches_n}"
+                        f"op {op['op_id']}: cfg_patches_total_n={patches_n} != {_target_patches_n}"
                     )
-                if modset_sig != canonical_modset_sig and not _s3_addon_missing:
+                if modset_sig != _target_modset_sig:
                     prf01_violations.append(
-                        f"op {op['op_id']}: modset_sig={modset_sig!r} != {canonical_modset_sig!r}"
+                        f"op {op['op_id']}: modset_sig={modset_sig!r} != {_target_modset_sig!r}"
                     )
                 if players_n is None or int(players_n) < 1:
                     prf01_violations.append(f"op {op['op_id']}: players_n={players_n} < 1")
@@ -2232,9 +2276,9 @@ def evaluate(
 
         # Every server perf_* 'done' result that carries modset_sig must match the canonical fixture
         if peer == "server" and verb in PERF_VERBS and status == "done":
-            if "modset_sig" in p_str and p_str["modset_sig"] != canonical_modset_sig and not _s3_addon_missing:
+            if "modset_sig" in p_str and p_str["modset_sig"] != _target_modset_sig:
                 prf01_violations.append(
-                    f"op {op['op_id']} ({verb}): modset_sig={p_str['modset_sig']!r} != {canonical_modset_sig!r}"
+                    f"op {op['op_id']} ({verb}): modset_sig={p_str['modset_sig']!r} != {_target_modset_sig!r}"
                 )
 
     # Check if the only preflight on server was a non-negative rejection (e.g., modset_mismatch against altered fixture)
@@ -2706,16 +2750,45 @@ def evaluate(
         # Sampler polls are mandatory evidence (r5 point 4, brief:149: page 0
         # every 2.0 s): without polls carrying core_done_ms, or with fewer
         # than that cadence gives over the window, PRF-03 is missing.
-        _polls = [_rc for _rc in w_info.get("reads_core", [])
-                  if _rc["state"] not in TERMINAL_STATES and _is_finite_number(_rc.get("core_done_ms"))]
-        _span_poll = float(rows[-1]["tick_ms"]) - float(rows[0]["tick_ms"]) if len(rows) >= 2 else 0.0
-        _expected_polls = int(_span_poll // 2000.0)
-        if not _polls or len(_polls) < _expected_polls:
+        _polls = sorted(
+            (_rc for _rc in w_info.get("reads_core", [])
+             if _rc["state"] not in TERMINAL_STATES and _is_finite_number(_rc.get("core_done_ms"))),
+            key=lambda _rc: float(_rc["core_done_ms"]))
+        # Polls must be IN PLACE, not just numerous (r6 point 8): with a
+        # 500 ms tolerance over the 2000 ms cadence (brief:149) -- half a
+        # sample step, enough for harness scheduling jitter on a 1 Hz
+        # sampler and far below the 2.4 s shift this anchor exists to
+        # catch -- (a) no gap between the job start and the poll that
+        # first sees page 0 full exceeds 2000 + tolerance, and (b) some
+        # poll without row 0 has core_done_ms >= start + 30000 - (2000 +
+        # tolerance), proving row 0 did not exist before the warmup end.
+        _poll_tol_ms = 500.0
+        _core_start_v = w_info.get("core_start_tick_ms")
+        _polls_ok = False
+        if _polls and _is_finite_number(_core_start_v):
+            _cs = float(_core_start_v)
+            _full = next((_rc for _rc in _polls
+                          if len(_rc["rows"]) >= 20
+                          or any(_is_finite_number(_rr.get("seq_n")) and int(_rr["seq_n"]) >= 19
+                                 for _rr in _rc["rows"])), None)
+            if _full is not None:
+                _chain = [_cs] + [float(_rc["core_done_ms"]) for _rc in _polls
+                                  if float(_rc["core_done_ms"]) <= float(_full["core_done_ms"]) + 1e-9]
+                _a_ok = all(_b - _a <= 2000.0 + _poll_tol_ms + 1e-9
+                            for _a, _b in zip(_chain, _chain[1:]))
+                _b_ok = any(
+                    not any(_is_finite_number(_rr.get("seq_n")) and int(_rr["seq_n"]) == 0
+                            for _rr in _rc["rows"])
+                    and float(_rc["core_done_ms"]) >= _cs + WARMUP_MIN_MS - (2000.0 + _poll_tol_ms) - 1e-9
+                    for _rc in _polls)
+                _polls_ok = _a_ok and _b_ok
+        if not _polls_ok:
             prf03_missing = True
             w_info["warmup_missing"] = True
             w_info["poll_missing_reason"] = (
-                f"PRF-03: step {step_id}: sampler polls with core_done_ms missing or below the 2.0 s cadence "
-                f"({len(_polls)} polls, expected at least {_expected_polls} over {_span_poll:.0f} ms) (missing)")
+                f"PRF-03: step {step_id}: sampler polls are not in place for the warmup anchor "
+                f"(no 2000+{_poll_tol_ms:.0f} ms gap chain from the job start to the first full page 0, "
+                f"or no poll without row 0 at/after start + {WARMUP_MIN_MS:.0f} - 2500 ms) (missing)")
         first_tick = float(rows[0]["tick_ms"])
         last_tick = float(rows[-1]["tick_ms"])
         # Warmup is measured on the CORE clock (C3): the JobMgr start_tick_ms of the
@@ -2985,17 +3058,21 @@ def evaluate(
     elif _gh is not None and _man_build in ("diag", "retail"):
         _adapter_unverifiable = True
     else:
-        # Offline also requires a verifiable source (r5 point 2): synthetic
-        # constructors supply it explicitly in the manifest; without it the
-        # seal is unverifiable and never passes.
-        _synth_stamp = None
-        try:
-            _synth_stamp = _man2.get("adapter_expected_stamp") if isinstance(_man2, dict) else None
-        except Exception:
+        # Offline verifies the full commit exactly like retail first
+        # (r6 point 7): a verifiable source at the manifest git_head is
+        # tried whatever the build; the explicit synthetic stamp of the
+        # manifest is only the fallback alternative.
+        if _gh is not None and _PERF_GIT_HEAD_RE.match(_gh):
+            _adapter_expected = _adapter_stamp_at_commit(_gh, repo_root)
+        if _adapter_expected is None:
             _synth_stamp = None
-        if isinstance(_synth_stamp, str) and re.fullmatch(r"[0-9a-f]{16}", _synth_stamp):
-            _adapter_expected = _synth_stamp
-        elif any(STEP_SPEC[i["step"]]["actors_n"] > 0 for i in instances):
+            try:
+                _synth_stamp = _man2.get("adapter_expected_stamp") if isinstance(_man2, dict) else None
+            except Exception:
+                _synth_stamp = None
+            if isinstance(_synth_stamp, str) and re.fullmatch(r"[0-9a-f]{16}", _synth_stamp):
+                _adapter_expected = _synth_stamp
+        if _adapter_expected is None and any(STEP_SPEC[i["step"]]["actors_n"] > 0 for i in instances):
             _adapter_unverifiable = True
     if act_technical:
         reasons.append(f"PRF-02 technical: actor_driver_unavailable ({act_technical[0]})")
@@ -3249,82 +3326,12 @@ def evaluate(
             # observations that cover the whole census is not an actor of
             # the scene (fail); a driven id without its own row while the
             # census is not fully covered stays missing.
-            _census_verb: dict[int, str] = {}
-            for _ord, _r in enumerate(_census_actors):
-                _census_verb[_ord] = "act_behaviour_run" if int(_r["role_code_n"]) == 1 else "act_emote_run"
-            _observe_link: dict[str, int] = {}
-            _observe_failed: set[str] = set()
-            _link_unresolved = False
-            for a in inst["acts"]:
-                if a["verb"] != "act_observe" or a["status"] != "done":
-                    continue
-                for _row in a["payload"]["rows"]:
-                    _aid = _row.get("actor_id")
-                    if not isinstance(_aid, str) or not _aid or _aid in _observe_failed:
-                        continue
-                    if not (_is_finite_number(_row.get("x_m")) and _is_finite_number(_row.get("z_m")) and _census_actors):
-                        continue
-                    _near_ord = min(range(len(_census_actors)),
-                                    key=lambda o: _dist_xz((float(_row["x_m"]), float(_row["z_m"])),
-                                                           (float(_census_actors[o]["pos_x_m"]), float(_census_actors[o]["pos_z_m"]))))
-                    _near = _census_actors[_near_ord]
-                    _dist = _dist_xz((float(_row["x_m"]), float(_row["z_m"])), (float(_near["pos_x_m"]), float(_near["pos_z_m"])))
-                    if _dist > 7.0:
-                        iv.append(f"step {step_id}: observed actor_id {_aid!r} is far from every census actor of the step ({_dist:.1f} m)")
-                        _observe_failed.add(_aid)
-                        continue
-                    _exp_cls = "Mirek" if _near_ord % 2 == 0 else "Eva"
-                    _rc = str(_row.get("real_class") or "")
-                    if _rc and _exp_cls not in _rc:
-                        iv.append(f"step {step_id}: observed actor_id {_aid!r} real_class {_rc!r} contradicts census actor {_near_ord} ({_exp_cls})")
-                        _observe_failed.add(_aid)
-                        continue
-                    if _aid in _observe_link:
-                        if _observe_link[_aid] != _near_ord:
-                            iv.append(f"step {step_id}: actor_id {_aid!r} is observed with two different identities (census actors {_observe_link[_aid]} and {_near_ord}); one id, one actor")
-                            _observe_failed.add(_aid)
-                        continue
-                    if _near_ord in _observe_link.values():
-                        iv.append(f"step {step_id}: observed actor_ids {sorted(_observe_link)} and {_aid!r} translate to the same census actor {_near_ord}; bijection required")
-                        _observe_failed.add(_aid)
-                        continue
-                    _observe_link[_aid] = _near_ord
-            _candidates = [a for a in inst["acts"] if a["status"] == "done"
-                           and a["verb"] in ("act_behaviour_run", "act_emote_run")
-                           and a["req"]["str"].get("actor_id")]
-            _job_actors: dict[str, set[str]] = {}
-            _driven_ids = {a["req"]["str"]["actor_id"] for a in _candidates}
-            for a in _candidates:
-                _aid = a["req"]["str"]["actor_id"]
-                if _aid in _observe_link:
-                    _exp_verb = _census_verb.get(_observe_link[_aid])
-                    if _exp_verb and _exp_verb != a["verb"]:
-                        iv.append(f"step {step_id}: actor_id {_aid!r} is observed in the other role ({_exp_verb}), not {a['verb']}")
-                _j = a["payload"]["str"].get("job")
-                if _j:
-                    _job_actors.setdefault(_j, set()).add(_aid)
-            if not iv and _census_actors:
-                _unobserved = _driven_ids - set(_observe_link)
-                if _unobserved:
-                    # No census linkage (r5b): a driven id without its own
-                    # observe row is missing while the observations do not
-                    # cover the whole census; once they cover every census
-                    # actor, an absent driven id is not an actor of the
-                    # scene and fails (fabricated id).
-                    if set(_observe_link.values()) == set(range(len(_census_actors))):
-                        for _aid in sorted(_unobserved):
-                            iv.append(f"step {step_id}: driven actor_id {_aid!r} is absent from act_observe rows covering every census actor of the step; not an actor of the scene")
-                    else:
-                        _link_unresolved = True
-            if _link_unresolved:
-                acts_ok = False
-                reasons.append(f"PRF-02 technical: actor_driver_unavailable: actor linkage unresolved for step {step_id!r} (driven ids without their own act_observe rows; no census linkage)")
-            for _j, _aids in sorted(_job_actors.items()):
-                if len(_aids) > 1:
-                    iv.append(f"step {step_id}: one S3 job {_j!r} drives several actors {sorted(_aids)}; each actor needs its own job")
-            _roam_ids = {a["req"]["str"]["actor_id"] for a in inst["acts"] if _is_driving(a) and a["verb"] == "act_behaviour_run"}
-            _emote_ids = {a["req"]["str"]["actor_id"] for a in inst["acts"] if _is_driving(a) and a["verb"] == "act_emote_run"}
-
+            # Linkage (r6, brief amendment of 2026-11-22, :362): each row
+            # of a DRIVEN id is judged at its own position against the
+            # DECLARED zone of an actor: roam (even) = patrol square of
+            # 6.0 m per side around spawn_pos_actor(a); emote (odd) =
+            # the point; both plus a 1.0 m margin. The class must be
+            # exactly the declared one. Never cp0, never the census.
             def _seal_ok(a: dict[str, Any]) -> bool:
                 if int(a["payload"]["num"].get("backend_available_b", 0)) != 1:
                     return False
@@ -3335,9 +3342,131 @@ def evaluate(
                     return _ver == "dsbx-qa-exp1+" + _adapter_expected
                 return bool(ADAPTER_VER_RE.match(_ver))
 
-            _observe_ok = any(
-                a["verb"] == "act_observe" and a["status"] == "done" and _seal_ok(a)
-                for a in inst["acts"])
+            def _observe_certified(a: dict[str, Any]) -> bool:
+                # Only a certified act_observe with the S3 scol
+                # (actor_id, real_class, slot_name, item_class) anchors.
+                if a["verb"] != "act_observe" or a["status"] != "done" or not _seal_ok(a):
+                    return False
+                if set(a["payload"].get("scol") or []) != {"actor_id", "real_class", "slot_name", "item_class"}:
+                    return False
+                return {"x_m", "z_m"} <= set(a["payload"].get("ncol") or [])
+
+            _candidates = [a for a in inst["acts"] if a["status"] == "done"
+                           and a["verb"] in ("act_behaviour_run", "act_emote_run")
+                           and a["req"]["str"].get("actor_id")]
+            _driven_ids = {a["req"]["str"]["actor_id"] for a in _candidates}
+            _declared_cls = {a: ("eAI_SurvivorM_Mirek" if a % 2 == 0 else "eAI_SurvivorF_Eva")
+                             for a in range(spec["actors_n"])}
+
+            def _zone_of(_a: int) -> tuple[float, float, float, float]:
+                _ax, _ay, _az = spawn_pos_actor(_a)
+                _r = (ROAM_SQUARE_RADIUS_M if _a % 2 == 0 else 0.0) + 1.0
+                return (_ax - _r, _ax + _r, _az - _r, _az + _r)
+
+            def _zone_dist(_pt: tuple[float, float], _a: int) -> float:
+                _b = _zone_of(_a)
+                return _point_to_box_dist_xz(_pt, _b[0], _b[1], _b[2], _b[3])
+
+            _census_verb: dict[int, str] = {
+                _a: ("act_behaviour_run" if _a % 2 == 0 else "act_emote_run")
+                for _a in range(spec["actors_n"])}
+            _observe_link: dict[str, int] = {}
+            _nondriven_link: dict[str, int] = {}
+            _observe_failed: set[str] = set()
+            _link_unresolved = False
+            for a in inst["acts"]:
+                if not _observe_certified(a):
+                    continue
+                for _row in a["payload"]["rows"]:
+                    _aid = _row.get("actor_id")
+                    if not isinstance(_aid, str) or not _aid or _aid in _observe_failed:
+                        continue
+                    _is_driven = _aid in _driven_ids
+                    if not (_is_finite_number(_row.get("x_m")) and _is_finite_number(_row.get("z_m"))):
+                        if _is_driven:
+                            _link_unresolved = True
+                        continue
+                    _pt = (float(_row["x_m"]), float(_row["z_m"]))
+                    if "real_class" not in _row or not str(_row.get("real_class") or "").strip():
+                        # No class, no identity anchor: missing, never pass.
+                        if _is_driven:
+                            _link_unresolved = True
+                        continue
+                    _rc = str(_row["real_class"])
+                    _inside = [_a for _a in range(spec["actors_n"]) if _zone_dist(_pt, _a) <= 1e-9]
+                    if _inside:
+                        _a0 = _inside[0]
+                        if _rc != _declared_cls[_a0]:
+                            if _is_driven:
+                                iv.append(f"step {step_id}: observed actor_id {_aid!r} real_class {_rc!r} contradicts census actor {_a0} ({_declared_cls[_a0]}); far from every census actor of its class")
+                                _observe_failed.add(_aid)
+                            continue
+                        if _is_driven:
+                            if _aid in _observe_link and _observe_link[_aid] != _a0:
+                                iv.append(f"step {step_id}: actor_id {_aid!r} is observed with two different identities (census actors {_observe_link[_aid]} and {_a0}); one id, one actor")
+                                _observe_failed.add(_aid)
+                                continue
+                            _other = [k for k, v in _observe_link.items() if v == _a0 and k != _aid]
+                            if _other:
+                                iv.append(f"step {step_id}: observed actor_ids {sorted(_observe_link)} and {_aid!r} translate to the same census actor {_a0}; bijection required")
+                                _observe_failed.add(_aid)
+                                continue
+                            _observe_link[_aid] = _a0
+                        else:
+                            _nondriven_link[_aid] = _a0
+                        continue
+                    # Outside every declared zone.
+                    if not _is_driven:
+                        continue  # not judged by itself (Sol 2 / brief:387)
+                    if _rc not in _declared_cls.values():
+                        iv.append(f"step {step_id}: observed actor_id {_aid!r} real_class {_rc!r} is not a declared actor class; far from every census actor of the step")
+                        _observe_failed.add(_aid)
+                        continue
+                    _same = [_a for _a, _c in _declared_cls.items() if _c == _rc]
+                    _dmin = min(_zone_dist(_pt, _a) for _a in _same)
+                    if _dmin >= 5.0 - 1e-9:
+                        iv.append(f"step {step_id}: observed actor_id {_aid!r} is far from every census actor of the step ({_dmin:.1f} m from the nearest declared zone of its class)")
+                        _observe_failed.add(_aid)
+                    else:
+                        # Band of 5.0 m around a zone of its class: the
+                        # brief does not fix this case; an honest runner
+                        # may have strayed: missing, never fail.
+                        _link_unresolved = True
+            _job_actors: dict[str, set[str]] = {}
+            for a in _candidates:
+                _aid = a["req"]["str"]["actor_id"]
+                if _aid in _observe_link:
+                    _exp_verb = _census_verb.get(_observe_link[_aid])
+                    if _exp_verb and _exp_verb != a["verb"]:
+                        iv.append(f"step {step_id}: actor_id {_aid!r} is observed in the other role ({_exp_verb}), not {a['verb']}")
+                _j = a["payload"]["str"].get("job")
+                if _j:
+                    _job_actors.setdefault(_j, set()).add(_aid)
+            # A non-driven id landing in the zone of an actor that
+            # already has a driven id is two identities for one actor:
+            # missing (r6 point 1), never a pass.
+            for _aid, _a0 in _nondriven_link.items():
+                if _a0 in _observe_link.values():
+                    _link_unresolved = True
+            if not iv:
+                _covered = set(_observe_link.values()) | set(_nondriven_link.values())
+                _unobserved = _driven_ids - set(_observe_link)
+                if _unobserved:
+                    if _covered == set(range(spec["actors_n"])):
+                        for _aid in sorted(_unobserved):
+                            iv.append(f"step {step_id}: driven actor_id {_aid!r} is absent from act_observe rows covering every census actor of the step; not an actor of the scene")
+                    else:
+                        _link_unresolved = True
+            if _link_unresolved:
+                acts_ok = False
+                reasons.append(f"PRF-02 technical: actor_driver_unavailable: actor linkage unresolved for step {step_id!r} (driven ids without a zone/class link at the row instant; no census linkage)")
+            for _j, _aids in sorted(_job_actors.items()):
+                if len(_aids) > 1:
+                    iv.append(f"step {step_id}: one S3 job {_j!r} drives several actors {sorted(_aids)}; each actor needs its own job")
+            _roam_ids = {a["req"]["str"]["actor_id"] for a in inst["acts"] if _is_driving(a) and a["verb"] == "act_behaviour_run"}
+            _emote_ids = {a["req"]["str"]["actor_id"] for a in inst["acts"] if _is_driving(a) and a["verb"] == "act_emote_run"}
+
+            _observe_ok = any(_observe_certified(a) for a in inst["acts"])
             if _adapter_unverifiable:
                 reasons.append(f"PRF-02 technical: actor_driver_unavailable: adapter seal cannot be verified at git_head {_gh!r} (no adapter sources there)")
             if len(_roam_ids) < exp_roam_actors or len(_emote_ids) < exp_emote_actors or not _observe_ok:
