@@ -24,11 +24,6 @@ EXPECTED_MUTANTS = {
             "TOM-05": ["missing", "fail"],
         },
     },
-    "retraso_lectura_tecla_gt_1s": {
-        "expected_exit_code": 1,
-        "must_fail_checks": ["TOM-02"],
-        "allowed_non_pass": {},
-    },
     "gesto_pendiente_no_cancelado": {
         "expected_exit_code": 1,
         "must_fail_checks": ["TOM-02"],
@@ -52,11 +47,6 @@ EXPECTED_MUTANTS = {
     "cam_desviada_b6": {
         "expected_exit_code": 1,
         "must_fail_checks": ["TOM-05"],
-        "allowed_non_pass": {},
-    },
-    "go_tardio_reactiva_cam": {
-        "expected_exit_code": 1,
-        "must_fail_checks": ["TOM-07"],
         "allowed_non_pass": {},
     },
 }

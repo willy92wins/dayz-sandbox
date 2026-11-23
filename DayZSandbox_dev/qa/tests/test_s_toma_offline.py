@@ -1794,6 +1794,16 @@ class TestSTomaOracleOffline(unittest.TestCase):
     def assertNonPass(self, verdict, check_id=None, reason_part=None):
         _assert_not_pass(self, verdict, check_id, reason_part)
 
+    def assertInformativeNonPass(self, verdict, check_id, reason_part=None):
+        """N10 (brief:467, :474): el check se sigue calculando y queda no-pass,
+        pero ya no decide el veredicto ni aparece en sus motivos."""
+        chk = _verdict_checks(verdict).get(check_id)
+        self.assertIsNotNone(chk, verdict)
+        self.assertNotEqual(chk["status"], "pass", verdict)
+        if reason_part is not None:
+            self.assertIn(reason_part, chk["reason"], verdict)
+            self.assertFalse(any(reason_part in r for r in verdict["reasons"]), verdict)
+
     def test_check_12_blind_evaluators_on_s_toma_eval(self):
         self.assertEqual(test_probe_static.check_12_blind_evaluators(QA_DIR), [])
 
@@ -2022,7 +2032,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
             edit_job(bridge, f"job-take_srv_observe_start-{_tid('dreq')}", fn)
 
         verdict = _eval_with(delay_terminal)
-        self.assertNonPass(verdict, "TOM-07", "drop_first_req_retry_srv_stop_latency")
+        self.assertInformativeNonPass(verdict, "TOM-07", "drop_first_req_retry_srv_stop_latency")
 
     def test_neg_sol01_labels_without_raw_jobs_or_rows_do_not_certify_epoch_dup_nor_procdup(self):
         for label in ("edup", "pdup"):
@@ -2031,7 +2041,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
                          and a.get("take_id") == _tid(_l))
 
             verdict = _eval_with(drop)
-            self.assertNonPass(verdict, "TOM-07")
+            self.assertInformativeNonPass(verdict, "TOM-07")
 
     def test_neg_sol01_contamination_and_restart_are_computed_from_raw_rows_not_labels(self):
         def contaminate(_m, bridge, scen):
@@ -2041,14 +2051,14 @@ class TestSTomaOracleOffline(unittest.TestCase):
                 if r.get("kind") == "take_meta" and r.get("case_id") == "epoch_dup_2":
                     r["contaminated_by_old_retry_b"] = 0
 
-        self.assertNonPass(_eval_with(contaminate), "TOM-07", "contaminated_by_old_retry")
+        self.assertInformativeNonPass(_eval_with(contaminate), "TOM-07", "contaminated_by_old_retry")
 
         def new_take_stopped(_m, bridge, _s):
             jid = job_id_of(bridge, "take_srv_observe_start", _tid("edup"), nth=1)
             edit_job(bridge, jid, lambda rows: rows + [_make_srv_row(9133, 456600.0, 0.0, 0.0, "take_terminal", _tid("edup"),
                                                                    "parada:juego", v1=9133, v2=456600.0, v6=1, v7=1)])
 
-        self.assertNonPass(_eval_with(new_take_stopped), "TOM-07", "new_epoch_take_stopped_by_old_retry")
+        self.assertInformativeNonPass(_eval_with(new_take_stopped), "TOM-07", "new_epoch_take_stopped_by_old_retry")
 
     def test_neg_sol02_identity_is_epoch_and_take_id_and_the_full_id_is_reused_in_the_new_epoch(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2072,7 +2082,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
         def no_restart(_m, bridge, _s):
             drop_ops(bridge, lambda v, a: v == "take_scene_prep" and a.get("op") == "restart_epoch")
 
-        self.assertNonPass(_eval_with(no_restart), "TOM-07", "identity_collision")
+        self.assertInformativeNonPass(_eval_with(no_restart), "TOM-07", "identity_collision")
 
     # ---------------------------------------------------------------- BLOQ 3
     def test_neg_sol03_ack_of_s2_with_wrong_current_pair_is_rejected(self):
@@ -2098,7 +2108,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
                 edit_job(bridge, f"job-take_cli_watch_start-{_tid('new')}", fn)
 
             with self.subTest(field=field):
-                self.assertNonPass(_eval_with(mut), "TOM-07")
+                self.assertInformativeNonPass(_eval_with(mut), "TOM-07")
 
     def test_neg_sol03_take_state_reconciliation_compares_epoch_origin_director_and_seq(self):
         for field, value in (("ack_cur_epoch_n", 999), ("ack_cur_origin", "web"), ("detail", "dir_other"),
@@ -2109,20 +2119,20 @@ class TestSTomaOracleOffline(unittest.TestCase):
                 edit_job(bridge, f"job-take_cli_watch_start-{_tid('guardb')}", fn)
 
             with self.subTest(field=field):
-                self.assertNonPass(_eval_with(mut), "TOM-07")
+                self.assertInformativeNonPass(_eval_with(mut), "TOM-07")
 
     def test_neg_sol03_each_server_reception_is_credited_with_its_retry_seq(self):
         def drop_rpc(_m, bridge, _s):
             edit_job(bridge, f"job-take_srv_observe_start-{_tid('guardb')}",
                      lambda rows: [r for r in rows if r["row_kind"] != "key_rpc"])
 
-        self.assertNonPass(_eval_with(drop_rpc), "TOM-07", "missing_raw_rpc_records")
+        self.assertInformativeNonPass(_eval_with(drop_rpc), "TOM-07", "missing_raw_rpc_records")
 
         def wrong_seq(_m, bridge, _s):
             edit_job(bridge, f"job-take_srv_observe_start-{_tid('guardc1')}",
                      lambda rows: [dict(r, v2=9.0) if r["row_kind"] == "key_rpc" else r for r in rows])
 
-        self.assertNonPass(_eval_with(wrong_seq), "TOM-07", "retry_seq")
+        self.assertInformativeNonPass(_eval_with(wrong_seq), "TOM-07", "retry_seq")
 
         def rejected_pair_gets_ack(_m, bridge, _s):
             edit_job(bridge, f"job-take_cli_watch_start-{_tid('guardc1')}",
@@ -2132,7 +2142,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
                                                        ack_cur_epoch_n=1, ack_cur_take_id=_tid("guardc1"),
                                                        ack_cur_state="rodando", ack_cur_origin="rpc", aux_n=2)])
 
-        self.assertNonPass(_eval_with(rejected_pair_gets_ack), "TOM-07", "received_an_ack")
+        self.assertInformativeNonPass(_eval_with(rejected_pair_gets_ack), "TOM-07", "received_an_ack")
 
     def test_neg_sol03_one_guardian_per_case_not_one_shared_guardian(self):
         def share(_m, _b, scen):
@@ -2141,20 +2151,20 @@ class TestSTomaOracleOffline(unittest.TestCase):
                     r["take_id"] = _tid("guardc1")
                     r["guard_take_id"] = _tid("guardc1")
 
-        self.assertNonPass(_eval_with(share), "TOM-07", "guardian_not_unique")
+        self.assertInformativeNonPass(_eval_with(share), "TOM-07", "guardian_not_unique")
 
     def test_neg_sol03_server_snapshot_and_client_cache_are_compared_field_by_field(self):
         def stale_cache(_m, bridge, _s):
             edit_ops(bridge, "take_cam_prep", lambda a: a.get("op") == "status" and a.get("take_id") == _tid("guardb"),
                      lambda unp: unp["str"].update({"cli_cached_state": "parada"}))
 
-        self.assertNonPass(_eval_with(stale_cache), "TOM-07", "client_cache_status_differs")
+        self.assertInformativeNonPass(_eval_with(stale_cache), "TOM-07", "client_cache_status_differs")
 
         def wrong_server_origin(_m, bridge, _s):
             edit_ops(bridge, "take_scene_prep", lambda a: a.get("op") == "status" and a.get("take_id") == _tid("guardb"),
                      lambda unp: unp["str"].update({"take_origin": "juego"}))
 
-        self.assertNonPass(_eval_with(wrong_server_origin), "TOM-07")
+        self.assertInformativeNonPass(_eval_with(wrong_server_origin), "TOM-07")
 
     # ---------------------------------------------------------------- BLOQ 4
     def test_neg_sol04_reusing_raw_rows_of_r1_as_r3_is_rejected_even_if_declarations_are_adjusted(self):
@@ -2225,8 +2235,9 @@ class TestSTomaOracleOffline(unittest.TestCase):
                          lambda rows: [dict(r, aux_n=0) if r["row_kind"] == "frame_sample" else r for r in rows])
             return mut
 
-        self.assertNonPass(_eval_with(zero_bits(f"job-take_cli_watch_start-{_tid('keyreb')}")), "TOM-03")
-        self.assertNonPass(_eval_with(zero_bits(f"job-take_cli_watch_start-{_tid('s2-r2')}")), "TOM-03")
+        # N10: reasignacion (keyreb) y pulsacion mantenida (s2-r2) fuera de TOM-03.
+        self.assertEqual(_verdict_checks(_eval_with(zero_bits(f"job-take_cli_watch_start-{_tid('keyreb')}")))["TOM-03"]["status"], "pass")
+        self.assertEqual(_verdict_checks(_eval_with(zero_bits(f"job-take_cli_watch_start-{_tid('s2-r2')}")))["TOM-03"]["status"], "pass")
 
         def old_key_edge(_m, bridge, _s):
             def fn(rows):
@@ -2240,7 +2251,8 @@ class TestSTomaOracleOffline(unittest.TestCase):
                 return out
             edit_job(bridge, f"job-take_cli_watch_start-{_tid('keyreb')}", fn)
 
-        self.assertNonPass(_eval_with(old_key_edge), "TOM-03")
+        # N10: la tecla antigua en S0b es reasignacion, fuera de TOM-03.
+        self.assertEqual(_verdict_checks(_eval_with(old_key_edge))["TOM-03"]["status"], "pass")
 
     def test_neg_sol05_default_key_is_contrasted_with_inputs_xml_of_the_sealed_commit(self):
         root = f03_common.REPO_ROOT
@@ -2403,7 +2415,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
             edit_job(bridge, f"job-take_cli_watch_start-{_tid('cutaf')}",
                      lambda rows: rows + [_make_cli_row(_cf(L3 + 3300.0), L3 + 3300.0, 0, 0, "rpc_stop_sent", _tid("cutaf"), aux_n=0)])
 
-        self.assertNonPass(_eval_with(cli_stop_after_expiry), "TOM-07", "client_emitted_stop_rpc_with_expired_lease")
+        self.assertInformativeNonPass(_eval_with(cli_stop_after_expiry), "TOM-07", "client_emitted_stop_rpc_with_expired_lease")
 
         def cli_cam_active_after_expiry(_m, bridge, _s):
             edit_job(bridge, f"job-take_cli_watch_start-{_tid('cdrop2')}",
@@ -2668,14 +2680,14 @@ class TestSTomaOracleOffline(unittest.TestCase):
             edit_job(bridge, f"job-take_cli_watch_start-{_tid('guardc2')}",
                      lambda rows: [r for r in rows if r["row_kind"] != "take_state_recv"])
 
-        self.assertNonPass(_eval_with(drop_state_recv), "TOM-07")
+        self.assertInformativeNonPass(_eval_with(drop_state_recv), "TOM-07")
 
         # 2. estado «copiado de la orden»: el status del servidor repite lo pedido, pero las lecturas del cliente dicen otra cosa
         def copied(_m, bridge, _s):
             edit_ops(bridge, "take_cam_prep", lambda a: a.get("op") == "status" and a.get("take_id") == _tid("guardc1"),
                      lambda unp: unp["num"].update({"cli_state_seq": 77}))
 
-        self.assertNonPass(_eval_with(copied), "TOM-07")
+        self.assertInformativeNonPass(_eval_with(copied), "TOM-07")
 
         # 3. etiquetas del runner sin lecturas: ningun estado de toma se acepta solo por `take_meta`
         def labels_only(_m, bridge, scen):
@@ -2699,7 +2711,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
                      lambda unp: unp["str"].update({"cli_cached_take_id": _tid("ack2"), "cli_cached_state": "parada"}))
 
         verdict = _eval_with(overwrite_cache_with_old_ack)
-        self.assertEqual(verdict["exit_code"], 1, verdict)
+        self.assertEqual(verdict["exit_code"], 0, verdict)  # N10: TOM-07 ya no decide
         self.assertEqual(_verdict_checks(verdict)["TOM-07"]["status"], "fail")
         self.assertIn("t6_old_ack_overwrote_newer_client_cache", _verdict_checks(verdict)["TOM-07"]["reason"])
 
@@ -2707,13 +2719,13 @@ class TestSTomaOracleOffline(unittest.TestCase):
             edit_ops(bridge, "take_cam_prep", lambda a: a.get("op") == "status" and a.get("take_id") == _tid("new"),
                      lambda unp: unp["num"].update({"cli_state_seq": 1}))
 
-        self.assertNonPass(_eval_with(lower_seq), "TOM-07", "t6_old_ack_overwrote")
+        self.assertInformativeNonPass(_eval_with(lower_seq), "TOM-07", "t6_old_ack_overwrote")
 
         def stale_state_a(_m, bridge, _s):  # TAKE_STATE(A) viejo aplicado con B rodando
             edit_ops(bridge, "take_cam_prep", lambda a: a.get("op") == "status" and a.get("take_id") == _tid("stb"),
                      lambda unp: unp["str"].update({"cli_cached_state": "parada"}))
 
-        self.assertNonPass(_eval_with(stale_state_a), "TOM-07", "stale_notify")
+        self.assertInformativeNonPass(_eval_with(stale_state_a), "TOM-07", "stale_notify")
 
     # ---------------------------------------------------------------- Sol r2 (arbitraje: test_sol2_NN_*)
     def test_sol2_01_shared_observer_single_watch_for_ack2_new_passes(self):
@@ -2774,7 +2786,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
                          lambda a, _l=lab: a.get("op") == "status" and a.get("take_id") == _tid(_l),
                          lambda unp: unp["num"].update({"cli_state_seq": 0}))
 
-        self.assertNonPass(_eval_with(zero_seq), "TOM-07", "state_seq_not_positive_and_monotonic_in_epoch")
+        self.assertInformativeNonPass(_eval_with(zero_seq), "TOM-07", "state_seq_not_positive_and_monotonic_in_epoch")
 
     def test_sol2_04b_late_ack_with_hombre_muerto_current_origin_is_rejected(self):
         """Aislada: solo `ack_cur_origin` del ACK tardio de `ack2`."""
@@ -2784,7 +2796,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
                                    if (r["row_kind"] == "ack_recv" and r["ack_req_take_id"] == _tid("ack2")) else r
                                    for r in rows])
 
-        self.assertNonPass(_eval_with(wrong_origin), "TOM-07", "ack2_late_ack_pair_or_current_snapshot_invalid")
+        self.assertInformativeNonPass(_eval_with(wrong_origin), "TOM-07", "ack2_late_ack_pair_or_current_snapshot_invalid")
 
     def test_sol2_04c_no_pending_bit_open_in_ack2_is_rejected(self):
         """Aislada: ningun bit de pendiente abierto en `ack2` mientras su acuse esta retenido."""
@@ -2793,7 +2805,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
                      lambda rows: [dict(r, aux_n=int(r["aux_n"]) & ~4) if r["row_kind"] == "frame_sample" else r
                                    for r in rows])
 
-        self.assertNonPass(_eval_with(no_pending), "TOM-07", "ack2_pending_stop_not_open_while_ack_held")
+        self.assertInformativeNonPass(_eval_with(no_pending), "TOM-07", "ack2_pending_stop_not_open_while_ack_held")
 
     def test_sol2_04d_rejected_counter_999_for_one_reception_is_rejected(self):
         """Aislada: solo el contador de rechazos de una recepcion."""
@@ -2802,7 +2814,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
                      lambda a: a.get("op") == "status" and a.get("take_id") == _tid("guardc1"),
                      lambda unp: unp["num"].update({"srv_key_rpc_rejected_n": 999}))
 
-        self.assertNonPass(_eval_with(counter), "TOM-07", "server_rejected_counter_differs_from_raw_record_count")
+        self.assertInformativeNonPass(_eval_with(counter), "TOM-07", "server_rejected_counter_differs_from_raw_record_count")
 
     def test_sol2_05a_epoch_takes_without_raw_observed_rows_do_not_certify(self):
         def empty(_m, bridge, _s):
@@ -2814,7 +2826,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
                         edit_job(bridge, jid,
                                  lambda rows, _k=keep_sent: [r for r in rows if r["row_kind"] == "rpc_stop_sent"] if _k else [])
 
-        self.assertNonPass(_eval_with(empty), "TOM-07")
+        self.assertInformativeNonPass(_eval_with(empty), "TOM-07")
 
     def test_sol2_05b_simultaneous_without_race_entries_does_not_certify(self):
         def empty_sim(_m, bridge, scen):
@@ -2825,7 +2837,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
             edit_job(bridge, f"job-take_srv_observe_start-{_tid('sim')}",
                      lambda rows: [r for r in rows if r["row_kind"] != "key_rpc"])
 
-        self.assertNonPass(_eval_with(empty_sim), "TOM-07", "simultaneous")
+        self.assertInformativeNonPass(_eval_with(empty_sim), "TOM-07", "simultaneous")
 
     def test_sol2_06_omitting_the_fallback_series_does_not_pass(self):
         """Sustituye a `test_valid_rpc_series_passes_without_the_fallback_series` (contra `brief:380`)."""
@@ -2964,7 +2976,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
             edit_job(bridge, f"job-take_srv_observe_start-{_tid('cutaf')}",
                      lambda rows: rows + [_make_srv_row(_sf(L + 3100.0), L + 3100.0, 4100.0, 4100.0, "key_rpc",
                                                         _tid("cutaf"), "repeat_terminal", v1=1, v2=0, v3=1)])
-        self.assertNonPass(_eval_with(fab), "TOM-07", "cut_after_late_key_rpc_received_after_lease_expiry")
+        self.assertInformativeNonPass(_eval_with(fab), "TOM-07", "cut_after_late_key_rpc_received_after_lease_expiry")
 
     def test_f2_05_s11_ping_index_includes_instance_and_generation(self):
         def collide(_m, bridge, scen):
@@ -3063,7 +3075,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
                          lambda rows: [dict(r, aux_n=1) if r["row_kind"] == "take_state_recv" else r for r in rows])
             edit_ops(bridge, "take_cam_prep", lambda a: a.get("op") == "status",
                      lambda unp: unp["num"].update({"cli_state_seq": 1}))
-        self.assertNonPass(_eval_with(ones), "TOM-07", "state_seq_not_positive_and_monotonic_in_epoch")
+        self.assertInformativeNonPass(_eval_with(ones), "TOM-07", "state_seq_not_positive_and_monotonic_in_epoch")
 
     def test_f2_14_s5_simultaneous_entries_must_be_temporally_correlated(self):
         def shift(_m, bridge, scen):
@@ -3078,7 +3090,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
             edit_job(bridge, f"job-take_cli_watch_start-{_tid('sim')}", fn)
             edit_job(bridge, f"job-take_srv_observe_start-{_tid('sim')}",
                      lambda rows: [dict(r, srv_tick_ms=float(r["srv_tick_ms"]) + 1000.0) if r["row_kind"] == "key_rpc" else r for r in rows])
-        self.assertNonPass(_eval_with(shift), "TOM-07", "simultaneous_key_and_web_not_temporally_correlated")
+        self.assertInformativeNonPass(_eval_with(shift), "TOM-07", "simultaneous_key_and_web_not_temporally_correlated")
 
     def test_f2_15_s7_inconsistent_terminal_pages_fail_integrity(self):
         def bad(_m, bridge, _s):
@@ -3213,7 +3225,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
                             r["v3"] = 0.0
                     return rows
                 edit_job(bridge, f"job-take_srv_observe_start-{_tid(lab)}", fn)
-        self.assertNonPass(_eval_with(keep), "TOM-07", "deadman_allow_dmg_not_restored")
+        self.assertInformativeNonPass(_eval_with(keep), "TOM-07", "deadman_allow_dmg_not_restored")
 
     def test_f2_21_c5_tom06_raw_effects_fail(self):
         base = 230000.0
@@ -3255,14 +3267,14 @@ class TestSTomaOracleOffline(unittest.TestCase):
                             r["cam_yaw_deg"] = 14.5
                     return rows
                 edit_job(bridge, f"job-take_cli_watch_start-{_tid(lab)}", fn)
-        self.assertNonPass(_eval_with(frozen), "TOM-07", "look_response")
+        self.assertInformativeNonPass(_eval_with(frozen), "TOM-07", "look_response")
 
     def test_f2_24_c8_rejected_pending_and_retries_watched(self):
         def never(_m, bridge, _s):
             for lab in ("guardb", "guardc1", "guardc2"):
                 edit_job(bridge, f"job-take_cli_watch_start-{_tid(lab)}",
                          lambda rows: [dict(r, aux_n=int(r["aux_n"]) & ~4) if r["row_kind"] == "frame_sample" else r for r in rows])
-        self.assertNonPass(_eval_with(never), "TOM-07", "rejected_pair_pending_not_open")
+        self.assertInformativeNonPass(_eval_with(never), "TOM-07", "rejected_pair_pending_not_open")
 
     def test_f2_25_c9_stale_notify_releasing_b_camera_fails_raw(self):
         def rel(_m, bridge, _s):
@@ -3276,7 +3288,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
                     r.update(sandbox_cam_active_b=0, hud_hidden_b=0, quickbar_hide_flag_b=0, quickbar_widget_visible_b=1)
                 return rows
             edit_job(bridge, f"job-take_cli_watch_start-{_tid('stb')}", fn)
-        self.assertNonPass(_eval_with(rel), "TOM-07", "stale_notify_released_camera_of_take_b_in_raw_frames")
+        self.assertInformativeNonPass(_eval_with(rel), "TOM-07", "stale_notify_released_camera_of_take_b_in_raw_frames")
 
     def test_f2_26_c10_reload_not_anchored_between_export_and_s0b_fails(self):
         def norel(_m, bridge, scen):
@@ -3293,7 +3305,8 @@ class TestSTomaOracleOffline(unittest.TestCase):
                     r["inst"] = "cli-inst-1"
             proto["t_ms"] = round(max(float(r["t_ms"]) for r in bridge) + 5.0, 3)
             bridge.append(proto)
-        self.assertNonPass(_eval_with(norel), "TOM-03", "client_not_reloaded_between_s0a_and_s0b")
+        # N10: la recarga entre S0a y S0b es reasignacion, fuera de TOM-03.
+        self.assertEqual(_verdict_checks(_eval_with(norel))["TOM-03"]["status"], "pass")
 
     def test_f2_27_c11_b6_extra_entity_survives_reset(self):
         def extra(_m, bridge, _s):
@@ -3320,7 +3333,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
                 rows.append(_make_cli_row(99999, 241400.0, 400.0, 400.0, "cli_safety_exit", "x", aux_n=99999))
                 return rows
             edit_job(bridge, f"job-take_cli_watch_start-{_tid('nokeys')}", fn)
-        self.assertNonPass(_eval_with(bad), "TOM-07", "s3b_ui_negative")
+        self.assertInformativeNonPass(_eval_with(bad), "TOM-07", "s3b_ui_negative")
 
     def test_f2_30_c16_stage_negatives_fall_by_their_own_rule(self):
         # S1sel pattern
@@ -3352,7 +3365,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
         def ui(_m, bridge, _s):
             edit_job(bridge, f"job-take_cli_watch_start-{_tid('nokeys')}",
                      lambda rows: [dict(r, aux_n=1) if r.get("detail") == "ignored_menu" else r for r in rows])
-        self.assertNonPass(_eval_with(ui), "TOM-07", "s3b_ignored_key_counted_as_activation")
+        self.assertInformativeNonPass(_eval_with(ui), "TOM-07", "s3b_ignored_key_counted_as_activation")
         # C17 en TOM-01: tick de cliente que retrocede dentro de la serie S1sel
         def backtick(_m, bridge, _s):
             def fn(rows):
@@ -3367,7 +3380,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
         def pdup(_m, bridge, _s):
             jid = job_id_of(bridge, "take_cli_watch_start", _tid("pdup"), nth=1)
             edit_job(bridge, jid, lambda rows: rows + [_make_cli_row(_cf(496000.0), 496000.0, 0.0, 0.0, "rpc_stop_sent", _tid("pdup"), aux_n=2)])
-        self.assertNonPass(_eval_with(pdup), "TOM-07", "procdup_new_epoch_take_contaminated_by_old_retry")
+        self.assertInformativeNonPass(_eval_with(pdup), "TOM-07", "procdup_new_epoch_take_contaminated_by_old_retry")
 
     def test_f2_31_c17_client_ticks_do_not_go_backwards_in_healthy(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -3413,7 +3426,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
                             if r["row_kind"] == "frame_sample" and float(r["cli_tick_ms"]) > press + 760.0 else r
                             for r in rows]
                 edit_job(bridge, f"job-take_cli_watch_start-{_tid(lab)}", fn)
-        self.assertNonPass(_eval_with(close_early), "TOM-07", "rejected_pair_pending_closed_without_ack_or_window")
+        self.assertInformativeNonPass(_eval_with(close_early), "TOM-07", "rejected_pair_pending_closed_without_ack_or_window")
 
     def test_f2b_03_honest_web_stop_at_2860ms_passes(self):
         # Parada web de S1 r1 a 2860 ms (3000 +/- 150 del brief): evidencia coherente, debe dar PASA.
@@ -3544,7 +3557,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
                             r["cam_yaw_deg"] = 14.5
                     return rows
                 edit_job(bridge, f"job-take_cli_watch_start-{_tid(lab)}", fn)
-        self.assertNonPass(_eval_with(self._f3_compose(self._f3_shift_clocks(250000.0, 7777.0), frozen)), "TOM-07",
+        self.assertInformativeNonPass(_eval_with(self._f3_compose(self._f3_shift_clocks(250000.0, 7777.0), frozen)), "TOM-07",
                            "missing_look_response_after_lease")
 
     def test_f3_22a_honest_state_after_reconnect_with_shifted_server_passes(self):
@@ -3597,7 +3610,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
                                           v1=104.0, v2=10.0, v3=104.0, v5=1, v6=1050, v7=44, v8=12, v9=0, v10=0, v11=0))
                 return rows
             edit_job(bridge, f"job-take_srv_observe_start-{_tid('cutaf')}", fn)
-        self.assertNonPass(_eval_with(self._f3_compose(self._f3_shift_clocks(-1000.0, 0.0), gesture)), "TOM-07",
+        self.assertInformativeNonPass(_eval_with(self._f3_compose(self._f3_shift_clocks(-1000.0, 0.0), gesture)), "TOM-07",
                            "cut_after_new_effects_after_late_key_in_raw_rows")
 
     def test_f3_23_held_poll_1000ms_passes(self):
@@ -3690,7 +3703,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
         self.assertNonPass(_eval_with(mut), "TOM-02")
 
     def test_f3_26_web_order_after_terminal_is_not_a_race(self):
-        self.assertNonPass(_eval_with(self._f3_move_web_order("sim", 2000.0)), "TOM-07",
+        self.assertInformativeNonPass(_eval_with(self._f3_move_web_order("sim", 2000.0)), "TOM-07",
                            "simultaneous_key_and_web_not_temporally_correlated")
 
     def test_f3_27_stale_notify_releases_b_camera_without_reactivation_fails(self):
@@ -3703,7 +3716,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
                                  quickbar_widget_visible_b=1, cam_yaw_deg=10.0)
                 return rows
             edit_job(bridge, f"job-take_cli_watch_start-{_tid('stb')}", fn)
-        self.assertNonPass(_eval_with(rel), "TOM-07", "stale_notify_released_camera_of_take_b_in_raw_frames")
+        self.assertInformativeNonPass(_eval_with(rel), "TOM-07", "stale_notify_released_camera_of_take_b_in_raw_frames")
 
     def test_f3_28_ui_negative_late_effect_frames_fail(self):
         def late(_m, bridge, _s):
@@ -3718,7 +3731,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
                                               cam_yaw_deg=10.0, aux_n=4))
                 return rows
             edit_job(bridge, f"job-take_cli_watch_start-{_tid('nokeys')}", fn)
-        self.assertNonPass(_eval_with(late), "TOM-07", "s3b_ui_negative_effect_after_key_in_raw_frames")
+        self.assertInformativeNonPass(_eval_with(late), "TOM-07", "s3b_ui_negative_effect_after_key_in_raw_frames")
 
     def test_f3_29_rejected_arm_rolling_under_segment_observer_fails(self):
         def rolled(_m, bridge, _s):
@@ -3892,14 +3905,14 @@ class TestSTomaOracleOffline(unittest.TestCase):
                     unp["num"]["srv_key_rpc_recv_n"] = 2
                 edit_ops(bridge, "take_scene_prep",
                          lambda a, lab=lab: a.get("op") == "status" and a.get("take_id") == _tid(lab), st)
-        self.assertNonPass(_eval_with(mut), "TOM-07", "rejected_pair_pending_not_open")
+        self.assertInformativeNonPass(_eval_with(mut), "TOM-07", "rejected_pair_pending_not_open")
 
     def test_f3_37_state_seq_reset_per_take_fails(self):
         def mut(_m, bridge, _s):
             def fn(rows):
                 return [dict(r, aux_n=1) if r["row_kind"] == "take_state_recv" else r for r in rows]
             edit_job(bridge, f"job-take_cli_watch_start-{_tid('sim')}", fn)
-        self.assertNonPass(_eval_with(mut), "TOM-07", "state_seq")
+        self.assertInformativeNonPass(_eval_with(mut), "TOM-07", "state_seq")
 
     def test_f3_38_gutted_common_time_replica_missing(self):
         def gut(_m, bridge, _s):
@@ -3963,7 +3976,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
                 for r in scen:
                     if r.get("kind") == "take_meta" and r.get("case_id") == case:
                         r["allow_dmg_pre_b"] = 0
-        self.assertNonPass(_eval_with(mut), "TOM-07", "deadman_allow_dmg_not_restored")
+        self.assertInformativeNonPass(_eval_with(mut), "TOM-07", "deadman_allow_dmg_not_restored")
 
     def test_f3_40_melee_hit_at_1_5m_passes(self):
         def mut(_m, bridge, _s):
@@ -4053,8 +4066,9 @@ class TestSTomaOracleOffline(unittest.TestCase):
             else:
                 self.assertEqual(st, "pass", f"{mname} contamino {cid}={st}: {verdict}")
 
-    def test_all_11_mutants_and_aggregate_spike(self):
-        self.assertEqual(len(s_toma_mutants.EXPECTED_MUTANTS), 11)
+    def test_all_9_mutants_and_aggregate_spike(self):
+        # N10 (brief:467): salen `retraso_lectura_tecla_gt_1s` y `go_tardio_reactiva_cam`.
+        self.assertEqual(len(s_toma_mutants.EXPECTED_MUTANTS), 9)
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             p_run = build_healthy_part(base / "run", op_nonce="0000000000000001")
@@ -4542,7 +4556,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
     def test_f4_01a_lease_violation_with_client_clock_shifted_fails(self):
         # Reproductor 44 B: violacion del lease del cliente con su reloj -5000 ms (F0.3-0:631).
         mut = self._f3_compose(self._f4_cam_kept("cutnk", 460000.0), self._f3_shift_clocks(0.0, -5000.0))
-        self.assertNonPass(_eval_with(mut), "TOM-07", "client_kept_sandbox_cam_active_with_expired_lease")
+        self.assertInformativeNonPass(_eval_with(mut), "TOM-07", "client_kept_sandbox_cam_active_with_expired_lease")
 
     def test_f4_01b_lease_violation_with_server_clock_shifted_fails(self):
         # Variante 44 D en otra etapa (cutaf): TAKE_STATE emitido tras vencer el lease del servidor.
@@ -4554,11 +4568,11 @@ class TestSTomaOracleOffline(unittest.TestCase):
                 return rows
             edit_job(bridge, f"job-take_srv_observe_start-{_tid('cutaf')}", fn)
         mut = self._f3_compose(emit_after, self._f3_shift_clocks(-5000.0, 0.0))
-        self.assertNonPass(_eval_with(mut), "TOM-07", "server_emitted_rpc_with_expired_lease")
+        self.assertInformativeNonPass(_eval_with(mut), "TOM-07", "server_emitted_rpc_with_expired_lease")
 
     def test_f4_01c_lease_violation_in_cutaf_with_client_shifted_fails(self):
         mut = self._f3_compose(self._f4_cam_kept("cutaf", 480000.0), self._f3_shift_clocks(0.0, -9000.0))
-        self.assertNonPass(_eval_with(mut), "TOM-07", "client_kept_sandbox_cam_active_with_expired_lease")
+        self.assertInformativeNonPass(_eval_with(mut), "TOM-07", "client_kept_sandbox_cam_active_with_expired_lease")
 
     def test_f4_01d_shifted_healthy_clocks_pass(self):
         # Control honesto del 44: la sana desplazada sigue en PASA (invariancia V4).
@@ -4693,7 +4707,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
                 rows.sort(key=lambda r: (float(r["cli_tick_ms"]), int(r["cli_frame"])))
                 return rows
             edit_job(bridge, f"job-take_cli_watch_start-{_tid('stb')}", fn)
-        self.assertNonPass(_eval_with(mut), "TOM-07", "state_seq_stale_snapshot_applied_by_client")
+        self.assertInformativeNonPass(_eval_with(mut), "TOM-07", "state_seq_stale_snapshot_applied_by_client")
 
     @staticmethod
     def _f4_close_repeat_terminal(watch_label, base, pairs):
@@ -4739,7 +4753,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
                 return rows
             edit_job(bridge, f"job-take_cli_watch_start-{_tid('guardb')}", cli)
             edit_job(bridge, f"job-take_srv_observe_start-{_tid('guardb')}", srv)
-        self.assertNonPass(_eval_with(mut), "TOM-07", "rejected_pair_retries_after_new_epoch")
+        self.assertInformativeNonPass(_eval_with(mut), "TOM-07", "rejected_pair_retries_after_new_epoch")
 
     def test_f4_03b_repeat_terminal_after_dir_main_restore_c1_passes(self):
         # Reproductor 49 A (honesto): repeat_terminal de c1 al restaurar dir_main.
@@ -4773,7 +4787,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
             edit_job(bridge, f"job-take_cli_watch_start-{_tid('guardc1')}", cli)
             edit_job(bridge, f"job-take_srv_observe_start-{_tid('guardc1')}", srv)
         mut = self._f3_compose(self._f4_close_repeat_terminal("guardc1", 270000.0, (("guardc1", 273255.0, 7),)), extra)
-        self.assertNonPass(_eval_with(mut), "TOM-07", "rejected_pair_retries_after_new_epoch")
+        self.assertInformativeNonPass(_eval_with(mut), "TOM-07", "rejected_pair_retries_after_new_epoch")
 
     def test_f4_03f_overlapping_pending_of_other_pair_is_missing(self):
         # Reproductor 58: c1 vivo durante c2 y el bit a 1 desde el inicio de c2: missing (T14).
@@ -4837,7 +4851,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
                 unp["num"]["srv_key_rpc_rejected_n"] = 7
             edit_ops(bridge, "take_scene_prep",
                      lambda a: a.get("op") == "status" and a.get("take_id") in (_tid("guardc1"), _tid("guardc2")), st)
-        self.assertNonPass(_eval_with(mut), "TOM-07", "server_rejected_counter_differs_from_raw_record_count")
+        self.assertInformativeNonPass(_eval_with(mut), "TOM-07", "server_rejected_counter_differs_from_raw_record_count")
 
     def test_f4_04c_counter_at_read_with_later_retries_passes(self):
         # Variante honesta del 48 en c1: un reintento mas despues de la lectura del status no
@@ -4882,7 +4896,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
                 rows.sort(key=lambda r: (float(r["cli_tick_ms"]), int(r["cli_frame"])))
                 return rows
             edit_job(bridge, f"job-take_cli_watch_start-{_tid('stb')}", fn)
-        self.assertNonPass(_eval_with(self._f3_compose(released, stale)), "TOM-07",
+        self.assertInformativeNonPass(_eval_with(self._f3_compose(released, stale)), "TOM-07",
                            "stale_notify_released_camera_of_take_b_in_raw_frames")
 
     def test_f4_05b_stale_notify_same_epoch_reception_releases_b_fails(self):
@@ -4904,7 +4918,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
                 rows.sort(key=lambda r: (float(r["cli_tick_ms"]), int(r["cli_frame"])))
                 return rows
             edit_job(bridge, f"job-take_cli_watch_start-{_tid('stb')}", fn)
-        self.assertNonPass(_eval_with(mut), "TOM-07", "stale_notify_released_camera_of_take_b_in_raw_frames")
+        self.assertInformativeNonPass(_eval_with(mut), "TOM-07", "stale_notify_released_camera_of_take_b_in_raw_frames")
 
     def test_f4_05c_actor_net_id_mixed_across_rows_fails(self):
         # Sol N9: net_id_low=991 en la fila Legs de actor_1, con la identidad original en Body.
@@ -5168,7 +5182,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
                 rows += mk.terminal(496100.0, "terminada:fin", lease_age=120.0, allow_post=1, dtsum=1000.0)
                 return rows
             edit_job(bridge, job_new, fn)
-        self.assertNonPass(_eval_with(mut), "TOM-07", "natural_end_not_accredited")
+        self.assertInformativeNonPass(_eval_with(mut), "TOM-07", "natural_end_not_accredited")
 
     def test_f4_09b_premature_natural_end_in_edup_fails(self):
         # Variante de Sol N8 en epoch_dup_2 (misma funcion, otro caso).
@@ -5181,7 +5195,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
                 rows += mk.terminal(456100.0, "terminada:fin", lease_age=120.0, allow_post=1, dtsum=1000.0)
                 return rows
             edit_job(bridge, job_new, fn)
-        self.assertNonPass(_eval_with(mut), "TOM-07", "natural_end_not_accredited")
+        self.assertInformativeNonPass(_eval_with(mut), "TOM-07", "natural_end_not_accredited")
 
     def test_f4_09c_new_take_stopped_by_old_retry_with_later_web_order_fails(self):
         # Reproductor 60: parada:juego causada por el reintento viejo; take_stop web posterior.
@@ -5218,7 +5232,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
             bridge.append({"body_len": 10, "ev": "result", "http": 200, "op_id": "f4-web-late-1", "peer": "server",
                            "result": res, "t_ms": t_term + 51.0})
             bridge.sort(key=lambda r: r["t_ms"])
-        self.assertNonPass(_eval_with(mut), "TOM-07", "stopped_by_old_retry")
+        self.assertInformativeNonPass(_eval_with(mut), "TOM-07", "stopped_by_old_retry")
 
     def test_f4_09d_old_retry_before_new_epoch_reception_passes(self):
         # Reproductor 59 (honesto): reintento viejo 45 ms antes del primer TAKE_STATE nuevo.
@@ -5308,7 +5322,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
                 if ev.get("op_id") in none_oid:
                     ev["t_ms"] = 241040.0 if ev.get("ev") != "result" else 241041.0
             bridge.sort(key=lambda r: r["t_ms"])
-        self.assertNonPass(_eval_with(mut), "TOM-07", "s3b_ui_negative")
+        self.assertInformativeNonPass(_eval_with(mut), "TOM-07", "s3b_ui_negative")
 
     def test_f4_11b_ui_negative_late_effect_at_600ms_fails(self):
         # Reproductor 55 B: efecto de la tecla 600 ms despues (dentro del plazo de control < 1 s).
@@ -5324,7 +5338,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
                                               quickbar_widget_visible_b=1, cam_yaw_deg=10.0, aux_n=4))
                 return rows
             edit_job(bridge, f"job-take_cli_watch_start-{_tid('nokeys')}", fn)
-        self.assertNonPass(_eval_with(mut), "TOM-07", "s3b_ui_negative")
+        self.assertInformativeNonPass(_eval_with(mut), "TOM-07", "s3b_ui_negative")
 
     def test_f4_11c_ui_negative_late_effect_at_900ms_after_menu_fails(self):
         # Variante del 55 B tras la tecla de menu, a 900 ms.
@@ -5338,7 +5352,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
                                           quickbar_widget_visible_b=1, cam_yaw_deg=10.0, aux_n=4))
                 return rows
             edit_job(bridge, f"job-take_cli_watch_start-{_tid('nokeys')}", fn)
-        self.assertNonPass(_eval_with(mut), "TOM-07", "s3b_ui_negative")
+        self.assertInformativeNonPass(_eval_with(mut), "TOM-07", "s3b_ui_negative")
 
     def test_f4_12a_audit_with_only_canonical_binding_is_missing(self):
         # Reproductor 53: auditoria con solo (UADsbxQaTakeStop, kF9) y candidates_checked_n=4.
@@ -5489,22 +5503,22 @@ class TestSTomaOracleOffline(unittest.TestCase):
     def test_f5_02a_state_seq_restarted_per_take_outside_s3b_fails(self):
         # N2: seq reiniciado por toma fuera de S3b retrocede dentro del epoch.
         v = _eval_with(lambda _m, b, _s: self._f5_remap_seq(b, "restart", True))
-        self.assertNonPass(v, "TOM-07", "state_seq")
+        self.assertInformativeNonPass(v, "TOM-07", "state_seq")
 
     def test_f5_02b_state_seq_times3_outside_s3b_fails(self):
         # N2, variante: saltos de 3 en 3 fuera de S3b.
         v = _eval_with(lambda _m, b, _s: self._f5_remap_seq(b, "times3", True))
-        self.assertNonPass(v, "TOM-07", "state_seq")
+        self.assertInformativeNonPass(v, "TOM-07", "state_seq")
 
     def test_f5_02c_state_seq_times3_in_all_takes_fails(self):
         # N2, variante en toda la parte, S3b incluida.
         v = _eval_with(lambda _m, b, _s: self._f5_remap_seq(b, "times3", False))
-        self.assertNonPass(v, "TOM-07", "state_seq")
+        self.assertInformativeNonPass(v, "TOM-07", "state_seq")
 
     def test_f5_02d_state_seq_per_emission_fails(self):
         # N2, control: un seq por emision aunque la instantanea no cambie.
         v = _eval_with(lambda _m, b, _s: self._f5_remap_seq(b, "per_emission", True))
-        self.assertNonPass(v, "TOM-07")
+        self.assertInformativeNonPass(v, "TOM-07")
 
     @staticmethod
     def _f5_freeze_actor1(label, pick):
@@ -5646,18 +5660,18 @@ class TestSTomaOracleOffline(unittest.TestCase):
     def test_f5_06a_procdup_natural_end_at_4100_fails(self):
         # N6 A: fin natural a 4100 ms de un camino de 4500 ms.
         v = _eval_with(self._f5_procdup_terminal(_tid("pdup"), 495000.0, 4100.0, "terminada:fin", 4100.0))
-        self.assertNonPass(v, "TOM-07", "natural_end_not_accredited")
+        self.assertInformativeNonPass(v, "TOM-07", "natural_end_not_accredited")
 
     def test_f5_06b_procdup_declared_v3_against_raw_tick_fails(self):
         # N6 B: v3 declarado 4600 con el tick crudo del terminal a 1000 ms.
         v = _eval_with(self._f5_procdup_terminal(_tid("pdup"), 495000.0, 1000.0, "terminada:fin", 4600.0))
-        self.assertNonPass(v, "TOM-07", "natural_end_not_accredited")
+        self.assertInformativeNonPass(v, "TOM-07", "natural_end_not_accredited")
 
     def test_f5_06c_epochdup_declared_v3_against_raw_tick_fails(self):
         # N6, variante en epoch_dup_2 (la otra toma nueva, mismo codigo): v3 declarado
         # contra el tick crudo a 1000 ms del despacho.
         v = _eval_with(self._f5_procdup_terminal(_tid("edup"), 455000.0, 1000.0, "terminada:fin", 4600.0))
-        self.assertNonPass(v, "TOM-07", "natural_end_not_accredited")
+        self.assertInformativeNonPass(v, "TOM-07", "natural_end_not_accredited")
 
     def test_f5_06d_procdup_web_stop_delivered_after_terminal_fails(self):
         # N6 C: parada:web cuya orden el puente entrega 1500 ms despues del terminal.
@@ -5687,7 +5701,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
             ]
             bridge.sort(key=lambda r: r["t_ms"])
         v = _eval_with(mut)
-        self.assertNonPass(v, "TOM-07", "stopped_by_old_retry")
+        self.assertInformativeNonPass(v, "TOM-07", "stopped_by_old_retry")
 
     @staticmethod
     def _f5_nokeys_dense(until, release_at, bits_after=0):
@@ -5761,7 +5775,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
                         ev["result"]["done_ms"] = float(ev["result"]["done_ms"]) + dt
             bridge.sort(key=lambda r: r["t_ms"])
         v = _eval_with(mut)
-        self.assertNonPass(v, "TOM-07", "s3b_ui_negative")
+        self.assertInformativeNonPass(v, "TOM-07", "s3b_ui_negative")
 
     def test_f5_07d_ui_negative_effect_at_600ms_fails(self):
         # N7 control deshonesto: efecto de la tecla del chat a +600 ms.
@@ -5776,7 +5790,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
                 return rows
             edit_job(bridge, f"job-take_cli_watch_start-{_tid('nokeys')}", fn)
         v = _eval_with(mut)
-        self.assertNonPass(v, "TOM-07", "s3b_ui_negative")
+        self.assertInformativeNonPass(v, "TOM-07", "s3b_ui_negative")
 
     @staticmethod
     def _f5_lease_honest(last_emit, lag, extra_violation=False):
@@ -5851,6 +5865,252 @@ class TestSTomaOracleOffline(unittest.TestCase):
             edit_job_rows(bridge, "job-take_cli_watch_start-", fn)
         v = _eval_with(mut)
         self.assertEqual(v["exit_code"], 0, v)
+
+    # ---------------------------------------------------------------- r6 (N10-N15)
+    @staticmethod
+    def _f6_drop_stages(stages):
+        def mut(_m, bridge, scen):
+            tids = {r.get("take_id") for r in scen if r.get("kind") == "take_meta" and r.get("stage") in stages}
+            scen[:] = [r for r in scen if r.get("stage") not in stages]
+            drop_ops(bridge, lambda _v, a: a.get("take_id") in tids)
+        return mut
+
+    def test_f6_10a_without_s3b_s3c_s3d_passes(self):
+        # N10: traza S0-S3a sin las etapas trasladadas; TOM-07 queda informativo.
+        v = _eval_with(self._f6_drop_stages(("S3b", "S3c", "S3d")))
+        self.assertEqual(v["exit_code"], 0, v)
+        self.assertNotEqual(_verdict_checks(v)["TOM-07"]["status"], "pass", v)
+        for cid in ("TOM-01", "TOM-02", "TOM-03", "TOM-04", "TOM-05", "TOM-06"):
+            self.assertEqual(_verdict_checks(v)[cid]["status"], "pass", v)
+
+    def test_f6_10b_without_s3b_only_passes(self):
+        v = _eval_with(self._f6_drop_stages(("S3b",)))
+        self.assertEqual(v["exit_code"], 0, v)
+
+    def test_f6_10c_without_key_binds_passes(self):
+        # N10: quitar los bind_key/restore no deja TOM-03 en missing.
+        def mut(_m, bridge, _s):
+            drop_ops(bridge, lambda v_, a: v_ == "take_key_op" and a.get("op") in ("bind_key", "restore_bindings"))
+        v = _eval_with(mut)
+        self.assertEqual(_verdict_checks(v)["TOM-03"]["status"], "pass", v)
+        self.assertEqual(v["exit_code"], 0, v)
+
+    def test_f6_10d_short_20ms_press_in_s2_r2_passes(self):
+        # N10: pulsacion normal de 20 ms en S2/r2 con parada valida.
+        def mut(_m, _b, scen):
+            for r in scen:
+                if r.get("kind") == "stimulus" and r.get("take_id") == _tid("s2-r2") and r.get("stim_type") in ("key_hold", "key_press"):
+                    r["stim_type"] = "key_press"
+                    r["hold_ms"] = 20.0
+        v = _eval_with(mut)
+        self.assertEqual(v["exit_code"], 0, v)
+
+    def test_f6_10e_default_key_conflict_still_fails(self):
+        # Control deshonesto de N10: el conflicto de la tecla por defecto sigue cayendo.
+        def mut(_m, bridge, _s):
+            edit_ops(bridge, "take_key_op", lambda a: a.get("op") == "audit_candidates",
+                     lambda unp: unp["rows"].append({"alt_idx": 0, "action_name": "UAGear", "key_name": "kF9"}))
+        self.assertNonPass(_eval_with(mut), "TOM-03", "default_key_conflict")
+
+    @staticmethod
+    def _f6_dead_key(label):
+        def mut(_m, bridge, _s):
+            def fc(rows):
+                return [r for r in rows if r.get("row_kind") not in ("key_edge", "rpc_stop_sent", "ack_recv")]
+            edit_job(bridge, f"job-take_cli_watch_start-{_tid(label)}", fc)
+            def fs(rows):
+                out = []
+                for r in rows:
+                    if r.get("row_kind") == "key_rpc":
+                        continue
+                    if r.get("row_kind") == "take_terminal":
+                        r = dict(r, state_or_origin="terminada:fin", v3=4500.0)
+                    out.append(r)
+                return out
+            edit_job(bridge, f"job-take_srv_observe_start-{_tid(label)}", fs)
+        return mut
+
+    def test_f6_11a_dead_key_s2_r1_is_missing_not_fail(self):
+        # N11: tecla emitida, sin borde/envio/acuse, fin natural a 4500 ms.
+        v = _eval_with(self._f6_dead_key("s2-r1"))
+        self.assertEqual(_verdict_checks(v)["TOM-02"]["status"], "missing", v)
+        self.assertIn("key_dead_with_sandbox_cam", _verdict_checks(v)["TOM-02"]["reason"], v)
+        self.assertEqual(v["exit_code"], 2, v)
+
+    def test_f6_11b_dead_key_s2_r3_is_missing_not_fail(self):
+        v = _eval_with(self._f6_dead_key("s2-r3"))
+        self.assertEqual(_verdict_checks(v)["TOM-02"]["status"], "missing", v)
+        self.assertIn("S2_r3_key_dead_with_sandbox_cam", _verdict_checks(v)["TOM-02"]["reason"], v)
+
+    def test_f6_11c_natural_end_with_key_edge_still_fails(self):
+        # Control deshonesto de N11: hubo borde aceptado y aun asi fin natural.
+        def mut(_m, bridge, _s):
+            def fs(rows):
+                return [dict(r, state_or_origin="terminada:fin", v3=4500.0) if r.get("row_kind") == "take_terminal" else r for r in rows]
+            edit_job(bridge, f"job-take_srv_observe_start-{_tid('s2-r1')}", fs)
+        self.assertNonPass(_eval_with(mut), "TOM-02", "unexpected_terminal")
+
+    def test_f6_12a_b6_with_expansion_classes_passes(self):
+        # N12: valores crudos de S3 con Expansion para los dos actores.
+        mapping = {"actor_1": "eAI_SurvivorM_Mirek", "actor_2": "eAI_SurvivorF_Eva"}
+        def mut(_m, bridge, _s):
+            edit_ops(bridge, "act_observe", lambda a: True,
+                     lambda unp: [r.update({"real_class": mapping[r["actor_id"]]}) for r in unp["rows"] if r.get("actor_id") in mapping])
+        v = _eval_with(mut)
+        self.assertEqual(_verdict_checks(v)["TOM-05"]["status"], "pass", v)
+        self.assertEqual(v["exit_code"], 0, v)
+
+    def test_f6_12b_b6_expansion_classes_by_mark_passes(self):
+        # N12, variante: sin actor_id coincidente, correlacion por clase fisica y marca.
+        mapping = {"actor_1": ("phys-a", "eAI_SurvivorM_Mirek"), "actor_2": ("phys-b", "eAI_SurvivorF_Eva")}
+        def mut(_m, bridge, _s):
+            def fn(unp):
+                for r in unp["rows"]:
+                    if r.get("actor_id") in mapping:
+                        r["actor_id"], r["real_class"] = mapping[r["actor_id"]]
+            edit_ops(bridge, "act_observe", lambda a: True, fn)
+        v = _eval_with(mut)
+        self.assertEqual(_verdict_checks(v)["TOM-05"]["status"], "pass", v)
+
+    def test_f6_12c_b6_wrong_expansion_class_still_fails(self):
+        # Control deshonesto de N12: clase fisica de otro personaje.
+        def mut(_m, bridge, _s):
+            edit_ops(bridge, "act_observe", lambda a: True,
+                     lambda unp: [r.update({"real_class": "eAI_SurvivorM_Other"}) for r in unp["rows"] if r.get("actor_id") == "actor_1"])
+        self.assertNonPass(_eval_with(mut), "TOM-05", "persona_mismatch")
+
+    @staticmethod
+    def _f6_slow_actor1(label, t_from, t_to, speed):
+        def mut(_m, bridge, _s):
+            def fn(rows):
+                a1 = sorted([r for r in rows if r.get("row_kind") == "act_sample" and r.get("subject_id") == "actor_1"],
+                            key=lambda r: float(r["take_dtsum_ms"]))
+                ref = [r for r in a1 if float(r["take_dtsum_ms"]) <= t_from][-1]
+                rx, ry, rz = float(ref["v1"]), float(ref["v2"]), float(ref["v3"])
+                for r in a1:
+                    dt = float(r["take_dtsum_ms"])
+                    if t_from < dt <= t_to:
+                        r["v1"], r["v2"], r["v3"] = rx + speed * (dt - t_from) / 1000.0, ry, rz
+                        r["v4"] = speed
+                return rows
+            edit_job(bridge, f"job-take_srv_observe_start-{_tid(label)}", fn)
+        return mut
+
+    def test_f6_13a_slow_advance_1020_1220_passes(self):
+        # N13: cinco frames de avance a 0,2 m/s lejos del destino no son inmovilidad.
+        v = _eval_with(self._f6_slow_actor1("s1-r1", 1020.0, 1220.0, 0.2))
+        self.assertEqual(_verdict_checks(v)["TOM-02"]["status"], "pass", v)
+        self.assertEqual(v["exit_code"], 0, v)
+
+    def test_f6_13b_slow_advance_in_r2_passes(self):
+        v = _eval_with(self._f6_slow_actor1("s1-r2", 1500.0, 1800.0, 0.15))
+        self.assertEqual(_verdict_checks(v)["TOM-02"]["status"], "pass", v)
+        self.assertEqual(v["exit_code"], 0, v)
+
+    def test_f6_13c_frozen_actor1_still_fails(self):
+        # Control deshonesto de N13: inmovil de verdad en la misma ventana.
+        def mut(_m, bridge, _s):
+            def fn(rows):
+                a1 = sorted([r for r in rows if r.get("row_kind") == "act_sample" and r.get("subject_id") == "actor_1"],
+                            key=lambda r: float(r["take_dtsum_ms"]))
+                ref = [r for r in a1 if float(r["take_dtsum_ms"]) <= 1020.0][-1]
+                for r in a1:
+                    if 1020.0 < float(r["take_dtsum_ms"]) <= 1600.0:
+                        r["v1"], r["v2"], r["v3"], r["v4"] = ref["v1"], ref["v2"], ref["v3"], 0.0
+                return rows
+            edit_job(bridge, f"job-take_srv_observe_start-{_tid('s1-r1')}", fn)
+        self.assertNonPass(_eval_with(mut), "TOM-02", "actor1_stalled")
+
+    @staticmethod
+    def _f6_long_frame(pivot_frac, shift_ms):
+        def mut(_m, bridge, _s):
+            def fc(rows):
+                frs = sorted([r for r in rows if r.get("row_kind") == "frame_sample"], key=lambda r: int(r["cli_frame"]))
+                if not frs:
+                    return rows
+                pivot = int(frs[int(len(frs) * pivot_frac)]["cli_frame"])
+                for r in rows:
+                    if r.get("row_kind") == "frame_sample" and int(r["cli_frame"]) > pivot:
+                        r["cli_tick_ms"] = float(r["cli_tick_ms"]) + shift_ms
+                        r["dtsum_ms"] = float(r["dtsum_ms"]) + shift_ms
+                        r["take_dtsum_ms"] = float(r["take_dtsum_ms"]) + shift_ms
+                return rows
+            edit_job(bridge, f"job-take_cli_watch_start-{_tid('s3aobs')}", fc)
+        return mut
+
+    def test_f6_14a_long_frame_264ms_in_s3aobs_passes(self):
+        # N14: un frame de 264 ms entre contadores consecutivos no pierde observacion.
+        v = _eval_with(self._f6_long_frame(0.33, 176.0))
+        self.assertEqual(_verdict_checks(v)["TOM-06"]["status"], "pass", v)
+        self.assertEqual(v["exit_code"], 0, v)
+
+    def test_f6_14b_long_frame_late_in_s3aobs_passes(self):
+        v = _eval_with(self._f6_long_frame(0.66, 300.0))
+        self.assertEqual(_verdict_checks(v)["TOM-06"]["status"], "pass", v)
+        self.assertEqual(v["exit_code"], 0, v)
+
+    def test_f6_14c_missing_frames_in_s3aobs_still_missing(self):
+        # Control de N14: hueco con salto de contador si puede ocultar observaciones.
+        def mut(_m, bridge, _s):
+            def fc(rows):
+                frs = sorted([r for r in rows if r.get("row_kind") == "frame_sample"], key=lambda r: int(r["cli_frame"]))
+                drop = {int(frs[len(frs) // 2]["cli_frame"]), int(frs[len(frs) // 2 + 1]["cli_frame"])}
+                return [r for r in rows if not (r.get("row_kind") == "frame_sample" and int(r["cli_frame"]) in drop)]
+            edit_job(bridge, f"job-take_cli_watch_start-{_tid('s3aobs')}", fc)
+        v = _eval_with(mut)
+        self.assertEqual(_verdict_checks(v)["TOM-06"]["status"], "missing", v)
+
+    @staticmethod
+    def _f6_lease_long_frame(lag, last_emit_off, frame_half_ms, extra_age=None):
+        L = 220000.0
+        def mut(_m, bridge, _s):
+            mk = _Mk(L - 1000.0, _tid("cdrop2"))
+            def srv(rows):
+                out = []
+                for r in rows:
+                    if r.get("row_kind") in ("take_terminal", "cleanup_done"):
+                        r = dict(r)
+                        for k in ("srv_tick_ms", "dtsum_ms", "take_dtsum_ms", "v2"):
+                            r[k] = float(r[k]) + lag
+                        r["srv_frame"] = _sf(float(r["srv_tick_ms"]))
+                        r["v1"] = r["srv_frame"]
+                        if r.get("row_kind") == "take_terminal":
+                            r["v5"] = r["srv_frame"]
+                            r["v3"] = float(r["v3"]) + lag
+                    out.append(r)
+                f0 = _sf(L - frame_half_ms)
+                long1 = mk.S(L - frame_half_ms, "act_sample", "actor_1", "rodando", v1=102.0, v2=10.0, v3=104.0, v4=0.0)
+                long1["srv_frame"] = f0
+                long2 = mk.S(L + frame_half_ms, "act_sample", "actor_1", "rodando", v1=102.0, v2=10.0, v3=104.0, v4=0.0)
+                long2["srv_frame"] = f0 + 1
+                out.extend([long1, long2])
+                for t in (L + 1508.0, L + 2008.0, L + 2508.0, L + last_emit_off):
+                    out.append(mk.S(t, "rpc_emit", "TAKE_STATE", "sent", v1=t - (L + lag), v2=1))
+                if extra_age is not None:
+                    out.append(mk.S(L + 3200.0, "rpc_emit", "TAKE_STATE", "sent", v1=extra_age, v2=1))
+                return out
+            edit_job(bridge, f"job-take_srv_observe_start-{_tid('cdrop2')}", srv)
+            for ev, unp in _job_pages(bridge, f"job-take_arm-{_tid('cdrop2')}"):
+                for k in ("end_tick_ms", "onjobend_tick_ms", "released_tick_ms"):
+                    if float(unp["num"].get(k, 0.0)) > 0.0:
+                        unp["num"][k] = float(unp["num"][k]) + lag
+                _repack(ev, unp)
+        return mut
+
+    def test_f6_15a_lease_200_processed_after_long_frame_passes(self):
+        # N15: 200 en L+125 tras frame largo, emision en L+3110 con lease_age 2985.
+        v = _eval_with(self._f6_lease_long_frame(125.0, 3110.0, 132.0))
+        self.assertEqual(_verdict_checks(v)["TOM-06"]["status"], "pass", v)
+        self.assertEqual(v["exit_code"], 0, v)
+
+    def test_f6_15b_lease_200_processed_later_after_longer_frame_passes(self):
+        v = _eval_with(self._f6_lease_long_frame(180.0, 3180.0, 180.0))
+        self.assertEqual(_verdict_checks(v)["TOM-06"]["status"], "pass", v)
+
+    def test_f6_15c_lease_emission_with_age_over_lease_still_fails(self):
+        # Control deshonesto de N15: lease_age crudo por encima del lease.
+        v = _eval_with(self._f6_lease_long_frame(125.0, 3000.0, 132.0, extra_age=3200.0))
+        self.assertNonPass(v, "TOM-06", "expired_lease")
 
 _PATCHED: dict = {}
 

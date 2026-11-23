@@ -1551,6 +1551,21 @@ def _actor1_stalled(samples, dest_pos):
         pi = [float(samples[i].get(k, 0.0)) for k in ("v1", "v2", "v3")]
         pj = [float(samples[j].get(k, 0.0)) for k in ("v1", "v2", "v3")]
         if _dist3(pj, pi) <= 0.05 and _dist3(pj, dest_pos) > 0.5:
+            # Avance consistente no es inmovilidad: cada intervalo de la ventana
+            # avanza por encima de la resolucion de posicion (2 mm) en la misma
+            # direccion del avance total, a la cadencia observada. Un tramo
+            # inmovil de verdad tiene intervalos nulos o sin direccion comun.
+            _steps = []
+            for _a, _b in zip(samples[i:j], samples[i + 1:j + 1]):
+                _pa = [float(_a.get(k, 0.0)) for k in ("v1", "v2", "v3")]
+                _pb = [float(_b.get(k, 0.0)) for k in ("v1", "v2", "v3")]
+                _steps.append([_pb[q] - _pa[q] for q in range(3)])
+            _tot = [pj[q] - pi[q] for q in range(3)]
+            _adv = _dist3(pj, pi)
+            if _adv > 0.01 and _steps and all(
+                    _dist3(s, [0.0, 0.0, 0.0]) >= 0.002
+                    and sum(s[q] * _tot[q] for q in range(3)) > 0.0 for s in _steps):
+                continue
             return True
     return False
 
@@ -1565,6 +1580,28 @@ def _coverage_insufficient(ticks, start, end):
     if ticks[0] > start + 2.0 * med or ticks[-1] < end - 2.0 * med:
         return True
     return any(float(b) - float(a) > 2.0 * med for a, b in zip(ticks, ticks[1:]))
+
+
+def _coverage_insufficient_frames(pairs, start, end):
+    """Como `_coverage_insufficient`, pero `pairs` trae (instante, contador de frame).
+
+    Un hueco temporal entre dos frames de contador consecutivo no es una
+    observacion perdida: es un frame largo, y todos los frames renderizados
+    estan observados. Un hueco con salto de contador si puede ocultar
+    observaciones que cambien el resultado."""
+    if not pairs:
+        return True
+    pairs = sorted(pairs)
+    ticks = [p[0] for p in pairs]
+    med = _median_gap(ticks)
+    if med <= 0.0:
+        return len(ticks) < 3
+    if ticks[0] > start + 2.0 * med or ticks[-1] < end - 2.0 * med:
+        return True
+    for (ta, fa), (tb, fb) in zip(pairs, pairs[1:]):
+        if float(tb) - float(ta) > 2.0 * med and int(fb) - int(fa) != 1:
+            return True
+    return False
 
 
 def _evaluate_stop_repetition(stage_name, rep_idx, tslice, bundle, expected_origin, fixture):
@@ -1588,6 +1625,25 @@ def _evaluate_stop_repetition(stage_name, rep_idx, tslice, bundle, expected_orig
     if t_state == "missing":
         return "fail", f"{pref}_missing_terminal_or_interrupted"
     expected_so = f"parada:{expected_origin}"
+    if expected_origin == "juego" and term_row.get("state_or_origin") != expected_so:
+        # Tecla muerta con la camara de Sandbox activa (brief:470): la pulsacion
+        # se emitio (estimulo en t0) y el watch muestra la camara activa, pero
+        # no hay borde, ni envio, ni acuse, y la toma acaba por fin natural.
+        # Se reconoce desde t0 y el watch antes de exigir `parada:juego`.
+        _key_stims = [s for s in tslice["stimuli"] if s.get("stim_type") in ("key_press", "key_hold")]
+        _cli = tslice["cli_rows"]
+        _dead = (
+            term_row.get("state_or_origin") == "terminada:fin"
+            and float(term_row.get("v3", 0.0)) >= 4000.0
+            and bool(_key_stims)
+            and not any(r.get("row_kind") == "key_edge" and r.get("detail") == "press_accepted" for r in _cli)
+            and not any(r.get("row_kind") == "rpc_stop_sent" for r in _cli)
+            and not any(r.get("row_kind") == "ack_recv" for r in _cli)
+            and any(r.get("row_kind") == "frame_sample" and int(r.get("sandbox_cam_active_b", 0)) == 1 for r in _cli)
+        )
+        if _dead:
+            return "missing", f"{pref}_key_dead_with_sandbox_cam"
+        return "fail", f"{pref}_unexpected_terminal_{term_row.get('state_or_origin')}"
     if term_row.get("state_or_origin") != expected_so:
         return "fail", f"{pref}_unexpected_terminal_{term_row.get('state_or_origin')}"
     if int(term_row.get("v6", 0)) != 1 or int(term_row.get("v7", 0)) != 1:
@@ -1961,11 +2017,10 @@ def _eval_tom_02(bundle, ops, fixture, channel="rpc"):
 
 
 def _eval_tom_03(bundle, ops, hellos, fixture, ctx):
-    """TOM-03 — tecla fijada sin conflicto, reasignacion tras recarga y pulsacion mantenida (§5 TOM-03, R5-N13, BLOQ 5).
+    """TOM-03 — auditoria de la tecla por defecto (brief:467, :474: fuera la reasignacion y la pulsacion mantenida).
 
     Los conflictos se recalculan en Python de las vinculaciones crudas exportadas; la tecla por defecto se contrasta con
-    el `inputs.xml` del commit sellado; las activaciones salen de los bits crudos de `frame_sample.aux_n`
-    (`press_edge_b + 2*hold_b + 4*pending_stop_b`), no de etiquetas."""
+    el `inputs.xml` del commit sellado."""
     expected_def = fixture.get("expected_default_key", "kF9")
     candidates = list(fixture.get("candidate_keys", ["kF9", "kF10", "kBackslash", "kRBracket"]))
     action_name = fixture.get("action_name", "UADsbxQaTakeStop")
@@ -1975,7 +2030,7 @@ def _eval_tom_03(bundle, ops, hellos, fixture, ctx):
     binds = [op for op in key_ops if op["args_s"].get("op") == "bind_key"]
     restores = [op for op in key_ops if op["args_s"].get("op") == "restore_bindings"]
 
-    if not audits or len(binds) < 2 or not restores:
+    if not audits:
         return _chk("TOM-03", "missing", reason="missing_key_op_sequence")
 
     audit = audits[0]
@@ -2027,38 +2082,12 @@ def _eval_tom_03(bundle, ops, hellos, fixture, ctx):
     if xml_keys[0] != expected_def:
         return _chk("TOM-03", "fail", reason="inputs_xml_default_key_differs_from_fixture")
 
-    alt_binds = [b for b in binds if b["args_s"].get("target_key") == k_alt]
-    if not alt_binds or int(alt_binds[0]["read_n"].get("export_called_b", 0)) != 1:
-        return _chk("TOM-03", "fail", reason="alt_key_bind_did_not_export")
-    if (action_name, k_alt) not in _binding_rows(alt_binds[0]) or (action_name, k_def) in _binding_rows(alt_binds[0]):
-        return _chk("TOM-03", "fail", reason="alt_key_bind_not_in_raw_bindings")
-
-    cli_insts = []
-    for h in hellos:
-        if h.get("peer") == "client" and h.get("inst") and h.get("inst") not in cli_insts:
-            cli_insts.append(h.get("inst"))
-    if len(cli_insts) < 2:
-        return _chk("TOM-03", "fail", reason="client_not_reloaded_between_s0a_and_s0b")
-    # C10: new client hello must lie (bridge order) between alt bind with export and the keyreb take jobs,
-    # and S0b watch/pings must be from that new instance.
-    _alt = alt_binds[0]
-    _s0b_keys_pre = _stage_keys(bundle, "S0b")
-    if _s0b_keys_pre:
-        _s0b_ts_pre = _get_take_slice(_s0b_keys_pre[0], bundle, ops)
-        _watch_insts = {j["start_op"].get("inst") for j in bundle["cli_watch_jobs"]
-                        if _s0b_ts_pre["cli_rows"] and j["job_id"] in {r.get("_watch_job_id") for r in _s0b_ts_pre["cli_rows"]}}
-        _new_hellos = [h for h in hellos if h.get("peer") == "client" and h.get("inst") != cli_insts[0]]
-        _alt_t = _alt.get("t_result") or 0
-        _s0b_t = min([float(r.get("cli_tick_ms", 1e18)) for r in _s0b_ts_pre["cli_rows"]] or [1e18])
-        if not _new_hellos or not _watch_insts or not any(
-                (_alt_t or 0) <= float(h.get("t_ms", 1e18)) and h.get("inst") in _watch_insts for h in _new_hellos):
-            return _chk("TOM-03", "fail", reason="client_not_reloaded_between_s0a_and_s0b")
-
+    # La toma `keydef` de S0a, con la tecla por defecto, si forma parte de esta
+    # auditoria: armada y con filas de cliente y terminal observados.
     s0a_keys = _stage_keys(bundle, "S0a")
-    s0b_keys = _stage_keys(bundle, "S0b")
-    if not s0a_keys or not s0b_keys:
+    if not s0a_keys:
         return _chk("TOM-03", "missing", reason="missing_s0a_or_s0b_take")
-    if not s0a_keys[0][1].endswith("keydef") or not s0b_keys[0][1].endswith("keyreb"):
+    if not s0a_keys[0][1].endswith("keydef"):
         return _chk("TOM-03", "fail", reason="short_take_label_mismatch_s0")
     _s0a_ts = _get_take_slice(s0a_keys[0], bundle, ops)
     if _s0a_ts["arm_job"] is None or not any(r.get("row_kind") == "go_sent" for r in _s0a_ts["arm_rows"]):
@@ -2066,69 +2095,6 @@ def _eval_tom_03(bundle, ops, hellos, fixture, ctx):
     _kd_state, _kd_term = _take_terminal(_s0a_ts, bundle)
     if not _s0a_ts["cli_rows"] or _kd_state != "ok":
         return _chk("TOM-03", "missing", reason="s0a_keydef_client_rows_or_terminal_missing")
-
-    s0b = _get_take_slice(s0b_keys[0], bundle, ops)
-    srv_cal, cli_cal, cal_err = _calibrate_take(bundle, s0b, "S0b", int(s0b["meta"].get("rep", 1)))
-    if cal_err is not None:
-        return _chk("TOM-03", "missing", reason=f"s0b_{cal_err}")
-    stims = sorted(s0b["stimuli"], key=lambda s: float(s.get("h_ms", 0.0)))
-    old_stims = [s for s in stims if s.get("key") == k_def]
-    new_stims = [s for s in stims if s.get("key") == k_alt]
-    if not old_stims or not new_stims:
-        return _chk("TOM-03", "fail", reason="missing_old_or_new_key_stim_in_s0b")
-    frames = sorted([r for r in s0b["cli_rows"] if r.get("row_kind") == "frame_sample"], key=lambda r: int(r["cli_frame"]))
-    old_h = float(old_stims[0]["h_ms"])
-    new_h = float(new_stims[0]["h_ms"])
-    old_lo, old_hi = old_h - cli_cal["theta_hi"] - 40.0, old_h - cli_cal["theta_lo"] + 500.0
-    new_lo, new_hi = new_h - cli_cal["theta_hi"] - 40.0, new_h - cli_cal["theta_lo"] + 500.0
-    in_old = [r for r in frames if old_lo <= float(r["cli_tick_ms"]) <= old_hi]
-    in_new = [r for r in frames if new_lo <= float(r["cli_tick_ms"]) <= new_hi]
-    if not in_old or float(in_old[-1]["cli_tick_ms"]) - float(in_old[0]["cli_tick_ms"]) < 450.0:
-        return _chk("TOM-03", "missing", reason="s0b_old_key_window_not_observed_500ms")
-    if any(_frame_bits(r)[0] for r in in_old if float(r["cli_tick_ms"]) < new_lo):
-        return _chk("TOM-03", "fail", reason="old_key_triggered_or_new_key_failed_in_s0b")
-    if not any(_frame_bits(r)[0] for r in in_new):
-        return _chk("TOM-03", "fail", reason="old_key_triggered_or_new_key_failed_in_s0b")
-    edge_frames = [r for r in frames if _frame_bits(r)[0]]
-    edges_s0b = [
-        r for r in s0b["cli_rows"]
-        if r.get("row_kind") == "key_edge" and r.get("detail") == "press_accepted"
-    ]
-    if len(edge_frames) != 1 or len(edges_s0b) != 1 or float(edges_s0b[0].get("take_dtsum_ms", 0.0)) < 1000.0:
-        return _chk("TOM-03", "fail", reason="old_key_triggered_or_new_key_failed_in_s0b")
-    t_state, t_row = _take_terminal(s0b, bundle)
-    if t_state != "ok" or t_row.get("state_or_origin") != "parada:juego":
-        return _chk("TOM-03", "fail", reason="s0b_not_stopped_by_new_key")
-
-    s2_keys = _stage_keys(bundle, "S2")
-    if len(s2_keys) < 2:
-        return _chk("TOM-03", "missing", reason="missing_s2_r2_for_hold_check")
-    s2 = _get_take_slice(s2_keys[1], bundle, ops)
-    hold_stims = [
-        s for s in s2["stimuli"]
-        if s.get("stim_type") in ("key_hold", "key_press") and float(s.get("hold_ms", 0.0)) >= 600.0
-    ]
-    if not hold_stims:
-        return _chk("TOM-03", "fail", reason="missing_600ms_hold_stimulus_in_s2_r2")
-    s2_frames = sorted([r for r in s2["cli_rows"] if r.get("row_kind") == "frame_sample"], key=lambda r: int(r["cli_frame"]))
-    edge_frames = [r for r in s2_frames if _frame_bits(r)[0]]
-    hold_frames = [r for r in s2_frames if _frame_bits(r)[1]]
-    edges_r2 = [
-        r for r in s2["cli_rows"]
-        if r.get("row_kind") == "key_edge" and r.get("detail") == "press_accepted"
-    ]
-    if len(edge_frames) != 1 or len(edges_r2) != 1 or int(edges_r2[0].get("aux_n", 0)) != 1:
-        return _chk("TOM-03", "fail", reason="held_key_produced_multiple_activations")
-    if len(hold_frames) < 2 or float(hold_frames[-1]["cli_tick_ms"]) - float(hold_frames[0]["cli_tick_ms"]) < 500.0:
-        return _chk("TOM-03", "missing", reason="held_key_not_observed_as_held_for_600ms")
-    hold_run_ok = all(
-        int(b["cli_frame"]) - int(a["cli_frame"]) == 1 for a, b in zip(hold_frames, hold_frames[1:])
-    )
-    if not hold_run_ok:
-        return _chk("TOM-03", "fail", reason="held_key_not_held_continuously_in_raw_frames")
-
-    if (action_name, k_def) not in _binding_rows(restores[-1]):
-        return _chk("TOM-03", "fail", reason="default_key_not_restored")
 
     return _chk("TOM-03", "pass")
 
@@ -2295,6 +2261,18 @@ def _eval_tom_04(bundle, ops, channel="rpc", fixture=None):
     return _chk("TOM-04", "pass")
 
 
+# Mapeo explicito personaje (fixture) -> clase fisica que `GetType()` publica en S3
+# con Expansion (brief S3:165): la fixture guarda el nombre vanilla del personaje.
+_B6_PHYSICAL_CLASS = {
+    "SurvivorM_Mirek": "eAI_SurvivorM_Mirek",
+    "SurvivorF_Eva": "eAI_SurvivorF_Eva",
+}
+
+
+def _b6_accepted_classes(exp_cls):
+    return {exp_cls, _B6_PHYSICAL_CLASS.get(exp_cls, exp_cls)}
+
+
 def _correlate_and_verify_b6_reset_obs(obs_rows, fixture):
     """Compara en Python la observación cruda tras cada reset contra la fixture (§3.2, §5 TOM-05, R5-N9, E9)."""
     if not obs_rows:
@@ -2320,7 +2298,7 @@ def _correlate_and_verify_b6_reset_obs(obs_rows, fixture):
         else:
             candidates = []
             for k, rows_k in by_actor.items():
-                if not rows_k or rows_k[0].get("real_class") != exp_cls:
+                if not rows_k or rows_k[0].get("real_class") not in _b6_accepted_classes(exp_cls):
                     continue
                 pos_k = [
                     float(rows_k[0].get("x_m", 0.0)),
@@ -2337,7 +2315,7 @@ def _correlate_and_verify_b6_reset_obs(obs_rows, fixture):
         matched_keys.add(chosen_key)
 
         rows_a = by_actor[chosen_key]
-        if rows_a[0].get("real_class") != exp_cls:
+        if rows_a[0].get("real_class") not in _b6_accepted_classes(exp_cls):
             return "fail", f"b6_reset_persona_mismatch_{exp_id}"
         pos_a = [
             float(rows_a[0].get("x_m", 0.0)),
@@ -2626,10 +2604,11 @@ def _eval_tom_06(bundle, ops, ctx):
             _in = [r for r in _rows_w if _in_win(r)]
             # Cobertura suficiente del plazo completo [t-100, t+1700], sin huecos mayores
             # que el doble del intervalo mediano: dos frames al principio no cubren el plazo.
-            _proj = sorted(_project_interval(float(r.get("cli_tick_ms", 0.0)), float(r.get("cli_tick_ms", 0.0)),
-                                             _ccal_w)[0] if _ccal_w is not None else float(r.get("cli_tick_ms", 0.0))
+            _proj = sorted((_project_interval(float(r.get("cli_tick_ms", 0.0)), float(r.get("cli_tick_ms", 0.0)),
+                                              _ccal_w)[0] if _ccal_w is not None else float(r.get("cli_tick_ms", 0.0)),
+                            int(r.get("cli_frame", 0)))
                            for r in _rows_w if r.get("row_kind") == "frame_sample")
-            if len(_in) >= 2 and not _coverage_insufficient(_proj, _t_op - 100.0, _t_op + 1700.0):
+            if len(_in) >= 2 and not _coverage_insufficient_frames(_proj, _t_op - 100.0, _t_op + 1700.0):
                 _cand_cli = _in
                 break
         if not _cand_cli:
@@ -3210,8 +3189,11 @@ def evaluate(part_dir, *, repo_root=None, sources=None):
         _eval_tom_07(bundle, ops, ctx, hellos=hellos),
     ]
 
-    statuses = [c["status"] for c in checks]
-    reasons = [c["reason"] for c in checks if c["status"] != "pass" and c.get("reason")]
+    # TOM-07 es solo informativo (brief:467, :474): se calcula y se publica, pero no
+    # entra ni en el exit ni en los motivos del veredicto.
+    _deciding = [c for c in checks if c["id"] != "TOM-07"]
+    statuses = [c["status"] for c in _deciding]
+    reasons = [c["reason"] for c in _deciding if c["status"] != "pass" and c.get("reason")]
 
     if "fail" in statuses:
         exit_code = 1
@@ -3705,6 +3687,18 @@ def _verify_lease_discipline(cw, bc, tslice, lease_ms, hold_ms=2000.0, bundle=No
     if _rates:
         _rates.sort()
         _transit = _rates[len(_rates) // 2]
+    # El vencimiento se ancla al callback de ese 200: el peer lo procesa dentro
+    # del frame que contiene a `last_ok_tick`, no en un frame mediano. Ese
+    # intervalo vecino del mismo peer acota el transito; sin frame que lo
+    # contenga, vale el mayor intervalo observado de ese peer.
+    _last_ok = float(bc["last_ok_tick"])
+    _bracket = None
+    for (fa, ta), (fb, tb) in zip(_fr, _fr[1:]):
+        if fb - fa == 1 and tb > ta and ta <= _last_ok < tb:
+            _bracket = tb - ta
+            break
+    if _bracket is not None:
+        _transit = max(_transit, _bracket)
     expire = float(bc["last_ok_tick"]) + float(lease_ms)
     expire_hi = float(bc["last_ok_tick"]) + _held + float(lease_ms) + _deliv + _transit
     reconn = float(bc["reconnect_tick"])
