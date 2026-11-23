@@ -3873,26 +3873,54 @@ def _e1_violations(events: list[dict], *, expiry_mode: str | None = None,
         for _v, _u, _s, _r, _o in seq[:_judge_from]:
             if _v == "perf_snap" and _u and not _is_inject(_o, _u):
                 _baseline = _u
+    # The cut is accredited on the PEER clock (r7 point 2): the core
+    # done_ms stamp of the first lease_expired result, compared with the
+    # tick_ms of each snapshot. When the snapshots straddle that peer
+    # instant, the photo BEFORE the cut is the census baseline and the
+    # photos AFTER it must demonstrate the stop; a photo at -500 ms is
+    # not the cut instant, so movement between it and the cut is honest.
+    _peer_done = [((e.get("result") or {}).get("done_ms")) for e in events
+                  if e.get("ev") == "result" and e["op_id"] in by_id]
+    _cut_peer = None
+    if _first_expiry is not None and _first_expiry < len(_peer_done) \
+            and isinstance(_peer_done[_first_expiry], (int, float)):
+        _cut_peer = float(_peer_done[_first_expiry])
+
+    def _snap_tick(_u) -> float | None:
+        _t = (_u or {}).get("num", {}).get("tick_ms")
+        return float(_t) if isinstance(_t, (int, float)) else None
+
+    _pre_cut_snaps = [(i, u) for i, (v, u, s, r, o) in enumerate(seq)
+                      if v == "perf_snap" and u and not _is_inject(o, u) and i < _cleanup_idx]
+    _peer_mode = False
+    _post_snaps: list = []
+    if _cut_peer is not None and _pre_cut_snaps:
+        _ticks = [_snap_tick(u) for _i, u in _pre_cut_snaps]
+        if all(t is not None for t in _ticks) and any(t <= _cut_peer for t in _ticks) \
+                and any(t > _cut_peer for t in _ticks):
+            _peer_mode = True
+            for _i, _u in _pre_cut_snaps:
+                if _snap_tick(_u) <= _cut_peer:
+                    _baseline = _u
+            _post_snaps = [_u for _i, _u in _pre_cut_snaps if _snap_tick(_u) > _cut_peer]
+    if not _peer_mode and _judge_from is not None:
+        _post_snaps = [u for i, (v, u, s, r, o) in enumerate(seq)
+                       if v == "perf_snap" and u and not _is_inject(o, u)
+                       and i > _judge_from and i < _cleanup_idx]
     _prev_census = None
     for _i, (v, u, s, r, op_id) in enumerate(seq):
         if v != "perf_snap" or not u or _is_inject(op_id, u):
             continue
         _census = u["num"].get("census_dynamic_n")
-        if _judge_from is not None and _i > _judge_from and _i < _cleanup_idx:
+        _is_post = u in _post_snaps if _peer_mode else (
+            _judge_from is not None and _i > _judge_from and _i < _cleanup_idx)
+        if _is_post:
             if _baseline is not None:
                 _b = _baseline["num"]
                 if (int(u["num"].get("entities_alive_n", 0) or 0) != int(_b.get("entities_alive_n", 0) or 0)
                         or int(u["num"].get("roots_alive_n", 0) or 0) != int(_b.get("roots_alive_n", 0) or 0)
                         or _census != _b.get("census_dynamic_n")):
                     out.append("E1: perf_snap after lease expiry and before cleanup differs from the pre-expiry state (invariance against the state before expiry)")
-                _bpos = {int(_row["entity_idx_n"]): (float(_row["pos_x_m"]), float(_row["pos_z_m"]))
-                         for _row in _baseline["rows"] if "entity_idx_n" in _row}
-                for _row in u["rows"]:
-                    if "entity_idx_n" in _row and int(_row["entity_idx_n"]) in _bpos:
-                        _bp = _bpos[int(_row["entity_idx_n"])]
-                        if abs(float(_row["pos_x_m"]) - _bp[0]) > 0.01 or abs(float(_row["pos_z_m"]) - _bp[1]) > 0.01:
-                            out.append("E1: movement did not stop after lease expiry (a snap after expiry moves an entity from its pre-expiry position)")
-                            break
             else:
                 if int(u["num"].get("entities_alive_n", 0) or 0) > 0 or int(u["num"].get("roots_alive_n", 0) or 0) > 0:
                     out.append("E1: perf_snap after a blocked order and before cleanup shows own entities/roots alive (effect happened despite lease_expired)")
@@ -3900,6 +3928,38 @@ def _e1_violations(events: list[dict], *, expiry_mode: str | None = None,
                     out.append("E1: perf_snap after a blocked order and before cleanup shows a changed census (effect happened despite lease_expired)")
         if _census is not None:
             _prev_census = _census
+    # Movement stop must be DEMONSTRATED after the cut (r7 point 2):
+    # the post-cut photos match the pre-cut photo, or at least two
+    # post-cut photos agree with each other (the advance happened
+    # before the cut), or they match a position mark at the cut.
+    if _baseline is not None and _judge_from is not None:
+        if not _post_snaps:
+            out.append("E1: no perf_snap after lease expiry and before cleanup proves the scene stopped (movement stop not proven)")
+        else:
+            def _positions(_u):
+                return {int(_row["entity_idx_n"]): (float(_row["pos_x_m"]), float(_row["pos_z_m"]))
+                        for _row in _u["rows"] if "entity_idx_n" in _row}
+
+            def _same_pos(_a, _b) -> bool:
+                return all(k in _b and abs(_a[k][0] - _b[k][0]) <= 0.01 and abs(_a[k][1] - _b[k][1]) <= 0.01
+                           for k in _a)
+
+            _bpos = _positions(_baseline)
+            _ppos = [_positions(_u) for _u in _post_snaps]
+            _at_cut = None
+            if _peer_mode and _cut_peer is not None:
+                for _u in _post_snaps:
+                    _t = _snap_tick(_u)
+                    if _t is not None and abs(_t - _cut_peer) <= 250.0:
+                        _at_cut = _positions(_u)
+                        break
+            _stopped = (
+                all(_same_pos(_p, _bpos) and _same_pos(_bpos, _p) for _p in _ppos)
+                or (len(_ppos) >= 2 and all(_same_pos(_p, _ppos[0]) and _same_pos(_ppos[0], _p) for _p in _ppos))
+                or (_at_cut is not None and all(_same_pos(_p, _at_cut) and _same_pos(_at_cut, _p) for _p in _ppos))
+            )
+            if not _stopped:
+                out.append("E1: movement did not stop after lease expiry (a snap after expiry moves an entity from its pre-expiry position)")
     cleanups = [i for i, (v, u, s, _r, _o) in enumerate(seq) if v == "perf_step_apply" and u
                 and u["str"].get("step_id") == "cleanup" and s == "done"]
     if not cleanups:
@@ -5902,12 +5962,14 @@ class TestFinal4Regressions(unittest.TestCase):
             self.assertEqual(v["exit_code"], INCONCLUSO, v["reasons"][:4])
             self.assertNotEqual(_chk(v, "PRF-02"), "fail", v["reasons"][:4])
             self.assertNotIn("checkpoints span only", _detail_all(v))
-        # A 12 s gap between two PRESENT checkpoints still fails.
+        # A 12 s gap between two PRESENT checkpoints is a cadence loss:
+        # missing, never fail (r7 point 5, brief:336). It still does not pass.
         with tempfile.TemporaryDirectory() as td:
             seg2 = _step_segment("fixture", snap_ticks=[0.0, 5000.0, 10000.0, 22000.0, 27000.0, 32000.0, 37000.0, 42000.0, 47000.0, 52000.0, 56000.0, 59000.0, 60000.0])
             v = _eval_records([_preflight_done()] + seg2, td, "gap")
-            self.assertEqual(_chk(v, "PRF-02"), "fail", v["reasons"][:4])
-            self.assertIn("spacing outside", _detail_all(v))
+            self.assertEqual(_chk(v, "PRF-02"), "missing", v["reasons"][:4])
+            self.assertNotEqual(v["exit_code"], PASA, v["reasons"][:4])
+            self.assertIn("cadence", _detail_all(v))
 
     # -- Point 7: creature movement from observed positions only ------------------
     def _f4_frozen_segment(self, step, cum_of_cp, creatures_min_step=None):
@@ -6308,7 +6370,9 @@ class TestE2EN12(unittest.TestCase):
         rc, reg, problems = _run_gate_witnessed(evidence, {E2E_ENV_LEASE_EXPIRED: "1"}, ["--part", "run"])
         self.assertEqual(rc, INCONCLUSO)
         self.assertIn("run", reg.parts, "no traffic registered for part run/")
-        self.assertEqual(_e1_violations(reg.parts["run"]["events"]), [])
+        # Both stimuli wired explicitly (r7 point 2): this fake's lease
+        # is expired from the start, and the validator is told so.
+        self.assertEqual(_e1_violations(reg.parts["run"]["events"], expiry_mode="from_start"), [])
         self.assertEqual(_register_violations(evidence, reg), [])
         self.assertEqual(problems, [], f"testigo comun de los e2e ({len(problems)}): {problems[:5]!r}")
 
@@ -7297,6 +7361,265 @@ class TestFinal6Regressions(unittest.TestCase):
             v = _eval_records(_full_run(segs=segs), td, "roleswap")
             self.assertEqual(_chk(v, "PRF-02"), "fail", v["reasons"][:4])
             self.assertIn("role_code_n", _detail_all(v))
+
+
+class TestFinal7Regressions(unittest.TestCase):
+    """R7: the rule, not the case (Sol conf7, points 1-6 + b09 label)."""
+
+    def setUp(self):
+        self.maxDiff = None
+
+    _HDR7 = "class DSBX_QA_X_Perf : DSBX_QA_Ext\n{\n"
+
+    def _scan7(self, body):
+        return s_perf_eval.scan_perf_enforcescript_source(self._HDR7 + body + "}\n")
+
+    # -- Point 1: scanner pairs by receiver and method -------------------------
+    def test_f7_01a_two_receivers_interleaved_are_honest(self):
+        src = ("\tprotected EntityAI m_ChestRag;\n\tprotected EntityAI m_GarmentRag;\n"
+               "\tprotected void WriteForeign(DSBX_QA_Read cargo, DSBX_QA_Read census) {\n"
+               "\t\tcargo.nk.Insert(\"foreign_chest_id_n\");\n"
+               "\t\tcensus.nk.Insert(\"metric_n\");\n"
+               "\t\tcensus.nv.Insert(35);\n"
+               "\t\tcargo.nv.Insert(chestItem.GetID());\n"
+               "\t\tcensus.nk.Insert(\"foreign_garment_id_n\");\n"
+               "\t\tcensus.nv.Insert(m_GarmentRag.GetID());\n\t}\n")
+        self.assertEqual(self._scan7(src), [])
+        # Dishonest control: the identity value on the cargo receiver is a literal.
+        bad = src.replace("cargo.nv.Insert(chestItem.GetID());", "cargo.nv.Insert(4101);")
+        self.assertTrue(self._scan7(bad))
+
+    def test_f7_01b_keys_first_then_values_per_receiver_are_honest(self):
+        src = ("\tprotected EntityAI m_ChestRag;\n\tprotected EntityAI m_GarmentRag;\n"
+               "\tprotected void WriteForeign(DSBX_QA_Read first, DSBX_QA_Read second) {\n"
+               "\t\tfirst.nk.Insert(\"foreign_chest_id_n\");\n"
+               "\t\tsecond.nk.Insert(\"metric_n\");\n"
+               "\t\tsecond.nk.Insert(\"foreign_garment_id_n\");\n"
+               "\t\tsecond.nv.Insert(35);\n"
+               "\t\tsecond.nv.Insert(m_GarmentRag.GetID());\n"
+               "\t\tfirst.nv.Insert(m_ChestRag.GetID());\n\t}\n")
+        self.assertEqual(self._scan7(src), [])
+        bad = src.replace("first.nv.Insert(m_ChestRag.GetID());", "first.nv.Insert(4101);")
+        self.assertTrue(self._scan7(bad))
+
+    # -- Point 2: E1 cut on the peer clock --------------------------------------
+    def _f7_e1_events(self, post_specs):
+        cut = 60000.0
+        base_rows = _build_snap_rows("fixture", cp_index=0, total_cps=EXPECTED_SNAP_CHECKPOINTS)
+
+        def rows_moved(dx):
+            out = [dict(r) for r in base_rows]
+            out[0] = dict(out[0], pos_x_m=float(out[0]["pos_x_m"]) + dx)
+            return out
+
+        def blocked(verb, **kw):
+            return _bridge_record(verb=verb, peer="server", status="error", reason="lease_expired",
+                                  req_payload=_pack_payload(**kw), res_payload=_unpacked_payload(),
+                                  tick_hint=cut - 2.0)
+
+        recs = [_preflight_done(), _step_apply_done("fixture"),
+                _snap_done("fixture", tick_ms=cut - 500.0, rows=rows_moved(0.0)),
+                _window_start_done("fixture", job_id="job-f7e1"),
+                blocked("perf_step_apply", scalars_str={"step_id": "inc1"}),
+                blocked("perf_snap", scalars_str={"step_id": "inc2"}, scalars_num={"inject_foreign_cargo_b": 1}),
+                _job_read_done("job-f7e1", state="failed", reason="lease_expired", rows=[], rows_total_n=0,
+                               pages_n=0, end_tick_ms=cut + 300.0, onjobend_tick_ms=cut + 400.0,
+                               released_tick_ms=cut + 500.0)]
+        for tick, dx in post_specs:
+            recs.append(_snap_done("fixture", tick_ms=tick, rows=rows_moved(dx)))
+        recs += [_step_apply_done("cleanup", cleanup_status="clean", requested_counts=dict(ZERO_COUNTS),
+                                  alive_counts=dict(ZERO_ALIVE), director_allow_damage_b=1,
+                                  director_orig_allow_damage_b=1),
+                 _snap_done("fixture", counts={"roots_alive_n": 0, "children_alive_n": 0, "entities_alive_n": 0},
+                            census_dynamic_n=0, director_allow_damage_b=1, rows=[])]
+        events = _records_to_events(recs)
+        expiry_t = next(e["t_ms"] for e in events if e.get("ev") == "result"
+                        and (e.get("result") or {}).get("reason") == "lease_expired")
+        return events, expiry_t
+
+    def test_f7_02a_advance_before_the_cut_with_two_fixed_photos_is_clean(self):
+        events, expiry_t = self._f7_e1_events([(61000.0, 0.24), (62000.0, 0.24)])
+        self.assertEqual(_e1_violations(events, expiry_mode="during_window", expiry_t_ms=expiry_t), [])
+        # Control: the second post-cut photo moves again -- not stopped.
+        events2, expiry_t2 = self._f7_e1_events([(61000.0, 0.24), (62000.0, 0.60)])
+        v = _e1_violations(events2, expiry_mode="during_window", expiry_t_ms=expiry_t2)
+        self.assertTrue(any("movement did not stop" in x for x in v), v)
+
+    def test_f7_02b_no_post_cut_photo_proves_nothing_and_baseline_match_is_clean(self):
+        events, expiry_t = self._f7_e1_events([])
+        v = _e1_violations(events, expiry_mode="during_window", expiry_t_ms=expiry_t)
+        self.assertTrue(any("movement stop not proven" in x for x in v), v)
+        events2, expiry_t2 = self._f7_e1_events([(61000.0, 0.0)])
+        self.assertEqual(_e1_violations(events2, expiry_mode="during_window", expiry_t_ms=expiry_t2), [])
+
+    # -- Point 3: PRF-03 emission cadence on the harness clock -------------------
+    def _f7_polls_variant(self, *, delay_first=False, delay_full=False, emission_gap=False):
+        recs = _full_run()
+        polls = []
+        for r in recs:
+            if r["verb"] != "job_read" or r["read"].get("status") != "done":
+                continue
+            n = wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})
+            if n["str"].get("job") == "job-fixture" and n["str"].get("state") == "running":
+                polls.append((float(n["num"].get("end_tick_ms", 0.0)), r, n))
+        polls.sort(key=lambda t: t[0])
+        full_k = next(k for k, (_t, _r, n) in enumerate(polls) if len(n["rows"]) >= 20)
+        for k, (pt, r, _n) in enumerate(polls):
+            issued = 310000.0 + k * 2000.0
+            if emission_gap and k >= 10:
+                issued += 23000.0
+            r.update(issued_ms=issued, ack_ms=issued + 1.0, read_ms=issued + 2.0, t_explicit=True)
+            if delay_first and k == 0:
+                r["tick_hint"] = pt + 2600.0
+            if delay_full and k == full_k:
+                r["tick_hint"] = pt + 600.0
+        return recs
+
+    def test_f7_03a_first_delivery_delayed_600ms_is_pass(self):
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(self._f7_polls_variant(delay_first=True), td, "delayfirst")
+            self.assertEqual(_chk(v, "PRF-03"), "pass", v["reasons"][:4])
+            self.assertNotIn("start_tick_ms missing", _detail_all(v))
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(self._f7_polls_variant(emission_gap=True), td, "gap23")
+            self.assertEqual(_chk(v, "PRF-03"), "missing", v["reasons"][:4])
+            self.assertNotEqual(v["exit_code"], PASA, v["reasons"][:4])
+
+    def test_f7_03b_first_full_page_delivery_delayed_600ms_is_pass(self):
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(self._f7_polls_variant(delay_full=True), td, "delayfull")
+            self.assertEqual(_chk(v, "PRF-03"), "pass", v["reasons"][:4])
+            self.assertEqual(v["exit_code"], PASA, v["reasons"][:4])
+
+    # -- Point 4: reduced profile, coherent to the base window -------------------
+    def _f7_reduced_sig(self):
+        addons = [t for t in CANONICAL_ADDONS_CSV.split(",") if t != "DayZSandbox_QA_Expansion"]
+        return addons, f"world={CANONICAL_WORLD};addons={','.join(addons)};patches_n={CANONICAL_PATCHES_N - 1}"
+
+    def _f7_set_window_req_sig(self, recs, step, sig):
+        for r in recs:
+            if r["verb"] == "perf_window_start" and r["read"].get("status") == "done":
+                n = wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})
+                if n["str"].get("step_id") == step:
+                    req = wire.unpack_payload(r["args"])
+                    req["str"]["expected_modset_sig"] = sig
+                    packed = _pack_payload(scalars_str=req["str"], scalars_num=req["num"])
+                    r["args"] = packed
+                    r["payload_req"] = packed
+                    return r
+        raise AssertionError(f"no window_start for {step}")
+
+    def test_f7_04a_base_window_asking_the_reduced_sig_is_not_n1b(self):
+        f6 = TestFinal6Regressions("test_f6_09b_without_adapter_exact_minus_one_is_inconcluso")
+        addons, sig = self._f7_reduced_sig()
+        csv = ",".join(addons)
+        for ask in (sig, CANONICAL_MODSET_SIG):
+            with self.subTest(ask=ask), tempfile.TemporaryDirectory() as td:
+                recs = f6._without_adapter(csv, CANONICAL_PATCHES_N - 1, sig)
+                self._f7_set_window_req_sig(recs, "base", ask)
+                v = _eval_records(recs, td, "redbase")
+                self.assertNotEqual(_chk(v, "PRF-01"), "fail", v["reasons"][:4])
+                self.assertNotEqual(_chk(v, "PRF-06"), "fail", v["reasons"][:4])
+                self.assertEqual(v["exit_code"], INCONCLUSO, v["reasons"][:4])
+
+    def test_f7_04b_rejected_preflight_then_reduced_snap_is_not_fail(self):
+        _addons, sig = self._f7_reduced_sig()
+        with tempfile.TemporaryDirectory() as td:
+            recs = [_preflight_rejected(reason="modset_mismatch"),
+                    _snap_done("base", modset_sig=sig, rows=[])]
+            v = _eval_records(recs, td, "redsnap")
+            self.assertNotEqual(_chk(v, "PRF-01"), "fail", v["reasons"][:4])
+            self.assertNotEqual(_chk(v, "PRF-06"), "fail", v["reasons"][:4])
+        # Control: a window accepted with a THIRD sig in a canonical run fails PRF-06.
+        with tempfile.TemporaryDirectory() as td:
+            recs = _full_run()
+            i = next(i for i, r in enumerate(recs) if r["verb"] == "perf_window_start"
+                     and r["read"]["status"] == "rejected")
+            recs[i] = _window_start_done("inc2", job_id="job-n1b7", req_expected_modset_sig="another-sig")
+            v = _eval_records(recs, td, "thirdsig")
+            self.assertEqual(_chk(v, "PRF-06"), "fail", v["reasons"][:4])
+
+    # -- Point 5 (+ b09 label): cadence loss is missing, labelled as cadence -----
+    def test_f7_05a_recovered_delay_is_missing_not_fail(self):
+        offs = [0.0, 7800.0, 10000.0, 15000.0, 20000.0, 25000.0, 30000.0,
+                35000.0, 40000.0, 45000.0, 50000.0, 55000.0, 60000.0]
+        segs = {s: _step_segment(s, snap_ticks=offs) for s in ("fixture", "inc1", "inc2")}
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(_full_run(segs=segs), td, "recdelay")
+            self.assertEqual(_chk(v, "PRF-02"), "missing", v["reasons"][:4])
+            self.assertEqual(v["exit_code"], INCONCLUSO, v["reasons"][:4])
+            self.assertIn("cadence", _chk_detail(v, "PRF-02"))
+        # Control: creatures frozen in all snapshots, in cadence, still fail.
+        with tempfile.TemporaryDirectory() as td:
+            def frozen(cp):
+                rows = _build_snap_rows("fixture", cp_index=cp, total_cps=EXPECTED_SNAP_CHECKPOINTS)
+                for r in rows:
+                    if int(r["kind_code_n"]) in (2, 3):
+                        r["pos_x_m"], r["pos_z_m"] = 7500.0, 7500.0
+                return rows
+            segs2 = {s: _step_segment(s, snap_rows=frozen) for s in ("fixture", "inc1", "inc2")}
+            v = _eval_records(_full_run(segs=segs2), td, "frozen7")
+            self.assertEqual(_chk(v, "PRF-02"), "fail", v["reasons"][:4])
+
+    def test_f7_05b_b09_style_cadence_gap_is_labelled_cadence_not_emote(self):
+        offs = [0.0, 6200.0, 10000.0, 15000.0, 20000.0, 25000.0, 30000.0,
+                35000.0, 40000.0, 45000.0, 50000.0, 55000.0, 60000.0]
+        segs = {s: _step_segment(s, snap_ticks=offs) for s in ("fixture", "inc1", "inc2")}
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(_full_run(segs=segs), td, "b09style")
+            self.assertEqual(_chk(v, "PRF-02"), "missing", v["reasons"][:4])
+            detail = _chk_detail(v, "PRF-02")
+            self.assertIn("cadence", detail)
+            self.assertNotIn("emote completions ambiguous", detail)
+
+    # -- Point 6: a chain of finite gestures accredits its actor -------------------
+    def _f7_chain_segment(self, *, n_jobs, period, duration, truncated=False):
+        seg = _step_segment("fixture")
+        rows = _build_window_rows("fixture", start_tick_ms=40000.0 + STEP_TICK_BASE["fixture"])
+        t0 = float(rows[0]["tick_ms"])
+        out = []
+        chain = []
+        count = 3 if truncated else n_jobs
+        for k in range(count):
+            start = t0 - 1000.0 + k * period
+            job = f"job-f7chain-{k}"
+            chain.append(_bridge_record(
+                verb="act_emote_run", peer="server", status="done", reason="",
+                req_payload=_pack_payload(scalars_str={"actor_id": "a1", "emote_key": "clap", "test_case": "normal"}),
+                res_payload=_pack_payload(scalars_str={"actor_id": "a1", "job": job, "state": "running",
+                                                       "resource": "actor:a1"},
+                                          scalars_num={"world_actors_n": 2}),
+                tick_hint=start))
+            chain.append(_job_read_done(job, state="done", rows=[], rows_total_n=0, pages_n=0,
+                                        end_tick_ms=start + duration, onjobend_tick_ms=start + duration + 100.0,
+                                        released_tick_ms=start + duration + 200.0, resource="actor:a1"))
+            chain.append(_job_free_done(job))
+        inserted = False
+        for r in seg:
+            if r["verb"] == "act_emote_run":
+                continue
+            if r["verb"] == "job_read":
+                n = wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})
+                if n["str"].get("job") == "job-act-fixture-a1":
+                    continue
+            out.append(r)
+            if not inserted and r["verb"] == "perf_window_start":
+                out.extend(chain)
+                inserted = True
+        return out
+
+    def test_f7_06a_chain_of_21_finite_claps_accredits_the_emote_actor(self):
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records([_preflight_done()] + self._f7_chain_segment(n_jobs=21, period=3000.0, duration=2900.0), td, "chain21")
+            self.assertEqual(_chk(v, "PRF-02"), "pass", v["reasons"][:4])
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records([_preflight_done()] + self._f7_chain_segment(n_jobs=21, period=3000.0, duration=2900.0, truncated=True), td, "chaintrunc")
+            self.assertNotEqual(_chk(v, "PRF-02"), "pass", v["reasons"][:4])
+
+    def test_f7_06b_chain_of_longer_finite_claps_accredits_the_emote_actor(self):
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records([_preflight_done()] + self._f7_chain_segment(n_jobs=7, period=9500.0, duration=9000.0), td, "chain7")
+            self.assertEqual(_chk(v, "PRF-02"), "pass", v["reasons"][:4])
 
 
 if __name__ == "__main__":

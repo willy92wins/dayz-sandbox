@@ -834,8 +834,8 @@ _PERF_HELPER_CALL_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*\(.*\)$")
 _PERF_GETNET_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_.]*\.GetNetworkID\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:,[^)]*)?\)")
 _PERF_OWN_DEF_RE = re.compile(r"(?<![A-Za-z0-9_.])(?:int|void|bool|float|string)\s+(GetID|GetNetworkID)\s*\([^;{}]*\)\s*\{")
 _PERF_PUT_RE = re.compile(r"\b\w+\s*\([^;]*?\"(foreign_chest_id_n|foreign_garment_id_n|census_foreign_id_n)\"\s*,\s*([^;]*)\)\s*;")
-_PERF_NK_RE = re.compile(r"\.nk\s*\.\s*Insert\s*\(\s*\"([^\"]+)\"\s*\)")
-_PERF_NV_RE = re.compile(r"\.nv\s*\.\s*Insert\s*\(([^;]*)\)\s*;")
+_PERF_NK_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_.]*)\.nk\s*\.\s*Insert\s*\(\s*\"([^\"]+)\"\s*\)")
+_PERF_NV_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_.]*)\.nv\s*\.\s*Insert\s*\(([^;]*)\)\s*;")
 _PERF_FUNC_RE = re.compile(r"(?<![A-Za-z0-9_.])([A-Za-z_][A-Za-z0-9_]*)\s*\([^;{}]*\)\s*\{")
 _PERF_RETURN_RE = re.compile(r"\breturn\s+([^;]+);")
 _PERF_CONTROL = frozenset({"if", "for", "foreach", "while", "switch", "catch", "else", "return"})
@@ -1052,21 +1052,27 @@ def scan_perf_enforcescript_source(text: str) -> list[str]:
             continue
         if wire in ("foreign_chest_id_n", "foreign_garment_id_n", "census_foreign_id_n"):
             _add_write(m.start(), wire, rhs)
-    _nk_nv: list[tuple[int, str, str, str]] = []
+    _nk_nv: list[tuple[int, str, str, str, str]] = []
     for m in _PERF_NK_RE.finditer(no_comments):
-        _nk_nv.append((m.start(), "nk", m.group(1), ""))
+        _nk_nv.append((m.start(), "nk", m.group(2), "", m.group(1)))
     for m in _PERF_NV_RE.finditer(no_comments):
-        _nk_nv.append((m.start(), "nv", "", m.group(1).strip()))
+        _nk_nv.append((m.start(), "nv", "", m.group(2).strip(), m.group(1)))
     # Pair EVERY key with the next value of the same payload (FIFO over
     # all keys, r6 point 2), and only then select the identity fields: a
     # queue holding only identity keys misaligns every value after a
     # foreign key (metric_n between the two identities).
-    _queue: list[str] = []
-    for pos, kind, key, rhs in sorted(_nk_nv):
+    # Pairing is per RECEIVER and per method (r7 point 1): two payloads
+    # written through different receivers (cargo.read, census.read) in
+    # one method have independent nk/nv streams; a single global queue
+    # attributes the metric value of one payload to the identity key of
+    # the other. Literal identity values still classify "bad" per pair.
+    _queues: dict[tuple[int, str], list[str]] = {}
+    for pos, kind, key, rhs, receiver in sorted(_nk_nv):
+        _qkey = (_func_at(pos), receiver)
         if kind == "nk":
-            _queue.append(key)
-        elif _queue:
-            _wire = _queue.pop(0)
+            _queues.setdefault(_qkey, []).append(key)
+        elif _queues.get(_qkey):
+            _wire = _queues[_qkey].pop(0)
             if _wire in ("foreign_chest_id_n", "foreign_garment_id_n", "census_foreign_id_n"):
                 _add_write(pos, _wire, rhs)
         else:
@@ -1492,26 +1498,27 @@ def _path_len(pts: list[tuple[float, float, float]], a: float, b: float) -> floa
     return sum(math.hypot(q[0] - p[0], q[1] - p[1]) for p, q in zip(poly, poly[1:]))
 
 
-def _cp_time_violations(cps: list[dict[str, Any]], t0: float, t_end: float, *, technical: bool = False) -> list[str]:
+def _cp_time_violations(cps: list[dict[str, Any]], t0: float, t_end: float, *, technical: bool = False) -> tuple[list[str], bool]:
     """Checkpoints must be ordered in server time, spread every ~5 s and anchored to the
     measured window [t0, t_end] (rows[0].tick_ms .. rows[-1].tick_ms), not just to each other.
 
+    Returns (violations, cadence_missing). Inverted order and checkpoints
+    outside the window are proven breaches (fail). A spacing outside the
+    guard band is only a loss of cadence accreditation (brief:336, r7
+    point 5): the checkpoints no longer accredit motion, so the step is
+    missing -- never fail for the gap alone. A recovered delay (one late
+    checkpoint, the next on time) is exactly that case.
     In a technically-ended window (r4 point 6: a lost checkpoint followed by
     the brief's abort) the span and the window coverage are completeness,
-    hence missing -- never fail. Order, gaps between present checkpoints
-    and their anchoring stay fail."""
+    hence missing -- never fail."""
     out: list[str] = []
     ticks = [c["tick_ms"] for c in cps]
     for i in range(1, len(ticks)):
         if ticks[i] <= ticks[i - 1]:
             out.append(f"non-increasing checkpoint tick_ms at cp={i}")
     gaps = [b - a for a, b in zip(ticks, ticks[1:])]
-    if gaps and any(g < CP_GAP_MIN_MS or g > CP_GAP_MAX_MS for g in gaps):
-        out.append(
-            f"checkpoint tick_ms spacing outside [{CP_GAP_MIN_MS:.0f}, {CP_GAP_MAX_MS:.0f}] ms "
-            f"(min={min(gaps):.0f}, max={max(gaps):.0f})"
-        )
-    elif ticks and ticks[-1] - ticks[0] < 50000.0 and not technical:
+    cadence_missing = bool(gaps and any(g < CP_GAP_MIN_MS or g > CP_GAP_MAX_MS for g in gaps))
+    if ticks and ticks[-1] - ticks[0] < 50000.0 and not technical:
         out.append(f"checkpoints span only {ticks[-1] - ticks[0]:.0f} ms (< 50000)")
     if ticks:
         outside = [t for t in ticks if t < t0 - CP_ANCHOR_TOL_MS or t > t_end + CP_ANCHOR_TOL_MS]
@@ -1524,7 +1531,7 @@ def _cp_time_violations(cps: list[dict[str, Any]], t0: float, t_end: float, *, t
             out.append(
                 f"checkpoints [{ticks[0]:.0f}, {ticks[-1]:.0f}] ms do not cover the measured window [{t0:.0f}, {t_end:.0f}] ms"
             )
-    return out
+    return out, cadence_missing
 
 
 def _cp_rows_violations(spec: dict[str, int], cp_idx: int, cp: dict[str, Any]) -> list[str]:
@@ -1830,7 +1837,7 @@ def _cp_activity_violations(
                 # positions included: missing, never pass/fail.
                 unresolved = True
                 out_creature_missing.append(
-                    f"step {step_id}: creature {e_idx} creature_motion_unresolved_by_snapshots: snapshot gap outside [4000, 6000] ms")
+                    f"step {step_id}: creature {e_idx} creature_motion_unresolved_by_snapshots: snapshot cadence gap outside [4000, 6000] ms")
                 continue
             if _still:
                 out.append(f"step {step_id}: creature {e_idx} Q1 displacement 0.000 m < {CREATURES_QUARTER_MIN_M} m (still in all {len(xz)} snapshots, creature_motion frozen)")
@@ -1851,6 +1858,10 @@ def _cp_activity_violations(
         exp = ((spec["actors_n"] + 1) // 2, spec["actors_n"] // 2, spec["infected_n"] + spec["animals_n"])
         if (roam_seen, emote_seen, creature_seen) != exp:
             out.append(f"step {step_id}: role counts in snap ({roam_seen} roam, {emote_seen} emote, {creature_seen} creatures) != expected {exp}")
+    if unresolved and out_creature_missing:
+        # The label must name the real cause (r7 point 7): a cadence loss
+        # is not an emote-attribution ambiguity.
+        return out, out_creature_missing[0]
     return out, unresolved
 
 
@@ -2165,6 +2176,21 @@ def evaluate(
                 if _csv == _no_adapter_csv and _sig == _no_adapter_sig \
                         and _pn is not None and int(_pn) == _no_adapter_patches:
                     _s3_addon_missing = True
+        if not _s3_addon_missing:
+            # Coherent reduced profile without a done preflight (r7 point
+            # 4): a preflight rejected/modset_mismatch (a rejection carries
+            # no payload, so it cannot show the peer's profile) followed
+            # only by done perf_* results carrying the reduced sig shows
+            # the same reduced profile. The rejection asked the canonical
+            # sig; the peer answered with its real, reduced one.
+            _rej_pf = [o for o in ops if o["verb"] == "perf_preflight" and o["status"] == "rejected"
+                       and o["reason"] == "modset_mismatch"
+                       and o["req"]["str"].get("expected_modset_sig") in (None, canonical_modset_sig)]
+            _done_sigs = [o["payload"]["str"].get("modset_sig") for o in ops
+                          if o["peer"] == "server" and o["verb"] in PERF_VERBS and o["status"] == "done"
+                          and o["payload"]["str"].get("modset_sig")]
+            if _rej_pf and _done_sigs and all(s == _no_adapter_sig for s in _done_sigs):
+                _s3_addon_missing = True
     _target_addons_csv = _no_adapter_csv if _s3_addon_missing else canonical_addons_csv
     _target_patches_n = _no_adapter_patches if _s3_addon_missing else canonical_patches_n
     _target_modset_sig = _no_adapter_sig if _s3_addon_missing else canonical_modset_sig
@@ -2207,14 +2233,14 @@ def evaluate(
                     )
                 if (
                     "expected_modset_sig" in req_str
-                    and req_str["expected_modset_sig"] != canonical_modset_sig
+                    and req_str["expected_modset_sig"] not in (canonical_modset_sig, _target_modset_sig)
                 ):
                     prf01_violations.append(
                         f"op {op['op_id']}: preflight expected_modset_sig={req_str['expected_modset_sig']!r} != canonical"
                     )
                 if (
                     "expected_addons_csv" in req_str
-                    and req_str["expected_addons_csv"] != canonical_addons_csv
+                    and req_str["expected_addons_csv"] not in (canonical_addons_csv, _target_addons_csv)
                 ):
                     prf01_violations.append(
                         f"op {op['op_id']}: preflight expected_addons_csv={req_str['expected_addons_csv']!r} != canonical"
@@ -2284,6 +2310,9 @@ def evaluate(
     # Check if the only preflight on server was a non-negative rejection (e.g., modset_mismatch against altered fixture)
     if not preflight_done_ops and preflight_rejected_ops:
         for rej_op in preflight_rejected_ops:
+            if _s3_addon_missing and rej_op["reason"] == "modset_mismatch" \
+                    and rej_op["req"]["str"].get("expected_modset_sig") in (None, canonical_modset_sig):
+                continue  # coherent reduced profile (r7 point 4): not a PRF-01 fail
             if rej_op["reason"] in ("modset_mismatch", "world_mismatch") or rej_op["reason"].startswith("missing_class:"):
                 prf01_violations.append(
                     f"op {rej_op['op_id']}: perf_preflight rejected with {rej_op['reason']!r}"
@@ -2529,17 +2558,21 @@ def evaluate(
         req_str = w_op["req"]["str"]
         req_num = w_op["req"]["num"]
         step_id = _normalize_step_id(w_op["payload"]["str"].get("step_id") or req_str.get("step_id", ""))
-        # N1b stimulus (C5): the order itself must carry a non-canonical expected sig.
-        if w_op["status"] == "done" and req_str.get("expected_modset_sig") not in (None, canonical_modset_sig):
+        # N1b stimulus (C5, r7 point 4): the order itself must carry an
+        # expected sig explicitly different from the ACTIVE profile and
+        # from the canonical fixture sig. Asking the canonical sig (the
+        # fixture lock, which a reduced peer answers with its reduced
+        # sig) or the active reduced sig is not N1b; a third sig is.
+        if w_op["status"] == "done" and req_str.get("expected_modset_sig") not in (None, canonical_modset_sig, _target_modset_sig):
             prf06_violations.append(
                 f"op {w_op['op_id']}: perf_window_start accepted (done) with another modset (expected_modset_sig={req_str.get('expected_modset_sig')!r}): N1b violation")
         if w_op["status"] == "rejected":
             if w_op["reason"] == "modset_mismatch":
-                if req_str.get("expected_modset_sig") in (None, canonical_modset_sig):
+                if req_str.get("expected_modset_sig") not in (None, canonical_modset_sig, _target_modset_sig):
+                    n1b_modset_rejects.append(w_op)
+                elif req_str.get("expected_modset_sig") in (None, _target_modset_sig):
                     prf06_violations.append(
                         f"op {w_op['op_id']}: N1b modset_mismatch rejection without its stimulus (order carries the canonical expected_modset_sig)")
-                else:
-                    n1b_modset_rejects.append(w_op)
             else:
                 prf03_violations.append(
                     f"op {w_op['op_id']} ({step_id}): perf_window_start rejected with {w_op['reason']!r}"
@@ -2570,6 +2603,7 @@ def evaluate(
                     "state": _r_op["payload"]["str"].get("state", ""),
                     "core_done_ms": _r_op.get("core_done_ms"),
                     "core_frame_done": _r_op.get("core_frame_done"),
+                    "h_issued_ms": _r_op.get("issued_ms"),
                     "rows": list(_r_op["payload"]["rows"]),
                 })
         merged_rows_by_seq: dict[int, dict[str, Any]] = {}
@@ -2628,6 +2662,7 @@ def evaluate(
             "core_start_tick_ms": terminal_num.get("start_tick_ms"),
             "core_recv_ms": w_op.get("core_recv_ms"),
             "core_done_ms": w_op.get("core_done_ms"),
+            "h_issued_ms": w_op.get("issued_ms"),
             "reads_core": reads_core,
             "rows": raw_rows_list,
             "freed": job_id in job_frees_by_id,
@@ -2772,23 +2807,45 @@ def evaluate(
                           or any(_is_finite_number(_rr.get("seq_n")) and int(_rr["seq_n"]) >= 19
                                  for _rr in _rc["rows"])), None)
             if _full is not None:
-                _chain = [_cs] + [float(_rc["core_done_ms"]) for _rc in _polls
-                                  if float(_rc["core_done_ms"]) <= float(_full["core_done_ms"]) + 1e-9]
-                _a_ok = all(_b - _a <= 2000.0 + _poll_tol_ms + 1e-9
-                            for _a, _b in zip(_chain, _chain[1:]))
+                # Emission cadence is judged on the HARNESS clock (r7
+                # point 3): the enq instants of the polls and of the
+                # window start itself. A poll enqueued every 2000 ms
+                # whose delivery on the peer is delayed (the peer turn
+                # is held until the order resolves) is in place; the
+                # core stamps below still accredit which rows existed.
+                _by_h = sorted(
+                    (_rc for _rc in _polls if _is_finite_number(_rc.get("h_issued_ms"))),
+                    key=lambda _rc: float(_rc["h_issued_ms"]))
+                _full_h = float(_full["h_issued_ms"]) if _is_finite_number(_full.get("h_issued_ms")) else None
+                _h_chain = [float(_rc["h_issued_ms"]) for _rc in _by_h
+                            if _full_h is None or float(_rc["h_issued_ms"]) <= _full_h + 1e-9]
+                _a_ok = len(_h_chain) >= 2 and all(
+                    _b - _a <= 2000.0 + _poll_tol_ms + 1e-9
+                    for _a, _b in zip(_h_chain, _h_chain[1:]))
                 _b_ok = any(
                     not any(_is_finite_number(_rr.get("seq_n")) and int(_rr["seq_n"]) == 0
                             for _rr in _rc["rows"])
                     and float(_rc["core_done_ms"]) >= _cs + WARMUP_MIN_MS - (2000.0 + _poll_tol_ms) - 1e-9
                     for _rc in _polls)
-                _polls_ok = _a_ok and _b_ok
+                # Core stamps accredit the 2000 ms slots (same point):
+                # every slot from the first to the first full page 0 must
+                # be covered by a poll executed in it (within half a
+                # cadence). A delivery delayed 600 ms stays in its slot;
+                # polls at half cadence leave empty slots.
+                _slot_of = lambda _rc: round((float(_rc["core_done_ms"]) - _cs) / 2000.0)  # noqa: E731
+                _slots = {_slot_of(_rc) for _rc in _polls}
+                _full_slot = _slot_of(_full)
+                _slots_ok = bool(_slots) and min(_slots) <= 1 and all(
+                    _k in _slots for _k in range(min(_slots), _full_slot + 1)) \
+                    and abs(float(_full["core_done_ms"]) - (_cs + _full_slot * 2000.0)) <= 1500.0
+                _polls_ok = _a_ok and _b_ok and _slots_ok
         if not _polls_ok:
             prf03_missing = True
             w_info["warmup_missing"] = True
             w_info["poll_missing_reason"] = (
                 f"PRF-03: step {step_id}: sampler polls are not in place for the warmup anchor "
-                f"(no 2000+{_poll_tol_ms:.0f} ms gap chain from the job start to the first full page 0, "
-                f"or no poll without row 0 at/after start + {WARMUP_MIN_MS:.0f} - 2500 ms) (missing)")
+                f"(no 2000+{_poll_tol_ms:.0f} ms emission gap chain on the harness clock to the first full page 0, "
+                f"or no poll without row 0 at/after start + {WARMUP_MIN_MS:.0f} - 2500 ms on the core clock) (missing)")
         first_tick = float(rows[0]["tick_ms"])
         last_tick = float(rows[-1]["tick_ms"])
         # Warmup is measured on the CORE clock (C3): the JobMgr start_tick_ms of the
@@ -2802,6 +2859,7 @@ def evaluate(
             # violations below are still judged first (fail > missing, brief S5).
             prf03_missing = True
             w_info["warmup_missing"] = True
+            w_info["core_missing"] = True
         else:
             if _is_finite_number(w_info.get("core_recv_ms")) and _is_finite_number(w_info.get("core_done_ms")):
                 if not (float(w_info["core_recv_ms"]) - 2.0 <= w_info["start_tick_ms"] <= float(w_info["core_done_ms"]) + 2.0):
@@ -2882,7 +2940,10 @@ def evaluate(
         checks["PRF-03"] = "pass"
     else:
         checks["PRF-03"] = "missing"
-        if prf03_missing:
+        if prf03_missing and any(w.get("core_missing") for w in all_windows):
+            # Name the missing mark only when it is really missing (r7
+            # point 3): a poll-cadence loss with start_tick_ms present
+            # must not be labelled as its absence.
             reasons.append("PRF-03: core start_tick_ms missing from job_read (independent core source); warmup cannot be accredited (missing)")
     for w_info in all_windows:
         if w_info.get("poll_missing_reason"):
@@ -3199,7 +3260,16 @@ def evaluate(
             if anchored:
                 if _window_technical and len(cps) < EXPECTED_SNAP_CHECKPOINTS:
                     inst["completeness_missing"] = True
-                iv.extend(f"step {step_id}: {v}" for v in _cp_time_violations(cps, t0, t_end, technical=bool(_window_technical)))
+                _cp_viol, _cp_cadence_missing = _cp_time_violations(cps, t0, t_end, technical=bool(_window_technical))
+                iv.extend(f"step {step_id}: {v}" for v in _cp_viol)
+                if _cp_cadence_missing:
+                    # Cadence loss is missing, never a violation (r7 point 5).
+                    inst["completeness_missing"] = True
+                    _cgaps = [b["tick_ms"] - a["tick_ms"] for a, b in zip(cps, cps[1:])]
+                    reasons.append(
+                        f"PRF-02: step {step_id}: checkpoint cadence does not accredit motion: "
+                        f"checkpoint tick_ms spacing outside [{CP_GAP_MIN_MS:.0f}, {CP_GAP_MAX_MS:.0f}] ms "
+                        f"(min={min(_cgaps):.0f}, max={max(_cgaps):.0f}) (missing)")
             else:
                 iv.append(f"step {step_id}: checkpoints cannot be anchored to a measured window (no usable window rows)")
             cp_bad = False
@@ -3248,7 +3318,10 @@ def evaluate(
                 if _act_unres:
                     inst["emote_unresolved"] = True
                     if not _act_v:
-                        reasons.append(f"PRF-02: step {step_id}: emote completions ambiguous between checkpoints (missing, never pass)")
+                        if isinstance(_act_unres, str):
+                            reasons.append(f"PRF-02: {_act_unres} (missing, never pass)")
+                        else:
+                            reasons.append(f"PRF-02: step {step_id}: emote completions ambiguous between checkpoints (missing, never pass)")
             # Geometry is judged after activity so an activity violation keeps its own motive
             for cp_idx, cp in enumerate(cps):
                 if any(c not in r or not _is_finite_number(r[c]) for r in cp["rows"] for c in SNAP_NCOL):
@@ -3463,8 +3536,65 @@ def evaluate(
             for _j, _aids in sorted(_job_actors.items()):
                 if len(_aids) > 1:
                     iv.append(f"step {step_id}: one S3 job {_j!r} drives several actors {sorted(_aids)}; each actor needs its own job")
+            # A chain of FINITE gestures accredits its actor (r7 point
+            # 6): S3 offers one finite gesture per request (S3:139) and
+            # S-perf asks for it repeated. A sequence of
+            # act_emote_run(clap, normal) orders on the SAME actor, each
+            # with its own observed terminal read and liberation, whose
+            # observed [start, end] intervals cover every checkpoint
+            # tick (within half the checkpoint spacing), drives that
+            # actor for the window -- no single job has to span cp0 to
+            # the last checkpoint.
+            def _emote_sequence_ids() -> set[str]:
+                _by_actor: dict[str, list[dict[str, Any]]] = {}
+                for a in inst["acts"]:
+                    if a["verb"] != "act_emote_run" or a["status"] != "done":
+                        continue
+                    if a["req"]["str"].get("emote_key") != "clap":
+                        continue
+                    if a["req"]["str"].get("test_case") not in (None, "normal"):
+                        continue
+                    _aid = a["req"]["str"].get("actor_id")
+                    _job = a["payload"]["str"].get("job")
+                    if not _aid or not _job or a["payload"]["str"].get("resource") != f"actor:{_aid}":
+                        continue
+                    if a["payload"]["str"].get("state") not in (None, "running"):
+                        continue
+                    _start = a.get("core_recv_ms") if _is_finite_number(a.get("core_recv_ms")) else a.get("core_done_ms")
+                    if not _is_finite_number(_start):
+                        continue
+                    _term = None
+                    for _r in job_reads_by_id.get(_job, []):
+                        if _r["payload"]["str"].get("state") in TERMINAL_STATES and _r["idx"] > a["idx"]:
+                            _term = _r
+                            break
+                    if _term is None:
+                        continue
+                    _end_v = _term["payload"]["num"].get("end_tick_ms")
+                    _end = float(_end_v) if _is_finite_number(_end_v) else _term.get("core_done_ms")
+                    if not _is_finite_number(_end):
+                        continue
+                    if job_free_idx.get(_job, -1) <= _term["idx"]:
+                        continue  # no observed liberation of this finite job
+                    _by_actor.setdefault(_aid, []).append(
+                        {"start": float(_start), "end": float(_end), "idx": a["idx"]})
+                _ok: set[str] = set()
+                _cp_ticks = [c["tick_ms"] for c in cps]
+                if not _cp_ticks:
+                    return _ok
+                _tol = 2500.0  # half the ~5 s checkpoint spacing
+                for _aid, _ivs in _by_actor.items():
+                    if len(_ivs) < 2:
+                        continue
+                    _ivs.sort(key=lambda d: (d["start"], d["idx"]))
+                    if all(any(iv["start"] - _tol <= _t <= iv["end"] + _tol for iv in _ivs)
+                           for _t in _cp_ticks):
+                        _ok.add(_aid)
+                return _ok
+
             _roam_ids = {a["req"]["str"]["actor_id"] for a in inst["acts"] if _is_driving(a) and a["verb"] == "act_behaviour_run"}
             _emote_ids = {a["req"]["str"]["actor_id"] for a in inst["acts"] if _is_driving(a) and a["verb"] == "act_emote_run"}
+            _emote_ids |= _emote_sequence_ids()
 
             _observe_ok = any(_observe_certified(a) for a in inst["acts"])
             if _adapter_unverifiable:
@@ -3651,8 +3781,8 @@ def evaluate(
     for bop in budget_check_ops:
         req_str = bop["req"]["str"]
         req_num = bop["req"]["num"]
-        exp_sig = req_str.get("expected_modset_sig", canonical_modset_sig)
-        if exp_sig != canonical_modset_sig:
+        exp_sig = req_str.get("expected_modset_sig", _target_modset_sig)
+        if exp_sig not in (canonical_modset_sig, _target_modset_sig):
             if bop["status"] == "rejected" and bop["reason"] == "modset_mismatch":
                 n1b_modset_rejects.append(bop)
             else:
@@ -3728,13 +3858,22 @@ def evaluate(
             )
 
     # 4. N1b (modset_mismatch rejection in BOTH variants, each with its stimulus: C5)
+    # The stimulus is an expected sig explicitly different from the ACTIVE
+    # profile, in a probe issued after that profile was established by a
+    # done preflight (r7 point 4). A first preflight rejected against the
+    # canonical sig, with the reduced profile shown only afterwards, is
+    # profile discovery, not an N1b probe and not a violation.
+    _first_done_pf_idx = min((op["idx"] for op in preflight_done_ops), default=None)
     _n1b_preflight = [
         op for op in preflight_rejected_ops
         if op["reason"] == "modset_mismatch"
-        and op["req"]["str"].get("expected_modset_sig") not in (None, canonical_modset_sig)
+        and op["req"]["str"].get("expected_modset_sig") not in (None, canonical_modset_sig, _target_modset_sig)
+        and _first_done_pf_idx is not None and op["idx"] > _first_done_pf_idx
     ]
     for op in preflight_rejected_ops:
-        if op["reason"] == "modset_mismatch" and op["req"]["str"].get("expected_modset_sig") in (None, canonical_modset_sig):
+        if op["reason"] == "modset_mismatch" and op["req"]["str"].get("expected_modset_sig") in (None, _target_modset_sig):
+            if _s3_addon_missing and _first_done_pf_idx is None:
+                continue  # coherent reduced profile discovery (r7 point 4)
             prf06_violations.append(
                 f"op {op['op_id']}: N1b preflight modset_mismatch rejection without its stimulus (canonical expected_modset_sig)")
     _n1b_window = [op for op in n1b_modset_rejects if op["verb"] == "perf_window_start"]
