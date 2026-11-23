@@ -305,32 +305,103 @@ KNOWN_SCENARIO_PAIRS = frozenset({
 })
 
 
-def _cb_counter_violation(requests_rows):
-    """r10-10 (brief:69,71; E9): contador global y monotono de EmoteCB.
+def _cb_scan(requests_rows):
+    """r11-5 (brief:69,71; E9): una sola historia del contador de EmoteCB.
 
-    ``requests_rows`` son las filas de cada peticion en orden de enq.
-    Devuelve un detail si el max no es constante y >= 0 en una peticion,
-    si el max de una peticion rebaja un cb ya visto, o si los cb
-    vinculados no crecen estrictamente entre peticiones."""
+    ``requests_rows`` son las filas de cada peticion, ya particionadas
+    por (peer, inst) y en orden de enq. Devuelve ``(indice, clase)`` de
+    la primera peticion que rompe la historia: el max es constante y
+    >= 0 dentro de la peticion, no decrece entre peticiones y es >=
+    que todo cb visto antes; los cb vinculados crecen estrictamente.
+    Un max ausente es ``missing``, no se salta la peticion."""
     seen_cb = None
     prev_linked_max = None
-    for rows in requests_rows:
+    prev_max = None
+    for pos, rows in enumerate(requests_rows):
         maxs = [_num(r, "max_cb_inst_at_req_n") for r in rows]
         if any(m is None for m in maxs):
-            continue
+            return pos, "missing"
         if len(set(maxs)) != 1 or maxs[0] < 0.0:
-            return "callback_counter"
+            return pos, "fail"
         req_max = maxs[0]
+        if prev_max is not None and req_max < prev_max:
+            return pos, "fail"
         if seen_cb is not None and req_max < seen_cb:
-            return "callback_counter"
+            return pos, "fail"
         cbs = [cb for cb in (_num(r, "cb_inst_id") for r in rows) if cb is not None]
         linked = sorted({cb for cb in cbs if cb > req_max})
         if linked:
             if prev_linked_max is not None and linked[0] <= prev_linked_max:
-                return "callback_counter"
+                return pos, "fail"
             prev_linked_max = linked[-1]
-        all_cb = max(cbs) if cbs else req_max
-        seen_cb = all_cb if seen_cb is None else max(seen_cb, all_cb)
+        prev_max = req_max
+        if cbs:
+            top = max(cbs)
+            seen_cb = top if seen_cb is None else max(seen_cb, top)
+    return None
+
+
+def _cb_counter_violation(requests_rows):
+    hit = _cb_scan(requests_rows)
+    if hit is None:
+        return None
+    return hit[1], "callback_counter"
+
+
+def _cb_requests(scen_rows, idx):
+    """Todas las peticiones de gesto (S3-04, S3-07, S3-08 y S3-09, con
+    sus ``post_*`` pegados a la peticion principal), una por trabajo,
+    en orden de enq del bridge, con su peer e instancia."""
+    by_start = {}
+    for row in scen_rows:
+        if row.get("check") not in ("S3-04", "S3-07", "S3-08", "S3-09"):
+            continue
+        start = row.get("start_op_id")
+        if not isinstance(start, str):
+            continue
+        entry = by_start.setdefault(start, {"checks": set(), "page_ids": row.get("page_op_ids"),
+                                            "post_id": None, "post_pages": None})
+        entry["checks"].add(row.get("check"))
+        if isinstance(row.get("post_watch_start_op_id"), str):
+            entry["post_id"] = row.get("post_watch_start_op_id")
+            entry["post_pages"] = row.get("post_watch_page_op_ids")
+    reqs = []
+    for start, entry in by_start.items():
+        enq = idx["enq"].get(start)
+        if enq is None or enq.get("verb") != "act_emote_run":
+            continue
+        job, _err = _job(idx, start, entry["page_ids"])
+        if job is None:
+            continue
+        rows = list(job["rows"])
+        if entry["post_id"]:
+            post, _perr = _job(idx, entry["post_id"], entry["post_pages"])
+            if post is not None:
+                rows += list(post["rows"])
+        seq = enq.get("_seq")
+        reqs.append({"seq": seq if isinstance(seq, int) else 0, "rows": rows,
+                     "peer": job.get("peer"), "inst": job.get("inst"),
+                     "checks": entry["checks"], "start": start})
+    reqs.sort(key=lambda r: r["seq"])
+    return reqs
+
+
+def _cb_check_for(scen_rows, idx, check_id):
+    """Primera ruptura de la historia unica que pertenece a ``check_id``.
+
+    La historia se particiona por (peer, inst) antes de contrastarla
+    (r11-4): contadores independientes en instancias distintas no se
+    mezclan. Devuelve ``(clase, detail)`` o None."""
+    parts = {}
+    for req in _cb_requests(scen_rows, idx):
+        parts.setdefault((req["peer"], req["inst"]), []).append(req)
+    for part in parts.values():
+        hit = _cb_scan([r["rows"] for r in part])
+        if hit is None:
+            continue
+        pos, kind = hit
+        if check_id in part[pos]["checks"]:
+            return kind, "callback_counter"
     return None
 
 
@@ -951,20 +1022,49 @@ def _job_not_done(job):
     return state != "done"
 
 
-def _accredited_pos_at(idx, peer, inst, actor_id, anchor_seq, anchor_t, anchor_tick,
-                       allow_terminated_behaviour=True):
-    """Ultima lectura real del actor anterior al ancla (r10-2).
+def _terminal_behaviour_job(idx, start_id, peer, inst):
+    """Coleccion terminal de un trabajo, reconstruida desde sus job_read."""
+    pages = []
+    for pid, penq in idx["enq"].items():
+        if penq.get("verb") != "job_read":
+            continue
+        if penq.get("peer") != peer or penq.get("inst") != inst:
+            continue
+        if _arg_str(penq.get("args") or {}, "job") != start_id:
+            continue
+        page_n = _arg_int(penq.get("args") or {}, "page_n")
+        if page_n is not None:
+            pages.append((page_n, pid))
+    if not pages:
+        return None
+    pages.sort()
+    job, _err = _job(idx, start_id, [pid for _n, pid in pages])
+    if job is None:
+        return None
+    if job["meta"]["str"].get("state") not in ("done", "stopped", "failed"):
+        return None
+    last_pid = pages[-1][1]
+    job["_last_page_seq"] = (idx["enq"].get(last_pid) or {}).get("_seq")
+    return job
+
+
+def _accredited_pos_at(idx, peer, inst, actor_id, anchor_seq, anchor_t, anchor_tick):
+    """Ultima lectura real del actor anterior al ancla (r11-2).
 
     Misma acreditacion que P0: mismo peer e instancia, anterior al
     ancla en orden de bridge y en relojes (``t_ms`` del enq y
-    ``tick_ms`` leido, ambos obligatorios), sin act_reset /
-    act_scene_apply / act_behaviour_run aceptados entre la lectura y
-    el ancla, y con todo act_behaviour_run anterior sobre el actor ya
-    terminado antes de la lectura. La terminacion se acredita con su
-    coleccion terminal (job_read en done/stopped/failed, mismo peer e
-    instancia, end_tick_ms < tick_ms de la lectura) o con un job_stop
-    del mismo peer e instancia, posterior al arranque, con resultado
-    done y state stopped. Sin los relojes necesarios no hay lectura.
+    ``tick_ms`` leido, ambos obligatorios). Todo ``act_behaviour_run``
+    aceptado sobre el actor entre la lectura y el ancla invalida la
+    lectura, aunque ya haya terminado; tambien la invalidan un
+    ``act_reset`` o un ``act_scene_apply`` aceptados en ese tramo.
+    Una lectura posterior a un trabajo acredita la posicion si su
+    ``tick_ms`` es mayor que el ``end_tick_ms`` del trabajo, sin
+    exigir que sus paginas se hayan recogido antes en el bridge; la
+    terminacion se acredita tambien con un ``job_stop`` aceptado.
+    La fila final de la coleccion terminal de un trabajo del actor
+    acredita su posicion, con su ``tick_ms`` y el mismo peer,
+    instancia y actor. Sin posicion vigente no hay lectura: quien
+    llama devuelve ``missing``, nunca compara contra una obsoleta.
     """
     if not isinstance(actor_id, str) or not actor_id:
         return None
@@ -985,14 +1085,13 @@ def _accredited_pos_at(idx, peer, inst, actor_id, anchor_seq, anchor_t, anchor_t
     def _terminated_before(b_id, b_enq, reading_seq, reading_tick):
         b_seq = b_enq.get("_seq")
         for e_id, e_enq in idx["enq"].items():
-            e_seq = e_enq.get("_seq")
-            if not isinstance(e_seq, int) or e_seq >= reading_seq:
-                continue
             if e_enq.get("peer") != peer or e_enq.get("inst") != inst:
                 continue
             if _arg_str(e_enq.get("args") or {}, "job") != b_id:
                 continue
             if e_enq.get("verb") == "job_read":
+                # r11-2: las paginas pueden recogerse despues de la
+                # lectura; manda el end_tick_ms frente a su tick_ms.
                 p, _perr = _done_payload(idx, e_id)
                 if p is None or p["str"].get("state") not in ("done", "stopped", "failed"):
                     continue
@@ -1000,6 +1099,9 @@ def _accredited_pos_at(idx, peer, inst, actor_id, anchor_seq, anchor_t, anchor_t
                 if end_tick is not None and reading_tick is not None and end_tick < reading_tick:
                     return True
             elif e_enq.get("verb") == "job_stop":
+                e_seq = e_enq.get("_seq")
+                if not isinstance(e_seq, int) or e_seq >= reading_seq:
+                    continue
                 if not isinstance(b_seq, int) or e_seq <= b_seq:
                     continue
                 body, _bev, _tech = _result(idx, e_id)
@@ -1010,8 +1112,8 @@ def _accredited_pos_at(idx, peer, inst, actor_id, anchor_seq, anchor_t, anchor_t
                     return True
         return False
 
-    invalid_seq = -1
-    best = None
+    invalidators = []
+    candidates = []
     for op_id, enq in idx["enq"].items():
         seq = enq.get("_seq")
         if not isinstance(seq, int) or seq >= anchor_seq:
@@ -1022,19 +1124,27 @@ def _accredited_pos_at(idx, peer, inst, actor_id, anchor_seq, anchor_t, anchor_t
         if verb in ("act_reset", "act_scene_apply"):
             payload, _err = _done_payload(idx, op_id)
             if payload is not None:
-                invalid_seq = max(invalid_seq, seq)
+                invalidators.append(seq)
         elif verb == "act_behaviour_run":
             if _arg_str(enq.get("args") or {}, "actor_id") != actor_id:
                 continue
             payload, _err = _done_payload(idx, op_id)
-            if payload is not None:
-                # Para el ancla del stage (r10-8): un trabajo ya
-                # terminado antes del stage no invalida la lectura;
-                # el que sigue en marcha o sin acreditar, si.
-                if allow_terminated_behaviour and _terminated_before(
-                        op_id, enq, anchor_seq, anchor_tick):
-                    continue
-                invalid_seq = max(invalid_seq, seq)
+            if payload is None:
+                continue
+            invalidators.append(seq)
+            term = _terminal_behaviour_job(idx, op_id, peer, inst)
+            if term is None or not term["rows"]:
+                continue
+            # La coleccion terminal tiene que haberse leido antes del
+            # ancla en el orden del bridge para acreditar su fila final.
+            if not isinstance(term.get("_last_page_seq"), int) or term["_last_page_seq"] >= anchor_seq:
+                continue
+            last = term["rows"][-1]
+            x, y, z = _pos3(last)
+            last_tick = _num(last, "tick_ms")
+            if None in (x, y, z) or last_tick is None or last_tick > anchor_tick:
+                continue
+            candidates.append((seq, op_id, x, y, z))
         elif verb == "act_observe":
             payload, _err = _done_payload(idx, op_id)
             if payload is None:
@@ -1056,9 +1166,18 @@ def _accredited_pos_at(idx, peer, inst, actor_id, anchor_seq, anchor_t, anchor_t
                     continue
                 x, y, z = _num(row, "x_m"), _num(row, "y_m"), _num(row, "z_m")
                 if None not in (x, y, z):
-                    if best is None or seq >= best[0]:
-                        best = (seq, x, y, z)
-    if best is None or best[0] <= invalid_seq:
+                    candidates.append((seq, op_id, x, y, z))
+    best = None
+    for seq, op_id, x, y, z in candidates:
+        if any(seq < inv for inv in invalidators):
+            # El propio trabajo no invalida a su fila final.
+            own = [inv for inv in invalidators if inv == seq]
+            later = [inv for inv in invalidators if inv > seq]
+            if later or not own:
+                continue
+        if best is None or seq >= best[0]:
+            best = (seq, x, y, z)
+    if best is None:
         return None
     return best[1], best[2], best[3]
 
@@ -1262,40 +1381,116 @@ def _eval_s3_02(scen_rows, idx, fixtures=None, build=None):
     _lp = (lx, ly, lz)
     _fp = (px, py, pz)
 
+    # r11-1: tolerancia de cuantizacion float32 de las coordenadas
+    # (del orden de 0,5 mm a 4540 m), no 1e-9.
+    _qtol = 0.0006
+    _spheres = ((_lp, _r_l), (_fp, _r_f), (_mark, 1.5))
+
     def _feasible(p):
-        return (_dist3(*p, *_mark) <= 1.5 + 1e-9
-                and _dist3(*p, *_lp) <= _r_l + 1e-9
-                and _dist3(*p, *_fp) <= _r_f + 1e-9)
+        return all(_dist3(*p, *c) <= r + _qtol for c, r in _spheres)
 
     def _drift(p):
         return max(_dist3(x, y, z, *p) for x, y, z in win_pos)
 
-    import random as _random
-    _rng = _random.Random(20261117)
-    _cands = [_fp, _mark]
-    _cands += list(win_pos)
-    for _i in range(41):
-        _t = _i / 40.0
-        _cands.append((_lp[0] + _t * (_fp[0] - _lp[0]),
-                       _lp[1] + _t * (_fp[1] - _lp[1]),
-                       _lp[2] + _t * (_fp[2] - _lp[2])))
-    for _i in range(900):
-        # Punto determinista en la bola de 1,5 m alrededor de la marca.
-        _u, _v, _w = _rng.uniform(-1, 1), _rng.uniform(-1, 1), _rng.uniform(-1, 1)
-        _n = math.sqrt(_u * _u + _v * _v + _w * _w)
-        if _n < 1e-9 or _n > 1.0:
-            continue
-        _r = 1.5 * (_rng.random() ** (1.0 / 3.0)) / _n
-        _cands.append((_mark[0] + _u * _r, _mark[1] + _v * _r, _mark[2] + _w * _r))
+    def _sub(a, b):
+        return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+
+    def _on_sphere(centre, radius, query, far):
+        d = _sub(query, centre)
+        n = math.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2])
+        if n < 1e-12:
+            return (centre[0] + radius, centre[1], centre[2])
+        s = -radius / n if far else radius / n
+        return (centre[0] + d[0] * s, centre[1] + d[1] * s, centre[2] + d[2] * s)
+
+    # Candidatos analiticos del conjunto compatible: centros, punto de
+    # la cuerda L-F, puntos de cada esfera mas cercanos/lejanos a cada
+    # punto relevante, circulos de interseccion de cada par de esferas
+    # (puntos mas cercanos/lejanos a cada consulta) y los puntos de
+    # interseccion de las tres esferas. El minimo y el maximo de la
+    # deriva sobre la interseccion estan en esos puntos o se afinan
+    # desde ellos; no se muestrea el volumen.
+    _queries = list(win_pos) + [_lp, _fp, _mark,
+                                tuple(sum(p[i] for p in win_pos) / len(win_pos) for i in range(3))]
+    _cands = [_lp, _fp, _mark] + list(win_pos)
+    _d_lf = _dist3(*_lp, *_fp)
+    if _d_lf > 1e-12:
+        _t = _r_l / _d_lf
+        _cands.append(tuple(_lp[i] + _t * (_fp[i] - _lp[i]) for i in range(3)))
+        _t = 1.0 - _r_f / _d_lf
+        _cands.append(tuple(_lp[i] + _t * (_fp[i] - _lp[i]) for i in range(3)))
+    for _ci, (_centre, _radius) in enumerate(_spheres):
+        for _q in _queries:
+            _cands.append(_on_sphere(_centre, _radius, _q, False))
+            _cands.append(_on_sphere(_centre, _radius, _q, True))
+        for _cj, (_ocentre, _oradius) in enumerate(_spheres):
+            if _cj <= _ci:
+                continue
+            _axis = _sub(_ocentre, _centre)
+            _d = math.sqrt(sum(v * v for v in _axis))
+            if _d < 1e-12 or _d > _radius + _oradius + _qtol or _d < abs(_radius - _oradius) - _qtol:
+                continue
+            _a = (_radius * _radius - _oradius * _oradius + _d * _d) / (2.0 * _d)
+            _h2 = _radius * _radius - _a * _a
+            if _h2 < -_qtol:
+                continue
+            _h = math.sqrt(max(_h2, 0.0))
+            _cc = tuple(_centre[i] + _a * _axis[i] / _d for i in range(3))
+            if _h < 1e-12:
+                _cands.append(_cc)
+                continue
+            _u = tuple(v / _d for v in _axis)
+            _ref = (1.0, 0.0, 0.0) if abs(_u[0]) < 0.9 else (0.0, 1.0, 0.0)
+            _v = (_u[1] * _ref[2] - _u[2] * _ref[1], _u[2] * _ref[0] - _u[0] * _ref[2],
+                  _u[0] * _ref[1] - _u[1] * _ref[0])
+            _vn = math.sqrt(sum(v * v for v in _v))
+            _v = tuple(v / _vn for v in _v)
+            _w = (_u[1] * _v[2] - _u[2] * _v[1], _u[2] * _v[0] - _u[0] * _v[2],
+                  _u[0] * _v[1] - _u[1] * _v[0])
+            for _q in _queries:
+                _rel = _sub(_q, _cc)
+                _along = (_rel[0] * _v[0] + _rel[1] * _v[1] + _rel[2] * _v[2],
+                          _rel[0] * _w[0] + _rel[1] * _w[1] + _rel[2] * _w[2])
+                _an = math.hypot(_along[0], _along[1])
+                if _an < 1e-12:
+                    continue
+                for _sgn in (1.0, -1.0):
+                    _cands.append(tuple(_cc[i] + _sgn * _h * (_along[0] * _v[i] + _along[1] * _w[i]) / _an
+                                        for i in range(3)))
+    # Puntos comunes a las tres esferas (sistema lineal + cuadratica).
+    (_c0, _r0), (_c1, _r1), (_c2, _r2) = _spheres
+    _e1 = _sub(_c1, _c0)
+    _e2 = _sub(_c2, _c0)
+    _b1 = (_r0 * _r0 - _r1 * _r1 + sum(v * v for v in _c1) - sum(v * v for v in _c0)) / 2.0
+    _b2 = (_r0 * _r0 - _r2 * _r2 + sum(v * v for v in _c2) - sum(v * v for v in _c0)) / 2.0
+    _nrm = (_e1[1] * _e2[2] - _e1[2] * _e2[1], _e1[2] * _e2[0] - _e1[0] * _e2[2],
+            _e1[0] * _e2[1] - _e1[1] * _e2[0])
+    _nn = sum(v * v for v in _nrm)
+    if _nn > 1e-18:
+        _det = _nn
+        _base = tuple(((_b1 * (_e2[1] * _nrm[2] - _e2[2] * _nrm[1])
+                        + _b2 * (_nrm[1] * _e1[2] - _nrm[2] * _e1[1])) / _det,
+                       (_b1 * (_e2[2] * _nrm[0] - _e2[0] * _nrm[2])
+                        + _b2 * (_nrm[2] * _e1[0] - _nrm[0] * _e1[2])) / _det,
+                       (_b1 * (_e2[0] * _nrm[1] - _e2[1] * _nrm[0])
+                        + _b2 * (_nrm[0] * _e1[1] - _nrm[1] * _e1[0])) / _det))
+        _rel0 = _sub(_base, _c0)
+        _qa = _nn
+        _qb = 2.0 * sum(_rel0[i] * _nrm[i] for i in range(3))
+        _qc = sum(v * v for v in _rel0) - _r0 * _r0
+        _disc = _qb * _qb - 4.0 * _qa * _qc
+        if _disc >= -_qtol:
+            _sq = math.sqrt(max(_disc, 0.0))
+            for _sgn in (1.0, -1.0):
+                _tt = (-_qb + _sgn * _sq) / (2.0 * _qa)
+                _cands.append(tuple(_base[i] + _tt * _nrm[i] for i in range(3)))
     _feas = [p for p in _cands if _feasible(p)]
-    if not _feas:
-        return _miss("S3-02", "settle_anchor_ambiguous")
 
     def _refine(p0, want_max):
-        p = list(p0)
+        p = [float(v) for v in p0]
         step = 0.25
         best = _drift(p)
-        while step > 1e-4:
+        while step > 1e-5:
             improved = False
             for axis in range(3):
                 for sign in (1.0, -1.0):
@@ -1311,13 +1506,45 @@ def _eval_s3_02(scen_rows, idx, fixtures=None, build=None):
                 step *= 0.5
         return best
 
+    # Conjunto sin cota de velocidad: el primer cruce de 1,5 m esta en
+    # la esfera de la marca. La velocidad de cuerdas es una cota
+    # inferior de la real, asi que solo este conjunto puede dar fail.
+    def _refine_sphere(p0):
+        p = [float(v) for v in p0]
+        step = 0.25
+        best = _drift(p)
+        while step > 1e-5:
+            improved = False
+            for axis in range(3):
+                for sign in (1.0, -1.0):
+                    q = list(p)
+                    q[axis] += sign * step
+                    q = _on_sphere(_mark, 1.5, tuple(q), False)
+                    val = _drift(q)
+                    if val < best - 1e-12:
+                        p, best, improved = list(q), val, True
+            if not improved:
+                step *= 0.5
+        return best
+
+    _sphere_cands = [_on_sphere(_mark, 1.5, q, False) for q in _queries]
+    _cross_min = min(_refine_sphere(p) for p in _sphere_cands)
+
+    if not _feas:
+        # Un conjunto calculado vacio no es ambiguedad: el P_settle
+        # real existe fuera de la cota de cuerdas.
+        if _cross_min >= 0.5:
+            return _fail("S3-02", f"settle_drift:{_cross_min:.6f}")
+        return _miss("S3-02", "settle_anchor_ambiguous")
     _scored = sorted((_drift(p), p) for p in _feas)
     observed_drift = min([_scored[0][0]] + [_refine(p, False) for _v, p in _scored[:4]])
     worst_drift = max([_scored[-1][0]] + [_refine(p, True) for _v, p in _scored[-4:]])
     if _boundary(observed_drift):
         return _miss("S3-02", "quantization_boundary")
     if observed_drift >= 0.5:
-        return _fail("S3-02", f"settle_drift:{observed_drift:.6f}")
+        if _cross_min >= 0.5:
+            return _fail("S3-02", f"settle_drift:{observed_drift:.6f}")
+        return _miss("S3-02", "settle_anchor_ambiguous")
     if worst_drift >= 0.5 or _boundary(worst_drift):
         return _miss("S3-02", "settle_anchor_ambiguous")
     reported = _num(jrows[-1], "settle_max_drift_m")
@@ -1678,10 +1905,11 @@ def _eval_s3_04(scen_rows, idx, fixtures):
             return _fail("S3-04", f"{key}:finish_too_late")
         if any(_text(row, "emote_state") == "terminado" and _num(row, "raw_p_canceled_b") != 0.0 for row in jrows):
             return _fail("S3-04", f"{key}:terminated_but_canceled")
-    # r10-10: contador global del callback, por orden de enq.
-    _viol = _cb_counter_violation([r for _s, r in sorted(_cb_reqs_04)])
+    # r11-4/5: historia unica del contador, particionada por (peer, inst).
+    _viol = _cb_check_for(scen_rows, idx, "S3-04")
     if _viol:
-        return _fail("S3-04", _viol)
+        _kind, _detail = _viol
+        return _miss("S3-04", _detail) if _kind == "missing" else _fail("S3-04", _detail)
     return _pass("S3-04")
 
 
@@ -1930,8 +2158,7 @@ def _combat_stage_check(idx, job, fixtures, expected_dist, inf_point=None):
         _p0 = _accredited_pos_at(
             idx, job.get("peer"), job.get("inst"), actor, _stage_seq,
             _num(found_enq, "t_ms") if found_enq else None,
-            _num(job["meta"]["num"], "start_tick_ms"),
-            allow_terminated_behaviour=True)
+            _num(job["meta"]["num"], "start_tick_ms"))
         if _p0 is None:
             return None, "combat_stage_unanchored"
         if abs(_dist(_p0[0], _p0[2], _ix, _iz) - init_dist) > COMBAT_DIST_TOL_M:
@@ -2141,21 +2368,26 @@ def _eval_s3_07(scen_rows, idx, fixtures=None):
                 _num(row, "raw_p_canceled_b") == 0.0
                 or _text(row, "observed_end_cause") == "cb_normal"):
             return _fail("S3-07", "terminated_under_combat")
-    # r10-5 (brief:171,117-118): todo callback iniciado de la peticion
-    # necesita despues su OnFinish(true), con raw=1 y cb_canceled; el
-    # fin se busca desde la fila de inicio incluida, porque started_b
-    # ya vale 1 en la fila que trae el OnFinish. El fin de uno no
-    # acredita la ausencia de otro activo.
-    started = []
+    # r11-6 (brief:171; r10-5): todo callback iniciado necesita su
+    # OnFinish(true) en su ULTIMA fila con started_b=1 o despues; un
+    # callback que termina y vuelve a estar en curso no queda cerrado
+    # por el primer fin. En la rama con inicio, la ultima fila tampoco
+    # puede tener un callback activo.
+    last_started = {}
     for pos, row in enumerate(jrows):
         sb = _started_b(row)
         if sb is None:
             return _miss("S3-07", "missing_columns")
         if sb:
-            cb = _num(row, "cb_inst_id")
-            if cb not in [c for _p, c in started]:
-                started.append((pos, cb))
+            last_started[_num(row, "cb_inst_id")] = pos
+    started = [(pos, cb) for cb, pos in last_started.items()]
     if started:
+        _playing = _num(jrows[-1], "em_is_playing_b")
+        _present = _num(jrows[-1], "em_cb_present_b")
+        if _playing is None or _present is None:
+            return _miss("S3-07", "missing_columns")
+        if _playing != 0.0 or _present != 0.0:
+            return _miss("S3-07", "started_without_finish")
         for spos, scb in started:
             finished = False
             for row in jrows[spos:]:
@@ -2175,6 +2407,11 @@ def _eval_s3_07(scen_rows, idx, fixtures=None):
         return _fail("S3-07", "no_rejected_or_exhausted_state")
     if _num(accepted[-1], "raw_p_canceled_b") == 0.0:
         return _fail("S3-07", "raw_p_canceled_zero")
+    # r11-5: S3-07 tambien entra en la historia unica del contador.
+    _viol = _cb_check_for(scen_rows, idx, "S3-07")
+    if _viol:
+        _kind, _detail = _viol
+        return _miss("S3-07", _detail) if _kind == "missing" else _fail("S3-07", _detail)
     return _pass("S3-07")
 
 
@@ -2345,6 +2582,74 @@ def _stop_chain(idx, srow, job, merged_rows):
     return True, ""
 
 
+def _actor_substituted(idx, job, case, arg_actor):
+    """r11-7: sustitucion del actor en toda la ventana de identidad.
+
+    La ventana va del arranque del trabajo al fin de su
+    ``post_stop_watch`` (el ultimo ``tick_ms`` de su coleccion
+    terminal); en ``never_starts`` la vigilancia es el propio trabajo
+    o su ``post_stop_watch`` posterior del mismo actor. Un
+    ``act_reset`` aceptado, o un ``act_scene_apply`` que recrea al
+    actor, entre el arranque y el arranque de la vigilancia (orden
+    del bridge) o con su enq dentro de la ventana de ticks, invalida
+    la quietud del actor original."""
+    job_seq = (idx["enq"].get(job.get("start_id") or "") or {}).get("_seq")
+    if not isinstance(job_seq, int):
+        return False
+    watch = case.get("post")
+    if watch is None:
+        best_seq = None
+        for oid, enq in idx["enq"].items():
+            seq = enq.get("_seq")
+            if not isinstance(seq, int) or seq <= job_seq:
+                continue
+            if enq.get("verb") != "act_emote_run":
+                continue
+            if enq.get("peer") != job.get("peer") or enq.get("inst") != job.get("inst"):
+                continue
+            if _arg_str(enq.get("args") or {}, "test_case") != "post_stop_watch":
+                continue
+            if _arg_str(enq.get("args") or {}, "actor_id") != arg_actor:
+                continue
+            payload, _err = _done_payload(idx, oid)
+            if payload is None:
+                continue
+            cand = _terminal_behaviour_job(idx, oid, job.get("peer"), job.get("inst"))
+            if cand is not None and (best_seq is None or seq < best_seq):
+                best_seq = seq
+                watch = cand
+    watch_rows = list(watch["rows"]) if watch is not None else list(job["rows"])
+    ticks = [t for t in (_num(r, "tick_ms") for r in watch_rows) if t is not None]
+    last_tick = max(ticks) if ticks else None
+    start_tick = _num(job["meta"]["num"], "start_tick_ms")
+    watch_seq = None
+    if watch is not None:
+        watch_seq = (idx["enq"].get(watch.get("start_id") or "") or {}).get("_seq")
+    for oid, enq in idx["enq"].items():
+        seq = enq.get("_seq")
+        if not isinstance(seq, int) or seq <= job_seq:
+            continue
+        if enq.get("peer") != job.get("peer") or enq.get("inst") != job.get("inst"):
+            continue
+        verb = enq.get("verb")
+        if verb not in ("act_reset", "act_scene_apply"):
+            continue
+        payload, _err = _done_payload(idx, oid)
+        if payload is None:
+            continue
+        if verb == "act_scene_apply":
+            actors = _arg_col_values(enq.get("args") or {}, "actor_id")
+            if not actors or arg_actor not in actors:
+                continue
+        between = isinstance(watch_seq, int) and seq < watch_seq
+        enq_t = _num(enq, "t_ms")
+        during = (enq_t is not None and start_tick is not None and last_tick is not None
+                  and start_tick <= enq_t <= last_tick)
+        if between or during:
+            return True
+    return False
+
+
 def _case_link_check(idx, srow, case, kind):
     """test_case del trabajo, post_stop_watch posterior y mismo actor."""
     job = case["job"]
@@ -2354,6 +2659,9 @@ def _case_link_check(idx, srow, case, kind):
     arg_actor = _arg_str(job["args"], "actor_id")
     if scen_actor is not None and arg_actor is not None and scen_actor != arg_actor:
         return False, "actor_arg_mismatch"
+    if kind in ("cancel_before_start", "cancel_after_start", "never_starts"):
+        if _actor_substituted(idx, job, case, arg_actor):
+            return None, "actor_substituted"
     if kind in ("cancel_before_start", "cancel_after_start"):
         post = case.get("post")
         if post is None:
@@ -2674,8 +2982,10 @@ def _eval_s3_08(scen_rows, idx):
                     return _fail("S3-08", f"{kind}:stale_callback_attributed")
             if any(_text(row, "emote_state") == "terminado" for row in jrows):
                 return _fail("S3-08", f"{kind}:terminated")
-    if _cb_counter_violation([r for _s, r in sorted(_cb_reqs_08)]):
-        return _fail("S3-08", "callback_counter")
+    _viol = _cb_check_for(scen_rows, idx, "S3-08")
+    if _viol:
+        _kind, _detail = _viol
+        return _miss("S3-08", _detail) if _kind == "missing" else _fail("S3-08", _detail)
     return _pass("S3-08")
 
 
@@ -2822,8 +3132,10 @@ def _eval_s3_09(scen_rows, idx):
             return _miss("S3-09", f"{kind}:missing_last_tick")
         if last_tick - cleanup_tick < QUIET_MIN_MS:
             return _fail("S3-09", f"{kind}:quiet_window_short")
-    if _cb_counter_violation([r for _s, r in sorted(_cb_reqs_09)]):
-        return _fail("S3-09", "callback_counter")
+    _viol = _cb_check_for(scen_rows, idx, "S3-09")
+    if _viol:
+        _kind, _detail = _viol
+        return _miss("S3-09", _detail) if _kind == "missing" else _fail("S3-09", _detail)
     return _pass("S3-09")
 
 
@@ -3080,18 +3392,32 @@ def _actor_resource_checks(scen_rows, idx):
     terminal legible cuenta como intervalo abierto hasta el final de
     la evidencia, nunca como ausencia de conflicto.
     """
-    # r10-3: cualquier fila de escenario fuera de los pares (check, kind)
-    # conocidos da missing/unknown_scenario_row; solo los start de esas
-    # filas eximen de job_unread.
+    # r11-3: el post_watch_start_op_id solo se exime en los kinds que
+    # lo consumen (cancel_before_start, cancel_after_start y
+    # never_starts de S3-08 y S3-09). En cualquier otra fila conocida,
+    # un post_watch_* da missing/unknown_scenario_row.
+    post_consumers = frozenset({
+        ("S3-08", "cancel_before_start"), ("S3-08", "cancel_after_start"),
+        ("S3-08", "never_starts"),
+        ("S3-09", "cancel_before_start"), ("S3-09", "cancel_after_start"),
+        ("S3-09", "never_starts"),
+    })
     for row in scen_rows:
-        if (row.get("check"), row.get("kind")) not in KNOWN_SCENARIO_PAIRS:
+        pair = (row.get("check"), row.get("kind"))
+        if pair not in KNOWN_SCENARIO_PAIRS:
+            return False, "unknown_scenario_row"
+        if pair not in post_consumers and (
+                row.get("post_watch_start_op_id") is not None
+                or row.get("post_watch_page_op_ids") is not None):
             return False, "unknown_scenario_row"
     intervals = []
     scen_actor_by_start = {}
     scen_pages_by_start = {}
     exempt_starts = set()
     for row in scen_rows:
-        for sid_key in ("start_op_id", "post_watch_start_op_id"):
+        pair = (row.get("check"), row.get("kind"))
+        sid_keys = ("start_op_id", "post_watch_start_op_id") if pair in post_consumers else ("start_op_id",)
+        for sid_key in sid_keys:
             sid = row.get(sid_key)
             if isinstance(sid, str) and isinstance(row.get("actor_id"), str):
                 scen_actor_by_start[sid] = row["actor_id"]
@@ -3101,7 +3427,7 @@ def _actor_resource_checks(scen_rows, idx):
         if isinstance(sid, str) and isinstance(row.get("page_op_ids"), list):
             scen_pages_by_start[sid] = list(row["page_op_ids"])
         psid = row.get("post_watch_start_op_id")
-        if isinstance(psid, str) and isinstance(row.get("post_watch_page_op_ids"), list):
+        if pair in post_consumers and isinstance(psid, str) and isinstance(row.get("post_watch_page_op_ids"), list):
             scen_pages_by_start[psid] = list(row["post_watch_page_op_ids"])
     for start_id, enq in idx["enq"].items():
         if enq.get("verb") not in ("act_behaviour_run", "act_emote_run"):
