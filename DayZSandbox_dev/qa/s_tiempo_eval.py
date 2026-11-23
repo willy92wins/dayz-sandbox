@@ -1893,15 +1893,29 @@ def _cadence_sequence(cad: dict) -> list[float]:
     return seq
 
 
+def _cadence_us(t_ms) -> int | float:
+    """Ronda 11 (hallazgo 1 de Sol sobre 1b3c34c, LAST_sol_s_tiempo_conf9.md): un t_ms de la cadencia en microsegundos
+    enteros, la resolucion del puente, que sella round((monotonic_ns - t0) / 1e6, 3) (bridge_qa.py:329). Un sello mas
+    fino se redondea al microsegundo. Asi dos limites que coinciden en microsegundos son iguales, sin el error de la
+    aproximacion binaria del float. Un valor no finito se devuelve tal cual, como float: sus comparaciones con enteros
+    dan lo mismo que antes en float."""
+    x = float(t_ms)
+    if not math.isfinite(x):
+        return x
+    us = x * 1000.0
+    return round(us) if math.isfinite(us) else round(x) * 1000
+
+
 def _cadence_gap_detail(cad: dict) -> str:
     """Ronda 8 (Sol 2: una consulta que falta da missing, nunca pass): primer hueco de la secuencia inicio (resultado de
     env_watch_start), consultas en running, primera terminal que pasa de 5000 ms y la tolerancia de encolado. El detalle
-    dice cuantas consultas acreditadas van antes del hueco (0: desde el arranque del trabajo)."""
-    limit = _RUNNING_READ_CADENCE_MS + _RUNNING_READ_ENQUEUE_TOL_MS
+    dice cuantas consultas acreditadas van antes del hueco (0: desde el arranque del trabajo). Ronda 11: los t_ms se
+    comparan en microsegundos enteros (_cadence_us), asi que un hueco de 6000 ms justos no pasa del limite."""
+    limit = _cadence_us(_RUNNING_READ_CADENCE_MS) + _cadence_us(_RUNNING_READ_ENQUEUE_TOL_MS)
     seq = _cadence_sequence(cad)
     if cad["terminal_enq_t_ms"] is None:
         return f"running_job_read_cadence_gap_after_{len(cad['running'])}"
-    points = ([float(cad["start_t_ms"])] if cad["start_t_ms"] is not None else []) + seq
+    points = [_cadence_us(t) for t in ([cad["start_t_ms"]] if cad["start_t_ms"] is not None else []) + seq]
     offset = 0 if cad["start_t_ms"] is not None else 1
     for i in range(1, len(points)):
         if points[i] - points[i - 1] > limit:
@@ -1947,8 +1961,18 @@ def _cadence_deadline_detail(cad: dict) -> str:
     asignacion de consultas a vencimientos, las phi validas son la interseccion de los intervalos [e - 5000 k - tol,
     e - 5000 k + tol] con [S, S + 5000 + tol] y con el tramo en que el numero de vencimientos exigidos no cambia (cambia
     en phi = encolado terminal - tol - 5000 k). Si esa interseccion no es vacia, contiene su extremo inferior, que es S
-    o uno de esos puntos. Basta, pues, con probar cada extremo que cae en [S, S + 5000 + tol], con aritmetica exacta:
-    Fraction convierte cada t_ms sin redondeo.
+    o uno de esos puntos. Basta, pues, con probar cada extremo que cae en [S, S + 5000 + tol], con aritmetica exacta en
+    microsegundos enteros.
+
+    Ronda 11 (hallazgo 1 de Sol sobre 1b3c34c, LAST_sol_s_tiempo_conf9.md): toda la cadencia (la cota de la primera
+    consulta, la serie de la r9, la busqueda de phi y el criterio de fin) compara los t_ms en microsegundos enteros, la
+    resolucion del puente (bridge_qa.py:329, round(..., 3)); un sello mas fino se redondea al microsegundo
+    (_cadence_us). La r10 los pasaba a Fraction desde el float, que conserva la aproximacion binaria y separa dos
+    limites que coinciden en microsegundos: en diag, con el primer plazo en S + 4900, la consulta 30 a +1050 ms y +0,002
+    ms en todos los t_ms del puente, la 3 (15957.002) y la 30 (152957.002) fijan la misma phi, 6957.002, en el borde de
+    sus ventanas, y daba missing (running_job_read_cadence_gap_after_3): un INCONCLUSO falso. Los operadores no cambian
+    de sentido: un empate exacto en microsegundos se trata como uno de sellos enteros (las ventanas y el primer periodo
+    son cerrados, y no se exige el vencimiento cuya ventana se cierra justo en el encolado terminal).
 
     La tolerancia es la de la r8 (_RUNNING_READ_ENQUEUE_TOL_MS, 1000 ms: la cota de un frame del brief, slice_max_dt_ms
     <= 1000, ENV-02(c), :143), por vencimiento. Cubre el retraso con que el runner despierta y encola, y que las ayudas
@@ -1958,43 +1982,43 @@ def _cadence_deadline_detail(cad: dict) -> str:
     (_cadence_gap_detail) se sigue aplicando."""
     start = cad.get("start_t_ms")
     term = cad.get("terminal_enq_t_ms")
-    enqs = [float(m[2]) for m in cad["running"]]
+    enqs = [_cadence_us(m[2]) for m in cad["running"]]
     if start is None or term is None or not enqs or not math.isfinite(float(term)):
         return ""
-    tol = _RUNNING_READ_ENQUEUE_TOL_MS
-    period = _RUNNING_READ_CADENCE_MS
+    # Ronda 11: todo en microsegundos enteros (_cadence_us), los t_ms y las dos constantes.
+    tol = _cadence_us(_RUNNING_READ_ENQUEUE_TOL_MS)
+    period = _cadence_us(_RUNNING_READ_CADENCE_MS)
+    start_us, end = _cadence_us(start), _cadence_us(term)
     first = enqs[0]
-    if first - float(start) > period + tol:
+    if first - start_us > period + tol:
         return "running_job_read_cadence_gap_after_0"
     # La serie de la r9 (phi = e_1), con su mismo calculo: si cubre cada vencimiento, pass; si no, da el detalle.
     detail = ""
     k = 1
     while True:
         due = first + period * k
-        if due + tol >= float(term):
+        if due + tol >= end:
             break
         if not any(due - tol <= e <= due + tol for e in enqs):
             detail = f"running_job_read_cadence_gap_after_{sum(1 for e in enqs if e < due - tol)}"
             break
         k += 1
-    if not detail or not math.isfinite(float(start)) or not all(math.isfinite(e) for e in enqs):
+    if not detail or not math.isfinite(start_us) or not all(math.isfinite(e) for e in enqs):
         return detail
-    # Ronda 10: otra fase comun en [S, S + 5000 + tol], probada en los extremos de los intervalos, sin redondeo.
-    from fractions import Fraction
+    # Ronda 10: otra fase comun en [S, S + 5000 + tol], probada en los extremos de los intervalos, sin redondeo. Ronda
+    # 11: con enteros; a // b es el suelo exacto de a / b, y -((-a) // b), el techo.
+    q = sorted(enqs)
+    lo = start_us
+    hi = lo + period + tol
 
-    q = sorted(Fraction(e) for e in enqs)
-    p_f, tol_f, end_f = Fraction(period), Fraction(tol), Fraction(float(term))
-    lo = Fraction(float(start))
-    hi = lo + p_f + tol_f
-
-    def every_deadline_has_its_read(phi: Fraction) -> bool:
+    def every_deadline_has_its_read(phi: int) -> bool:
         i = 0
         n = 0
-        while phi + p_f * n + tol_f < end_f:
-            due_f = phi + p_f * n
-            while i < len(q) and q[i] < due_f - tol_f:
+        while phi + period * n + tol < end:
+            due_n = phi + period * n
+            while i < len(q) and q[i] < due_n - tol:
                 i += 1
-            if i == len(q) or q[i] > due_f + tol_f:
+            if i == len(q) or q[i] > due_n + tol:
                 return False
             i += 1  # la consulta de este vencimiento no sirve a otro
             n += 1
@@ -2002,10 +2026,10 @@ def _cadence_deadline_detail(cad: dict) -> str:
 
     cands = {lo, hi}
     for e in q:
-        for n in range(max(0, math.ceil((e - tol_f - hi) / p_f)), math.floor((e + tol_f - lo) / p_f) + 1):
-            cands.update(c for c in (e - p_f * n - tol_f, e - p_f * n + tol_f) if lo <= c <= hi)
-    for n in range(max(0, math.ceil((end_f - tol_f - hi) / p_f)), math.floor((end_f - tol_f - lo) / p_f) + 1):
-        c = end_f - tol_f - p_f * n
+        for n in range(max(0, -((hi - e + tol) // period)), (e + tol - lo) // period + 1):
+            cands.update(c for c in (e - period * n - tol, e - period * n + tol) if lo <= c <= hi)
+    for n in range(max(0, -((hi - end + tol) // period)), (end - tol - lo) // period + 1):
+        c = end - tol - period * n
         if lo <= c <= hi:
             cands.add(c)
     if any(every_deadline_has_its_read(phi) for phi in sorted(cands)):

@@ -3171,6 +3171,86 @@ def _r10_phase_change(at: int, size: float, steps: int = 1):
     return lambda j: 0.0 if j < at else size * min(steps, j - at + 1) / steps
 
 
+# --- Ayudas de la ronda 11 ---
+
+
+def _r11_shift_bridge_clock(pdir: Path, shift_ms: float) -> None:
+    """Ronda 11 (hallazgo 1 de Sol sobre 1b3c34c): corre shift_ms el reloj del bridge, con el redondeo al us con que
+    sella el puente (round(..., 3), bridge_qa.py:329): los t_ms de bridge.jsonl y los h_ms de scenario.jsonl, que son el
+    mismo reloj (PartContext.now_h_ms() es bridge.now_ms()). Su origen es libre. Con una fraccion de ms que no se
+    representa en binario (0,002 ms), los sellos dejan de ser enteros, y dos limites que coinciden en us pueden no
+    coincidir en float."""
+    for name, key in (("bridge.jsonl", "t_ms"), ("scenario.jsonl", "h_ms")):
+        path = pdir / "samples" / name
+        rows = f03_common.read_jsonl(path)
+        for r in rows:
+            if isinstance(r.get(key), (int, float)) and not isinstance(r.get(key), bool):
+                r[key] = round(float(r[key]) + shift_ms, 3)
+        _write_jsonl(path, rows)
+
+
+def _r11_partida(pdir: Path, build: str, offsets, shift_ms: float) -> tuple[dict, dict]:
+    """Ronda 11: parte de _r10_partida (S1 a 10 fps, el runner de plazo fijo con una sola orden en vuelo y las paginas
+    terminales con el end_tick_ms de FINAL) con la consulta j encolada en S + offsets(j) ms, S el resultado de
+    env_watch_start, y despues el reloj corrido shift_ms (_r11_shift_bridge_clock). La primera consulta que cae en el
+    frame de FINAL o despues es la terminal: en estas partes, la primera encolada despues de S + 299893 ms (S en 2007 y
+    FINAL en el tick 302000, antes de correr el reloj)."""
+    ops, reads = _r10_partida(pdir, build, first_after_ms=0.0, jitter_ms=lambda j: offsets(j) - 5000.0 * j)
+    _r11_shift_bridge_clock(pdir, shift_ms)
+    return ops, reads
+
+
+def _r11_exact(t_ms: float, binary: bool = False):
+    """Ronda 11: un sello como Fraction exacta: su valor decimal de tres cifras, el que sella el puente, o, con binary,
+    el valor binario del float, el que comparaba 1b3c34c (Fraction(float))."""
+    from fractions import Fraction
+
+    return Fraction(float(t_ms)) if binary else Fraction(repr(float(t_ms)))
+
+
+def _r11_sol_offsets(edge_us: int = 0):
+    """Ronda 11: el caso de Sol (LAST_sol_s_tiempo_conf9.md, hallazgo 1): primer plazo en S + 4900, el vaiven de +-950
+    ms de la r10 (_r10_sway_950) y la consulta 30 a +1050 ms, mas edge_us us. La 3 va en S + 13950 y la 30 en S +
+    150950: phi <= S + 4950 por la 3 (borde inferior de su ventana) y phi >= S + 4950 por la 30 (borde superior)."""
+    sway = _r10_sway_950()
+    return lambda j: 4900.0 + 5000.0 * j + (1050.0 + edge_us / 1000.0 if j == 29 else sway(j))
+
+
+def _r11_upper_edge_offsets(edge_us: int = 0):
+    """Ronda 11: fase S + 6000 + 5000 k, la cota de phi (S + 5000 + tol). La primera consulta en S + 5500; la 30 en el
+    borde superior de su ventana, S + 152000 (S + 6000 + 29 x 5000 + 1000), mas edge_us us: exige phi >= S + 6000, y
+    solo vale phi = S + 6000 (con phi - 5000, el primer vencimiento no tendria consulta). La 29 y la 31 van a +500 ms,
+    para que ningun hueco sea de 6000 ms justos."""
+    extra = {0: -500.0, 28: 500.0, 29: 1000.0 + edge_us / 1000.0, 30: 500.0}
+    return lambda j: 6000.0 + 5000.0 * j + extra.get(j, 0.0)
+
+
+def _r11_lower_edge_offsets(first_ms: float, edge_k_us: int = 0, edge_end_us: int = 0):
+    """Ronda 11: fase S + 5000 + 5000 k. La consulta 30 en el borde inferior de su ventana, S + 149000 (S + 5000 + 29 x
+    5000 - 1000), mas edge_k_us us: exige phi <= S + 5000. La terminal en S + 301000 mas edge_end_us us, justo donde se
+    cierra la ventana del vencimiento 59 (S + 300000 + tol): con phi < S + 5000 ese vencimiento se exigiria y no tiene
+    consulta (la 59 va en S + 295500 y la terminal no cuenta). Solo vale phi = S + 5000. La primera consulta va en S +
+    first_ms: con 5000 (phi = e_1) lo decide la serie de la r9 y con 5300, la busqueda de phi. La 31 va a -500 ms y la
+    59 a +500 ms, para que ningun hueco sea de 6000 ms justos."""
+    extra = {0: first_ms - 5000.0, 29: -1000.0 + edge_k_us / 1000.0, 30: -500.0, 58: 500.0,
+             59: 1000.0 + edge_end_us / 1000.0}
+    return lambda j: 5000.0 + 5000.0 * j + extra.get(j, 0.0)
+
+
+def _r11_first_bound_offsets(edge_us: int = 0):
+    """Ronda 11: la primera consulta en S + 6000 ms justos, mas edge_us us (la cota de la primera consulta, 5000 ms y la
+    tolerancia, y el limite del hueco de la r8 desde S); despues, cada 5000 ms."""
+    return lambda j: 6000.0 + 5000.0 * j + (edge_us / 1000.0 if j == 0 else 0.0)
+
+
+def _r11_r8_gap_offsets(edge_us: int = 0):
+    """Ronda 11: fase S + 5000 + 5000 k; la consulta 25 a -500 ms y la 26 a +500 ms, mas edge_us us: un hueco de 6000 ms
+    justos entre dos consultas en running, el limite de la r8 (5000 ms y la tolerancia), con holgura para phi (S + 4500
+    a S + 5500)."""
+    extra = {24: -500.0, 25: 500.0 + edge_us / 1000.0}
+    return lambda j: 5000.0 + 5000.0 * j + extra.get(j, 0.0)
+
+
 class TestSTiempoOfflineOracle(unittest.TestCase):
     """Pruebas unitarias y de oraculo offline (deben pasar todas ahora mismo)."""
 
@@ -7389,6 +7469,208 @@ class TestSTiempoOfflineOracle(unittest.TestCase):
                 self.assertEqual(s_tiempo_eval._cadence_gap_detail(cad), "")
                 self.assertEqual(s_tiempo_eval._cadence_deadline_detail(cad), detail)
                 self._assert_checks(verdict, {"ENV-02": ("missing", detail)})
+
+    # --- Ronda 11: hallazgo 1 de Sol sobre 1b3c34c (LAST_sol_s_tiempo_conf9.md), la cadencia en us enteros ---
+    # Cada borde de la cadencia, con sellos de fraccion no representable en binario: el empate exacto en us pasa (en
+    # 1b3c34c, Fraction del float o la resta en float lo rompian), 1 us dentro pasa y 1 us fuera sigue en missing. El
+    # reloj se corre una cantidad, con fraccion de ms, con la que el float de 1b3c34c rompia ese empate; su origen es
+    # libre.
+
+    def _r11_eval(self, label: str, build: str, offsets, shift_ms: float):
+        """Ronda 11: evalua una parte de _r11_partida; devuelve (veredicto, cadencia, encolados en running)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / f"run_r11_{label}"
+            ops, _reads = _r11_partida(pdir, build, offsets, shift_ms)
+            cad = _r10_cadence(pdir, ops)
+            return s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT), cad, [m[2] for m in cad["running"]]
+
+    def test_pos_r11_cadence_sol_plus_0_002_ms_on_every_bridge_stamp(self) -> None:
+        """Hallazgo 1 de Sol sobre 1b3c34c (INCONCLUSO falso sobre evidencia valida, en el delta): primer plazo en S +
+        4900, el vaiven de +-950 ms y la consulta 30 a +1050 ms (59 sondeos, cada uno en su ventana), con el reloj del
+        bridge corrido +0,002 ms. La 3 (S + 13950) y la 30 (S + 150950) fijan la misma phi, S + 4950, en el borde
+        inferior y en el superior de sus ventanas: en us el empate es exacto (e_30 - e_3 = 137000 ms), pero en binario
+        e_30 - e_3 pasa de 137000 y 1b3c34c daba missing(running_job_read_cadence_gap_after_3). Regla de la r11: la
+        cadencia en us enteros. PASA en diag; en offline ENV-02 no juzga la cadencia, pero la regla, mirada sola,
+        tambien lo acepta. Con la consulta 30 1 us antes (+1049,999 ms), phi tiene 1 us de holgura y pasa."""
+        for label, build, edge_us in (("tie_diag", "diag", 0), ("tie_offline", "offline", 0),
+                                      ("one_us_inside_retail", "retail", -1)):
+            with self.subTest(label):
+                verdict, cad, enqs = self._r11_eval(label, build, _r11_sol_offsets(edge_us), 0.002)
+                start = cad["start_t_ms"]
+                self.assertEqual(len(enqs), 59)
+                self.assertEqual(_r11_exact(start), _r11_exact(2007.002))
+                self.assertEqual(_r11_exact(enqs[2]) - _r11_exact(start), 13950)
+                self.assertEqual((_r11_exact(enqs[29]) - _r11_exact(start)) * 1000, 150950000 + edge_us)
+                if edge_us == 0:
+                    self.assertGreater(_r11_exact(enqs[29], True) - _r11_exact(enqs[2], True), 137000)
+                self.assertEqual(s_tiempo_eval._cadence_gap_detail(cad), "")
+                self.assertEqual(s_tiempo_eval._cadence_deadline_detail(cad), "")
+                self._assert_checks(verdict, {})
+
+    def test_neg_r11_cadence_sol_read_30_one_us_past_its_window(self) -> None:
+        """Encargo r11 (lo que no se afloja): el caso de Sol con la consulta 30 1 us despues del borde (+1050,001 ms):
+        phi tendria que ser S + 4950 como mucho (la 3) y S + 4950,001 como poco (la 30), y no existe. missing
+        (running_job_read_cadence_gap_after_3), en ENV-02 y en la regla mirada sola, en diag y en retail."""
+        gap = "running_job_read_cadence_gap_after_3"
+        for build in ("diag", "retail"):
+            with self.subTest(build):
+                verdict, cad, enqs = self._r11_eval(f"sol_out_{build}", build, _r11_sol_offsets(1), 0.002)
+                self.assertEqual((_r11_exact(enqs[29]) - _r11_exact(enqs[2])) * 1000, 137000001)
+                self.assertEqual(s_tiempo_eval._cadence_gap_detail(cad), "")
+                self.assertEqual(s_tiempo_eval._cadence_deadline_detail(cad), gap)
+                self._assert_checks(verdict, {"ENV-02": ("missing", gap)})
+
+    def test_pos_r11_cadence_tie_on_the_upper_edge_of_a_window(self) -> None:
+        """Encargo r11: el empate en el borde superior de una ventana. Fase S + 6000 + 5000 k, la cota de phi; la
+        consulta 30 en S + 152000, el borde superior de su ventana, exige phi >= S + 6000, y solo vale phi = S + 6000
+        (_r11_upper_edge_offsets). Con el reloj corrido +0,002 ms, en us el empate es exacto, pero en binario e_30 - S
+        pasa de 152000 y 1b3c34c daba missing(running_job_read_cadence_gap_after_29). PASA; con la 30 1 us antes, phi
+        tiene 1 us de holgura y pasa."""
+        for label, build, edge_us in (("tie_diag", "diag", 0), ("one_us_inside_retail", "retail", -1)):
+            with self.subTest(label):
+                verdict, cad, enqs = self._r11_eval(label, build, _r11_upper_edge_offsets(edge_us), 0.002)
+                start = cad["start_t_ms"]
+                self.assertEqual(len(enqs), 59)
+                self.assertEqual(_r11_exact(enqs[0]) - _r11_exact(start), 5500)
+                self.assertEqual((_r11_exact(enqs[29]) - _r11_exact(start)) * 1000, 152000000 + edge_us)
+                self.assertEqual(_r11_exact(cad["terminal_enq_t_ms"]) - _r11_exact(start), 301000)
+                if edge_us == 0:
+                    self.assertGreater(_r11_exact(enqs[29], True) - _r11_exact(start, True), 152000)
+                self.assertEqual(s_tiempo_eval._cadence_gap_detail(cad), "")
+                self.assertEqual(s_tiempo_eval._cadence_deadline_detail(cad), "")
+                self._assert_checks(verdict, {})
+
+    def test_neg_r11_cadence_one_us_past_the_upper_edge_of_a_window(self) -> None:
+        """Encargo r11 (lo que no se afloja): la consulta 30 de _r11_upper_edge_offsets 1 us despues del borde superior
+        (S + 152000,001): exigiria phi > S + 6000, fuera del primer periodo. missing
+        (running_job_read_cadence_gap_after_29), en ENV-02 y en la regla mirada sola."""
+        gap = "running_job_read_cadence_gap_after_29"
+        for build in ("diag", "retail"):
+            with self.subTest(build):
+                verdict, cad, enqs = self._r11_eval(f"upper_out_{build}", build, _r11_upper_edge_offsets(1), 0.002)
+                self.assertEqual((_r11_exact(enqs[29]) - _r11_exact(cad["start_t_ms"])) * 1000, 152000001)
+                self.assertEqual(s_tiempo_eval._cadence_gap_detail(cad), "")
+                self.assertEqual(s_tiempo_eval._cadence_deadline_detail(cad), gap)
+                self._assert_checks(verdict, {"ENV-02": ("missing", gap)})
+
+    def test_pos_r11_cadence_tie_on_the_lower_edge_of_a_window_and_on_the_end(self) -> None:
+        """Encargo r11: el empate en el borde inferior de una ventana y en el criterio de fin. Fase S + 5000 + 5000 k;
+        la consulta 30 en S + 149000, el borde inferior de su ventana, exige phi <= S + 5000, y la terminal en S +
+        301000, justo donde se cierra la ventana del vencimiento 59, exige phi >= S + 5000 (_r11_lower_edge_offsets).
+        Con el reloj corrido +3000,068 ms (S en 5007,068), en us los dos limites coinciden, pero en binario T - e_30
+        pasa de 152000 y 1b3c34c daba missing. Dos variantes: la primera consulta en S + 5000 (phi = e_1; lo decide la
+        serie de la r9, con su criterio de fin due + tol >= T) y en S + 5300 (lo decide la busqueda de phi). PASA; con
+        la 30 1 us despues o la terminal 1 us antes, phi tiene 1 us de holgura y pasa."""
+        variants = (
+            # (etiqueta, build, primera consulta tras S, us de mas en la consulta 30, us de mas en la terminal)
+            ("tie_r9_series_diag", "diag", 5000.0, 0, 0),
+            ("tie_phi_search_retail", "retail", 5300.0, 0, 0),
+            ("read_30_one_us_inside_r9_series_retail", "retail", 5000.0, 1, 0),
+            ("terminal_one_us_inside_r9_series_diag", "diag", 5000.0, 0, -1),
+            ("read_30_one_us_inside_phi_search_diag", "diag", 5300.0, 1, 0),
+            ("terminal_one_us_inside_phi_search_retail", "retail", 5300.0, 0, -1),
+        )
+        for label, build, first, edge_k, edge_end in variants:
+            with self.subTest(label):
+                offsets = _r11_lower_edge_offsets(first, edge_k, edge_end)
+                verdict, cad, enqs = self._r11_eval(label, build, offsets, 3000.068)
+                start, term = cad["start_t_ms"], cad["terminal_enq_t_ms"]
+                self.assertEqual(len(enqs), 59)
+                self.assertEqual(_r11_exact(start), _r11_exact(5007.068))
+                self.assertEqual(_r11_exact(enqs[0]) - _r11_exact(start), first)
+                self.assertEqual((_r11_exact(enqs[29]) - _r11_exact(start)) * 1000, 149000000 + edge_k)
+                self.assertEqual((_r11_exact(term) - _r11_exact(start)) * 1000, 301000000 + edge_end)
+                if edge_k == edge_end == 0:
+                    self.assertGreater(_r11_exact(term, True) - _r11_exact(enqs[29], True), 152000)
+                self.assertEqual(s_tiempo_eval._cadence_gap_detail(cad), "")
+                self.assertEqual(s_tiempo_eval._cadence_deadline_detail(cad), "")
+                self._assert_checks(verdict, {})
+
+    def test_neg_r11_cadence_one_us_before_the_lower_edge_or_past_the_end(self) -> None:
+        """Encargo r11 (lo que no se afloja): en _r11_lower_edge_offsets, la consulta 30 1 us antes del borde inferior
+        (phi <= S + 4999,999) o la terminal 1 us despues del cierre de la ventana 59 (phi >= S + 5000,001): no existe
+        phi. missing, en ENV-02 y en la regla mirada sola, con las dos primeras consultas; el detalle cuenta como la r9,
+        desde la serie de la primera consulta."""
+        gap = lambda n: f"running_job_read_cadence_gap_after_{n}"  # noqa: E731
+        variants = (
+            # (etiqueta, build, primera consulta tras S, us de mas en la 30, us de mas en la terminal, detalle)
+            ("read_30_one_us_out_r9_series_diag", "diag", 5000.0, -1, 0, gap(30)),
+            ("terminal_one_us_out_r9_series_retail", "retail", 5000.0, 0, 1, gap(59)),
+            ("read_30_one_us_out_phi_search_retail", "retail", 5300.0, -1, 0, gap(30)),
+            ("terminal_one_us_out_phi_search_diag", "diag", 5300.0, 0, 1, gap(30)),
+        )
+        for label, build, first, edge_k, edge_end, detail in variants:
+            with self.subTest(label):
+                offsets = _r11_lower_edge_offsets(first, edge_k, edge_end)
+                verdict, cad, enqs = self._r11_eval(label, build, offsets, 3000.068)
+                start = cad["start_t_ms"]
+                self.assertEqual((_r11_exact(enqs[29]) - _r11_exact(start)) * 1000, 149000000 + edge_k)
+                self.assertEqual((_r11_exact(cad["terminal_enq_t_ms"]) - _r11_exact(start)) * 1000,
+                                 301000000 + edge_end)
+                self.assertEqual(s_tiempo_eval._cadence_gap_detail(cad), "")
+                self.assertEqual(s_tiempo_eval._cadence_deadline_detail(cad), detail)
+                self._assert_checks(verdict, {"ENV-02": ("missing", detail)})
+
+    def test_pos_r11_cadence_tie_on_the_first_period_bound(self) -> None:
+        """Encargo r11: el empate en la cota del primer periodo. La primera consulta en S + 6000 ms justos, la cota de
+        la primera consulta (5000 ms y la tolerancia) y el limite del hueco de la r8 desde S; despues, cada 5000 ms
+        (_r11_first_bound_offsets). Con el reloj corrido +1000,004 ms (S en 3007,004), en us el empate es exacto, pero
+        en float e_1 - S pasa de 6000 y 1b3c34c daba missing(running_job_read_cadence_gap_after_0) por las dos reglas.
+        PASA; con la primera 1 us antes, tambien."""
+        for label, build, edge_us in (("tie_diag", "diag", 0), ("one_us_inside_retail", "retail", -1)):
+            with self.subTest(label):
+                verdict, cad, enqs = self._r11_eval(label, build, _r11_first_bound_offsets(edge_us), 1000.004)
+                start = cad["start_t_ms"]
+                self.assertEqual(len(enqs), 59)
+                self.assertEqual(_r11_exact(start), _r11_exact(3007.004))
+                self.assertEqual((_r11_exact(enqs[0]) - _r11_exact(start)) * 1000, 6000000 + edge_us)
+                if edge_us == 0:
+                    self.assertGreater(enqs[0] - start, 6000.0)
+                self.assertEqual(s_tiempo_eval._cadence_gap_detail(cad), "")
+                self.assertEqual(s_tiempo_eval._cadence_deadline_detail(cad), "")
+                self._assert_checks(verdict, {})
+
+    def test_neg_r11_cadence_first_read_one_us_past_the_first_period_bound(self) -> None:
+        """Encargo r11 (lo que no se afloja): la primera consulta de _r11_first_bound_offsets 1 us despues de la cota
+        (S + 6000,001): falta la primera. missing(running_job_read_cadence_gap_after_0) por la regla del hueco de la r8,
+        que da el detalle de ENV-02, y por la cota de la primera consulta, mirada sola."""
+        gap = "running_job_read_cadence_gap_after_0"
+        for build in ("diag", "retail"):
+            with self.subTest(build):
+                verdict, cad, enqs = self._r11_eval(f"first_out_{build}", build, _r11_first_bound_offsets(1), 1000.004)
+                self.assertEqual((_r11_exact(enqs[0]) - _r11_exact(cad["start_t_ms"])) * 1000, 6000001)
+                self.assertEqual(s_tiempo_eval._cadence_gap_detail(cad), gap)
+                self.assertEqual(s_tiempo_eval._cadence_deadline_detail(cad), gap)
+                self._assert_checks(verdict, {"ENV-02": ("missing", gap)})
+
+    def test_pos_r11_cadence_tie_on_the_r8_gap_limit(self) -> None:
+        """Encargo r11: el hueco de la r8 justo en el limite. Fase S + 5000 + 5000 k, la consulta 25 a -500 ms y la 26 a
+        +500 ms: un hueco de 6000 ms justos entre dos consultas en running, con holgura para phi (_r11_r8_gap_offsets).
+        Con el reloj corrido +0,002 ms, en us el hueco es de 6000 ms, pero en binario pasa de 6000 y 1b3c34c daba
+        missing(running_job_read_cadence_gap_after_25) por la regla del hueco. PASA; con la 26 1 us antes, tambien."""
+        for label, build, edge_us in (("tie_diag", "diag", 0), ("one_us_inside_retail", "retail", -1)):
+            with self.subTest(label):
+                verdict, cad, enqs = self._r11_eval(label, build, _r11_r8_gap_offsets(edge_us), 0.002)
+                self.assertEqual(len(enqs), 59)
+                self.assertEqual((_r11_exact(enqs[25]) - _r11_exact(enqs[24])) * 1000, 6000000 + edge_us)
+                if edge_us == 0:
+                    self.assertGreater(_r11_exact(enqs[25], True) - _r11_exact(enqs[24], True), 6000)
+                self.assertEqual(s_tiempo_eval._cadence_gap_detail(cad), "")
+                self.assertEqual(s_tiempo_eval._cadence_deadline_detail(cad), "")
+                self._assert_checks(verdict, {})
+
+    def test_neg_r11_cadence_r8_gap_one_us_over_the_limit(self) -> None:
+        """Encargo r11 (lo que no se afloja): la consulta 26 de _r11_r8_gap_offsets 1 us mas tarde: un hueco de 6000,001
+        ms. missing(running_job_read_cadence_gap_after_25) por la regla del hueco de la r8, que da el detalle de ENV-02;
+        la fase comun, mirada sola, sigue pasando (phi tiene holgura)."""
+        gap = "running_job_read_cadence_gap_after_25"
+        for build in ("diag", "retail"):
+            with self.subTest(build):
+                verdict, cad, enqs = self._r11_eval(f"r8_gap_out_{build}", build, _r11_r8_gap_offsets(1), 0.002)
+                self.assertEqual((_r11_exact(enqs[25]) - _r11_exact(enqs[24])) * 1000, 6000001)
+                self.assertEqual(s_tiempo_eval._cadence_gap_detail(cad), gap)
+                self.assertEqual(s_tiempo_eval._cadence_deadline_detail(cad), "")
+                self._assert_checks(verdict, {"ENV-02": ("missing", gap)})
 
     def test_neg_sol7_e2e_fabricated_runner(self) -> None:
         """BLOQ 7: Runner fabricador que escribe trazas sinteticas sin ejecutar nada."""
