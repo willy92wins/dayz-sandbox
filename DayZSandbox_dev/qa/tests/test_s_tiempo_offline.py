@@ -3251,6 +3251,79 @@ def _r11_r8_gap_offsets(edge_us: int = 0):
     return lambda j: 5000.0 + 5000.0 * j + extra.get(j, 0.0)
 
 
+# --- Ayudas de la ronda 12 ---
+
+
+def _r12_slice_partida(pdir: Path, build: str, dts: list[float], terminal_edge_us: int) -> dict:
+    """Ronda 12 (Sol, LAST_sol_s_tiempo_conf10.md, el BLOQ de fuera del delta; la traza de _encargo/r11/
+    residuo_rodaja.py): una rodaja sin consulta en running dentro, con una consulta antes. S1 rehecho con los frames dts
+    (_r8_partida_s1); el runner de plazo fijo de la r10 con la consulta j encolada en S + 3993 + 5000 j, S el resultado
+    de env_watch_start, salvo la 60, la terminal, 1000 ms tarde (dentro de su tolerancia) mas terminal_edge_us us; las
+    paginas terminales con el end_tick_ms de FINAL. Despues, el reloj del bridge corrido +226000,001 ms
+    (_r11_shift_bridge_clock): un puente con unos nueve minutos de vida, que arranca antes de esperar a los peers (el
+    brief corre con --peer-timeout 900). Con los frames de Sol de la r7, la ultima rodaja dura 1700 ms y no tiene
+    consulta dentro; la ultima consulta en running queda en 522000,001 y la terminal en 528000,001 mas terminal_edge_us
+    us, a los dos lados de 2^19 ms. Devuelve las ordenes de la parte."""
+    ops, s1 = _r8_partida_s1(pdir, build, dts)
+    start = _bridge_times(pdir, ops["watch_op_id"])["res_t_ms"]
+    late = 1000.0 + terminal_edge_us / 1000.0
+    reads = _r10_runner_reads(
+        pdir, ops, s1, first_deadline_ms=start + 3993.0, jitter_ms=lambda j: late if j == 59 else 0.0
+    )
+    _r8_place_terminal_pages(pdir, reads["terminal"])
+    _r9_set_terminal_pages(pdir, lambda _page: 0.0)
+    _r11_shift_bridge_clock(pdir, 226000.001)
+    return ops
+
+
+def _r12_start_partida(pdir: Path, build: str, first_edge_us: int) -> dict:
+    """Ronda 12 (Sol, LAST_sol_s_tiempo_conf10.md, la rama desde el arranque): la primera rodaja, sin consulta dentro ni
+    antes. S1 a 10 fps (_r8_partida_s1) y el arranque lento de la r9 (_r9_late_watch_start: S, el resultado de
+    env_watch_start, en h = 9600); el runner de plazo fijo de la r8 con la primera consulta en S + 6000 ms, el primer
+    vencimiento y la tolerancia, mas first_edge_us us, y las demas cada 5000 ms. El nucleo procesa la primera 17 frames
+    despues de su llegada, tras el primer corte (17000), y las demas 2 frames despues; las paginas terminales llevan el
+    end_tick_ms de FINAL. Despues, el reloj del bridge corrido +900,005 ms: S queda en 10500,005 y la primera consulta
+    en 16500,005 mas first_edge_us us, a los dos lados de 2^14 ms (los sellos de Sol). Devuelve las ordenes de la
+    parte."""
+    ops, s1 = _r8_partida_s1(pdir, build, [100.0] * 3000)
+    _r9_late_watch_start(pdir, ops, res_h_ms=9600.0, done_ms=8200.0, frame_done=82)
+    start = _bridge_times(pdir, ops["watch_op_id"])["res_t_ms"]
+    reads = _r8_runner_reads(
+        pdir,
+        ops,
+        s1,
+        first_deadline_ms=start + 6000.0 + first_edge_us / 1000.0,
+        delay_frames=lambda j: 17 if j == 0 else 2,
+    )
+    _r8_place_terminal_pages(pdir, reads["terminal"])
+    _r9_set_terminal_pages(pdir, lambda _page: 0.0)
+    _r11_shift_bridge_clock(pdir, 900.005)
+    return ops
+
+
+def _r12_harness_partida(pdir: Path, build: str, delta_h_edge_us: int) -> dict:
+    """Ronda 12 (Sol, LAST_sol_s_tiempo_conf10b.md, «Otras comparaciones»): el 5 % de ENV-01 entre Delta h, del encolado
+    de preset_a_set al resultado de s1_end_read (dos sellos del puente), y Delta tick, de CONV a FINAL. S1 a 10 fps
+    (_r8_partida_s1, Delta tick = 300000 ms) y el runner de plazo fijo de la r10 con los sondeos en S + 5000 k, sin
+    ningun empate en la cadencia. El drenaje terminal, mas largo: lo que va detras de las paginas terminales
+    (s1_end_read y el resto de la parte) se corre en el reloj del bridge lo justo para que Delta h sea 315000 ms, el 5 %
+    justo, mas delta_h_edge_us us (_r8_place_terminal_pages con h_shift); las paginas terminales llevan el end_tick_ms
+    de FINAL. Despues, el reloj del bridge corrido +226000,001 ms: preset_a_set queda encolado en 228000,001 y
+    s1_end_read resuelto en 543000,001 mas delta_h_edge_us us, a los dos lados de 2^18 y 2^19 ms (los sellos de Sol).
+    Devuelve las ordenes de la parte."""
+    ops, s1 = _r8_partida_s1(pdir, build, [100.0] * 3000)
+    start = _bridge_times(pdir, ops["watch_op_id"])["res_t_ms"]
+    reads = _r10_runner_reads(pdir, ops, s1, first_deadline_ms=start + 5000.0)
+    delta_h = (
+        _bridge_times(pdir, ops["s1_end_read_op_id"])["res_t_ms"]
+        - _bridge_times(pdir, ops["preset_a_set_op_id"])["enq_t_ms"]
+    )
+    _r8_place_terminal_pages(pdir, reads["terminal"], h_shift=315000.0 + delta_h_edge_us / 1000.0 - delta_h)
+    _r9_set_terminal_pages(pdir, lambda _page: 0.0)
+    _r11_shift_bridge_clock(pdir, 226000.001)
+    return ops
+
+
 class TestSTiempoOfflineOracle(unittest.TestCase):
     """Pruebas unitarias y de oraculo offline (deben pasar todas ahora mismo)."""
 
@@ -7671,6 +7744,144 @@ class TestSTiempoOfflineOracle(unittest.TestCase):
                 self.assertEqual(s_tiempo_eval._cadence_gap_detail(cad), gap)
                 self.assertEqual(s_tiempo_eval._cadence_deadline_detail(cad), "")
                 self._assert_checks(verdict, {"ENV-02": ("missing", gap)})
+
+    # --- Ronda 12: los empates con sellos del puente que seguian en float (LAST_sol_s_tiempo_conf10.md y conf10b) ---
+    # La cobertura de rodajas de ENV-02, en sus dos ramas, y el 5 % de ENV-01, en us enteros. El empate exacto en us, en
+    # diag y con sellos de fraccion no representable en binario, pasa (en 6cdccdc la resta en float lo rompia hacia el
+    # lado que rechaza); el mismo borde 1 us fuera sigue en missing, como en 6cdccdc.
+
+    def _r12_eval(self, label: str, build_part) -> tuple[dict, dict]:
+        """Ronda 12: construye una parte con build_part(pdir), que devuelve sus ordenes, y la evalua. Devuelve
+        (veredicto, datos): la cadencia que mide el evaluador, el encolado de preset_a_set, el resultado de s1_end_read
+        y las filas del trabajo."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / f"run_r12_{label}"
+            ops = build_part(pdir)
+            data = {
+                "cad": _r10_cadence(pdir, ops),
+                "pa_enq": _bridge_times(pdir, ops["preset_a_set_op_id"])["enq_t_ms"],
+                "s1_end_res": _bridge_times(pdir, ops["s1_end_read_op_id"])["res_t_ms"],
+                "rows": _watch_rows(pdir),
+            }
+            return s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT), data
+
+    def test_pos_r12_slice_covered_by_reads_tied_at_the_6000_ms_limit(self) -> None:
+        """Sol, conf10 (el BLOQ de fuera del delta de la r11, INCONCLUSO falso): una rodaja sin consulta en running
+        dentro queda cubierta si la consulta anterior a la rodaja y la siguiente de la secuencia distan como mucho 5000
+        ms y la tolerancia, y 6cdccdc lo comparaba en float. Traza (_r12_slice_partida): los frames de Sol de la r7,
+        ([100] x 147 + [1000]) x 19 + [100] x 17, dejan una ultima rodaja de 1700 ms sin consulta dentro; la ultima
+        consulta en running va en 522000,001 y la terminal en 528000,001, 6000 ms justos despues. En us el empate es
+        exacto, pero en float la resta da 6000,000000000058 y 6cdccdc daba
+        missing(running_job_read_missing_before_seq_20). El hueco de la r8 y la fase comun, ya en us, pasan. Regla de
+        la r12: los dos encolados y la cota en us enteros (_cadence_us), con <=. PASA en diag."""
+        dts = self._r7_overshoot_dts([1000.0] * 19, 0, [100.0] * 17)
+        verdict, data = self._r12_eval("slice_tie_diag", lambda p: _r12_slice_partida(p, "diag", dts, 0))
+        cad, rows = data["cad"], data["rows"]
+        enqs = [m[2] for m in cad["running"]]
+        last, term = enqs[-1], cad["terminal_enq_t_ms"]
+        self.assertEqual(len(enqs), 59)
+        self.assertEqual(float(rows[-1]["tick_ms"]) - float(rows[-2]["tick_ms"]), 1700.0)
+        self.assertFalse(any(float(rows[-2]["frame"]) <= m[0] < float(rows[-1]["frame"]) for m in cad["running"]))
+        self.assertEqual((_r11_exact(last), _r11_exact(term)), (_r11_exact(522000.001), _r11_exact(528000.001)))
+        self.assertGreater(term - last, 6000.0)
+        self.assertEqual(s_tiempo_eval._cadence_gap_detail(cad), "")
+        self.assertEqual(s_tiempo_eval._cadence_deadline_detail(cad), "")
+        self._assert_checks(verdict, {})
+
+    def test_neg_r12_slice_reads_one_us_over_the_6000_ms_limit(self) -> None:
+        """Encargo r12 (lo que no se afloja): la traza de _r12_slice_partida con la terminal 1 us mas tarde, en
+        528000,002. La ultima consulta en running y la terminal distan 6000,001 ms y la rodaja final de 1700 ms queda
+        sin cubrir: missing(running_job_read_missing_before_seq_20), como en 6cdccdc. El hueco de la r8, mirado solo,
+        tambien lo caza (running_job_read_cadence_gap_after_59); la fase comun, mirada sola, pasa (vale una phi mas
+        tardia, con la que el vencimiento 59 no se exige)."""
+        dts = self._r7_overshoot_dts([1000.0] * 19, 0, [100.0] * 17)
+        verdict, data = self._r12_eval("slice_out_diag", lambda p: _r12_slice_partida(p, "diag", dts, 1))
+        cad, rows = data["cad"], data["rows"]
+        enqs = [m[2] for m in cad["running"]]
+        self.assertEqual(len(enqs), 59)
+        self.assertFalse(any(float(rows[-2]["frame"]) <= m[0] < float(rows[-1]["frame"]) for m in cad["running"]))
+        self.assertEqual((_r11_exact(cad["terminal_enq_t_ms"]) - _r11_exact(enqs[-1])) * 1000, 6000001)
+        self.assertEqual(s_tiempo_eval._cadence_gap_detail(cad), "running_job_read_cadence_gap_after_59")
+        self.assertEqual(s_tiempo_eval._cadence_deadline_detail(cad), "")
+        self._assert_checks(verdict, {"ENV-02": ("missing", "running_job_read_missing_before_seq_20")})
+
+    def test_pos_r12_first_slice_covered_from_the_start_tied_at_the_6000_ms_limit(self) -> None:
+        """Sol, conf10 (la misma clase de empate, en la rama desde el arranque): sin consulta procesada antes de la
+        rodaja, la cubre la primera consulta de la secuencia si se encolo como mucho 5000 ms y la tolerancia despues
+        del resultado de env_watch_start, S (la regla de la r9, Sol 4), y 6cdccdc lo comparaba en float. Traza
+        (_r12_start_partida): el arranque lento de la r9, la primera consulta en S + 6000 ms justos, procesada tras el
+        primer corte, y el reloj corrido +900,005 ms: S en 10500,005 y la primera en 16500,005 (los sellos de Sol). En
+        us el empate es exacto, pero en float la resta da 6000,000000000002 y 6cdccdc daba
+        missing(running_job_read_missing_before_seq_1). El hueco de la r8 y la cota de la primera consulta, ya en us,
+        pasan. Regla de la r12: los dos sellos y la cota en us enteros (_cadence_us), con <=. PASA en diag."""
+        verdict, data = self._r12_eval("start_tie_diag", lambda p: _r12_start_partida(p, "diag", 0))
+        cad, rows = data["cad"], data["rows"]
+        start, first = cad["start_t_ms"], cad["running"][0]
+        first_cut = next(r for r in rows if float(r["row_kind_n"]) == s_tiempo_eval.ROW_KIND_PERIODIC)
+        self.assertGreaterEqual(first[0], float(first_cut["frame"]))
+        self.assertEqual((_r11_exact(start), _r11_exact(first[2])), (_r11_exact(10500.005), _r11_exact(16500.005)))
+        self.assertGreater(first[2] - start, 6000.0)
+        self.assertEqual(s_tiempo_eval._cadence_gap_detail(cad), "")
+        self.assertEqual(s_tiempo_eval._cadence_deadline_detail(cad), "")
+        self._assert_checks(verdict, {})
+
+    def test_neg_r12_first_slice_first_read_one_us_over_the_6000_ms_limit(self) -> None:
+        """Encargo r12 (lo que no se afloja): la traza de _r12_start_partida con la primera consulta 1 us mas tarde, en
+        16500,006 (S + 6000,001), procesada tambien tras el primer corte: la primera rodaja queda sin cubrir.
+        missing(running_job_read_missing_before_seq_1), como en 6cdccdc; el hueco de la r8 y la cota de la primera
+        consulta, mirados solos, tambien lo cazan (running_job_read_cadence_gap_after_0)."""
+        verdict, data = self._r12_eval("start_out_diag", lambda p: _r12_start_partida(p, "diag", 1))
+        cad, rows = data["cad"], data["rows"]
+        first = cad["running"][0]
+        first_cut = next(r for r in rows if float(r["row_kind_n"]) == s_tiempo_eval.ROW_KIND_PERIODIC)
+        self.assertGreaterEqual(first[0], float(first_cut["frame"]))
+        self.assertEqual((_r11_exact(first[2]) - _r11_exact(cad["start_t_ms"])) * 1000, 6000001)
+        gap = "running_job_read_cadence_gap_after_0"
+        self.assertEqual(s_tiempo_eval._cadence_gap_detail(cad), gap)
+        self.assertEqual(s_tiempo_eval._cadence_deadline_detail(cad), gap)
+        self._assert_checks(verdict, {"ENV-02": ("missing", "running_job_read_missing_before_seq_1")})
+
+    def test_pos_r12_harness_clock_tied_at_the_5_percent_bound(self) -> None:
+        """Sol, conf10b («Otras comparaciones»): en partida, ENV-01 da missing(harness_clock_mismatch) si Delta h, del
+        encolado de preset_a_set al resultado de s1_end_read, se aparta de Delta tick, de CONV a FINAL, mas de un 5 %, y
+        6cdccdc lo calculaba en float, dividiendo. Traza (_r12_harness_partida): Delta tick = 300000 ms y el drenaje
+        terminal alargado hasta Delta h = 315000 ms justos, el 5 %, con preset_a_set encolado en 228000,001 y
+        s1_end_read resuelto en 543000,001 (los sellos de Sol). En us el empate es exacto, pero en float Delta h da
+        315000,00000000006, el cociente 0,0500000000000002, y 6cdccdc daba missing(harness_clock_mismatch). Regla de la
+        r12: Delta h en us enteros desde los dos sellos, Delta tick con el mismo ayudante (_cadence_us) y el 5 % en
+        enteros, |Delta h - Delta tick| x 20 > Delta tick, sin division. El minimo de 295000 ms no cambia. PASA en
+        diag."""
+        verdict, data = self._r12_eval("harness_tie_diag", lambda p: _r12_harness_partida(p, "diag", 0))
+        pa, end, rows = data["pa_enq"], data["s1_end_res"], data["rows"]
+        conv = next(r for r in rows if float(r["row_kind_n"]) == s_tiempo_eval.ROW_KIND_CONV)
+        delta_tick = float(rows[-1]["tick_ms"]) - float(conv["tick_ms"])
+        self.assertEqual(delta_tick, 300000.0)
+        self.assertEqual((_r11_exact(pa), _r11_exact(end)), (_r11_exact(228000.001), _r11_exact(543000.001)))
+        self.assertGreater(abs((end - pa) - delta_tick) / delta_tick, 0.05)
+        self._assert_checks(verdict, {})
+
+    def test_neg_r12_harness_clock_one_us_over_the_5_percent_bound(self) -> None:
+        """Encargo r12 (lo que no se afloja): la traza de _r12_harness_partida con s1_end_read resuelto 1 us mas tarde,
+        en 543000,002: Delta h = 315000,001 ms, 1 us por encima del 5 % de Delta tick (300000 ms). INCONCLUSO con
+        ENV-01 missing(harness_clock_mismatch), como en 6cdccdc."""
+        verdict, data = self._r12_eval("harness_out_diag", lambda p: _r12_harness_partida(p, "diag", 1))
+        rows = data["rows"]
+        conv = next(r for r in rows if float(r["row_kind_n"]) == s_tiempo_eval.ROW_KIND_CONV)
+        self.assertEqual(float(rows[-1]["tick_ms"]) - float(conv["tick_ms"]), 300000.0)
+        self.assertEqual((_r11_exact(data["s1_end_res"]) - _r11_exact(data["pa_enq"])) * 1000, 315000001)
+        self._assert_checks(verdict, {"ENV-01": ("missing", "harness_clock_mismatch")})
+
+    def test_mut_r12_cadence_us_diff_huge_and_non_finite_stamps_do_not_raise(self) -> None:
+        """Pasada de mutacion del orquestador sobre la r12 (24-nov): el respaldo no finito de _cadence_us_diff. Un sello
+        enorme (1e306 ms: en us no cabe en un float y _cadence_us lo da como entero sin cota) junto a uno no finito no
+        lanza OverflowError: la resta sale en float y no finita, como en 6cdccdc. El mutante que resta los dos valores de
+        _cadence_us (return a - b) lanza OverflowError al mezclar ese entero con un float y cae aqui. Con dos sellos
+        finitos, la resta en us enteros."""
+        diff = s_tiempo_eval._cadence_us_diff
+        self.assertEqual(diff(1e306, math.inf), -math.inf)
+        self.assertEqual(diff(math.inf, 1e306), math.inf)
+        self.assertTrue(math.isnan(diff(1e306, math.nan)))
+        self.assertEqual(diff(16500.005, 10500.005), 6000000)
 
     def test_neg_sol7_e2e_fabricated_runner(self) -> None:
         """BLOQ 7: Runner fabricador que escribe trazas sinteticas sin ejecutar nada."""

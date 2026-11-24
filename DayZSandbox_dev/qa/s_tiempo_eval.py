@@ -1521,7 +1521,19 @@ def _eval_env_01(idx: dict, ops: dict, cases: dict, build: str) -> dict:
             pending_missing = "dtsum_tick_drift_exceeded"
         elif build in ("retail", "diag"):
             delta_h_ms = float(s1_end["res_t_ms"]) - float(pa_set["enq_t_ms"])
-            if delta_h_ms < 295000.0 or abs(delta_h_ms - delta_tick_ms) / delta_tick_ms > 0.05:
+            # Ronda 12 (Sol, LAST_sol_s_tiempo_conf10b.md): el 5 % en enteros, sin division en coma flotante. Delta h
+            # sale de los dos sellos del puente en us (_cadence_us_diff, su resolucion); Delta tick, dos tick_ms
+            # float32 restados, con su valor binario exacto (as_integer_ratio), sin redondearlo al us. Asi un empate
+            # exacto (315000 ms frente a 300000) no pasa del 5 % por la aproximacion binaria de los sellos, que en
+            # float daba un cociente de 0,0500000000000002. Con un sello o Delta tick no finito, la cuenta de
+            # 6cdccdc, en float. El minimo de 295000 ms sigue en float.
+            delta_h_us = _cadence_us_diff(s1_end["res_t_ms"], pa_set["enq_t_ms"])
+            if isinstance(delta_h_us, int) and math.isfinite(delta_tick_ms):
+                num, den = delta_tick_ms.as_integer_ratio()
+                harness_drift = abs(delta_h_us * den - 1000 * num) * 20 > 1000 * num
+            else:
+                harness_drift = abs(delta_h_ms - delta_tick_ms) / delta_tick_ms > 0.05
+            if delta_h_ms < 295000.0 or harness_drift:
                 pending_missing = "harness_clock_mismatch"
 
     # BLOQ 6: Verificar que la convergencia declarada queda dentro del intervalo ya observado
@@ -1904,6 +1916,16 @@ def _cadence_us(t_ms) -> int | float:
         return x
     us = x * 1000.0
     return round(us) if math.isfinite(us) else round(x) * 1000
+
+
+def _cadence_us_diff(t_ms, t0_ms) -> int | float:
+    """Ronda 12: t_ms - t0_ms en microsegundos enteros (_cadence_us de cada sello). Si alguno no es finito, la resta
+    en float de los dos, que no es finita y compara con un entero como antes en float: asi un sello enorme junto a
+    uno no finito no lanza OverflowError al mezclar un entero sin cota con un float."""
+    a, b = _cadence_us(t_ms), _cadence_us(t0_ms)
+    if isinstance(a, int) and isinstance(b, int):
+        return a - b
+    return float(t_ms) - float(t0_ms)
 
 
 def _cadence_gap_detail(cad: dict) -> str:
@@ -2394,8 +2416,12 @@ def _eval_env_02(idx: dict, ops: dict, cases: dict, build: str) -> tuple[dict, d
             if not any(slice_start <= m[0] < slice_end for m in run_marks):
                 before = [i for i, m in enumerate(run_marks) if m[0] < slice_start]
                 if before:
-                    covered = (
-                        before[-1] + 1 < len(cad_seq) and cad_seq[before[-1] + 1] - cad_seq[before[-1]] <= cad_limit
+                    # Ronda 12 (Sol, LAST_sol_s_tiempo_conf10.md): los dos encolados y la cota en us enteros
+                    # (_cadence_us), como el hueco de la r8, con <=: un empate exacto en us queda cubierto, como con
+                    # sellos enteros, aunque en float la resta pase de 6000 ms (522000,001 y 528000,001, a los dos lados
+                    # de 2^19 ms, restaban 6000,000000000058).
+                    covered = before[-1] + 1 < len(cad_seq) and (
+                        _cadence_us_diff(cad_seq[before[-1] + 1], cad_seq[before[-1]]) <= _cadence_us(cad_limit)
                     )
                 else:
                     # Ronda 9 (Sol 4): sin consulta procesada antes de la rodaja, el extremo inicial de la cobertura es
@@ -2404,10 +2430,12 @@ def _eval_env_02(idx: dict, ops: dict, cases: dict, build: str) -> tuple[dict, d
                     # la tolerancia) y la resuelve una respuesta acreditada (solo esas estan en la secuencia). Asi, una
                     # primera consulta que se procesa despues del primer corte (un arranque tardio y un proceso lento)
                     # no deja sin cubrir la primera rodaja si la cadencia se cumple desde el arranque.
+                    # Ronda 12 (Sol, conf10): en us enteros, como la de arriba (S en 10500,005 y la primera consulta en
+                    # 16500,005 restaban 6000,000000000002 en float).
                     covered = (
                         cadence["start_t_ms"] is not None
                         and bool(cad_seq)
-                        and cad_seq[0] - float(cadence["start_t_ms"]) <= cad_limit
+                        and _cadence_us_diff(cad_seq[0], cadence["start_t_ms"]) <= _cadence_us(cad_limit)
                     )
                 if not covered:
                     seq_label = int(float(pr["seq_n"]))
