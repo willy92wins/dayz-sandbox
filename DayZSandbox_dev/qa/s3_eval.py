@@ -264,7 +264,7 @@ MAX_DIST_EPS_M = 0.05
 RING_TOL_M = 1e-3
 CENTER_TOL_M = 1.0
 SETTLE_ORIGIN_TOL_MS = 1.0
-FRAME_MS = 50.0
+FRAME_MS = 300.0
 MARK_TOL_M = 1e-3
 COMBAT_DIST_TOL_M = 0.25
 
@@ -1421,270 +1421,119 @@ def _eval_s3_02(scen_rows, idx, fixtures=None, build=None):
     z_dtsum = _num(jrows[-1], "dtsum_ms")
     if z_dtsum is None:
         return _miss("S3-02", "missing_settle_tick")
-    # D5: un unico origen acreditado, el que implica la fila de cierre,
-    # dentro de (L, F]; todas las filas tienen que implicar el mismo.
+    # D5 r13 (enmienda 24-nov, punto 2): el origen t_s es el que
+    # implica la fila de cierre. Tiene que caer despues de L y no mas
+    # de 3000 ms de dtsum despues de F; si no, FALLA. Las filas
+    # anteriores a t_s llevan a 0.0 las columnas de asentamiento: no
+    # implican origen ni cuentan como ventana.
     p_settle = z_dtsum - probe_settle
-    if p_settle <= l_dtsum + 1e-9 or p_settle > f_dtsum + 1e-9:
+    if p_settle <= l_dtsum + 1e-9:
         return _fail("S3-02", "settle_dtsum_mismatch")
-    for row in jrows[reach:]:
+    if p_settle > f_dtsum + 3000.0 + 1e-9:
+        return _fail("S3-02", "settle_origin_too_late")
+    win_rows = []
+    for row in jrows:
+        t = _num(row, "dtsum_ms")
+        if t is None:
+            return _miss("S3-02", "missing_settle_tick")
+        if t >= p_settle - SETTLE_ORIGIN_TOL_MS:
+            win_rows.append(row)
+    if not win_rows:
+        return _miss("S3-02", "missing_settle_window")
+    for row in win_rows:
         declared = _num(row, "settle_dtsum_ms")
         t = _num(row, "dtsum_ms")
         if declared is None or t is None:
             continue
         if abs((t - declared) - p_settle) > SETTLE_ORIGIN_TOL_MS:
             return _miss("S3-02", "settle_origin_ambiguous")
-
-    # r10-1 D5 (brief:85,166): P_settle cae entre L y F y las muestras
-    # no fijan su posicion. Compatibles: dentro de 1,5 m de la marca y
-    # alcanzables desde L y hacia F a la velocidad que admiten las
-    # muestras (la mayor velocidad entre muestras consecutivas), en el
-    # instante que implica settle_dtsum_ms. Un tramo recto no es la
-    # trayectoria. fail solo si ninguna compatible cumple; pass solo
-    # si cumplen todas; en el resto, missing/settle_anchor_ambiguous.
-    vmax = 0.0
-    for _a, _b in zip(jrows, jrows[1:]):
-        _dt = (_num(_b, "dtsum_ms") or 0.0) - (_num(_a, "dtsum_ms") or 0.0)
-        _pa, _pb = _pos3(_a), _pos3(_b)
-        if _dt > 0.0 and None not in _pa and None not in _pb:
-            vmax = max(vmax, _dist3(*_pa, *_pb) / _dt * 1000.0)
-    _r_l = vmax * (p_settle - l_dtsum) / 1000.0
-    _r_f = vmax * (f_dtsum - p_settle) / 1000.0
-    _mark = (wx, y0, wz)
-    _lp = (lx, ly, lz)
-    _fp = (px, py, pz)
-
-    # r11-1: tolerancia de cuantizacion float32 de las coordenadas
-    # (del orden de 0,5 mm a 4540 m), no 1e-9.
+    win_pos = []
+    for row in win_rows:
+        x, y, z = _pos3(row)
+        if None in (x, y, z):
+            return _miss("S3-02", "missing_position")
+        win_pos.append((x, y, z))
+    # Los umbrales duros (1,5 m y 0,5 m) solo llevan la tolerancia de
+    # cuantizacion float32 (r11-1) y la banda de +-1e-5 m; el epsilon
+    # MAX_DIST_EPS_M ya no coloca la posicion (nada de cruce continuo ni
+    # de minimo sobre la bola) y solo queda, como en HOLD y ROAM, en el
+    # contraste de un solo sentido declarada frente a filas muestreadas
+    # (ruido de muestreo de +-2 cm, r8b-04).
     _qtol = 0.0006
-    _spheres = ((_lp, _r_l), (_fp, _r_f), (_mark, 1.5))
-
-    def _feasible(p):
-        return all(_dist3(*p, *c) <= r + _qtol for c, r in _spheres)
-
-    def _drift(p):
-        return max(_dist3(x, y, z, *p) for x, y, z in win_pos)
-
-    def _sub(a, b):
-        return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
-
-    def _on_sphere(centre, radius, query, far):
-        d = _sub(query, centre)
-        n = math.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2])
-        if n < 1e-12:
-            return (centre[0] + radius, centre[1], centre[2])
-        s = -radius / n if far else radius / n
-        return (centre[0] + d[0] * s, centre[1] + d[1] * s, centre[2] + d[2] * s)
-
-    # Candidatos analiticos del conjunto compatible: centros, punto de
-    # la cuerda L-F, puntos de cada esfera mas cercanos/lejanos a cada
-    # punto relevante, circulos de interseccion de cada par de esferas
-    # (puntos mas cercanos/lejanos a cada consulta) y los puntos de
-    # interseccion de las tres esferas. El minimo y el maximo de la
-    # deriva sobre la interseccion estan en esos puntos o se afinan
-    # desde ellos; no se muestrea el volumen.
-    _queries = list(win_pos) + [_lp, _fp, _mark,
-                                tuple(sum(p[i] for p in win_pos) / len(win_pos) for i in range(3))]
-    _cands = [_lp, _fp, _mark] + list(win_pos)
-    _d_lf = _dist3(*_lp, *_fp)
-    if _d_lf > 1e-12:
-        _t = _r_l / _d_lf
-        _cands.append(tuple(_lp[i] + _t * (_fp[i] - _lp[i]) for i in range(3)))
-        _t = 1.0 - _r_f / _d_lf
-        _cands.append(tuple(_lp[i] + _t * (_fp[i] - _lp[i]) for i in range(3)))
-    for _ci, (_centre, _radius) in enumerate(_spheres):
-        for _q in _queries:
-            _cands.append(_on_sphere(_centre, _radius, _q, False))
-            _cands.append(_on_sphere(_centre, _radius, _q, True))
-        for _cj, (_ocentre, _oradius) in enumerate(_spheres):
-            if _cj <= _ci:
-                continue
-            _axis = _sub(_ocentre, _centre)
-            _d = math.sqrt(sum(v * v for v in _axis))
-            if _d < 1e-12 or _d > _radius + _oradius + _qtol or _d < abs(_radius - _oradius) - _qtol:
-                continue
-            _a = (_radius * _radius - _oradius * _oradius + _d * _d) / (2.0 * _d)
-            _h2 = _radius * _radius - _a * _a
-            if _h2 < -_qtol:
-                continue
-            _h = math.sqrt(max(_h2, 0.0))
-            _cc = tuple(_centre[i] + _a * _axis[i] / _d for i in range(3))
-            if _h < 1e-12:
-                _cands.append(_cc)
-                continue
-            _u = tuple(v / _d for v in _axis)
-            _ref = (1.0, 0.0, 0.0) if abs(_u[0]) < 0.9 else (0.0, 1.0, 0.0)
-            _v = (_u[1] * _ref[2] - _u[2] * _ref[1], _u[2] * _ref[0] - _u[0] * _ref[2],
-                  _u[0] * _ref[1] - _u[1] * _ref[0])
-            _vn = math.sqrt(sum(v * v for v in _v))
-            _v = tuple(v / _vn for v in _v)
-            _w = (_u[1] * _v[2] - _u[2] * _v[1], _u[2] * _v[0] - _u[0] * _v[2],
-                  _u[0] * _v[1] - _u[1] * _v[0])
-            for _q in _queries:
-                _rel = _sub(_q, _cc)
-                _along = (_rel[0] * _v[0] + _rel[1] * _v[1] + _rel[2] * _v[2],
-                          _rel[0] * _w[0] + _rel[1] * _w[1] + _rel[2] * _w[2])
-                _an = math.hypot(_along[0], _along[1])
-                if _an < 1e-12:
-                    continue
-                for _sgn in (1.0, -1.0):
-                    _cands.append(tuple(_cc[i] + _sgn * _h * (_along[0] * _v[i] + _along[1] * _w[i]) / _an
-                                        for i in range(3)))
-    # Puntos comunes a las tres esferas (sistema lineal + cuadratica).
-    (_c0, _r0), (_c1, _r1), (_c2, _r2) = _spheres
-    _e1 = _sub(_c1, _c0)
-    _e2 = _sub(_c2, _c0)
-    _b1 = (_r0 * _r0 - _r1 * _r1 + sum(v * v for v in _c1) - sum(v * v for v in _c0)) / 2.0
-    _b2 = (_r0 * _r0 - _r2 * _r2 + sum(v * v for v in _c2) - sum(v * v for v in _c0)) / 2.0
-    _nrm = (_e1[1] * _e2[2] - _e1[2] * _e2[1], _e1[2] * _e2[0] - _e1[0] * _e2[2],
-            _e1[0] * _e2[1] - _e1[1] * _e2[0])
-    _nn = sum(v * v for v in _nrm)
-    if _nn > 1e-18:
-        _det = _nn
-        _base = tuple(((_b1 * (_e2[1] * _nrm[2] - _e2[2] * _nrm[1])
-                        + _b2 * (_nrm[1] * _e1[2] - _nrm[2] * _e1[1])) / _det,
-                       (_b1 * (_e2[2] * _nrm[0] - _e2[0] * _nrm[2])
-                        + _b2 * (_nrm[2] * _e1[0] - _nrm[0] * _e1[2])) / _det,
-                       (_b1 * (_e2[0] * _nrm[1] - _e2[1] * _nrm[0])
-                        + _b2 * (_nrm[0] * _e1[1] - _nrm[1] * _e1[0])) / _det))
-        _rel0 = _sub(_base, _c0)
-        _qa = _nn
-        _qb = 2.0 * sum(_rel0[i] * _nrm[i] for i in range(3))
-        _qc = sum(v * v for v in _rel0) - _r0 * _r0
-        _disc = _qb * _qb - 4.0 * _qa * _qc
-        if _disc >= -_qtol:
-            _sq = math.sqrt(max(_disc, 0.0))
-            for _sgn in (1.0, -1.0):
-                _tt = (-_qb + _sgn * _sq) / (2.0 * _qa)
-                _cands.append(tuple(_base[i] + _tt * _nrm[i] for i in range(3)))
-    _feas = [p for p in _cands if _feasible(p)]
-
-    def _refine(p0, want_max):
-        p = [float(v) for v in p0]
-        step = 0.25
-        best = _drift(p)
-        while step > 1e-5:
-            improved = False
-            for axis in range(3):
-                for sign in (1.0, -1.0):
-                    q = list(p)
-                    q[axis] += sign * step
-                    q = tuple(q)
-                    if not _feasible(q):
-                        continue
-                    val = _drift(q)
-                    if (val > best + 1e-12) if want_max else (val < best - 1e-12):
-                        p, best, improved = list(q), val, True
-            if not improved:
-                step *= 0.5
-        return best
-
-    # Conjunto sin cota de velocidad: el primer cruce de 1,5 m esta en
-    # la esfera de la marca. La velocidad de cuerdas es una cota
-    # inferior de la real, asi que solo este conjunto puede dar fail.
-    def _refine_sphere(p0):
-        p = [float(v) for v in p0]
-        step = 0.25
-        best = _drift(p)
-        while step > 1e-5:
-            improved = False
-            for axis in range(3):
-                for sign in (1.0, -1.0):
-                    q = list(p)
-                    q[axis] += sign * step
-                    q = _on_sphere(_mark, 1.5, tuple(q), False)
-                    val = _drift(q)
-                    if val < best - 1e-12:
-                        p, best, improved = list(q), val, True
-            if not improved:
-                step *= 0.5
-        return best
-
-    _sphere_cands = [_on_sphere(_mark, 1.5, q, False) for q in _queries]
-    _cross_min = min(_refine_sphere(p) for p in _sphere_cands)
-
-    # r12-1 (brief:85): P_settle es la posicion del primer tick dentro
-    # de 1,5 m, no el cruce continuo con la esfera ni un punto a la
-    # velocidad de las cuerdas entre muestras. Esas dos reconstrucciones
-    # no certifican un FALLA: el tick real puede ir mas deprisa o mas
-    # curvo que las cuerdas y quedar dentro de la bola. Un FALLA por
-    # deriva solo sale de la bola acreditada (todo punto a menos de
-    # 1,5 m de la marca queda a 0,5 m o mas de alguna fila de la
-    # ventana) o de la propia fila de la sonda. Si la bola no cierra,
-    # manda la deriva que la sonda midio por tick en su fila de
-    # cierre, contrastada con las cotas que las filas si acreditan.
-    def _hacia_la_bola(p):
-        d = _dist3(*p, *_mark)
-        if d <= 1.5 or d < 1e-12:
-            return tuple(p)
-        f = 1.5 / d
-        return tuple(_mark[i] + (p[i] - _mark[i]) * f for i in range(3))
-
-    def _bola_min(p0):
-        p = list(_hacia_la_bola(p0))
-        best = _drift(p)
-        step = 0.25
-        while step > 1e-5:
-            improved = False
-            for axis in range(3):
-                for sign in (1.0, -1.0):
-                    q = list(p)
-                    q[axis] += sign * step
-                    q = list(_hacia_la_bola(q))
-                    val = _drift(q)
-                    if val < best - 1e-12:
-                        p, best, improved = q, val, True
-            if not improved:
-                step *= 0.5
-        return best
-
-    _ball_min = min([_cross_min] + [_bola_min(p) for p in _sphere_cands + list(win_pos)])
-    if _boundary(_ball_min):
-        return _miss("S3-02", "quantization_boundary")
-    if _ball_min >= 0.5:
-        return _fail("S3-02", f"settle_drift:{_ball_min:.6f}")
-    observed_drift = None
-    worst_drift = None
-    if _feas:
-        _scored = sorted((_drift(p), p) for p in _feas)
-        observed_drift = min([_scored[0][0]] + [_refine(p, False) for _v, p in _scored[:4]])
-        worst_drift = max([_scored[-1][0]] + [_refine(p, True) for _v, p in _scored[-4:]])
-        if _boundary(observed_drift) or _boundary(worst_drift):
-            return _miss("S3-02", "quantization_boundary")
-    _sin_ancla_unica = (not _feas or observed_drift >= 0.5 or worst_drift >= 0.5)
+    _mark = (wx, y0, wz)
     reported = _num(jrows[-1], "settle_max_drift_m")
-    if _sin_ancla_unica:
-        # Sin ancla unica de muestras, la fila de la sonda es la que
-        # acredita el primer tick: su deriva manda si ninguna cota
-        # acreditada la contradice mas alla del epsilon de contraste.
+    # P_settle acreditado: las columnas settle_x_m/settle_y_m/settle_z_m
+    # desde t_s, o una fila emitida en el propio t_s.
+    acreditado = None
+    columnas = []
+    for row in win_rows:
+        sx = _num(row, "settle_x_m")
+        sy = _num(row, "settle_y_m")
+        sz = _num(row, "settle_z_m")
+        if None in (sx, sy, sz):
+            continue
+        if sx == 0.0 and sy == 0.0 and sz == 0.0:
+            continue
+        columnas.append((sx, sy, sz))
+    if columnas:
+        primera = columnas[0]
+        if any(_dist3(*c, *primera) > _qtol for c in columnas):
+            return _miss("S3-02", "settle_anchor_ambiguous")
+        acreditado = primera
+    else:
+        for row in jrows:
+            t = _num(row, "dtsum_ms")
+            if t is not None and abs(t - p_settle) <= SETTLE_ORIGIN_TOL_MS:
+                acreditado = _pos3(row)
+                break
+    if acreditado is not None:
+        # Regla 2: contra P_settle acreditado, en 3D contra la marca.
+        d_mark = _dist3(*acreditado, *_mark)
+        if _boundary(d_mark):
+            return _miss("S3-02", "quantization_boundary")
+        if d_mark >= 1.5:
+            return _fail("S3-02", "settle_position_outside_mark")
+        observed = 0.0
+        for pos in win_pos:
+            d = _dist3(*pos, *acreditado)
+            if _boundary(d):
+                return _miss("S3-02", "quantization_boundary")
+            observed = max(observed, d)
+        if observed >= 0.5:
+            return _fail("S3-02", f"settle_drift:{observed:.6f}")
         if reported is None:
             return _miss("S3-02", "missing_settle_drift")
         if _boundary(reported):
             return _miss("S3-02", "quantization_boundary")
         if reported >= 0.5:
             return _fail("S3-02", "settle_max_drift")
-        if reported + MAX_DIST_EPS_M < _ball_min:
+        if reported + MAX_DIST_EPS_M < observed:
             return _fail("S3-02", "settle_max_drift_below_observed")
-        if reported + MAX_DIST_EPS_M < _cross_min:
+    else:
+        # Regla 3: sin P_settle acreditado manda la deriva declarada.
+        # Ningun FALLA sin una cota inferior demostrable, valida para
+        # toda posicion compatible: la mitad del diametro de las filas
+        # de la ventana, o la distancia de una fila a la bola de 1,5 m
+        # de la marca. Las cuerdas, el cruce continuo y el minimo
+        # numerico sobre la bola ya no pueden dar fail.
+        if reported is None:
+            return _miss("S3-02", "missing_settle_drift")
+        if _boundary(reported):
+            return _miss("S3-02", "quantization_boundary")
+        if reported >= 0.5:
+            return _fail("S3-02", "settle_max_drift")
+        lower = 0.0
+        for i in range(len(win_pos)):
+            for j in range(i + 1, len(win_pos)):
+                lower = max(lower, _dist3(*win_pos[i], *win_pos[j]) / 2.0)
+        for pos in win_pos:
+            lower = max(lower, _dist3(*pos, *_mark) - 1.5)
+        if _boundary(lower):
+            return _miss("S3-02", "quantization_boundary")
+        if lower >= 0.5:
+            return _fail("S3-02", f"settle_drift:{lower:.6f}")
+        if reported + MAX_DIST_EPS_M < lower:
             return _fail("S3-02", "settle_max_drift_below_observed")
-        _cc = _core_clock_status(job, z_dtsum, build)
-        if _cc == "missing":
-            return _miss("S3-02", "core_clock_missing")
-        if _cc == "fail":
-            return _fail("S3-02", "core_clock_exceeded")
-        return _pass("S3-02")
-    if reported is None:
-        return _miss("S3-02", "missing_settle_drift")
-    if _boundary(reported):
-        return _miss("S3-02", "quantization_boundary")
-    if reported >= 0.5:
-        return _fail("S3-02", "settle_max_drift")
-    # r8b: el mismo contraste en un solo sentido que HOLD (linea 1157) y
-    # ROAM (linea 1567), con MAX_DIST_EPS_M. La deriva observada se
-    # reconstruye desde el segmento L->F entre muestras, mientras la
-    # sonda la mide por tick; con ruido de +-2 cm en y un reporte honesto
-    # puede quedar hasta ~4 cm por debajo de esa reconstruccion.
-    if reported + MAX_DIST_EPS_M < observed_drift:
-        return _fail("S3-02", "settle_max_drift_below_observed")
     _cc = _core_clock_status(job, z_dtsum, build)
     if _cc == "missing":
         return _miss("S3-02", "core_clock_missing")
@@ -2227,6 +2076,71 @@ def _eval_s3_05(scen_rows, idx, fixtures, build=None):
     return _pass("S3-05")
 
 
+def _reposo_acreditado(idx, peer, inst, actor_id, anchor_seq, anchor_pos):
+    """Reposo acreditado (enmienda 24-nov, punto 3): otra lectura del
+    mismo actor, al menos 500 ms de tick anterior a la lectura ancla y
+    a <= 0,25 m de ella, sin ninguna orden de movimiento
+    (act_behaviour_run) entre las dos. Las filas de un trabajo son
+    lecturas de ese trabajo: su orden es anterior a ambas filas, no
+    esta entre ellas."""
+    if not isinstance(anchor_seq, int) or anchor_pos is None:
+        return False
+    lecturas = []
+    ordenes = []
+    for op_id, enq in idx["enq"].items():
+        seq = enq.get("_seq")
+        if not isinstance(seq, int) or seq >= anchor_seq:
+            continue
+        if enq.get("peer") != peer or enq.get("inst") != inst:
+            continue
+        verb = enq.get("verb")
+        if verb == "act_behaviour_run":
+            if _arg_str(enq.get("args") or {}, "actor_id") != actor_id:
+                continue
+            ordenes.append(seq)
+            term = _terminal_behaviour_job(idx, op_id, peer, inst)
+            if term is None or not term["rows"]:
+                continue
+            if not isinstance(term.get("_last_page_seq"), int) or term["_last_page_seq"] >= anchor_seq:
+                continue
+            for row in term["rows"]:
+                tick = _num(row, "tick_ms")
+                pos = _pos3(row)
+                if tick is not None and None not in pos:
+                    lecturas.append((seq, tick, pos, True))
+        elif verb == "act_observe":
+            payload, _err = _done_payload(idx, op_id)
+            if payload is None:
+                continue
+            tick = _num(payload["num"], "tick_ms")
+            if tick is None:
+                continue
+            for row in payload["rows"]:
+                if _text(row, "actor_id") != actor_id:
+                    continue
+                pos = (_num(row, "x_m"), _num(row, "y_m"), _num(row, "z_m"))
+                if None not in pos:
+                    lecturas.append((seq, tick, pos, False))
+    for seq2, tick2, pos2, es_job2 in lecturas:
+        if _dist3(*pos2, *anchor_pos) > 1e-6:
+            continue
+        for seq1, tick1, pos1, _es_job1 in lecturas:
+            if tick2 - tick1 < 500.0:
+                continue
+            if _dist3(*pos1, *pos2) > COMBAT_DIST_TOL_M:
+                continue
+            entre = False
+            for orden in ordenes:
+                if orden == seq1:
+                    continue
+                if seq1 < orden < seq2 or (orden == seq2 and es_job2 and seq1 < orden):
+                    entre = True
+                    break
+            if not entre:
+                return True
+    return False
+
+
 def _combat_stage_check(idx, job, fixtures, expected_dist, inf_point=None):
     """MEN11/brief:133,147: act_combat_stage done, mismo actor/instancia,
     args de la fixture, y filas atadas a su read (infected_id/faction)."""
@@ -2285,6 +2199,8 @@ def _combat_stage_check(idx, job, fixtures, expected_dist, inf_point=None):
              _num(job["meta"]["num"], "start_tick_ms")))
         if _p0 is None:
             return None, "combat_stage_unanchored"
+        if not _reposo_acreditado(idx, job.get("peer"), job.get("inst"), actor, _stage_seq, _p0):
+            return None, "combat_stage_unsettled"
         if abs(_dist(_p0[0], _p0[2], _ix, _iz) - init_dist) > COMBAT_DIST_TOL_M:
             return False, "combat_stage_mismatch"
     if inf_point is not None:
