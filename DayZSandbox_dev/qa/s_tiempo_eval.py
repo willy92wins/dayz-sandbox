@@ -481,6 +481,19 @@ def parse_date_minutes(num: dict, prefix: str = "") -> float:
     return dt.timestamp() / 60.0
 
 
+def _date_minute_mismatch(read_min: float, expected_min: float) -> bool:
+    """Ronda 13 (enmienda del orquestador del 2026-11-24 en el brief): la hora leida de GetDate frente a la esperada, en
+    minutos enteros. True si el minuto leido (entero, de parse_date_minutes) se aparta mas de un minuto entero del
+    esperado truncado (math.floor). La sonda de motor run_20261123T220611Z midio que GetDate cambia de minuto entre
+    -6,969 y +2,008 ms del multiplo de 60000 ms de tick, y una lectura correcta dentro de ese retraso se aparta hasta
+    1,000033 min del esperado fraccionario: con la cota de 1,0 min de antes era un FALLA falso. Con un esperado no
+    finito (math.floor lanza), devuelve lo mismo que la comparacion de antes y no lanza."""
+    expected = float(expected_min)
+    if not math.isfinite(expected):
+        return abs(read_min - expected) > 1.0
+    return abs(read_min - math.floor(expected)) > 1
+
+
 def shift_from_actual_in_range(actual_val: float, delta: float = 0.015) -> float:
     """Construye un valor objetivo a distancia ``delta`` del actual leido dentro de [0.0, 1.0] (N22)."""
     fval = float(actual_val)
@@ -643,7 +656,7 @@ def check_env_ready(
         except ValueError:
             return False, "date_mismatch"
         expected_min = target_min + ((float(read_num["tick_ms"]) - date_origin_ms) / 60000.0) * 1.0
-        if abs(actual_min - expected_min) > 1.0:
+        if _date_minute_mismatch(actual_min, expected_min):
             return False, "date_mismatch"
 
     # 6. Comparacion de *_actual (nunca *_forecast) ANTES de la guarda de convergencia (N20)
@@ -1311,7 +1324,7 @@ def _eval_env_00(idx: dict, ops: dict, cases: dict) -> dict:
     except ValueError:
         return _chk("ENV-00", "fail", "s0_read_bad_date")
     expected_min = base_min + ((float(read_num["tick_ms"]) - set_tick_ms) / 60000.0) * 1.0
-    if abs(read_min - expected_min) > 1.0:
+    if _date_minute_mismatch(read_min, expected_min):
         return _chk("ENV-00", "fail", "s0_read_date_mismatch")
 
     if (
@@ -1426,9 +1439,9 @@ def _eval_env_01(idx: dict, ops: dict, cases: dict, build: str) -> dict:
 
         if idx_r == 0 and abs(row_min - target_a_min) > 1.0:
             return _chk("ENV-01", "fail", "seq0_date_mismatch")
-        if abs(row_min - _expected_min(row_tick)) > 1.0:
+        if _date_minute_mismatch(row_min, _expected_min(row_tick)):
             return _chk("ENV-01", "fail", f"row_date_drift_at_seq_{idx_r}")
-        if abs(worst_min - _expected_min(worst_tick)) > 1.0:
+        if _date_minute_mismatch(worst_min, _expected_min(worst_tick)):
             return _chk("ENV-01", "fail", f"worst_date_blip_at_seq_{idx_r}")
 
     # (b) Validacion de s1_end_read (24 escalares exactos, sin worst_*, N18)
@@ -1462,7 +1475,7 @@ def _eval_env_01(idx: dict, ops: dict, cases: dict, build: str) -> dict:
         return _chk("ENV-01", "fail", "s1_end_read_invalid_date")
 
     end_tick = float(end_num["tick_ms"])
-    if abs(end_min - _expected_min(end_tick)) > 1.0:
+    if _date_minute_mismatch(end_min, _expected_min(end_tick)):
         return _chk("ENV-01", "fail", "s1_end_read_date_drift")
 
     ok_end_env, end_env_reason = _check_envelope_clock(s1_end, build)
@@ -2632,7 +2645,7 @@ def _eval_env_03(idx: dict, ops: dict, cases: dict) -> dict:
         preset_b_min = parse_date_minutes(preset_b)
     except ValueError:
         return _chk("ENV-03", "fail", "b_read_invalid_date")
-    if abs(b_read_min - (preset_b_min + ((float(b_read_num["tick_ms"]) - b_set_tick) / 60000.0))) > 1.0:
+    if _date_minute_mismatch(b_read_min, preset_b_min + ((float(b_read_num["tick_ms"]) - b_set_tick) / 60000.0)):
         return _chk("ENV-03", "fail", "b_read_date_mismatch")
     if check_env_ready(preset_b, b_read, b_set, b_set) != (True, "ok"):
         return _chk("ENV-03", "fail", "b_read_check_env_ready_failed")
@@ -3552,8 +3565,11 @@ def _eval_env_05(idx: dict, ops: dict, cases: dict) -> dict:
     if check_env_ready(merged_b_fog, b_read, partial_set, b_set) != (False, "stale_env_read"):
         return _chk("ENV-05", "fail", "stale_read_not_rejected")
 
-    # (c.5) Objetivo con fecha desplazada +2.0 min (14:32 respecto a b_set) -> (False, "date_mismatch")
-    bad_date_target = {**merged_ov, "hour_n": 14, "minute_n": 32}
+    # (c.5) Objetivo con fecha desplazada +3.0 min (14:33 respecto a b_set) -> (False, "date_mismatch"). Ronda 13: con
+    # la hora en minutos enteros (+-1 sobre el esperado truncado), una lectura honesta con el cambio de minuto
+    # adelantado (hasta -6,969 ms, sonda run_20261123T220611Z) va un minuto por delante del esperado truncado, y un
+    # objetivo +2,0 min quedaba a un solo minuto: no se rechazaba.
+    bad_date_target = {**merged_ov, "hour_n": 14, "minute_n": 33}
     if check_env_ready(bad_date_target, rain_restored_read, rain_rest_set, b_set) != (False, "date_mismatch"):
         return _chk("ENV-05", "fail", "date_shifted_target_not_rejected")
 

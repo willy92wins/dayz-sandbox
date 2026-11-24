@@ -3324,6 +3324,205 @@ def _r12_harness_partida(pdir: Path, build: str, delta_h_edge_us: int) -> dict:
     return ops
 
 
+# --- Ayudas de la ronda 13 ---
+
+# El retraso maximo que midio la sonda de motor run_20261123T220611Z entre el multiplo de 60000 ms de tick y el cambio
+# de minuto de GetDate (enmienda del orquestador del 2026-11-24 en el brief).
+_R13_LAG_MS = 2.008
+
+
+def _r13_part(**kw) -> dict:
+    """Ronda 13: la parte sana de _build_synthetic_part (offline) en memoria. Sus escrituras a disco (mkdir, write_text
+    y gate_core.write_json) se anulan: la parte no pasa por disco y no deja nada que borrar. Devuelve lo mismo que
+    _build_synthetic_part (bridge_rows, scenario_rows, ops y manifest)."""
+    with (
+        mock.patch.object(gate_core, "write_json"),
+        mock.patch.object(Path, "mkdir"),
+        mock.patch.object(Path, "write_text"),
+    ):
+        return _build_synthetic_part(Path("r13-en-memoria"), **kw)
+
+
+def _r13_result_ev(info: dict, op_id: str) -> dict:
+    """Ronda 13: el evento result de esa orden en las filas en memoria."""
+    (ev,) = [r for r in info["bridge_rows"] if r.get("ev") == "result" and r.get("op_id") == op_id]
+    return ev
+
+
+def _r13_num(info: dict, op_id: str) -> dict:
+    """Ronda 13: los escalares del resultado de esa orden."""
+    return dict(wire.unpack_payload(_r13_result_ev(info, op_id)["result"]["read"])["num"])
+
+
+def _r13_set_num(info: dict, op_id: str, updates: dict) -> None:
+    """Ronda 13: _rewrite_result_nums en memoria, para una orden."""
+    ev = _r13_result_ev(info, op_id)
+    unp = wire.unpack_payload(ev["result"]["read"])
+    unp["num"].update(updates)
+    _repack_result(ev, unp)
+
+
+def _r13_set_envelope(info: dict, op_id: str, tick_ms: float, frame: float) -> None:
+    """Ronda 13: _set_result_envelope en memoria: el sobre del nucleo de esa orden en ese tick y ese frame."""
+    ev = _r13_result_ev(info, op_id)
+    res = dict(ev["result"])
+    res.update({"done_ms": float(tick_ms), "recv_ms": float(tick_ms)})
+    res.update({"frame_done": int(frame), "frame_recv": int(frame)})
+    ev["result"] = res
+    ev["body_len"] = len(json.dumps(res, separators=(",", ":"), ensure_ascii=True).encode("utf-8"))
+
+
+def _r13_set_row(info: dict, seq: int, updates) -> None:
+    """Ronda 13: _rewrite_watch_rows en memoria, para la fila seq_n == seq: le aplica updates (un dict, o una funcion de
+    la fila sin tocar que lo devuelve) y reempaqueta su pagina. La fila tiene que salir una vez (offline no hay job_read
+    en running)."""
+    jr_ids = {r["op_id"] for r in info["bridge_rows"] if r.get("ev") == "enq" and r.get("verb") == "job_read"}
+    hits = 0
+    for ev in info["bridge_rows"]:
+        if ev.get("ev") == "result" and ev.get("op_id") in jr_ids:
+            unp = wire.unpack_payload(ev["result"]["read"])
+            rows = [row for row in unp["rows"] if int(float(row["seq_n"])) == seq]
+            for row in rows:
+                row.update(updates(dict(row)) if callable(updates) else updates)
+            if rows:
+                hits += len(rows)
+                _repack_result(ev, unp)
+    if hits != 1:
+        raise AssertionError(f"la fila seq {seq} sale {hits} veces")
+
+
+def _r13_row(info: dict, seq: int) -> dict:
+    """Ronda 13: la fila seq_n == seq de las paginas job_read."""
+    jr_ids = {r["op_id"] for r in info["bridge_rows"] if r.get("ev") == "enq" and r.get("verb") == "job_read"}
+    (row,) = [
+        row
+        for ev in info["bridge_rows"]
+        if ev.get("ev") == "result" and ev.get("op_id") in jr_ids
+        for row in wire.unpack_payload(ev["result"]["read"])["rows"]
+        if int(float(row["seq_n"])) == seq
+    ]
+    return row
+
+
+def _r13_not_pass(info: dict, build: str = "offline") -> dict[str, tuple[str, str]]:
+    """Ronda 13: los checks que no pasan, por id, (estado, detalle), de los seis de evaluate (c00 a c05) sobre las filas
+    en memoria. Las filas pasan antes por JSON, como si se leyeran de disco; las puertas del principio de evaluate
+    (identidad, build, sello) no se miran: la parte es la sana de offline y la r13 no las toca."""
+    rows = [json.loads(json.dumps(r, sort_keys=True)) for r in info["bridge_rows"]]
+    scen = [json.loads(json.dumps(r, sort_keys=True)) for r in info["scenario_rows"]]
+    cases = s_tiempo_eval.load_cases()
+    idx = s_tiempo_eval._index_bridge(rows)
+    ops = s_tiempo_eval._locate_scenario_ops(idx, scen, cases)
+    wire_cap = int(info["manifest"]["identity"]["params"]["wire_cap"])
+    checks = [
+        s_tiempo_eval._eval_env_00(idx, ops, cases),
+        s_tiempo_eval._eval_env_01(idx, ops, cases, build),
+        s_tiempo_eval._eval_env_02(idx, ops, cases, build)[0],
+        s_tiempo_eval._eval_env_03(idx, ops, cases),
+        s_tiempo_eval._eval_env_04(idx, ops, scen, cases, wire_cap, build),
+        s_tiempo_eval._eval_env_05(idx, ops, cases),
+    ]
+    return {c["id"]: (c["status"], c["detail"]) for c in checks if c["status"] != "pass"}
+
+
+def _r13_worst_date(date: dict) -> dict:
+    """Ronda 13: una fecha como columnas worst_* del testigo."""
+    return {f"worst_{k}": v for k, v in date.items()}
+
+
+def _r13_s0_read_part(minute_off: float) -> dict:
+    """Ronda 13, ENV-00: la parte sana con s0_read 60000 ms y 2,008 ms despues de s0_set (s0_read_elapsed_ms: lo que va
+    detras se corre con ella), cuando el esperado acaba de pasar a 08:01, y su fecha en baseline_init + minute_off."""
+    info = _r13_part(s0_read_elapsed_ms=60000.0 + _R13_LAG_MS)
+    base = s_tiempo_eval.load_cases()["baseline_init"]
+    _r13_set_num(info, info["ops"]["s0_read_op_id"], _add_minutes_to_date(base, minute_off))
+    return info
+
+
+def _r13_row_part(minute_off: float) -> dict:
+    """Ronda 13, ENV-01, la fila: la parte sana con la fila seq 4 (PERIODIC en 62000, justo donde el esperado pasa a
+    12:01) 2,008 ms mas tarde: tick_ms y dtsum_ms, su rodaja 2,008 ms mas larga, con un frame de 102,008 ms
+    (slice_max_dt_ms), y la siguiente, 2,008 ms mas corta. Su fecha, preset_a + minute_off. Su testigo, el ultimo frame
+    antes del minuto (61984, 12:00, a 0,99973 min del esperado): en regla con las dos cotas, para que solo la fila vea
+    el retraso."""
+    info = _r13_part()
+    preset_a = s_tiempo_eval.load_cases()["preset_a"]
+
+    def late(row):
+        return {
+            "tick_ms": row["tick_ms"] + _R13_LAG_MS,
+            "dtsum_ms": row["dtsum_ms"] + _R13_LAG_MS,
+            "slice_dur_dtsum_ms": row["slice_dur_dtsum_ms"] + _R13_LAG_MS,
+            "slice_max_dt_ms": 100.0 + _R13_LAG_MS,
+            **_add_minutes_to_date(preset_a, minute_off),
+            "worst_date_tick_ms": row["tick_ms"] - 16.0,
+            **_r13_worst_date(_add_minutes_to_date(preset_a, 0.0)),
+        }
+
+    _r13_set_row(info, 4, late)
+    _r13_set_row(info, 5, lambda row: {"slice_dur_dtsum_ms": row["slice_dur_dtsum_ms"] - _R13_LAG_MS})
+    return info
+
+
+def _r13_witness_part(minute_off: float) -> dict:
+    """Ronda 13, ENV-01, el testigo: la parte sana con el testigo de la fila seq 5 (la rodaja de 62000 a 77000) en
+    62002,008, 2,008 ms despues de que el esperado pase a 12:01, y su fecha en preset_a + minute_off. La fila sigue en
+    su tick (77000) y su fecha (12:01)."""
+    info = _r13_part()
+    preset_a = s_tiempo_eval.load_cases()["preset_a"]
+    mark = _r13_num(info, info["ops"]["preset_a_set_op_id"])["set_tick_ms"]
+    witness = {"worst_date_tick_ms": mark + 60000.0 + _R13_LAG_MS}
+    _r13_set_row(info, 5, {**witness, **_r13_worst_date(_add_minutes_to_date(preset_a, minute_off))})
+    return info
+
+
+def _r13_end_read_part(minute_off: float) -> dict:
+    """Ronda 13, ENV-01, s1_end_read: la parte sana con s1_end_read en el frame siguiente a FINAL (302000, justo donde
+    el esperado pasa a 12:05), 2,008 ms despues (tick_ms, dtsum_ms, frame y su sobre), y su fecha en preset_a +
+    minute_off. FINAL y su testigo, en 12:04: el mundo aun no ha cambiado de minuto justo en el multiplo (a 1,0 min
+    justos del esperado, en regla con las dos cotas)."""
+    info = _r13_part()
+    ops = info["ops"]
+    preset_a = s_tiempo_eval.load_cases()["preset_a"]
+    previous = _add_minutes_to_date(preset_a, 4.0)
+    _r13_set_row(info, 20, {**previous, **_r13_worst_date(previous)})
+    end = _r13_num(info, ops["s1_end_read_op_id"])
+    tick, frame = end["tick_ms"] + _R13_LAG_MS, end["frame"] + 1.0
+    upd = {"tick_ms": tick, "dtsum_ms": end["dtsum_ms"] + _R13_LAG_MS, "frame": frame}
+    _r13_set_num(info, ops["s1_end_read_op_id"], {**upd, **_add_minutes_to_date(preset_a, minute_off)})
+    _r13_set_envelope(info, ops["s1_end_read_op_id"], tick, frame)
+    return info
+
+
+def _r13_b_read_part(minute_off: float) -> dict:
+    """Ronda 13, ENV-03: la parte sana con b_read 60000 ms y 2,008 ms despues de b_set (b_read_http_delay_ms: lo que va
+    detras se corre con ella), cuando el esperado acaba de pasar a 14:31, y su fecha en preset_b + minute_off."""
+    info = _r13_part(b_read_http_delay_ms=60000.0 + _R13_LAG_MS)
+    preset_b = s_tiempo_eval.load_cases()["preset_b"]
+    _r13_set_num(info, info["ops"]["b_read_op_id"], _add_minutes_to_date(preset_b, minute_off))
+    return info
+
+
+def _r13_env_ready_outcomes(read_off_ms: float, minute_off: float) -> tuple[dict, dict]:
+    """Ronda 13, check_env_ready: un env_set de preset_a con su marca, su fecha y su convergencia en 2000 ms (frame 20),
+    y una env_read independiente read_off_ms despues, con los fenomenos en el objetivo, la misma marca y su fecha en
+    preset_a + minute_off. Devuelve (env_set, env_read) como resultados sinteticos de _extract_outcome_parts."""
+    preset_a = s_tiempo_eval.load_cases()["preset_a"]
+    mark, frame = 2000.0, 20.0
+    common = {"overcast_actual": 0.85, "fog_actual": 0.25, "rain_actual": 0.60, "env_set_count_n": 2.0}
+    common.update({"set_tick_ms": mark, "date_set_tick_ms": mark, "conv_b": 1.0, "conv_tick_ms": mark})
+    common.update({"conv_dtsum_ms": 0.0, "conv_frame": frame})
+    set_num = _make_24_scalars(date_dict=preset_a, tick_ms=mark, dtsum_ms=0.0, frame=frame, **common)
+    tick, r_frame = mark + read_off_ms, frame + 600.0
+    read_date = _add_minutes_to_date(preset_a, minute_off)
+    read_num = _make_24_scalars(date_dict=read_date, tick_ms=tick, dtsum_ms=read_off_ms, frame=r_frame, **common)
+    env_set = {"status": "done", "frame_done": int(frame), "recv_ms": mark, "done_ms": mark, "verb": "env_set"}
+    env_set.update({"op_id": "r13-env-set", "num": set_num})
+    env_read = {"status": "done", "frame_done": int(r_frame), "recv_ms": tick, "done_ms": tick, "verb": "env_read"}
+    env_read.update({"op_id": "r13-env-read", "num": read_num})
+    return env_set, env_read
+
+
 class TestSTiempoOfflineOracle(unittest.TestCase):
     """Pruebas unitarias y de oraculo offline (deben pasar todas ahora mismo)."""
 
@@ -7882,6 +8081,221 @@ class TestSTiempoOfflineOracle(unittest.TestCase):
         self.assertEqual(diff(math.inf, 1e306), math.inf)
         self.assertTrue(math.isnan(diff(1e306, math.nan)))
         self.assertEqual(diff(16500.005, 10500.005), 6000000)
+
+    # --- Ronda 13: la hora de GetDate, en minutos enteros (enmienda del orquestador del 2026-11-24 en el brief) ---
+    # La sonda de motor run_20261123T220611Z midio que GetDate cambia de minuto entre -6,969 y +2,008 ms del multiplo de
+    # 60000 ms de tick. Una lectura correcta 2,008 ms despues del cambio de minuto del esperado, con el minuto anterior,
+    # se aparta 1,000033 min del esperado fraccionario, y fd64aaa (cota de 1,0 min) la daba por FALLA. Regla de la r13,
+    # en las seis comparaciones: el minuto leido frente al esperado truncado, +-1. Cada positiva lleva esa lectura y
+    # pasa; cada negativa, la misma traza con la lectura dos minutos enteros por detras y por delante del esperado
+    # truncado, y da el mismo FALLA con los dos evaluadores. Las partes se construyen y se evaluan en memoria.
+
+    def _r13_lag_shape(self, tick_ms: float, date: dict, mark: float, base: dict, minute_k: int, minute_off: float):
+        """Ronda 13: la lectura (tick_ms, date) esta 2,008 ms despues de que el esperado, base mas lo transcurrido desde
+        la marca, pase a base + minute_k, y su fecha es base + minute_off. Devuelve |leido - esperado| en minutos, la
+        cuenta de fd64aaa."""
+        elapsed = float(tick_ms) - float(mark)
+        self.assertAlmostEqual(elapsed - 60000.0 * minute_k, _R13_LAG_MS, places=6)
+        self.assertEqual({k: float(date[k]) for k in s_tiempo_eval.DATE_KEYS}, _add_minutes_to_date(base, minute_off))
+        expected = s_tiempo_eval.parse_date_minutes(base) + elapsed / 60000.0
+        return abs(s_tiempo_eval.parse_date_minutes(date) - expected)
+
+    def test_pos_r13_check_env_ready_previous_minute_2_008_ms_after_the_change(self) -> None:
+        """Encargo r13, s_tiempo_eval.py:646 de fd64aaa (check_env_ready, date_mismatch), probado directamente: un
+        env_set de preset_a con su marca en 2000 ms y una env_read 60002,008 ms despues, con el reloj correcto y GetDate
+        aun en 12:00, el minuto anterior al del esperado (12:01 y 2,008 ms). Frente al esperado fraccionario se aparta
+        1,000033 min y fd64aaa daba (False, "date_mismatch"). Con la regla de la r13, (True, "ok")."""
+        preset_a = s_tiempo_eval.load_cases()["preset_a"]
+        env_set, env_read = _r13_env_ready_outcomes(60000.0 + _R13_LAG_MS, 0.0)
+        err = self._r13_lag_shape(env_read["num"]["tick_ms"], env_read["num"], 2000.0, preset_a, 1, 0.0)
+        self.assertAlmostEqual(err, 1.0 + _R13_LAG_MS / 60000.0, places=6)
+        self.assertEqual(s_tiempo_eval.check_env_ready(preset_a, env_read, env_set, env_set), (True, "ok"))
+
+    def test_neg_r13_check_env_ready_two_whole_minutes_off(self) -> None:
+        """Encargo r13 (lo que no se afloja), check_env_ready: la lectura de la positiva con la fecha dos minutos
+        enteros por detras (11:59) y por delante (12:03) del esperado truncado (12:01) da (False, "date_mismatch"), como
+        en fd64aaa. Y dos minutos por delante a mitad de minuto: la lectura a 96000 ms (esperado 12:01,6) en 12:03, que
+        un redondeo del esperado (12:02) en vez de truncarlo dejaria a un minuto y daria por buena."""
+        preset_a = s_tiempo_eval.load_cases()["preset_a"]
+        for read_off_ms, minute_off in ((60000.0 + _R13_LAG_MS, -1.0), (60000.0 + _R13_LAG_MS, 3.0), (96000.0, 3.0)):
+            with self.subTest(read_off_ms=read_off_ms, minute_off=minute_off):
+                env_set, env_read = _r13_env_ready_outcomes(read_off_ms, minute_off)
+                self.assertEqual(
+                    s_tiempo_eval.check_env_ready(preset_a, env_read, env_set, env_set), (False, "date_mismatch")
+                )
+
+    def test_pos_r13_env00_s0_read_previous_minute_2_008_ms_after_the_change(self) -> None:
+        """Encargo r13, s_tiempo_eval.py:1314 de fd64aaa (ENV-00, s0_read_date_mismatch): s0_read 60002,008 ms despues
+        de s0_set (_r13_s0_read_part), con el reloj correcto y GetDate aun en 08:00, el minuto anterior al del esperado
+        (08:01 y 2,008 ms). Frente al esperado fraccionario se aparta 1,000033 min y fd64aaa daba
+        fail(s0_read_date_mismatch). Con la regla de la r13 pasa ENV-00, tambien su check_env_ready, y pasan los seis
+        checks."""
+        info = _r13_s0_read_part(0.0)
+        ops = info["ops"]
+        mark = _r13_num(info, ops["s0_set_op_id"])["set_tick_ms"]
+        s0_read = _r13_num(info, ops["s0_read_op_id"])
+        base = s_tiempo_eval.load_cases()["baseline_init"]
+        err = self._r13_lag_shape(s0_read["tick_ms"], s0_read, mark, base, 1, 0.0)
+        self.assertAlmostEqual(err, 1.0 + _R13_LAG_MS / 60000.0, places=6)
+        self.assertEqual(_r13_not_pass(info), {})
+
+    def test_neg_r13_env00_s0_read_two_whole_minutes_off(self) -> None:
+        """Encargo r13 (lo que no se afloja), ENV-00: la traza de la positiva con s0_read dos minutos enteros por detras
+        (07:59) y por delante (08:03) del esperado truncado (08:01): fail(s0_read_date_mismatch), como en fd64aaa."""
+        base = s_tiempo_eval.load_cases()["baseline_init"]
+        for minute_off in (-1.0, 3.0):
+            with self.subTest(minute_off=minute_off):
+                info = _r13_s0_read_part(minute_off)
+                ops = info["ops"]
+                s0_read = _r13_num(info, ops["s0_read_op_id"])
+                mark = _r13_num(info, ops["s0_set_op_id"])["set_tick_ms"]
+                self.assertGreater(self._r13_lag_shape(s0_read["tick_ms"], s0_read, mark, base, 1, minute_off), 1.0)
+                self.assertEqual(_r13_not_pass(info), {"ENV-00": ("fail", "s0_read_date_mismatch")})
+
+    def test_pos_r13_env01_row_previous_minute_2_008_ms_after_the_change(self) -> None:
+        """Encargo r13, s_tiempo_eval.py:1429 de fd64aaa (ENV-01, la fila, row_date_drift_at_seq_N): la fila seq 4 en
+        62002,008 (_r13_row_part), con el reloj correcto y GetDate aun en 12:00, el minuto anterior al del esperado
+        (12:01 y 2,008 ms). Frente al esperado fraccionario se aparta 1,000033 min y fd64aaa daba
+        fail(row_date_drift_at_seq_4). Su testigo, el ultimo frame antes del minuto, esta en regla con las dos cotas:
+        solo la fila ve el retraso (el testigo, en test_pos_r13_env01_witness_*). Con la regla de la r13 pasan los seis
+        checks."""
+        info = _r13_row_part(0.0)
+        preset_a = s_tiempo_eval.load_cases()["preset_a"]
+        mark = _r13_num(info, info["ops"]["preset_a_set_op_id"])["set_tick_ms"]
+        row = _r13_row(info, 4)
+        self.assertEqual(row["row_kind_n"], s_tiempo_eval.ROW_KIND_PERIODIC)
+        err = self._r13_lag_shape(row["tick_ms"], row, mark, preset_a, 1, 0.0)
+        self.assertAlmostEqual(err, 1.0 + _R13_LAG_MS / 60000.0, places=6)
+        witness = {k: row[f"worst_{k}"] for k in s_tiempo_eval.DATE_KEYS}
+        expected_w = s_tiempo_eval.parse_date_minutes(preset_a) + (row["worst_date_tick_ms"] - mark) / 60000.0
+        self.assertLess(abs(s_tiempo_eval.parse_date_minutes(witness) - expected_w), 1.0)
+        self.assertEqual(_r13_not_pass(info), {})
+
+    def test_neg_r13_env01_row_two_whole_minutes_off(self) -> None:
+        """Encargo r13 (lo que no se afloja), ENV-01, la fila: la traza de la positiva con la fila seq 4 dos minutos
+        enteros por detras (11:59) y por delante (12:03) del esperado truncado (12:01): fail(row_date_drift_at_seq_4),
+        como en fd64aaa."""
+        preset_a = s_tiempo_eval.load_cases()["preset_a"]
+        for minute_off in (-1.0, 3.0):
+            with self.subTest(minute_off=minute_off):
+                info = _r13_row_part(minute_off)
+                mark = _r13_num(info, info["ops"]["preset_a_set_op_id"])["set_tick_ms"]
+                row = _r13_row(info, 4)
+                self.assertGreater(self._r13_lag_shape(row["tick_ms"], row, mark, preset_a, 1, minute_off), 1.0)
+                self.assertEqual(_r13_not_pass(info), {"ENV-01": ("fail", "row_date_drift_at_seq_4")})
+
+    def test_pos_r13_env01_witness_previous_minute_2_008_ms_after_the_change(self) -> None:
+        """Encargo r13, s_tiempo_eval.py:1431 de fd64aaa (ENV-01, el testigo, worst_date_blip_at_seq_N): el testigo de
+        la fila seq 5 en 62002,008 (_r13_witness_part), el frame de mayor error de su rodaja: con el reloj correcto,
+        GetDate aun en 12:00, el minuto anterior al del esperado (12:01 y 2,008 ms). Frente al esperado fraccionario se
+        aparta 1,000033 min y fd64aaa daba fail(worst_date_blip_at_seq_5). La fila, en su tick y su fecha: solo el
+        testigo ve el retraso. Con la regla de la r13 pasan los seis checks."""
+        info = _r13_witness_part(0.0)
+        preset_a = s_tiempo_eval.load_cases()["preset_a"]
+        mark = _r13_num(info, info["ops"]["preset_a_set_op_id"])["set_tick_ms"]
+        row = _r13_row(info, 5)
+        witness = {k: row[f"worst_{k}"] for k in s_tiempo_eval.DATE_KEYS}
+        err = self._r13_lag_shape(row["worst_date_tick_ms"], witness, mark, preset_a, 1, 0.0)
+        self.assertAlmostEqual(err, 1.0 + _R13_LAG_MS / 60000.0, places=6)
+        self.assertEqual((row["tick_ms"], row["minute_n"]), (77000.0, 1.0))
+        self.assertEqual(_r13_not_pass(info), {})
+
+    def test_neg_r13_env01_witness_two_whole_minutes_off(self) -> None:
+        """Encargo r13 (lo que no se afloja), ENV-01, el testigo: la traza de la positiva con el testigo de la fila seq
+        5 dos minutos enteros por detras (11:59) y por delante (12:03) del esperado truncado (12:01):
+        fail(worst_date_blip_at_seq_5), como en fd64aaa."""
+        preset_a = s_tiempo_eval.load_cases()["preset_a"]
+        for minute_off in (-1.0, 3.0):
+            with self.subTest(minute_off=minute_off):
+                info = _r13_witness_part(minute_off)
+                mark = _r13_num(info, info["ops"]["preset_a_set_op_id"])["set_tick_ms"]
+                row = _r13_row(info, 5)
+                witness = {k: row[f"worst_{k}"] for k in s_tiempo_eval.DATE_KEYS}
+                err = self._r13_lag_shape(row["worst_date_tick_ms"], witness, mark, preset_a, 1, minute_off)
+                self.assertGreater(err, 1.0)
+                self.assertEqual(_r13_not_pass(info), {"ENV-01": ("fail", "worst_date_blip_at_seq_5")})
+
+    def test_pos_r13_env01_s1_end_read_previous_minute_2_008_ms_after_the_change(self) -> None:
+        """Encargo r13, s_tiempo_eval.py:1465 de fd64aaa (ENV-01, s1_end_read_date_drift): s1_end_read en el frame
+        siguiente a FINAL, 302002,008 (_r13_end_read_part), con el reloj correcto y GetDate aun en 12:04, el minuto
+        anterior al del esperado (12:05 y 2,008 ms), como FINAL en el multiplo justo. Frente al esperado fraccionario se
+        aparta 1,000033 min y fd64aaa daba fail(s1_end_read_date_drift). Con la regla de la r13 pasan los seis
+        checks."""
+        info = _r13_end_read_part(4.0)
+        ops = info["ops"]
+        preset_a = s_tiempo_eval.load_cases()["preset_a"]
+        mark = _r13_num(info, ops["preset_a_set_op_id"])["set_tick_ms"]
+        end = _r13_num(info, ops["s1_end_read_op_id"])
+        err = self._r13_lag_shape(end["tick_ms"], end, mark, preset_a, 5, 4.0)
+        self.assertAlmostEqual(err, 1.0 + _R13_LAG_MS / 60000.0, places=6)
+        final = _r13_row(info, 20)
+        self.assertEqual((final["row_kind_n"], final["tick_ms"]), (s_tiempo_eval.ROW_KIND_FINAL, mark + 300000.0))
+        self.assertEqual((final["minute_n"], final["worst_minute_n"], end["frame"]), (4.0, 4.0, final["frame"] + 1.0))
+        self.assertEqual(_r13_not_pass(info), {})
+
+    def test_neg_r13_env01_s1_end_read_two_whole_minutes_off(self) -> None:
+        """Encargo r13 (lo que no se afloja), ENV-01, s1_end_read: la traza de la positiva con s1_end_read dos minutos
+        enteros por detras (12:03) y por delante (12:07) del esperado truncado (12:05): fail(s1_end_read_date_drift),
+        como en fd64aaa."""
+        preset_a = s_tiempo_eval.load_cases()["preset_a"]
+        for minute_off in (3.0, 7.0):
+            with self.subTest(minute_off=minute_off):
+                info = _r13_end_read_part(minute_off)
+                ops = info["ops"]
+                mark = _r13_num(info, ops["preset_a_set_op_id"])["set_tick_ms"]
+                end = _r13_num(info, ops["s1_end_read_op_id"])
+                self.assertGreater(self._r13_lag_shape(end["tick_ms"], end, mark, preset_a, 5, minute_off), 1.0)
+                self.assertEqual(_r13_not_pass(info), {"ENV-01": ("fail", "s1_end_read_date_drift")})
+
+    def test_pos_r13_env03_b_read_previous_minute_2_008_ms_after_the_change(self) -> None:
+        """Encargo r13, s_tiempo_eval.py:2635 de fd64aaa (ENV-03, b_read_date_mismatch): b_read 60002,008 ms despues de
+        b_set (_r13_b_read_part), con el reloj correcto y GetDate aun en 14:30, el minuto anterior al del esperado
+        (14:31 y 2,008 ms). Frente al esperado fraccionario se aparta 1,000033 min y fd64aaa daba
+        fail(b_read_date_mismatch). Con la regla de la r13 pasa ENV-03, tambien su check_env_ready, y pasan los seis
+        checks."""
+        info = _r13_b_read_part(0.0)
+        ops = info["ops"]
+        preset_b = s_tiempo_eval.load_cases()["preset_b"]
+        mark = _r13_num(info, ops["b_set_op_id"])["set_tick_ms"]
+        b_read = _r13_num(info, ops["b_read_op_id"])
+        err = self._r13_lag_shape(b_read["tick_ms"], b_read, mark, preset_b, 1, 0.0)
+        self.assertAlmostEqual(err, 1.0 + _R13_LAG_MS / 60000.0, places=6)
+        self.assertEqual(_r13_not_pass(info), {})
+
+    def test_neg_r13_env03_b_read_two_whole_minutes_off(self) -> None:
+        """Encargo r13 (lo que no se afloja), ENV-03: la traza de la positiva con b_read dos minutos enteros por detras
+        (14:29) y por delante (14:33) del esperado truncado (14:31): fail(b_read_date_mismatch), como en fd64aaa."""
+        preset_b = s_tiempo_eval.load_cases()["preset_b"]
+        for minute_off in (-1.0, 3.0):
+            with self.subTest(minute_off=minute_off):
+                info = _r13_b_read_part(minute_off)
+                ops = info["ops"]
+                mark = _r13_num(info, ops["b_set_op_id"])["set_tick_ms"]
+                b_read = _r13_num(info, ops["b_read_op_id"])
+                self.assertGreater(self._r13_lag_shape(b_read["tick_ms"], b_read, mark, preset_b, 1, minute_off), 1.0)
+                self.assertEqual(_r13_not_pass(info), {"ENV-03": ("fail", "b_read_date_mismatch")})
+
+    def test_r13_env03_b_read_non_finite_expected_minute_keeps_the_verdict_without_raising(self) -> None:
+        """Encargo r13 (el ayudante nunca lanza): con sellos fuera de la escala del reloj, b_set con su marca en
+        +-1,7e308 ms y b_read (emparejada por esa marca y convergida en ella) con tick_ms en -+1,7e308, lo transcurrido
+        desborda y el esperado de b_read sale -inf o +inf, del que math.floor lanza. ENV-03 da
+        fail(b_read_date_mismatch) con fd64aaa y con la r13, que con un esperado no finito vuelve a la comparacion de
+        antes. Un ayudante sin esa guarda lanza OverflowError, y uno que ahi devuelva False deja pasar la fecha y da
+        otro detalle (b_read_check_env_ready_failed)."""
+        preset_b = s_tiempo_eval.load_cases()["preset_b"]
+        for big in (1.7e308, -1.7e308):
+            with self.subTest(b_set_mark=big):
+                info = _r13_part()
+                ops = info["ops"]
+                _r13_set_num(info, ops["b_set_op_id"], {"set_tick_ms": big})
+                upd = {"tick_ms": -big, "set_tick_ms": big, "date_set_tick_ms": big, "conv_tick_ms": big}
+                _r13_set_num(info, ops["b_read_op_id"], upd)
+                mark = _r13_num(info, ops["b_set_op_id"])["set_tick_ms"]
+                b_read = _r13_num(info, ops["b_read_op_id"])
+                self.assertEqual((b_read["set_tick_ms"], b_read["conv_tick_ms"]), (mark, mark))
+                expected = s_tiempo_eval.parse_date_minutes(preset_b) + (b_read["tick_ms"] - mark) / 60000.0
+                self.assertEqual(expected, -math.copysign(math.inf, big))
+                self.assertEqual(_r13_not_pass(info).get("ENV-03"), ("fail", "b_read_date_mismatch"))
 
     def test_neg_sol7_e2e_fabricated_runner(self) -> None:
         """BLOQ 7: Runner fabricador que escribe trazas sinteticas sin ejecutar nada."""
