@@ -48,14 +48,17 @@ EXPECTED ``samples/`` SCHEMA AND ENFORCE API PROVENANCE
       Result ``read`` on ``done`` (``has == ["payload"]``):
       - ``str``:
         * ``world_name``: ``g_Game.GetWorldName()`` [P:\\scripts\\3_game\\global\\game.c:934]
-        * ``loaded_addons_csv``: sorted comma-separated non-``DZ_*`` patches from
-          ``g_Game.ConfigGetChildrenCount("CfgPatches")`` /
+        * ``loaded_addons_csv``: comma-separated non-``DZ_*`` patches in
+          ordinal byte order (Python ``sorted()``, capitals before lowercase,
+          ``access`` last), from ``g_Game.ConfigGetChildrenCount("CfgPatches")`` /
           ``g_Game.ConfigGetChildName("CfgPatches", i)`` [game.c:594,611]
-        * ``modset_sig``: ``"world=<w>;addons=<csv>;patches_n=<n>"``
+        * ``modset_sig``: ``"world=<w>;addons_n=<k>;patches_n=<n>"`` (short
+          form, ``k`` = number of non-``DZ_*`` patches)
       - ``num``:
         * ``is_server_b``: ``1`` if ``g_Game.IsDedicatedServer() || g_Game.IsServer()``
         * ``players_n``: count from ``g_Game.GetPlayers(players)``
-        * ``cfg_patches_total_n``: required patches count (7, incl. DayZSandbox_QA_Expansion)
+        * ``cfg_patches_total_n``: total ``CfgPatches`` count, ``DZ_*`` included
+          (``ConfigGetChildrenCount("CfgPatches")``)
         * ``center_y_m``: ``g_Game.SurfaceY(7500.0, 7500.0)``
         * ``director_x_m``, ``director_z_m``: ``director.GetPosition()`` (7500.0, 7495.0)
         * ``director_orig_allow_damage_b``: ``director.GetAllowDamage()`` [object.c:1191]
@@ -69,7 +72,8 @@ EXPECTED ``samples/`` SCHEMA AND ENFORCE API PROVENANCE
           [game.c:930] excluding the director and the director's inventory
         * ``tick_ms``: ``g_Game.GetTickTime() * 1000.0`` [game.c:914]
         * ``frame``: server tick frame counter incremented in ``OnTick(float)``
-        * ``avg_fps_now``: ``g_Game.GetAvgFPS(64)`` [game.c:880]
+        * ``avg_fps_now``: ``g_Game.GetAvgFPS(64)`` [game.c:880]; diagnostic
+          only (on the server it reads a constant 14.2857 and no check uses it)
 
    B) ``perf_step_apply`` (instant, ``target_inst="server"``)
       Request ``args``:
@@ -114,7 +118,10 @@ EXPECTED ``samples/`` SCHEMA AND ENFORCE API PROVENANCE
       - ``frame``: server frame counter at sample emission
       - ``tick_ms``: ``g_Game.GetTickTime() * 1000.0`` (ms)
       - ``dtsum_ms``: cumulative ``timeslice * 1000.0`` sum in ``OnTick`` (ms)
-      - ``avg_fps``: ``g_Game.GetAvgFPS(64)`` (fps)
+      - ``avg_fps``: frame-counter rate of the extension itself over the
+        sampling interval ending at this row, (frame - previous frame) /
+        ((tick_ms - previous tick_ms) / 1000); on row 0 the interval is the
+        last ``sample_step_ms`` of the warmup (fps)
       - ``alive_roots_n``: live root entities verified by handle iteration
       - ``alive_wardrobe_n``: live wardrobe attachments verified in actor inventories
         via ``actor.GetInventory().HasEntityInInventory(item)`` [inventory.c:118]
@@ -148,11 +155,14 @@ EXPECTED ``samples/`` SCHEMA AND ENFORCE API PROVENANCE
         ``frame``, ``avg_fps_now``, ``census_foreign_id_n`` (identity of the foreign entity
         observed by the independent census in N4, before and after the rejection), and (N6)
         the foreign-item identities observed separately:
-        ``foreign_chest_id_n`` / ``foreign_garment_id_n`` (engine identities of the two Rag,
-        from ``GetID()``/``GetNetworkID``), ``foreign_chest_container_n`` /
+        ``foreign_chest_id_n`` / ``foreign_garment_id_n`` (engine identities of the two Rag:
+        the low part of ``GetNetworkID(lo, hi)``, with ``hi`` equal to 0; ``GetID()`` reads
+        about 6.5e8 and does not fit exactly in float32), ``foreign_chest_container_n`` /
         ``foreign_garment_container_n`` (``entity_idx_n`` of the SeaChest and of the actor
-        whose garment holds each item). Identities are exported as SEPARATE fields, each an
-        exact integer in float32 (< 2**24), from ``GetNetworkID()``/``GetID()`` of the engine,
+        whose garment holds each item). ``census_foreign_id_n`` is likewise the low part
+        of ``GetNetworkID(lo, hi)`` with ``hi`` equal to 0. Identities are exported as
+        SEPARATE fields, each an exact integer in float32 (< 2**24), from the low part
+        of ``GetNetworkID()`` of the engine,
         and compared as a set of (container, item) pairs with no encoded sum (D1: the old
         ``chest_id*10000+garment_id`` signature does not fit the float32 wire). The ids are
         > 0 and distinct on injection, identical after partial cleanup iff the SAME two Rag
@@ -1066,9 +1076,37 @@ def scan_perf_enforcescript_source(text: str) -> list[str]:
     # one method have independent nk/nv streams; a single global queue
     # attributes the metric value of one payload to the identity key of
     # the other. Literal identity values still classify "bad" per pair.
+    # Local aliases of a receiver are resolved to their root within the
+    # method before pairing (r8 point 1): a local assigned exactly another
+    # receiver is that receiver (``T y = res.read;``, or ``T y = res;``
+    # followed by ``y.read``). Ambiguous reassignments do not resolve.
+    _alias: dict[tuple[int, str], str] = {}
+    _alias_bad: set[tuple[int, str]] = set()
+    for _am in _PERF_ASSIGN_RE.finditer(code):
+        _an, _ar = _am.group(1), _am.group(2).strip()
+        if _an in members or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]*", _ar):
+            continue
+        _ak = (_func_at(_am.start()), _an)
+        if _ak in _alias and _alias[_ak] != _ar:
+            _alias_bad.add(_ak)
+        else:
+            _alias[_ak] = _ar
+    for _ak in _alias_bad:
+        _alias.pop(_ak, None)
+
+    def _resolve_receiver(receiver: str, func_idx: int) -> str:
+        cur, seen = receiver, set()
+        while True:
+            first, _, rest = cur.partition(".")
+            if first in seen or (func_idx, first) not in _alias:
+                return cur
+            seen.add(first)
+            base = _alias[(func_idx, first)]
+            cur = base + ("." + rest if rest else "")
+
     _queues: dict[tuple[int, str], list[str]] = {}
     for pos, kind, key, rhs, receiver in sorted(_nk_nv):
-        _qkey = (_func_at(pos), receiver)
+        _qkey = (_func_at(pos), _resolve_receiver(receiver, _func_at(pos)))
         if kind == "nk":
             _queues.setdefault(_qkey, []).append(key)
         elif _queues.get(_qkey):
@@ -1722,11 +1760,10 @@ def _cp_activity_violations(
         elif kind == 4 and role == 2:
             emote_seen += 1
             for i, (_, s) in enumerate(pts):
-                if (
-                    int(s["emote_playing_b"]) != 1
-                    or int(s["emote_cb_id_n"]) != EMOTE_CB_CMD_CLAP
-                    or int(s["emote_cb_state_n"]) <= 0
-                ):
+                # A photo inside a between-cycle gap carries no clap
+                # (r8 point 6): it fails only with another gesture's
+                # callback, never for playing/state alone.
+                if int(s["emote_cb_id_n"]) not in (0, EMOTE_CB_CMD_CLAP):
                     out.append(
                         f"step {step_id}: emote actor {e_idx} inactive at cp={i} (playing={s['emote_playing_b']}, cb_id={s['emote_cb_id_n']}, state={s['emote_cb_state_n']})"
                     )
@@ -2166,7 +2203,7 @@ def evaluate(
                           if t.strip() and t.strip() != "DayZSandbox_QA_Expansion"]
     _no_adapter_csv = ",".join(_no_adapter_addons)
     _no_adapter_patches = canonical_patches_n - 1
-    _no_adapter_sig = f"world={canonical_world};addons={_no_adapter_csv};patches_n={_no_adapter_patches}"
+    _no_adapter_sig = f"world={canonical_world};addons_n={len(_no_adapter_addons)};patches_n={_no_adapter_patches}"
     if "DayZSandbox_QA_Expansion" in canonical_addons_csv:
         for _op in ops:
             if _op["verb"] == "perf_preflight" and _op["status"] == "done":
@@ -2554,23 +2591,34 @@ def evaluate(
     technical_window_missing = False
     dup_row_violations: list[str] = []
 
+    def _active_sig_at(op_idx: int) -> str:
+        # Active profile at an instant (r8 point 4): the sig of the last
+        # done preflight before it, or the canonical sig if there is none.
+        active = canonical_modset_sig
+        for _pf in preflight_done_ops:
+            if _pf["idx"] < op_idx:
+                _sig = _pf["payload"]["str"].get("modset_sig")
+                if _sig:
+                    active = _sig
+        return active
+
     for w_op, w_cur in start_records:
         req_str = w_op["req"]["str"]
         req_num = w_op["req"]["num"]
         step_id = _normalize_step_id(w_op["payload"]["str"].get("step_id") or req_str.get("step_id", ""))
-        # N1b stimulus (C5, r7 point 4): the order itself must carry an
-        # expected sig explicitly different from the ACTIVE profile and
-        # from the canonical fixture sig. Asking the canonical sig (the
-        # fixture lock, which a reduced peer answers with its reduced
-        # sig) or the active reduced sig is not N1b; a third sig is.
+        # N1b stimulus (C5, r8 point 4): the order itself must carry an
+        # expected sig explicitly different from the ACTIVE profile at
+        # that moment. Asking the active sig (canonical or reduced) is
+        # not N1b, and a modset_mismatch answer to it is a violation.
         if w_op["status"] == "done" and req_str.get("expected_modset_sig") not in (None, canonical_modset_sig, _target_modset_sig):
             prf06_violations.append(
                 f"op {w_op['op_id']}: perf_window_start accepted (done) with another modset (expected_modset_sig={req_str.get('expected_modset_sig')!r}): N1b violation")
         if w_op["status"] == "rejected":
             if w_op["reason"] == "modset_mismatch":
-                if req_str.get("expected_modset_sig") not in (None, canonical_modset_sig, _target_modset_sig):
+                _exp_sig = req_str.get("expected_modset_sig")
+                if _exp_sig is not None and _exp_sig != _active_sig_at(w_op["idx"]):
                     n1b_modset_rejects.append(w_op)
-                elif req_str.get("expected_modset_sig") in (None, _target_modset_sig):
+                else:
                     prf06_violations.append(
                         f"op {w_op['op_id']}: N1b modset_mismatch rejection without its stimulus (order carries the canonical expected_modset_sig)")
             else:
@@ -2827,18 +2875,11 @@ def evaluate(
                             for _rr in _rc["rows"])
                     and float(_rc["core_done_ms"]) >= _cs + WARMUP_MIN_MS - (2000.0 + _poll_tol_ms) - 1e-9
                     for _rc in _polls)
-                # Core stamps accredit the 2000 ms slots (same point):
-                # every slot from the first to the first full page 0 must
-                # be covered by a poll executed in it (within half a
-                # cadence). A delivery delayed 600 ms stays in its slot;
-                # polls at half cadence leave empty slots.
-                _slot_of = lambda _rc: round((float(_rc["core_done_ms"]) - _cs) / 2000.0)  # noqa: E731
-                _slots = {_slot_of(_rc) for _rc in _polls}
-                _full_slot = _slot_of(_full)
-                _slots_ok = bool(_slots) and min(_slots) <= 1 and all(
-                    _k in _slots for _k in range(min(_slots), _full_slot + 1)) \
-                    and abs(float(_full["core_done_ms"]) - (_cs + _full_slot * 2000.0)) <= 1500.0
-                _polls_ok = _a_ok and _b_ok and _slots_ok
+                # Cadence is judged only by the enqueued polls (r8
+                # point 3): the core stamps below accredit which rows
+                # existed, never which 2000 ms server slot a delivery
+                # fell into.
+                _polls_ok = _a_ok and _b_ok
         if not _polls_ok:
             prf03_missing = True
             w_info["warmup_missing"] = True
@@ -3197,6 +3238,30 @@ def evaluate(
         exp_creatures = spec["infected_n"] + spec["animals_n"]
         for w_info in inst["windows"]:
             rows = w_info["rows"]
+            # Continuous clap leaves a gap of up to 0.3 s per ~3 s cycle
+            # (r8 point 6): a row without the clap is a deficit, and only
+            # deficits accumulated inside a span of under 2500 ms of
+            # tick_ms beyond the expected gesture actors fail.
+            if exp_emote_actors > 0 and spec["k"] >= 1:
+                _def: list[tuple[float, int, dict[str, Any]]] = []
+                for _r in rows:
+                    if all(c in _r and _is_finite_number(_r[c]) for c in ("seq_n", "tick_ms", "emote_active_actors_n", "emote_cb_cmd1101_actors_n")) and int(_r["seq_n"]) >= 1:
+                        _d = exp_emote_actors - min(int(_r["emote_active_actors_n"]), int(_r["emote_cb_cmd1101_actors_n"]))
+                        _def.append((float(_r["tick_ms"]), max(0, _d), _r))
+                _emote_bad = None
+                for _i in range(len(_def)):
+                    _tot = 0
+                    for _j in range(_i, len(_def)):
+                        if _def[_j][0] - _def[_i][0] >= 2500.0 - 1e-9:
+                            break
+                        _tot += _def[_j][1]
+                    if _tot > exp_emote_actors:
+                        _emote_bad = _def[_i][2]
+                        break
+                if _emote_bad is not None:
+                    iv.append(
+                        f"step {step_id}: seq={int(_emote_bad['seq_n'])} emote callback 1101 inactive (active={_emote_bad['emote_active_actors_n']}, cb1101={_emote_bad['emote_cb_cmd1101_actors_n']}, expected={exp_emote_actors})"
+                    )
             for r_idx, r in enumerate(rows):
                 if any(c not in r or not _is_finite_number(r[c]) for c in WINDOW_NCOL):
                     iv.append(f"step {step_id}: row[{r_idx}] missing activity columns")
@@ -3213,14 +3278,6 @@ def evaluate(
                         float(r["roam_min_step_m"]) < ROAM_MIN_STEP_M - F32_TOL or float(r["roam_disp_step_m"]) < ROAM_MIN_STEP_M - F32_TOL
                     ):
                         iv.append(f"step {step_id}: seq={seq_n} roam_min_step_m={r['roam_min_step_m']} < {ROAM_MIN_STEP_M}")
-                        break
-                    if exp_emote_actors > 0 and (
-                        int(r["emote_active_actors_n"]) != exp_emote_actors
-                        or int(r["emote_cb_cmd1101_actors_n"]) != exp_emote_actors
-                    ):
-                        iv.append(
-                            f"step {step_id}: seq={seq_n} emote callback 1101 inactive (active={r['emote_active_actors_n']}, cb1101={r['emote_cb_cmd1101_actors_n']}, expected={exp_emote_actors})"
-                        )
                         break
                     if exp_creatures > 0 and (
                         int(r["creatures_moved_step_n"]) != exp_creatures
@@ -3859,21 +3916,31 @@ def evaluate(
 
     # 4. N1b (modset_mismatch rejection in BOTH variants, each with its stimulus: C5)
     # The stimulus is an expected sig explicitly different from the ACTIVE
-    # profile, in a probe issued after that profile was established by a
-    # done preflight (r7 point 4). A first preflight rejected against the
-    # canonical sig, with the reduced profile shown only afterwards, is
-    # profile discovery, not an N1b probe and not a violation.
+    # profile at that moment (r8 point 4): the last done preflight before
+    # it, or the canonical sig if there is none. The canonical sig is a
+    # valid stimulus while the reduced profile is active. A first
+    # preflight rejected before any done, with a reduced peer shown only
+    # afterwards, is profile discovery, not N1b and not a violation.
     _first_done_pf_idx = min((op["idx"] for op in preflight_done_ops), default=None)
+
+    def _is_discovery(op: dict[str, Any]) -> bool:
+        return bool(_s3_addon_missing and not any(
+            _pf["idx"] < op["idx"] for _pf in preflight_done_ops))
+
     _n1b_preflight = [
         op for op in preflight_rejected_ops
         if op["reason"] == "modset_mismatch"
-        and op["req"]["str"].get("expected_modset_sig") not in (None, canonical_modset_sig, _target_modset_sig)
-        and _first_done_pf_idx is not None and op["idx"] > _first_done_pf_idx
+        and not _is_discovery(op)
+        and op["req"]["str"].get("expected_modset_sig") is not None
+        and op["req"]["str"].get("expected_modset_sig") != _active_sig_at(op["idx"])
     ]
     for op in preflight_rejected_ops:
-        if op["reason"] == "modset_mismatch" and op["req"]["str"].get("expected_modset_sig") in (None, _target_modset_sig):
-            if _s3_addon_missing and _first_done_pf_idx is None:
-                continue  # coherent reduced profile discovery (r7 point 4)
+        if op["reason"] != "modset_mismatch":
+            continue
+        if _is_discovery(op):
+            continue  # coherent reduced profile discovery (r7 point 4)
+        _exp_sig = op["req"]["str"].get("expected_modset_sig")
+        if _exp_sig is None or _exp_sig == _active_sig_at(op["idx"]):
             prf06_violations.append(
                 f"op {op['op_id']}: N1b preflight modset_mismatch rejection without its stimulus (canonical expected_modset_sig)")
     _n1b_window = [op for op in n1b_modset_rejects if op["verb"] == "perf_window_start"]

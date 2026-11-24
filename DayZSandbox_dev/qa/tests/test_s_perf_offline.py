@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import hashlib
 import json
 import math
 import os
@@ -3873,16 +3874,31 @@ def _e1_violations(events: list[dict], *, expiry_mode: str | None = None,
         for _v, _u, _s, _r, _o in seq[:_judge_from]:
             if _v == "perf_snap" and _u and not _is_inject(_o, _u):
                 _baseline = _u
-    # The cut is accredited on the PEER clock (r7 point 2): the core
-    # done_ms stamp of the first lease_expired result, compared with the
-    # tick_ms of each snapshot. When the snapshots straddle that peer
-    # instant, the photo BEFORE the cut is the census baseline and the
-    # photos AFTER it must demonstrate the stop; a photo at -500 ms is
-    # not the cut instant, so movement between it and the cut is honest.
+    # The cut is accredited on the PEER clock (r7 point 2, r8 point 2):
+    # when a sampler job ends failed/lease_expired, the cut is the
+    # end_tick_ms of that same terminal job_read (sealed by the core at
+    # the transition), compared with the tick_ms of each snapshot.
+    # Without a sampler job (the window never started), the cut stays
+    # the core done_ms stamp of the first lease_expired result. When
+    # the snapshots straddle that peer instant, the photo BEFORE the
+    # cut is the census baseline and the photos AFTER it must
+    # demonstrate the stop; a photo at -500 ms is not the cut instant,
+    # so movement between it and the cut is honest.
     _peer_done = [((e.get("result") or {}).get("done_ms")) for e in events
                   if e.get("ev") == "result" and e["op_id"] in by_id]
     _cut_peer = None
-    if _first_expiry is not None and _first_expiry < len(_peer_done) \
+    _sampler_cut = None
+    for _v, _u, _s, _r, _o in seq:
+        if _v == "job_read" and _u and _u["str"].get("job") == sampler_job \
+                and _u["str"].get("state") == "failed" \
+                and _u["str"].get("reason") == "lease_expired":
+            _et = (_u.get("num") or {}).get("end_tick_ms")
+            if isinstance(_et, (int, float)):
+                _sampler_cut = float(_et)
+            break
+    if _sampler_cut is not None:
+        _cut_peer = _sampler_cut
+    elif _first_expiry is not None and _first_expiry < len(_peer_done) \
             and isinstance(_peer_done[_first_expiry], (int, float)):
         _cut_peer = float(_peer_done[_first_expiry])
 
@@ -6041,8 +6057,11 @@ class TestFinal4Regressions(unittest.TestCase):
         self.assertIn("DayZSandbox_QA_Expansion", CANONICAL_FIXTURE["loaded_addons"])
         self.assertIn("DayZSandbox_QA_Expansion", CANONICAL_FIXTURE["required_patches"])
         self.assertEqual(CANONICAL_FIXTURE["loaded_addons_csv"], ",".join(CANONICAL_FIXTURE["loaded_addons"]))
-        self.assertEqual(CANONICAL_FIXTURE["patches_n"], len(CANONICAL_FIXTURE["required_patches"]))
-        self.assertIn("DayZSandbox_QA_Expansion", CANONICAL_MODSET_SIG)
+        # patches_n is the total CfgPatches count (r8 point 5), not the
+        # required count, and the sig is the short measured form.
+        self.assertEqual(CANONICAL_FIXTURE["patches_n"], 319)
+        self.assertIn("addons_n=52", CANONICAL_MODSET_SIG)
+        self.assertIn("patches_n=319", CANONICAL_MODSET_SIG)
         with tempfile.TemporaryDirectory() as td:
             v = _eval_records(_full_run(), td, "honest_s3_modset")
             self.assertEqual(_chk(v, "PRF-01"), "pass", v["reasons"][:4])
@@ -6602,7 +6621,16 @@ class TestFinal5Regressions(unittest.TestCase):
             polls = [r for r in recs if r["verb"] == "job_read" and r["read"].get("status") == "done"
                      and wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})["str"].get("state") == "running"]
             drop = {id(r) for i, r in enumerate(polls) if i % 2 == 0}
-            v = _eval_records([r for r in recs if id(r) not in drop], td, "half")
+            kept = [r for r in recs if id(r) not in drop]
+            # The dropped polls are enqueued at half cadence on the
+            # harness clock (r8 point 3 judges cadence by the enqueued
+            # polls): stamp the kept polls with that enqueue clock.
+            for r in kept:
+                if r["verb"] == "job_read" and r["read"].get("status") == "done" and \
+                        wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})["str"].get("state") == "running":
+                    h = float(r.get("tick_hint") or 0.0) + 100000.0
+                    r.update(issued_ms=h, ack_ms=h + 1.0, read_ms=h + 2.0, t_explicit=True)
+            v = _eval_records(kept, td, "half")
             self.assertEqual(_chk(v, "PRF-03"), "missing", v["reasons"][:4])
 
     # -- Point 5: creatures --------------------------------------------------------
@@ -6743,12 +6771,12 @@ class TestFinal5Regressions(unittest.TestCase):
 
     # -- Point 8: build without S3 adapter ----------------------------------------------
     def test_f5_08a_build_without_adapter_is_inconcluso_not_prf01_fail(self):
-        addons = "DayZExpansion_AI,DayZExpansion_AI_Scripts,DayZExpansion_Core_Scripts,DayZSandbox_QA"
-        sig = f"world=chernarusplus;addons={addons};patches_n=6"
+        addons = ",".join(t for t in CANONICAL_ADDONS_CSV.split(",") if t != "DayZSandbox_QA_Expansion")
+        sig = f"world={CANONICAL_WORLD};addons_n={len(addons.split(','))};patches_n={CANONICAL_PATCHES_N - 1}"
         out = []
         for r in _full_run():
             if r["verb"] == "perf_preflight" and r["read"].get("status") == "done":
-                r = _preflight_done(loaded_addons_csv=addons, modset_sig=sig, cfg_patches_total_n=6)
+                r = _preflight_done(loaded_addons_csv=addons, modset_sig=sig, cfg_patches_total_n=CANONICAL_PATCHES_N - 1)
             elif r["verb"] in ("act_observe", "act_behaviour_run", "act_emote_run"):
                 r = _bridge_record(verb=r["verb"], peer="server", status="rejected", reason="unknown_verb",
                                    req_payload=r["args"], res_payload=_unpacked_payload())
@@ -7315,22 +7343,26 @@ class TestFinal6Regressions(unittest.TestCase):
         return out
 
     def test_f6_09a_without_adapter_other_modset_differences_fail_prf01(self):
+        reduced = [t for t in CANONICAL_ADDONS_CSV.split(",") if t != "DayZSandbox_QA_Expansion"]
+        swapped = list(reduced)
+        swapped[0], swapped[1] = swapped[1], swapped[0]
         cases = [
-            ("DayZExpansion_AI,DayZExpansion_AI_Scripts,DayZExpansion_Core_Scripts,DayZSandbox_QA,DayZExpansion_HeavyQA", 7),
-            ("DayZExpansion_AI_Scripts,DayZExpansion_Core_Scripts,DayZSandbox_QA", 6),
-            ("DayZExpansion_AI_Scripts,DayZExpansion_AI,DayZExpansion_Core_Scripts,DayZSandbox_QA", 6),
+            (",".join(reduced + ["DayZExpansion_HeavyQA"]), CANONICAL_PATCHES_N),
+            (",".join(t for t in reduced if t != "DayZExpansion_AI_Scripts"), CANONICAL_PATCHES_N - 2),
+            (",".join(swapped), CANONICAL_PATCHES_N - 1),
         ]
         for csv, patches in cases:
-            sig = f"world=chernarusplus;addons={csv};patches_n={patches}"
+            sig = f"world={CANONICAL_WORLD};addons_n={len(csv.split(','))};patches_n={patches}"
             with self.subTest(csv=csv), tempfile.TemporaryDirectory() as td:
                 v = _eval_records(self._without_adapter(csv, patches, sig), td, "w")
                 self.assertEqual(_chk(v, "PRF-01"), "fail", v["reasons"][:4])
 
     def test_f6_09b_without_adapter_exact_minus_one_is_inconcluso(self):
-        csv = "DayZExpansion_AI,DayZExpansion_AI_Scripts,DayZExpansion_Core_Scripts,DayZSandbox_QA"
-        sig = f"world=chernarusplus;addons={csv};patches_n=6"
+        addons = [t for t in CANONICAL_ADDONS_CSV.split(",") if t != "DayZSandbox_QA_Expansion"]
+        csv = ",".join(addons)
+        sig = f"world={CANONICAL_WORLD};addons_n={len(addons)};patches_n={CANONICAL_PATCHES_N - 1}"
         with tempfile.TemporaryDirectory() as td:
-            v = _eval_records(self._without_adapter(csv, 6, sig), td, "w0")
+            v = _eval_records(self._without_adapter(csv, CANONICAL_PATCHES_N - 1, sig), td, "w0")
             self.assertNotEqual(_chk(v, "PRF-01"), "fail", v["reasons"][:4])
             self.assertEqual(v["exit_code"], INCONCLUSO, v["reasons"][:4])
 
@@ -7494,7 +7526,7 @@ class TestFinal7Regressions(unittest.TestCase):
     # -- Point 4: reduced profile, coherent to the base window -------------------
     def _f7_reduced_sig(self):
         addons = [t for t in CANONICAL_ADDONS_CSV.split(",") if t != "DayZSandbox_QA_Expansion"]
-        return addons, f"world={CANONICAL_WORLD};addons={','.join(addons)};patches_n={CANONICAL_PATCHES_N - 1}"
+        return addons, f"world={CANONICAL_WORLD};addons_n={len(addons)};patches_n={CANONICAL_PATCHES_N - 1}"
 
     def _f7_set_window_req_sig(self, recs, step, sig):
         for r in recs:
@@ -7620,6 +7652,425 @@ class TestFinal7Regressions(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             v = _eval_records([_preflight_done()] + self._f7_chain_segment(n_jobs=7, period=9500.0, duration=9000.0), td, "chain7")
             self.assertEqual(_chk(v, "PRF-02"), "pass", v["reasons"][:4])
+
+
+class TestFinal8Regressions(unittest.TestCase):
+    """R8: measured fixture and short sig, receiver aliases, E1 end_tick cut,
+    PRF-03 enqueued cadence, N1b against the active sig, continuous clap gaps,
+    and the measured FPS / identity locks."""
+
+    def setUp(self):
+        self.maxDiff = None
+
+    _HDR8 = "class DSBX_QA_X_Perf : DSBX_QA_Ext\n{\n"
+    _SONDA_SIG = "world=chernarusplus;addons_n=53;patches_n=320"
+
+    def _scan8(self, body):
+        return s_perf_eval.scan_perf_enforcescript_source(self._HDR8 + body + "}\n")
+
+    def _r8_reduced(self):
+        addons = [t for t in CANONICAL_ADDONS_CSV.split(",") if t != "DayZSandbox_QA_Expansion"]
+        return ",".join(addons), f"world={CANONICAL_WORLD};addons_n={len(addons)};patches_n={CANONICAL_PATCHES_N - 1}"
+
+    # -- Point 1: scanner resolves local receiver aliases ----------------------
+    def test_r8_01a_alias_payload_mixed_with_res_read_is_honest(self):
+        src = ("\tprotected EntityAI m_ChestRag;\n\tprotected EntityAI m_GarmentRag;\n"
+               "\tprotected void WriteForeign(DSBX_QA_Result res) {\n"
+               "\t\tint lo; int hi; int lo2; int hi2;\n"
+               "\t\tm_ChestRag.GetNetworkID(lo, hi);\n"
+               "\t\tm_GarmentRag.GetNetworkID(lo2, hi2);\n"
+               "\t\tDSBX_QA_Read payload = res.read;\n"
+               "\t\tpayload.nk.Insert(\"foreign_chest_id_n\");\n"
+               "\t\tres.read.nv.Insert(lo);\n"
+               "\t\tpayload.nk.Insert(\"foreign_garment_id_n\");\n"
+               "\t\tres.read.nv.Insert(lo2);\n\t}\n")
+        self.assertEqual(self._scan8(src), [])
+        bad = src.replace("res.read.nv.Insert(lo);", "res.read.nv.Insert(4101);")
+        self.assertTrue(self._scan8(bad))
+
+    def test_r8_01b_alias_reversed_and_alias_of_res_are_honest(self):
+        src = ("\tprotected EntityAI m_ChestRag;\n\tprotected EntityAI m_GarmentRag;\n"
+               "\tprotected void WriteChest(DSBX_QA_Result res) {\n"
+               "\t\tint lo; int hi;\n"
+               "\t\tm_ChestRag.GetNetworkID(lo, hi);\n"
+               "\t\tDSBX_QA_Read payload = res.read;\n"
+               "\t\tres.read.nk.Insert(\"foreign_chest_id_n\");\n"
+               "\t\tpayload.nv.Insert(lo);\n\t}\n"
+               "\tprotected void WriteGarment(DSBX_QA_Result res) {\n"
+               "\t\tint lo; int hi;\n"
+               "\t\tm_GarmentRag.GetNetworkID(lo, hi);\n"
+               "\t\tDSBX_QA_Result r = res;\n"
+               "\t\tres.read.nk.Insert(\"foreign_garment_id_n\");\n"
+               "\t\tr.read.nv.Insert(lo);\n\t}\n")
+        self.assertEqual(self._scan8(src), [])
+        bad = src.replace("payload.nv.Insert(lo);", "payload.nv.Insert(4101);")
+        self.assertTrue(self._scan8(bad))
+        # Control: two genuinely distinct receivers stay separate; a value
+        # written on the other receiver does not pair with this key.
+        sep = ("\tprotected EntityAI m_ChestRag;\n\tprotected EntityAI m_GarmentRag;\n"
+               "\tprotected void WriteSep(DSBX_QA_Read cargo, DSBX_QA_Read census) {\n"
+               "\t\tint lo; int hi; int lo2; int hi2;\n"
+               "\t\tm_ChestRag.GetNetworkID(lo, hi);\n"
+               "\t\tm_GarmentRag.GetNetworkID(lo2, hi2);\n"
+               "\t\tcargo.nk.Insert(\"foreign_chest_id_n\");\n"
+               "\t\tcensus.nv.Insert(lo);\n"
+               "\t\tcensus.nk.Insert(\"foreign_garment_id_n\");\n"
+               "\t\tcensus.nv.Insert(lo2);\n\t}\n")
+        self.assertTrue(self._scan8(sep))
+
+    def test_r8_01c_alias_recycled_initial_id_is_caught(self):
+        src = ("\tprotected EntityAI m_ChestRag;\n"
+               "\tprotected void WriteForeign(DSBX_QA_Result res) {\n"
+               "\t\tint lo; int hi; int initialChestId;\n"
+               "\t\tm_ChestRag.GetNetworkID(lo, hi);\n"
+               "\t\tinitialChestId = lo;\n"
+               "\t\tres.read.nk.Insert(\"foreign_chest_id_n\");\n"
+               "\t\tres.read.nv.Insert(lo);\n"
+               "\t\tDSBX_QA_Read payload = res.read;\n"
+               "\t\tpayload.nk.Insert(\"foreign_chest_id_n\");\n"
+               "\t\tres.read.nv.Insert(initialChestId + 0);\n"
+               "\t\tres.read.nk.Insert(\"foreign_garment_id_n\");\n"
+               "\t\tres.read.nv.Insert(lo);\n\t}\n")
+        self.assertTrue(self._scan8(src))
+
+    # -- Point 2: E1 cut on the sampler end_tick_ms ----------------------------
+    def _r8_e1_events(self, post_specs):
+        base_rows = _build_snap_rows("fixture", cp_index=0, total_cps=EXPECTED_SNAP_CHECKPOINTS)
+
+        def rows_moved(dx):
+            out = [dict(r) for r in base_rows]
+            out[0] = dict(out[0], pos_x_m=float(out[0]["pos_x_m"]) + dx)
+            return out
+
+        def blocked(verb, **kw):
+            return _bridge_record(verb=verb, peer="server", status="error", reason="lease_expired",
+                                  req_payload=_pack_payload(**kw), res_payload=_unpacked_payload())
+
+        recs = [_preflight_done(), _step_apply_done("fixture"),
+                _snap_done("fixture", tick_ms=59700.0, rows=rows_moved(0.0)),
+                _window_start_done("fixture", job_id="job-r8e1")]
+        for tick, dx in post_specs:
+            recs.append(_snap_done("fixture", tick_ms=tick, rows=rows_moved(dx)))
+        recs += [_job_read_done("job-r8e1", state="failed", reason="lease_expired", rows=[], rows_total_n=0,
+                                pages_n=0, end_tick_ms=60001.0, onjobend_tick_ms=60101.0,
+                                released_tick_ms=60600.0),
+                 blocked("perf_step_apply", scalars_str={"step_id": "inc1"}),
+                 blocked("perf_snap", scalars_str={"step_id": "inc2"}, scalars_num={"inject_foreign_cargo_b": 1}),
+                 _step_apply_done("cleanup", cleanup_status="clean", requested_counts=dict(ZERO_COUNTS),
+                                  alive_counts=dict(ZERO_ALIVE), director_allow_damage_b=1,
+                                  director_orig_allow_damage_b=1),
+                 _snap_done("fixture", counts={"roots_alive_n": 0, "children_alive_n": 0, "entities_alive_n": 0},
+                            census_dynamic_n=0, director_allow_damage_b=1, rows=[])]
+        events = _records_to_events(recs)
+        expiry_t = next(e["t_ms"] for e in events if e.get("ev") == "result"
+                        and (e.get("result") or {}).get("reason") == "lease_expired")
+        return events, expiry_t
+
+    def test_r8e_02a_sampler_end_tick_cut_without_mode_is_clean(self):
+        events, _expiry_t = self._r8_e1_events([(60200.0, 0.24), (60400.0, 0.24)])
+        self.assertEqual(_e1_violations(events), [])
+        events2, _t2 = self._r8_e1_events([(60200.0, 0.24), (60400.0, 0.48)])
+        v = _e1_violations(events2)
+        self.assertTrue(any("movement did not stop" in x for x in v), v)
+        events3, _t3 = self._r8_e1_events([])
+        v3 = _e1_violations(events3)
+        self.assertTrue(any("movement stop not proven" in x for x in v3), v3)
+
+    def test_r8e_02b_sampler_end_tick_cut_during_window_is_clean(self):
+        events, expiry_t = self._r8_e1_events([(60200.0, 0.24), (60400.0, 0.24)])
+        self.assertEqual(_e1_violations(events, expiry_mode="during_window", expiry_t_ms=expiry_t), [])
+        events2, expiry_t2 = self._r8_e1_events([(60200.0, 0.24), (60400.0, 0.48)])
+        v = _e1_violations(events2, expiry_mode="during_window", expiry_t_ms=expiry_t2)
+        self.assertTrue(any("movement did not stop" in x for x in v), v)
+        events3, expiry_t3 = self._r8_e1_events([])
+        v3 = _e1_violations(events3, expiry_mode="during_window", expiry_t_ms=expiry_t3)
+        self.assertTrue(any("movement stop not proven" in x for x in v3), v3)
+
+
+    # -- Point 3: PRF-03 cadence judged only by the enqueued polls -------------
+    def _r8_poll_run(self, *, core_mode="delay_first", issued_mode="cadence"):
+        recs = _full_run()
+        polls = []
+        for r in recs:
+            if r["verb"] != "job_read" or r["read"].get("status") != "done":
+                continue
+            n = wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})
+            if n["str"].get("job") == "job-fixture" and n["str"].get("state") == "running":
+                polls.append((float(n["num"].get("end_tick_ms", 0.0)), r))
+        polls.sort(key=lambda t: t[0])
+        pts = [pt for pt, _r in polls]
+        for k, (pt, r) in enumerate(polls):
+            step_ms = 4000.0 if issued_mode == "half" else 2000.0
+            issued = 310000.0 + k * step_ms
+            if issued_mode == "gap23" and k >= 10:
+                issued += 23000.0
+            if issued_mode == "late_one" and k >= 3:
+                issued += 1100.0
+            r.update(issued_ms=issued, ack_ms=issued + 1.0, read_ms=issued + 2.0, t_explicit=True)
+            if core_mode == "delay_first":
+                if k == 0:
+                    r["tick_hint"] = pt + 1100.0
+                elif k == 2:
+                    r["tick_hint"] = pts[1] + 900.0
+            elif core_mode == "interleaved":
+                r["tick_hint"] = pt + 200.0 + float((k * 37) % 150)
+                if k == 5:
+                    r["tick_hint"] = pts[4] + 300.0
+        return recs
+
+    def test_r8_03a_first_delivery_delayed_1100ms_is_pass(self):
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(self._r8_poll_run(), td, "r8delay")
+            self.assertEqual(_chk(v, "PRF-03"), "pass", v["reasons"][:4])
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(self._r8_poll_run(issued_mode="gap23"), td, "r8gap23")
+            self.assertEqual(_chk(v, "PRF-03"), "missing", v["reasons"][:4])
+            self.assertNotEqual(v["exit_code"], PASA, v["reasons"][:4])
+
+    def test_r8_03b_interleaved_polls_same_server_slot_is_pass(self):
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(self._r8_poll_run(core_mode="interleaved"), td, "r8inter")
+            self.assertEqual(_chk(v, "PRF-03"), "pass", v["reasons"][:4])
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(self._r8_poll_run(core_mode="interleaved", issued_mode="half"), td, "r8half")
+            self.assertEqual(_chk(v, "PRF-03"), "missing", v["reasons"][:4])
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(self._r8_poll_run(core_mode="interleaved", issued_mode="late_one"), td, "r8late")
+            self.assertEqual(_chk(v, "PRF-03"), "missing", v["reasons"][:4])
+
+    # -- Point 4: every N1b stimulus against the active sig ----------------------
+    def _r8_set_rejected_sig(self, recs, verb, sig, *, reason="modset_mismatch"):
+        for r in recs:
+            if r["verb"] == verb and r["read"].get("status") == "rejected" and r["read"].get("reason") == reason:
+                req = wire.unpack_payload(r["args"])
+                if verb == "perf_preflight" and req["str"].get("expected_modset_sig") == CANONICAL_MODSET_SIG:
+                    continue  # the N4 area_not_clear stimulus keeps its own form
+                req["str"]["expected_modset_sig"] = sig
+                packed = _pack_payload(scalars_str=req["str"], scalars_num=req["num"])
+                r["args"] = packed
+                r["payload_req"] = packed
+                return r
+        raise AssertionError(f"no rejected {verb} with {reason}")
+
+    def _r8_reduced_run(self, *, window_sig, preflight_sig):
+        f6 = TestFinal6Regressions("test_f6_09b_without_adapter_exact_minus_one_is_inconcluso")
+        csv, sig = self._r8_reduced()
+        recs = f6._without_adapter(csv, CANONICAL_PATCHES_N - 1, sig)
+        self._r8_set_rejected_sig(recs, "perf_window_start", window_sig)
+        self._r8_set_rejected_sig(recs, "perf_preflight", preflight_sig)
+        return recs
+
+    def test_r8_04a_canonical_preflight_stimulus_on_reduced_profile_is_valid(self):
+        recs = self._r8_reduced_run(window_sig=self._SONDA_SIG, preflight_sig=CANONICAL_MODSET_SIG)
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(recs, td, "r8n1b")
+            self.assertNotEqual(_chk(v, "PRF-06"), "fail", v["reasons"][:4])
+            self.assertEqual(v["exit_code"], INCONCLUSO, v["reasons"][:4])
+        # Control: with the canonical profile active, a preflight asking the
+        # canonical sig and answered modset_mismatch is not a stimulus.
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records([_preflight_done(),
+                               _preflight_rejected(reason="modset_mismatch", req_expected_modset_sig=CANONICAL_MODSET_SIG),
+                               _window_start_rejected("inc2", req_expected_modset_sig="wrong")], td, "r8n1bctl")
+            self.assertEqual(_chk(v, "PRF-06"), "fail", v["reasons"][:4])
+
+    def test_r8_04b_canonical_window_stimulus_on_reduced_profile_is_valid(self):
+        recs = self._r8_reduced_run(window_sig=CANONICAL_MODSET_SIG, preflight_sig=self._SONDA_SIG)
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(recs, td, "r8n1bb")
+            self.assertNotEqual(_chk(v, "PRF-06"), "fail", v["reasons"][:4])
+            self.assertEqual(v["exit_code"], INCONCLUSO, v["reasons"][:4])
+        # Control: with the reduced profile active, a rejection asking the
+        # reduced (active) sig is a violation, not a stimulus.
+        _csv, sig = self._r8_reduced()
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records([_preflight_done(loaded_addons_csv=_csv, modset_sig=sig,
+                                               cfg_patches_total_n=CANONICAL_PATCHES_N - 1),
+                               _preflight_rejected(reason="modset_mismatch", req_expected_modset_sig=sig)], td, "r8n1bctl2")
+            self.assertEqual(_chk(v, "PRF-06"), "fail", v["reasons"][:4])
+
+
+    # -- Point 5: measured fixture and short sig --------------------------------
+    def test_r8_05a_build_without_adapter_short_sig_is_inconcluso(self):
+        f6 = TestFinal6Regressions("test_f6_09b_without_adapter_exact_minus_one_is_inconcluso")
+        csv, sig = self._r8_reduced()
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(f6._without_adapter(csv, CANONICAL_PATCHES_N - 1, sig), td, "r8nos3")
+            self.assertNotEqual(_chk(v, "PRF-01"), "fail", v["reasons"][:4])
+            self.assertEqual(v["exit_code"], INCONCLUSO, v["reasons"][:4])
+        motor = ["access", "DayZExpansion_AI_Preload", "DayZExpansion_Animations_Preload",
+                 "DayZExpansion_Core_Preload", "DayZExpansion_ModStorage_Preload", "DF_GUI", "DF_Scripts",
+                 "DayZExpansion_AI_GUI", "DayZExpansion_AI_Particles", "DayZExpansion_Core_GUI",
+                 "DayZExpansion_Core_Objects_Bases", "DayZExpansion_Objects_Gear_Breifcase",
+                 "DayZExpansion_Core_Objects_CircuitBoard", "DayZExpansion_Core_Objects_Currencies",
+                 "DayZExpansion_Core_NavmeshCarvers", "DayZExpansion_Objects_TemporaryOwnedContainer",
+                 "DayZExpansion_DefineTest", "DayZExpansion_LanguageCore_AI", "DayZExpansion_LanguageCore_Core",
+                 "DayZExpansion_Objects_Gear_Spraycans", "DayZExpansion_Particles",
+                 "DayZExpansion_Sounds_Items_Spraycan", "DayZExpansion_Sounds_UI", "DayZExpansion_VanillaFixes_GUI",
+                 "DayZSandbox_QA", "Animal_Canis_Familiaris_Dobermann_ColorBase",
+                 "Animal_Canis_Familiaris_German_Shepherd_ColorBase", "RPC_Scripts", "JM_CF_Defines",
+                 "JM_CF_GUI", "JM_CF_Scripts", "DayZExpansion_AI_Animations", "DayZExpansion_AI_Gear",
+                 "DayZExpansion_Animations_AI", "DayZExpansion_Animations_Player", "DayZExpansion_Dta_Animations",
+                 "DayZExpansion_Dta_Game", "DayZExpansion_ModStorage_Scripts", "DayZExpansion_Sounds_AI",
+                 "DayZExpansion_Core_Scripts", "DayZExpansion_Core", "DayZExpansion_Dta_Core",
+                 "DayZExpansion_NotificationScheduler_Scripts", "DayZExpansion_Structures_Industrial_Misc",
+                 "DayZExpansion_Structures_Industrial_Power", "DayZExpansion_Structures_Residential_Misc",
+                 "DayZExpansion_VanillaFixes_Scripts", "DayZExpansion_VanillaFixes_Sounds",
+                 "DayZExpansion_AI_Scripts", "DayZExpansion_Objects_Structures_Debug",
+                 "DayZExpansion_VanillaFixes_Animals", "DayZSandbox_QA_Expansion"]
+        self.assertEqual(sorted(motor), CANONICAL_ADDONS_CSV.split(","))
+        cases = [
+            (",".join(motor), CANONICAL_PATCHES_N, CANONICAL_MODSET_SIG),
+            (CANONICAL_ADDONS_CSV + ",DayZExpansion_HeavyQA", CANONICAL_PATCHES_N + 1, self._SONDA_SIG),
+            (",".join(t for t in CANONICAL_ADDONS_CSV.split(",") if t != "DayZExpansion_AI_Scripts"),
+             CANONICAL_PATCHES_N - 1, sig),
+            (CANONICAL_ADDONS_CSV + ",DSBX_Sonda_Combinada", CANONICAL_PATCHES_N + 1, self._SONDA_SIG),
+        ]
+        for csv_c, patches_c, sig_c in cases:
+            with self.subTest(csv=csv_c[:40]), tempfile.TemporaryDirectory() as td:
+                v = _eval_records([_preflight_done(loaded_addons_csv=csv_c, modset_sig=sig_c,
+                                                   cfg_patches_total_n=patches_c)], td, "r8ctl5")
+                self.assertEqual(_chk(v, "PRF-01"), "fail", v["reasons"][:4])
+
+    def test_r8_05b_discovery_then_only_reduced_short_results_is_not_fail(self):
+        _csv, sig = self._r8_reduced()
+        with tempfile.TemporaryDirectory() as td:
+            recs = [_preflight_rejected(reason="modset_mismatch"),
+                    _snap_done("base", modset_sig=sig, rows=[])]
+            v = _eval_records(recs, td, "r8redsnap")
+            self.assertNotEqual(_chk(v, "PRF-01"), "fail", v["reasons"][:4])
+            self.assertNotEqual(_chk(v, "PRF-06"), "fail", v["reasons"][:4])
+
+    def test_r8m_05_measured_fixture_lock_and_wire_fit(self):
+        with FIXTURE_PATH.open("r", encoding="utf-8") as f:
+            fixture = json.load(f)
+        addons = fixture["loaded_addons"]
+        self.assertEqual(len(addons), 52)
+        self.assertEqual(addons, sorted(addons))
+        self.assertEqual(fixture["loaded_addons_csv"], ",".join(addons))
+        self.assertEqual(hashlib.sha256(fixture["loaded_addons_csv"].encode("utf-8")).hexdigest(),
+                         "bdf4cc69532b64b5e1a77657e33628ffce2e1e338cf4b7cc524e40b2ee8e9faf")
+        self.assertEqual(fixture["patches_n"], 319)
+        self.assertEqual(fixture["modset_sig"], "world=chernarusplus;addons_n=52;patches_n=319")
+        self.assertEqual(fixture["required_patches"],
+                         ["DZ_Data", "DZ_Characters", "DayZExpansion_AI_Scripts",
+                          "DayZExpansion_Core_Scripts", "DayZSandbox_QA", "DayZSandbox_QA_Expansion"])
+        self.assertNotIn("DayZExpansion_AI", fixture["required_patches"])
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records([_preflight_done()], td, "r8lock")
+            self.assertEqual(_chk(v, "PRF-01"), "pass", v["reasons"][:4])
+        rec = _preflight_done()
+        result = {"op_id": rec["op_id"], "status": "done", "reason": "", "read": rec["read"]}
+        self.assertLessEqual(len(wire.result_wire_bytes(result)), wire.WIRE_CAP)
+        self.assertLessEqual(len(CANONICAL_MODSET_SIG), wire.MAX_ARG_STR_CHARS)
+
+    # -- Point 6: continuous clap gaps -------------------------------------------
+    def _r8_rows_with_gaps(self, step, gaps):
+        rows = _build_window_rows(step)
+        for seq, active in gaps.items():
+            rows[seq]["emote_active_actors_n"] = active
+            rows[seq]["emote_cb_cmd1101_actors_n"] = active
+        return rows
+
+    def test_r8_06a_one_gesture_actor_gaps_every_13s_pass_prf02(self):
+        rows = self._r8_rows_with_gaps("fixture", {16: 0, 29: 0, 42: 0, 55: 0})
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records([_preflight_done()] + _step_segment("fixture", rows=rows), td, "r8clap1")
+            self.assertEqual(_chk(v, "PRF-02"), "pass", v["reasons"][:4])
+        rows2 = self._r8_rows_with_gaps("fixture", {10: 0, 11: 0})
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records([_preflight_done()] + _step_segment("fixture", rows=rows2), td, "r8clap1c")
+            self.assertEqual(_chk(v, "PRF-02"), "fail", v["reasons"][:4])
+            self.assertIn("emote callback 1101 inactive", _chk_detail(v, "PRF-02"))
+
+    def test_r8_06b_two_gesture_actors_split_gaps_and_gap_photo_pass_prf02(self):
+        rows = self._r8_rows_with_gaps("inc2", {20: 1, 21: 1})
+
+        def gap_photo(cp):
+            out = _build_snap_rows("inc2", cp_index=cp, total_cps=EXPECTED_SNAP_CHECKPOINTS)
+            if cp == 4:
+                for r in out:
+                    if int(r["kind_code_n"]) == 4 and int(r["role_code_n"]) == 2:
+                        r.update(emote_playing_b=0, emote_cb_id_n=0, emote_cb_state_n=0)
+            return out
+
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records([_preflight_done()] + _step_segment("inc2", rows=rows, snap_rows=gap_photo), td, "r8clap2")
+            self.assertEqual(_chk(v, "PRF-02"), "pass", v["reasons"][:4])
+        rows2 = self._r8_rows_with_gaps("inc2", {30: 0, 31: 1})
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records([_preflight_done()] + _step_segment("inc2", rows=rows2), td, "r8clap2c")
+            self.assertEqual(_chk(v, "PRF-02"), "fail", v["reasons"][:4])
+            self.assertIn("emote callback 1101 inactive", _chk_detail(v, "PRF-02"))
+
+        def other_gesture(cp):
+            out = _build_snap_rows("inc2", cp_index=cp, total_cps=EXPECTED_SNAP_CHECKPOINTS)
+            if cp == 2:
+                for r in out:
+                    if int(r["kind_code_n"]) == 4 and int(r["role_code_n"]) == 2:
+                        r.update(emote_cb_id_n=1051)
+                        break
+            return out
+
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records([_preflight_done()] + _step_segment("inc2", snap_rows=other_gesture), td, "r8clap2d")
+            self.assertEqual(_chk(v, "PRF-02"), "fail", v["reasons"][:4])
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(_mutant_records("pending_emote"), td, "r8clap2e")
+            self.assertEqual(_chk(v, "PRF-02"), "fail", v["reasons"][:4])
+            self.assertIn("emote callback 1101 inactive", _chk_detail(v, "PRF-02") + " | ".join(v["reasons"]))
+
+    # -- Point 7: measured FPS and identity locks ----------------------------------
+    def _r8_fps_rows(self, step, avg, counter):
+        rows = _build_window_rows(step, fps_mean=counter, fps_counter=counter,
+                                  start_tick_ms=40000.0 + STEP_TICK_BASE[step])
+        for r in rows:
+            r["avg_fps"] = avg
+        return rows
+
+    def _r8_fps_run(self, avg, counter):
+        segs = {s: _step_segment(s, rows=self._r8_fps_rows(s, avg, counter)) for s in STEP_ORDER[1:]}
+        segs["base"] = _step_segment("base", rows=self._r8_fps_rows("base", avg, counter))
+        return _full_run(segs=segs)
+
+    def test_r8m_02_measured_avg_fps_constant_fails_and_delta_rate_passes(self):
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(self._r8_fps_run(14.2857, 2103.0), td, "r8fpsbad")
+            self.assertEqual(_chk(v, "PRF-04"), "fail", v["reasons"][:4])
+            self.assertIn("FPS disagreement", _chk_detail(v, "PRF-04"))
+            self.assertNotEqual(_chk(v, "PRF-05"), "pass", v["reasons"][:4])
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(self._r8_fps_run(2103.0, 2103.0), td, "r8fpsok")
+            self.assertEqual(_chk(v, "PRF-04"), "pass", v["reasons"][:4])
+            self.assertEqual(_chk(v, "PRF-05"), "pass", v["reasons"][:4])
+
+    def _r8_run_with_foreign_ids(self, chest, garment):
+        out = []
+        for r in _full_run():
+            read_env = r.get("read") or {}
+            if r["verb"] == "perf_snap" and read_env.get("status") == "done":
+                try:
+                    n = wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})
+                except Exception:
+                    n = None
+                if n is not None and float(n["num"].get("foreign_chest_id_n", 0) or 0) == FOREIGN_CHEST_ID:
+                    n["num"]["foreign_chest_id_n"] = chest
+                    n["num"]["foreign_garment_id_n"] = garment
+                    r = dict(r)
+                    r["read"] = dict(r["read"])
+                    r["read"].update(_pack_payload(scalars_str=n["str"], scalars_num=n["num"],
+                                                   num_cols=list(n.get("ncol") or []),
+                                                   str_cols=list(n.get("scol") or []), row_dicts=n["rows"]))
+            out.append(r)
+        return out
+
+    def test_r8m_03_measured_getid_float32_fails_and_network_low_parts_pass(self):
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(self._r8_run_with_foreign_ids(654356864.0, 654356864.0), td, "r8idbad")
+            self.assertEqual(_chk(v, "PRF-06"), "fail", v["reasons"][:4])
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(self._r8_run_with_foreign_ids(23171.0, 23173.0), td, "r8idok")
+            self.assertNotEqual(_chk(v, "PRF-06"), "fail", v["reasons"][:4])
 
 
 if __name__ == "__main__":
