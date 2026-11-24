@@ -692,8 +692,9 @@ class Case:
 
     def build_s3_06(self):
         self._observe_at("s3_06_obs_previa", {"actor_2": (4520.0, 0.0, 10320.0)},
-                         tick=float(self.job_t - 1500.0))
-        self._observe_at("s3_06_obs", {"actor_2": (4520.0, 0.0, 10320.0)})
+                         tick=float(self.job_t - 800.0))
+        self._observe_at("s3_06_obs", {"actor_2": (4520.0, 0.0, 10320.0)},
+                         tick=float(self.job_t - 100.0))
         self.add_combat_stage("s3_06_stage", "actor_2", 4.0)
         for name, actor, threat, state in (
             ("unreachable", "actor_2", "none", "no_alcanzada"),
@@ -3405,27 +3406,34 @@ class S3R10Tests(S3EvidenceTestBase):
 
     # -- helpers ------------------------------------------------------
     def _settle_case(self, samples, origin, drift, part="r10-settle"):
-        # samples: lista de (dtsum, x, z, dentro) ya ordenada; el origen
-        # declarado y la deriva salen del primer instante dentro.
+        # La fase se mide recorriendo la trayectoria: al entrar en la
+        # bola de 1,5 m de la marca queda enganchada en en_marca y no
+        # vuelve a en_ruta. La ventana declarada arranca en el origen:
+        # las filas con dtsum en la ventana llevan el reloj de
+        # asentamiento desde el origen y la deriva declarada; las
+        # anteriores quedan sin esas dos columnas.
         case = self.case()
         case.build()
         base = case.jobs["s3_02_once"]["start_ms"]
-
-        def build_row(number, sample):
-            dt, x, z, inside = sample
-            values = {
-                "seq_n": float(number), "frame": float(number),
-                "tick_ms": base + dt, "dtsum_ms": float(dt),
-                "x_m": x, "z_m": z, "wp_x_m": 4540.0, "wp_z_m": 10320.0,
-                "dist_mark_m": math.hypot(x - 4540.0, z - 10320.0),
-                "mark_state": "en_marca" if inside else "en_ruta",
-            }
-            if inside:
-                values["settle_dtsum_ms"] = float(dt) - float(origin)
-                values["settle_max_drift_m"] = float(drift)
-            return _brow(**values)
-
-        rebuilt = [build_row(n, sample) for n, sample in zip(range(1, len(samples) + 1), samples)]
+        trayectoria = []
+        for dt, x, z, _marca_previa in samples:
+            trayectoria.append((float(dt), float(x), float(z)))
+        rebuilt = []
+        fase = "en_ruta"
+        numero = 0
+        for dt, x, z in trayectoria:
+            numero += 1
+            distancia = math.hypot(x - 4540.0, z - 10320.0)
+            if distancia < 1.5:
+                fase = "en_marca"
+            fila = _brow(seq_n=float(numero), frame=float(numero),
+                         tick_ms=base + dt, dtsum_ms=dt,
+                         x_m=x, z_m=z, wp_x_m=4540.0, wp_z_m=10320.0,
+                         dist_mark_m=distancia, mark_state=fase)
+            if dt >= float(origin):
+                fila["settle_dtsum_ms"] = dt - float(origin)
+                fila["settle_max_drift_m"] = float(drift)
+            rebuilt.append(fila)
         _set_job_rows(case, "s3_02_once", rebuilt)
         return self.evaluate(case, part_name=part)
 
@@ -3945,29 +3953,36 @@ class S3R11Tests(S3EvidenceTestBase):
         case = self.case()
         case.build()
         base = case.jobs["s3_02_once"]["start_ms"]
+        # La ventana se recorre por tramos medidos: se localiza el
+        # primer cruce de la bola de 1,5 m en la trayectoria y, desde
+        # el origen declarado, se emite el tramo de asentamiento con
+        # su reloj y su deriva; el tramo de aproximacion va sin ellos.
+        puntos = [(float(dt), float(x), float(z)) for dt, x, z, _previo in samples]
+        cruce = len(puntos)
+        for indice, (dt, x, z) in enumerate(puntos):
+            if math.hypot(x - mark[0], z - mark[1]) < 1.5:
+                cruce = indice
+                break
         rows = []
-        number = 0
         fase = "en_ruta"
-        for dt, x, z, inside in samples:
-            number += 1
-            if math.hypot(float(x) - mark[0], float(z) - mark[1]) < 1.5:
+        for indice, (dt, x, z) in enumerate(puntos):
+            if indice >= cruce:
                 fase = "en_marca"
-            values = {
-                "seq_n": float(number), "frame": float(number),
-                "tick_ms": base + float(dt), "dtsum_ms": float(dt),
-                "x_m": float(x), "z_m": float(z),
-                "wp_x_m": mark[0], "wp_z_m": mark[1],
-                "dist_mark_m": math.hypot(float(x) - mark[0], float(z) - mark[1]),
-                "mark_state": fase,
-            }
-            if inside:
-                values["settle_dtsum_ms"] = float(dt) - float(origin)
-                values["settle_max_drift_m"] = float(reported)
+            fila = _brow(seq_n=float(indice + 1), frame=float(indice + 1),
+                         tick_ms=base + dt, dtsum_ms=dt, mark_state=fase)
+            fila["x_m"] = x
+            fila["z_m"] = z
+            fila["wp_x_m"] = mark[0]
+            fila["wp_z_m"] = mark[1]
+            fila["dist_mark_m"] = math.hypot(x - mark[0], z - mark[1])
+            if dt >= float(origin):
+                fila["settle_dtsum_ms"] = dt - float(origin)
+                fila["settle_max_drift_m"] = float(reported)
                 if asentamiento is not None:
-                    values["settle_x_m"] = float(asentamiento[0])
-                    values["settle_y_m"] = float(asentamiento[1])
-                    values["settle_z_m"] = float(asentamiento[2])
-            rows.append(_brow(**values))
+                    fila["settle_x_m"] = float(asentamiento[0])
+                    fila["settle_y_m"] = float(asentamiento[1])
+                    fila["settle_z_m"] = float(asentamiento[2])
+            rows.append(fila)
         if asentamiento is not None:
             spec = case.jobs["s3_02_once"]
             spec["ncols"] = list(B_NCOLS) + ["settle_x_m", "settle_y_m", "settle_z_m"]
@@ -4894,6 +4909,433 @@ class S3R13Tests(S3EvidenceTestBase):
 
     def test_r13_12_stage_after_braking_1701_is_missing(self):
         v = self._stage_frenada(2.60, 1.701, "r13-12")
+        chk = _check(v, "S3-06")
+        self.assertEqual(chk["status"], "missing", chk)
+        self.assertEqual(chk["detail"], "require_threat:combat_stage_unsettled", chk)
+
+
+class S3R14Tests(S3EvidenceTestBase):
+    """Ronda 14: (i) ancla por identidad, (ii) intermedias, (iii) 2e-3."""
+
+    # -- Ayudantes propios ----------------------------------------------
+    @staticmethod
+    def _entre_hitos(hitos, dt):
+        if dt <= hitos[0][0]:
+            return float(hitos[0][1]), float(hitos[0][2]), float(hitos[0][3])
+        for a, b in zip(hitos, hitos[1:]):
+            if a[0] <= dt <= b[0]:
+                f = (dt - a[0]) / (b[0] - a[0]) if b[0] > a[0] else 0.0
+                return tuple(float(a[i]) + f * (float(b[i]) - float(a[i])) for i in (1, 2, 3))
+        return float(hitos[-1][1]), float(hitos[-1][2]), float(hitos[-1][3])
+
+    def _llegada_r14(self, hitos, cierre, origen, declarada, parte, *,
+                     asentamiento=None, retoques=None, extra=None):
+        caso = self.case()
+        caso.build()
+        base = caso.jobs["s3_02_once"]["start_ms"]
+        tiempos = []
+        momento = 500.0
+        while momento < float(cierre):
+            tiempos.append(momento)
+            momento += 500.0
+        tiempos.append(float(cierre))
+        filas = []
+        fase = "en_ruta"
+        for dt in tiempos:
+            x, y, z = self._entre_hitos(hitos, dt)
+            if math.hypot(x - 4540.0, z - 10320.0) < 1.5:
+                fase = "en_marca"
+            fila = _brow(seq_n=0.0, frame=0.0, tick_ms=base + dt, dtsum_ms=dt,
+                         x_m=x, y_m=y, z_m=z, wp_x_m=4540.0, wp_z_m=10320.0,
+                         dist_mark_m=math.hypot(x - 4540.0, z - 10320.0),
+                         mark_state=fase)
+            if dt >= float(origen):
+                fila["settle_dtsum_ms"] = dt - float(origen)
+                fila["settle_max_drift_m"] = float(declarada)
+                if asentamiento is not None:
+                    fila["settle_x_m"] = float(asentamiento[0])
+                    fila["settle_y_m"] = float(asentamiento[1])
+                    fila["settle_z_m"] = float(asentamiento[2])
+            if retoques is not None:
+                retoques(fila, dt)
+            filas.append(fila)
+            if extra is not None and dt < float(origen) <= dt + 500.0:
+                filas.append(extra(base))
+        if asentamiento is not None:
+            spec = caso.jobs["s3_02_once"]
+            spec["ncols"] = list(B_NCOLS) + ["settle_x_m", "settle_y_m", "settle_z_m"]
+            for fila in filas:
+                for col in ("settle_x_m", "settle_y_m", "settle_z_m"):
+                    fila.setdefault(col, 0.0)
+        filas.sort(key=lambda f: f["dtsum_ms"])
+        for indice, fila in enumerate(filas):
+            fila["seq_n"] = float(indice + 1)
+            fila["frame"] = float(indice + 1)
+        _set_job_rows(caso, "s3_02_once", filas)
+        return self.evaluate(caso, part_name=parte)
+
+    def _etapa_r14(self, filas_datos, parado, parte, antes_etapa=None):
+        caso = self.case()
+        caso.build()
+        neg = caso.jobs["s3_06_unreachable"]
+        arranque = neg["start_ms"]
+        estado_final = neg["rows"][-1]["mark_state"]
+        filas = []
+        for indice, dato in enumerate(filas_datos):
+            off, x = float(dato[0]), float(dato[1])
+            z = float(dato[2]) if len(dato) > 2 else 10320.0
+            filas.append(_brow(
+                seq_n=float(indice + 1), tick_ms=arranque + off, dtsum_ms=off,
+                x_m=x, z_m=z, wp_x_m=4520.0, wp_z_m=10340.0,
+                dist_mark_m=20.0,
+                mark_state=estado_final if indice == len(filas_datos) - 1 else "en_ruta"))
+        neg["rows"] = filas
+        if antes_etapa is not None:
+            antes_etapa(caso, neg)
+        etapa = caso.ops["s3_06_stage"]
+        etapa["seq"] = neg["seq"] + 0.25
+        _set_scalar_num(etapa["payload"], "inf_x0_m", float(parado) + 4.0)
+        _set_scalar_num(etapa["payload"], "inf_z0_m", 10320.0)
+        obs = caso.ops["s3_06_obs_require_threat"]
+        filas_obs = [{"actor_id": "actor_2", "real_class": "eAI_SurvivorM_Mirek",
+                      "slot_name": "Body", "item_class": "HikingJacket_Black",
+                      "x_m": float(parado), "y_m": 0.0, "z_m": 10320.0,
+                      "health_01": 1.0}]
+        obs["payload"] = caso.observe(
+            wardrobe=filas_obs, tick=caso.jobs["s3_06_require_threat"]["start_ms"] - 500.0)
+        for fila in caso.jobs["s3_06_require_threat"]["rows"]:
+            fila["x_m"] = float(parado)
+        return self.evaluate(caso, part_name=parte)
+
+    @staticmethod
+    def _hitos_medida():
+        return [(0.0, 4520.0625, 0.0, 10319.8857),
+                (24000.0, 4538.5586, -0.1845, 10320.0068),
+                (24168.0, 4539.6836, -0.2296, 10320.0010),
+                (24268.0, 4540.3555, -0.2564, 10319.9980),
+                (24368.0, 4540.9155, -0.2789, 10320.0068),
+                (24468.0, 4541.2983, -0.2962, 10320.1914),
+                (24618.0, 4541.4067, -0.3048, 10320.5859),
+                (24768.0, 4541.2222, -0.2996, 10320.7939),
+                (24968.0, 4540.9238, -0.2878, 10320.8066),
+                (25168.0, 4540.6460, -0.2754, 10320.6865),
+                (25368.0, 4540.4038, -0.2638, 10320.5039),
+                (25568.0, 4540.1890, -0.2529, 10320.2891),
+                (25768.0, 4540.0244, -0.2443, 10320.1025),
+                (25918.0, 4539.9956, -0.2428, 10320.0703)]
+
+    # -- (i) La lectura ancla, por identidad ------------------------------
+    def test_r14_01_anchor_is_observe_after_moving_job(self):
+        def extra(caso, neg):
+            nombre = caso._observe_at(
+                "r14_obs_tras_neg", {"actor_2": (4520.0, 0.0, 10320.0)},
+                tick=float(neg["end_ms"] + 300.0))
+            caso.ops["r14_obs_tras_neg"]["seq"] = neg["seq"] + 0.125
+            caso.ops["r14_obs_tras_neg"]["t"] = caso.ops["s3_06_stage"]["t"] - 0.5
+            return nombre
+        v = self._etapa_r14(
+            [(500.0, 4521.0), (13500.0, 4516.0), (14000.0, 4519.26)],
+            4521.6, "r14-01", antes_etapa=extra)
+        chk = _check(v, "S3-06")
+        self.assertEqual(chk["status"], "missing", chk)
+        self.assertEqual(chk["detail"], "require_threat:combat_stage_unsettled", chk)
+
+    def test_r14_02_anchor_is_final_row_at_prior_pair_point(self):
+        v = self._etapa_r14(
+            [(500.0, 4521.0), (13500.0, 4516.0), (14000.0, 4520.0)],
+            4522.365, "r14-02")
+        chk = _check(v, "S3-06")
+        self.assertEqual(chk["status"], "missing", chk)
+        self.assertEqual(chk["detail"], "require_threat:combat_stage_unsettled", chk)
+
+    # -- (ii) Las lecturas intermedias -------------------------------------
+    def test_r14_03_intermediate_row_of_same_job_breaks_rest(self):
+        v = self._etapa_r14(
+            [(500.0, 4520.5), (13500.0, 4516.0), (14000.0, 4520.5)],
+            4522.865, "r14-03")
+        chk = _check(v, "S3-06")
+        self.assertEqual(chk["status"], "missing", chk)
+        self.assertEqual(chk["detail"], "require_threat:combat_stage_unsettled", chk)
+
+    def test_r14_04_intermediate_observe_breaks_rest(self):
+        caso = self.case()
+        caso.build()
+        apertura = caso.jobs["s3_05_open"]
+        mitad = float(apertura["end_ms"] + 550.0)
+        caso._observe_at("r14_obs_intermedia", {"actor_2": (4521.0, 0.0, 10320.0)},
+                         tick=mitad)
+        caso.ops["r14_obs_intermedia"]["seq"] = caso.ops["s3_06_obs_previa"]["seq"] + 0.5
+        caso.ops["r14_obs_intermedia"]["t"] = caso.ops["s3_06_obs_previa"]["t"] + 0.5
+        v = self.evaluate(caso, part_name="r14-04")
+        chk = _check(v, "S3-06")
+        self.assertEqual(chk["status"], "missing", chk)
+        self.assertEqual(chk["detail"], "require_threat:combat_stage_unsettled", chk)
+
+    # -- (iii) Tolerancia de 2e-3 m -----------------------------------------
+    def test_r14_05_settle_at_1501_is_missing_and_1503_fails(self):
+        for x, estado, detalle in ((4538.499, "missing", "quantization_boundary"),
+                                   (4538.497, "fail", "settle_position_outside_mark")):
+            hitos = [(0.0, 4520.0, 0.0, 10320.0), (22000.0, 4538.4, 0.0, 10320.0),
+                     (22500.0, 4539.0, 0.0, 10320.0), (24000.0, 4539.0, 0.0, 10320.0),
+                     (25000.0, x, 0.0, 10320.0)]
+            v = self._llegada_r14(hitos, 35500.0, 25500.0, 0.0, f"r14-05-{x}",
+                                  asentamiento=(x, 0.0, 10320.0))
+            chk = _check(v, "S3-02")
+            self.assertEqual(chk["status"], estado, chk)
+            self.assertEqual(chk["detail"], detalle, chk)
+
+    def test_r14_06_drift_0501_is_missing_and_0503_fails(self):
+        for paso, estado, detalle in ((4539.501, "missing", "quantization_boundary"),
+                                      (4539.503, "fail", "settle_drift:0.503000")):
+            hitos = [(0.0, 4520.0, 0.0, 10320.0), (22000.0, 4538.4, 0.0, 10320.0),
+                     (22500.0, 4539.0, 0.0, 10320.0), (30000.0, 4539.0, 0.0, 10320.0),
+                     (30500.0, paso, 0.0, 10320.0)]
+            v = self._llegada_r14(hitos, 35500.0, 25500.0, 0.49, f"r14-06-{paso}",
+                                  asentamiento=(4539.0, 0.0, 10320.0))
+            chk = _check(v, "S3-02")
+            self.assertEqual(chk["status"], estado, chk)
+            self.assertEqual(chk["detail"], detalle, chk)
+
+    def test_r14_07_stage_distance_4251_is_missing_and_4253_fails(self):
+        for inf_x, estado, detalle in ((4524.251, "missing", "require_threat:quantization_boundary"),
+                                       (4524.253, "fail", "require_threat:combat_stage_mismatch")):
+            caso = self.case()
+            caso.build()
+            _set_scalar_num(caso.ops["s3_06_stage"]["payload"], "inf_x0_m", inf_x)
+            v = self.evaluate(caso, part_name=f"r14-07-{inf_x}")
+            chk = _check(v, "S3-06")
+            self.assertEqual(chk["status"], estado, chk)
+            self.assertEqual(chk["detail"], detalle, chk)
+
+    def test_r14_08_unreachable_at_14995_is_missing_and_1497_fails(self):
+        for z, estado, detalle in ((10338.5005, "missing", "unreachable:quantization_boundary"),
+                                   (10338.503, "fail", "unreachable:en_marca")):
+            caso = self.case()
+            caso.build()
+            fila = caso.jobs["s3_06_unreachable"]["rows"][-1]
+            fila["x_m"] = 4520.0
+            fila["z_m"] = z
+            v = self.evaluate(caso, part_name=f"r14-08-{z}")
+            chk = _check(v, "S3-06")
+            self.assertEqual(chk["status"], estado, chk)
+            self.assertEqual(chk["detail"], detalle, chk)
+
+    # -- Los 18 mutantes vivos de la r13 ------------------------------------
+    def test_r14m_O7_window_row_at_ts_counts(self):
+        def retoque(fila, dt):
+            if dt == 27000.0:
+                fila["x_m"] += 0.6
+        v = self._llegada_r14(self._hitos_medida(), 37000.0, 27000.0, 0.0,
+                              "r14m-O7", asentamiento=(4539.9956, -0.2428, 10320.0703),
+                              retoques=retoque)
+        chk = _check(v, "S3-02")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertEqual(chk["detail"], "settle_drift:0.600000", chk)
+
+    def test_r14m_P2_incoherent_settle_columns_are_missing(self):
+        def retoque(fila, dt):
+            if dt >= 32000.0 and "settle_x_m" in fila:
+                fila["settle_x_m"] += 0.3
+        v = self._llegada_r14(self._hitos_medida(), 37000.0, 27000.0, 0.0,
+                              "r14m-P2", asentamiento=(4539.9956, -0.2428, 10320.0703),
+                              retoques=retoque)
+        chk = _check(v, "S3-02")
+        self.assertEqual(chk["status"], "missing", chk)
+        self.assertEqual(chk["detail"], "settle_anchor_ambiguous", chk)
+
+    def test_r14m_P3_zero_columns_do_not_accredit(self):
+        def fila_extra(base):
+            return _brow(seq_n=0.0, frame=0.0, tick_ms=base + 26999.5,
+                         dtsum_ms=26999.5, x_m=4539.9956, y_m=-0.2428,
+                         z_m=10320.0703, wp_x_m=4540.0, wp_z_m=10320.0,
+                         dist_mark_m=0.1, mark_state="en_marca",
+                         settle_dtsum_ms=0.0, settle_max_drift_m=0.0,
+                         settle_x_m=0.0, settle_y_m=0.0, settle_z_m=0.0)
+        v = self._llegada_r14(self._hitos_medida(), 37000.0, 27000.0, 0.0,
+                              "r14m-P3a", asentamiento=(4539.9956, -0.2428, 10320.0703),
+                              extra=fila_extra)
+        self.assertEqual(_check(v, "S3-02")["status"], "pass", _check(v, "S3-02"))
+
+        def a_cero(fila, dt):
+            if "settle_x_m" in fila:
+                fila["settle_x_m"] = 0.0
+                fila["settle_y_m"] = 0.0
+                fila["settle_z_m"] = 0.0
+        v = self._llegada_r14(self._hitos_medida(), 37000.0, 27000.0, 0.0,
+                              "r14m-P3b", asentamiento=(4539.9956, -0.2428, 10320.0703),
+                              retoques=a_cero)
+        self.assertEqual(_check(v, "S3-02")["status"], "pass", _check(v, "S3-02"))
+
+    def test_r14m_P4_row_at_ts_accredits_despite_later_drift(self):
+        caso = self.case()
+        caso.build()
+        for fila in caso.jobs["s3_02_once"]["rows"]:
+            if fila["dtsum_ms"] >= 2500.0:
+                fila["x_m"] = 4539.8
+                fila["settle_max_drift_m"] = 0.3
+        v = self.evaluate(caso, part_name="r14m-P4")
+        chk = _check(v, "S3-02")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertEqual(chk["detail"], "settle_drift:0.600000", chk)
+
+    def test_r14m_D3_settle_distance_is_3d(self):
+        hitos = [(0.0, 4520.0, 0.0, 10320.0), (22000.0, 4538.4, 0.0, 10320.0),
+                 (22500.0, 4539.0, 0.0, 10320.0), (24000.0, 4539.0, 0.0, 10320.0),
+                 (25000.0, 4538.55, -0.5, 10320.0)]
+        v = self._llegada_r14(hitos, 35500.0, 25500.0, 0.0, "r14m-D3",
+                              asentamiento=(4538.55, -0.5, 10320.0))
+        chk = _check(v, "S3-02")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertEqual(chk["detail"], "settle_position_outside_mark", chk)
+
+    def test_r14m_D4_mark_threshold_has_no_eps(self):
+        hitos = [(0.0, 4520.0, 0.0, 10320.0), (22000.0, 4538.4, 0.0, 10320.0),
+                 (22500.0, 4539.0, 0.0, 10320.0), (24000.0, 4539.0, 0.0, 10320.0),
+                 (25000.0, 4538.48, 0.0, 10320.0)]
+        v = self._llegada_r14(hitos, 35500.0, 25500.0, 0.0, "r14m-D4",
+                              asentamiento=(4538.48, 0.0, 10320.0))
+        chk = _check(v, "S3-02")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertEqual(chk["detail"], "settle_position_outside_mark", chk)
+
+    def test_r14m_D6_drift_threshold_has_no_eps(self):
+        hitos = [(0.0, 4520.0, 0.0, 10320.0), (22000.0, 4538.4, 0.0, 10320.0),
+                 (22500.0, 4539.0, 0.0, 10320.0), (30000.0, 4539.0, 0.0, 10320.0),
+                 (30500.0, 4539.52, 0.0, 10320.0)]
+        v = self._llegada_r14(hitos, 35500.0, 25500.0, 0.49, "r14m-D6",
+                              asentamiento=(4539.0, 0.0, 10320.0))
+        chk = _check(v, "S3-02")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertEqual(chk["detail"], "settle_drift:0.520000", chk)
+
+    def test_r14m_L2_ball_distance_lower_bound(self):
+        hitos = [(0.0, 4520.0, 0.0, 10320.0), (22000.0, 4538.4, 0.0, 10320.0),
+                 (22500.0, 4538.55, 0.0, 10320.0), (23500.0, 4537.95, 0.0, 10320.0)]
+        v = self._llegada_r14(hitos, 32250.0, 22250.0, 0.3, "r14m-L2")
+        chk = _check(v, "S3-02")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertEqual(chk["detail"], "settle_drift:0.550000", chk)
+
+    def test_r14m_L3_diameter_lower_bound_at_half(self):
+        hitos = [(0.0, 4520.0, 0.0, 10320.0), (22000.0, 4538.4, 0.0, 10320.0),
+                 (22500.0, 4538.6, 0.0, 10320.0), (23000.0, 4539.64, 0.0, 10320.0)]
+        v = self._llegada_r14(hitos, 32250.0, 22250.0, 0.49, "r14m-L3")
+        chk = _check(v, "S3-02")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertEqual(chk["detail"], "settle_drift:0.520000", chk)
+
+    def test_r14m_L6_declared_contrast_keeps_eps(self):
+        estado = {"n": 0}
+
+        def alterna(fila, dt):
+            if dt >= 22250.0:
+                estado["n"] += 1
+                fila["y_m"] = -0.02 if estado["n"] % 2 else 0.02
+        hitos = [(0.0, 4520.0, 0.0, 10320.0), (22000.0, 4538.4, 0.0, 10320.0),
+                 (22200.0, 4539.0, 0.0, 10320.0)]
+        v = self._llegada_r14(hitos, 32250.0, 22250.0, 0.0, "r14m-L6",
+                              retoques=alterna)
+        self.assertEqual(_check(v, "S3-02")["status"], "pass", _check(v, "S3-02"))
+
+    def test_r14m_F5_lf_gap_allows_one_frame(self):
+        caso = self.case()
+        caso.build()
+        caso.jobs["s3_02_once"]["rows"][1]["dtsum_ms"] = 1445.0
+        v = self.evaluate(caso, part_name="r14m-F5")
+        self.assertEqual(_check(v, "S3-02")["status"], "pass", _check(v, "S3-02"))
+
+    def test_r14m_F7_quiet_gap_allows_one_frame(self):
+        caso = self.case()
+        caso.build()
+        filas = caso.jobs["s3_post_after"]["rows"]
+        indice = len(filas) // 2
+        del filas[indice]
+        v = self.evaluate(caso, part_name="r14m-F7")
+        self.assertEqual(_check(v, "S3-09")["status"], "pass", _check(v, "S3-09"))
+
+    def test_r14m_R3_other_reading_needs_500ms(self):
+        v = self._etapa_r14(
+            [(500.0, 4521.0), (13600.0, 4518.0), (14000.0, 4518.2)],
+            4519.2, "r14m-R3")
+        chk = _check(v, "S3-06")
+        self.assertEqual(chk["status"], "missing", chk)
+        self.assertEqual(chk["detail"], "require_threat:combat_stage_unsettled", chk)
+
+    def test_r14m_R4_exactly_500ms_is_enough(self):
+        caso = self.case()
+        caso.build()
+        neg = caso.jobs["s3_06_unreachable"]
+        for pos in range(1, len(neg["rows"])):
+            neg["rows"][pos]["x_m"] = 4519.6
+        previa = copy.copy(neg["rows"][-1])
+        previa["tick_ms"] = neg["rows"][-1]["tick_ms"] - 500.0
+        previa["dtsum_ms"] = neg["rows"][-1]["dtsum_ms"] - 500.0
+        previa["seq_n"] = neg["rows"][-1]["seq_n"]
+        neg["rows"][-1]["seq_n"] = previa["seq_n"] + 1.0
+        neg["rows"].insert(len(neg["rows"]) - 1, previa)
+        etapa = caso.ops["s3_06_stage"]
+        etapa["seq"] = neg["seq"] + 0.25
+        _set_scalar_num(etapa["payload"], "inf_x0_m", 4523.6)
+        obs = caso.ops["s3_06_obs_require_threat"]
+        filas_obs = [{"actor_id": "actor_2", "real_class": "eAI_SurvivorM_Mirek",
+                      "slot_name": "Body", "item_class": "HikingJacket_Black",
+                      "x_m": 4519.6, "y_m": 0.0, "z_m": 10320.0, "health_01": 1.0}]
+        obs["payload"] = caso.observe(
+            wardrobe=filas_obs, tick=caso.jobs["s3_06_require_threat"]["start_ms"] - 500.0)
+        for fila in caso.jobs["s3_06_require_threat"]["rows"]:
+            fila["x_m"] = 4519.6
+        v = self.evaluate(caso, part_name="r14m-R4")
+        self.assertEqual(_check(v, "S3-06")["status"], "pass", _check(v, "S3-06"))
+
+    def test_r14m_R6_rest_tolerance_is_quarter_meter(self):
+        v = self._etapa_r14(
+            [(500.0, 4521.0), (13000.0, 4518.0), (14000.0, 4518.4)],
+            4519.4, "r14m-R6")
+        chk = _check(v, "S3-06")
+        self.assertEqual(chk["status"], "missing", chk)
+        self.assertEqual(chk["detail"], "require_threat:combat_stage_unsettled", chk)
+
+    def test_r14m_R8_movement_order_between_readings(self):
+        caso = self.case()
+        caso.build()
+        apertura = caso.jobs["s3_05_open"]
+        arranque = float(apertura["end_ms"] + 50.0)
+        filas = [
+            _brow(seq_n=1.0, tick_ms=arranque + 100.0, dtsum_ms=100.0,
+                  x_m=4518.0, z_m=10320.0, wp_x_m=4540.0, wp_z_m=10320.0,
+                  mark_state="en_ruta"),
+            _brow(seq_n=2.0, tick_ms=arranque + 300.0, dtsum_ms=300.0,
+                  x_m=4520.0, z_m=10320.0, wp_x_m=4540.0, wp_z_m=10320.0,
+                  mark_state="en_ruta"),
+            _brow(seq_n=3.0, tick_ms=arranque + 600.0, dtsum_ms=600.0,
+                  x_m=4522.0, z_m=10320.0, wp_x_m=4540.0, wp_z_m=10320.0,
+                  mark_state="en_ruta"),
+        ]
+        args = _pack_args(
+            {"mode": "ONCE", "threat_case": "none", "actor_id": "actor_2"},
+            {"reach_timeout_ms": 15000.0, "sample_step_ms": 500.0},
+            ["wp_x_m", "wp_y_m", "wp_z_m"], None,
+            [{"wp_x_m": 4540.0, "wp_y_m": 0.0, "wp_z_m": 10320.0}])
+        mover = caso.add_job("r14m_r8_mover", "act_behaviour_run", args, filas,
+                             B_NCOLS, B_SCOLS, "actor:actor_2",
+                             arranque, arranque + 700.0)
+        mover["seq"] = caso.ops["s3_06_obs_previa"]["seq"] + 0.5
+        _set_scalar_num(caso.ops["s3_06_stage"]["payload"], "inf_x0_m", 4526.0)
+        v = self.evaluate(caso, part_name="r14m-R8")
+        chk = _check(v, "S3-06")
+        self.assertEqual(chk["status"], "missing", chk)
+        self.assertEqual(chk["detail"], "require_threat:combat_stage_unsettled", chk)
+
+    def test_r14m_R9_own_job_order_counts_before_it(self):
+        v = self._etapa_r14([(14000.0, 4520.1)], 4522.465, "r14m-R9")
+        chk = _check(v, "S3-06")
+        self.assertEqual(chk["status"], "missing", chk)
+        self.assertEqual(chk["detail"], "require_threat:combat_stage_unsettled", chk)
+
+    def test_r14m_R10_only_readings_before_stage_count(self):
+        v = self._etapa_r14(
+            [(500.0, 4520.0), (13500.0, 4516.0), (14000.0, 4519.26)],
+            4519.26, "r14m-R10")
         chk = _check(v, "S3-06")
         self.assertEqual(chk["status"], "missing", chk)
         self.assertEqual(chk["detail"], "require_threat:combat_stage_unsettled", chk)

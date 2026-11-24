@@ -256,11 +256,20 @@ def _pos3(row):
     return _num(row, "x_m"), _num(row, "y_m"), _num(row, "z_m")
 
 
+def _en_banda_cuantica_encima(valor, umbral):
+    return valor is not None and umbral <= valor < umbral + QUANT_POS_TOL_M
+
+
+def _en_banda_cuantica_debajo(valor, umbral):
+    return valor is not None and umbral - QUANT_POS_TOL_M <= valor < umbral
+
+
 def _mark3(row):
     return _num(row, "wp_x_m"), _num(row, "wp_y_m"), _num(row, "wp_z_m")
 
 
 MAX_DIST_EPS_M = 0.05
+QUANT_POS_TOL_M = 2e-3
 RING_TOL_M = 1e-3
 CENTER_TOL_M = 1.0
 SETTLE_ORIGIN_TOL_MS = 1.0
@@ -1116,7 +1125,7 @@ def _terminal_behaviour_job(idx, start_id, peer, inst):
     return None
 
 
-def _posicion_vigente(idx, peer, inst, actor_id, ancla):
+def _lectura_vigente(idx, peer, inst, actor_id, ancla):
     """Ultima lectura real del actor anterior al ancla (r11-2).
 
     Misma acreditacion que P0: mismo peer e instancia, anterior al
@@ -1216,7 +1225,7 @@ def _posicion_vigente(idx, peer, inst, actor_id, ancla):
             last_tick = _num(last, "tick_ms")
             if None in (x, y, z) or last_tick is None or last_tick > anchor_tick:
                 continue
-            candidates.append((seq, op_id, x, y, z))
+            candidates.append((seq, op_id, x, y, z, last_tick))
         elif verb == "act_observe":
             payload, _err = _done_payload(idx, op_id)
             if payload is None:
@@ -1238,9 +1247,9 @@ def _posicion_vigente(idx, peer, inst, actor_id, ancla):
                     continue
                 x, y, z = _num(row, "x_m"), _num(row, "y_m"), _num(row, "z_m")
                 if None not in (x, y, z):
-                    candidates.append((seq, op_id, x, y, z))
+                    candidates.append((seq, op_id, x, y, z, read_tick))
     best = None
-    for seq, op_id, x, y, z in candidates:
+    for seq, op_id, x, y, z, tick in candidates:
         if any(seq < inv for inv in invalidators):
             # El propio trabajo no invalida a su fila final.
             own = [inv for inv in invalidators if inv == seq]
@@ -1248,10 +1257,21 @@ def _posicion_vigente(idx, peer, inst, actor_id, ancla):
             if later or not own:
                 continue
         if best is None or seq >= best[0]:
-            best = (seq, x, y, z)
+            best = (seq, x, y, z, tick)
     if best is None:
         return None
-    return best[1], best[2], best[3]
+    return best
+
+
+def _posicion_vigente(idx, peer, inst, actor_id, ancla):
+    hallada = _posicion_vigente_con_ref(idx, peer, inst, actor_id, ancla)
+    if hallada is None:
+        return None
+    return hallada[1], hallada[2], hallada[3]
+
+
+def _posicion_vigente_con_ref(idx, peer, inst, actor_id, ancla):
+    return _lectura_vigente(idx, peer, inst, actor_id, ancla)
 
 
 def _accredited_pos(idx, job, actor_id):
@@ -1343,17 +1363,22 @@ def _eval_s3_02(scen_rows, idx, fixtures=None, build=None):
         if _boundary(sm):
             return _miss("S3-02", "quantization_boundary")
         if sm >= 0.5:
+            if _en_banda_cuantica_encima(sm, 0.5):
+                return _miss("S3-02", "quantization_boundary")
             return _fail("S3-02", "settle_max_drift")
         if prev_settle_max is not None and sm < prev_settle_max - 1e-9:
             return _fail("S3-02", "settle_counter_decreased")
         prev_settle_max = sm
     # D6: la llegada se mide en 3D contra (x_M, y_P0, z_M).
     reach = None
+    cerca_min = None
     for pos, row in enumerate(jrows):
         x, y, z = _pos3(row)
         if None in (x, y, z):
             return _miss("S3-02", "missing_mark_position")
         dm = _dist3(x, y, z, wx, y0, wz)
+        if cerca_min is None or dm < cerca_min:
+            cerca_min = dm
         if _boundary(dm):
             return _miss("S3-02", "quantization_boundary")
         if dm < 1.5:
@@ -1362,6 +1387,8 @@ def _eval_s3_02(scen_rows, idx, fixtures=None, build=None):
             reach = pos
             break
     if reach is None:
+        if _en_banda_cuantica_encima(cerca_min, 1.5):
+            return _miss("S3-02", "quantization_boundary")
         return _fail("S3-02", "never_reached")
     tick = _num(jrows[reach], "tick_ms")
     if tick is None or start_meta is None:
@@ -1492,6 +1519,8 @@ def _eval_s3_02(scen_rows, idx, fixtures=None, build=None):
         if _boundary(d_mark):
             return _miss("S3-02", "quantization_boundary")
         if d_mark >= 1.5:
+            if _en_banda_cuantica_encima(d_mark, 1.5):
+                return _miss("S3-02", "quantization_boundary")
             return _fail("S3-02", "settle_position_outside_mark")
         observed = 0.0
         for pos in win_pos:
@@ -1500,12 +1529,16 @@ def _eval_s3_02(scen_rows, idx, fixtures=None, build=None):
                 return _miss("S3-02", "quantization_boundary")
             observed = max(observed, d)
         if observed >= 0.5:
+            if _en_banda_cuantica_encima(observed, 0.5):
+                return _miss("S3-02", "quantization_boundary")
             return _fail("S3-02", f"settle_drift:{observed:.6f}")
         if reported is None:
             return _miss("S3-02", "missing_settle_drift")
         if _boundary(reported):
             return _miss("S3-02", "quantization_boundary")
         if reported >= 0.5:
+            if _en_banda_cuantica_encima(reported, 0.5):
+                return _miss("S3-02", "quantization_boundary")
             return _fail("S3-02", "settle_max_drift")
         if reported + MAX_DIST_EPS_M < observed:
             return _fail("S3-02", "settle_max_drift_below_observed")
@@ -1521,6 +1554,8 @@ def _eval_s3_02(scen_rows, idx, fixtures=None, build=None):
         if _boundary(reported):
             return _miss("S3-02", "quantization_boundary")
         if reported >= 0.5:
+            if _en_banda_cuantica_encima(reported, 0.5):
+                return _miss("S3-02", "quantization_boundary")
             return _fail("S3-02", "settle_max_drift")
         lower = 0.0
         for i in range(len(win_pos)):
@@ -1531,6 +1566,8 @@ def _eval_s3_02(scen_rows, idx, fixtures=None, build=None):
         if _boundary(lower):
             return _miss("S3-02", "quantization_boundary")
         if lower >= 0.5:
+            if _en_banda_cuantica_encima(lower, 0.5):
+                return _miss("S3-02", "quantization_boundary")
             return _fail("S3-02", f"settle_drift:{lower:.6f}")
         if reported + MAX_DIST_EPS_M < lower:
             return _fail("S3-02", "settle_max_drift_below_observed")
@@ -1588,6 +1625,8 @@ def _eval_s3_03(scen_rows, idx, fixtures=None, build=None):
         if _boundary(d):
             return _miss("S3-03", "quantization_boundary")
         if d >= 0.5:
+            if _en_banda_cuantica_encima(d, 0.5):
+                return _miss("S3-03", "quantization_boundary")
             return _fail("S3-03", "hold_moved")
         observed_max = max(observed_max, d)
         # Punto 9: la infraccion acumulativa se mira en todas las filas.
@@ -1596,6 +1635,8 @@ def _eval_s3_03(scen_rows, idx, fixtures=None, build=None):
             if _boundary(rep):
                 return _miss("S3-03", "quantization_boundary")
             if rep >= 0.5:
+                if _en_banda_cuantica_encima(rep, 0.5):
+                    return _miss("S3-03", "quantization_boundary")
                 return _fail("S3-03", "hold_max_dist")
             if prev_reported is not None and rep < prev_reported - 1e-9:
                 return _fail("S3-03", "counter_decreased:max_dist_tick_m")
@@ -1606,6 +1647,8 @@ def _eval_s3_03(scen_rows, idx, fixtures=None, build=None):
     if _boundary(reported_max):
         return _miss("S3-03", "quantization_boundary")
     if reported_max >= 0.5:
+        if _en_banda_cuantica_encima(reported_max, 0.5):
+            return _miss("S3-03", "quantization_boundary")
         return _fail("S3-03", "hold_max_dist")
     # Un solo sentido, con epsilon: la sonda >= lo observado - eps.
     if reported_max + MAX_DIST_EPS_M < observed_max:
@@ -2076,13 +2119,19 @@ def _eval_s3_05(scen_rows, idx, fixtures, build=None):
     return _pass("S3-05")
 
 
-def _reposo_acreditado(idx, peer, inst, actor_id, anchor_seq, anchor_pos):
+def _reposo_acreditado(idx, peer, inst, actor_id, anchor_seq, anchor_pos,
+                       anchor_ref=None):
     """Reposo acreditado (enmienda 24-nov, punto 3): otra lectura del
     mismo actor, al menos 500 ms de tick anterior a la lectura ancla y
     a <= 0,25 m de ella, sin ninguna orden de movimiento
     (act_behaviour_run) entre las dos. Las filas de un trabajo son
     lecturas de ese trabajo: su orden es anterior a ambas filas, no
-    esta entre ellas."""
+    esta entre ellas. La lectura ancla se reconoce por identidad
+    (misma fila del mismo trabajo u observacion: mismo seq y tick),
+    nunca por coordenadas iguales a secas, y todas las lecturas
+    intermedias del mismo actor, con tick estrictamente entre el de
+    la lectura anterior del par y el del ancla, quedan a <= 0,25 m
+    del ancla (aclaracion 24-nov, (i) y (ii))."""
     if not isinstance(anchor_seq, int) or anchor_pos is None:
         return False
     lecturas = []
@@ -2124,6 +2173,8 @@ def _reposo_acreditado(idx, peer, inst, actor_id, anchor_seq, anchor_pos):
     for seq2, tick2, pos2, es_job2 in lecturas:
         if _dist3(*pos2, *anchor_pos) > 1e-6:
             continue
+        if anchor_ref is not None and (seq2, tick2) != anchor_ref:
+            continue
         for seq1, tick1, pos1, _es_job1 in lecturas:
             if tick2 - tick1 < 500.0:
                 continue
@@ -2136,7 +2187,14 @@ def _reposo_acreditado(idx, peer, inst, actor_id, anchor_seq, anchor_pos):
                 if seq1 < orden < seq2 or (orden == seq2 and es_job2 and seq1 < orden):
                     entre = True
                     break
-            if not entre:
+            if entre:
+                continue
+            alejada = False
+            for _seq_m, tick_m, pos_m, _es_m in lecturas:
+                if tick1 < tick_m < tick2 and _dist3(*pos_m, *anchor_pos) > COMBAT_DIST_TOL_M:
+                    alejada = True
+                    break
+            if not alejada:
                 return True
     return False
 
@@ -2185,6 +2243,8 @@ def _combat_stage_check(idx, job, fixtures, expected_dist, inf_point=None):
         if init_dist is None:
             return None, "combat_stage_read"
         if abs(init_dist - float(expected_dist)) > COMBAT_DIST_TOL_M:
+            if abs(init_dist - float(expected_dist)) < COMBAT_DIST_TOL_M + QUANT_POS_TOL_M:
+                return None, "quantization_boundary"
             return False, "combat_stage_mismatch"
         # r10-8 (brief:133; r9 punto 9): coherencia obligatoria con la
         # ultima lectura valida del actor anterior al act_combat_stage,
@@ -2193,15 +2253,19 @@ def _combat_stage_check(idx, job, fixtures, expected_dist, inf_point=None):
         if _ix is None or _iz is None:
             return None, "combat_stage_read"
         _stage_seq = found_enq.get("_seq") if found_enq else None
-        _p0 = _posicion_vigente(
+        _vig = _posicion_vigente_con_ref(
             idx, job.get("peer"), job.get("inst"), actor,
             (_stage_seq, _num(found_enq, "t_ms") if found_enq else None,
              _num(job["meta"]["num"], "start_tick_ms")))
-        if _p0 is None:
+        if _vig is None:
             return None, "combat_stage_unanchored"
-        if not _reposo_acreditado(idx, job.get("peer"), job.get("inst"), actor, _stage_seq, _p0):
+        _p0 = (_vig[1], _vig[2], _vig[3])
+        _ref = (_vig[0], _vig[4])
+        if not _reposo_acreditado(idx, job.get("peer"), job.get("inst"), actor, _stage_seq, _p0, _ref):
             return None, "combat_stage_unsettled"
         if abs(_dist(_p0[0], _p0[2], _ix, _iz) - init_dist) > COMBAT_DIST_TOL_M:
+            if abs(_dist(_p0[0], _p0[2], _ix, _iz) - init_dist) < COMBAT_DIST_TOL_M + QUANT_POS_TOL_M:
+                return None, "quantization_boundary"
             return False, "combat_stage_mismatch"
     if inf_point is not None:
         ix, iz = _num(found["num"], "inf_x0_m"), _num(found["num"], "inf_z0_m")
@@ -2296,6 +2360,8 @@ def _eval_s3_06(scen_rows, idx, fixtures=None):
             if _boundary(dm):
                 return _miss("S3-06", f"{name}:quantization_boundary")
             if dm < 1.5:
+                if _en_banda_cuantica_debajo(dm, 1.5):
+                    return _miss("S3-06", f"{name}:quantization_boundary")
                 return _fail("S3-06", f"{name}:en_marca")
         if fixtures is not None:
             points = (fixtures.get("marks") or {}).get("points") or {}
@@ -2316,6 +2382,8 @@ def _eval_s3_06(scen_rows, idx, fixtures=None):
         if _boundary(final_dist):
             return _miss("S3-06", f"{name}:quantization_boundary")
         if final_dist < 1.5:
+            if _en_banda_cuantica_debajo(final_dist, 1.5):
+                return _miss("S3-06", f"{name}:quantization_boundary")
             return _fail("S3-06", f"{name}:en_marca")
         start_meta = _num(job["meta"]["num"], "start_tick_ms")
         last_tick = _num(last, "tick_ms")
