@@ -299,6 +299,31 @@ def _has_negative_dtsum(rows):
     return False
 
 
+# r18 (brief:153,156): pasos de operador de await_operator y checks que
+# alimenta cada uno (S8 -> S3-11 y S3-12, brief:175-176; S9 -> el
+# S9_restore de S3-00, brief:164). Una fila sin check ni kind solo se
+# admite si ev, step y el conjunto exacto de claves son los que escribe
+# await_operator (f03_common.py:1207,1209, mas t_ms de :705-709).
+OPERATOR_STEP_CHECKS = {
+    "S8_restart_no_expansion": ("S3-11", "S3-12"),
+    "S9_restore_expansion": ("S3-00",),
+}
+OPERATOR_ROW_KEYS = frozenset({"action", "ev", "mode", "step", "t_ms"})
+
+
+def _operator_step(row):
+    if not isinstance(row, dict):
+        return None
+    if row.get("ev") not in ("operator_done", "operator_timeout"):
+        return None
+    step = row.get("step")
+    if step not in OPERATOR_STEP_CHECKS:
+        return None
+    if not set(row) <= OPERATOR_ROW_KEYS:
+        return None
+    return step
+
+
 # Pares (check, kind) que los checks consumen de verdad (r10-3): solo los
 # start_op_id de estas filas eximen de job_unread; cualquier otra fila de
 # escenario da missing/unknown_scenario_row.
@@ -3551,6 +3576,10 @@ def _actor_resource_checks(scen_rows, idx):
         ("S3-09", "never_starts"),
     })
     for row in scen_rows:
+        if _operator_step(row) is not None:
+            continue
+        if isinstance(row, dict) and "ev" in row:
+            return False, "unknown_scenario_row"
         pair = (row.get("check"), row.get("kind"))
         if pair not in KNOWN_SCENARIO_PAIRS:
             return False, "unknown_scenario_row"
@@ -3563,6 +3592,8 @@ def _actor_resource_checks(scen_rows, idx):
     scen_pages_by_start = {}
     exempt_starts = set()
     for row in scen_rows:
+        if _operator_step(row) is not None:
+            continue
         pair = (row.get("check"), row.get("kind"))
         sid_keys = ("start_op_id", "post_watch_start_op_id") if pair in post_consumers else ("start_op_id",)
         for sid_key in sid_keys:
@@ -3788,8 +3819,6 @@ def evaluate(part_dir, *, repo_root: Path | None = None, fixtures_dir: Path | No
 
     if any(ev.get("ev") == "wire_cap_exceeded" for ev in bridge_rows):
         return _early("wire_cap_exceeded")
-    if any(r.get("ev") == "operator_timeout" for r in scen_rows):
-        return _early("operator_timeout")
 
     idx = _index_bridge(bridge_rows)
     overlap, resource_reason = _actor_resource_checks(scen_rows, idx)
@@ -3813,6 +3842,16 @@ def evaluate(part_dir, *, repo_root: Path | None = None, fixtures_dir: Path | No
         _eval_s3_11(scen_rows, idx),
         _eval_s3_12(scen_rows, idx),
     ]
+    # r18 regla 3: un operator_timeout admitido deja en missing, nunca en
+    # fail, solo los checks que dependen de su paso.
+    for row in scen_rows:
+        step = _operator_step(row)
+        if step is None or row.get("ev") != "operator_timeout":
+            continue
+        detail = f"operator_timeout:{step}"
+        for pos, chk in enumerate(checks):
+            if chk["id"] in OPERATOR_STEP_CHECKS[step]:
+                checks[pos] = _miss(chk["id"], detail)
     metrics = {"core_stamp": core_stamp, "exp_stamp": exp_stamp, "wire_cap": int(wire.WIRE_CAP)}
 
     c4_ids = [f"S3-{i:02d}" for i in range(1, 11)]
