@@ -192,6 +192,13 @@ class Beh:
         self.settle_pos = None
         self.settle_drift = 0.0
         self.roam_k = 0
+        # r6: un ONCE real dura >= 17 s; con el reloj comprimido (SPEED) el trabajo del fake acababa en ~45 ms y ya
+        # estaba "done" cuando caducaba un lease corto. Con un lease corto (< 2 s) el trabajo no cierra antes de
+        # 2 * lease + 800 ms de tiempo real, asi que sigue en marcha cuando caduca y el contrato comun lo falla por
+        # lease_expired. Con el lease normal (3 s) no cambia nada.
+        lease_ms = float(getattr(ext.peer, "lease_ms", 3000.0))
+        self.min_real_ms = 2.0 * lease_ms + 800.0 if lease_ms < 2000.0 else 0.0
+        self.real_ms = 0.0
         if mode in ("ONCE", "LOOP") and self.wps:
             self.target = self.wps[0]
         else:
@@ -313,6 +320,7 @@ class Beh:
         return nums, [state, comb["faction"], comb["infected_id"]]
 
     def advance(self, real_dt_ms):
+        self.real_ms += real_dt_ms
         self.carry += real_dt_ms * SPEED
         while not self.done and self.carry >= VSTEP_MS:
             self.carry -= VSTEP_MS
@@ -322,6 +330,8 @@ class Beh:
                 self.next_sample += self.step
             self._substep()
         if self.done:
+            if self.real_ms < self.min_real_ms:
+                return False  # r6: el trabajo sigue en marcha hasta su tiempo real minimo (lease corto)
             n, s = self.row()
             self.ext.jobs.append_row(self.jid, n, s)
             return True
@@ -958,6 +968,8 @@ class ActorFakeExt(FakeExt):
                 return ("rejected", err, wire.empty_payload())
             prev.post_claimed = True
             prev.post_job = jid
+            # r6: el fallo por lease lo hace on_tick (retira el gesto y cierra la fila antes de acabar el trabajo)
+            self.jobs.configure_job_faults(jid, ext_handles_deadman=True)
             prev.post_watch = float(nums.get("post_watch_ms", 3000.0))
             prev.step = float(nums.get("sample_step_ms", prev.step))
             prev.next_periodic = now + prev.step
@@ -974,7 +986,7 @@ class ActorFakeExt(FakeExt):
         self.req_counter += 1
         req = Req(self, self.req_counter, aid, key, case, op.get("qa_fault", ""), now, nums)
         req.job = jid
-        if case == "stale_callback_isolation":
+        self.jobs.configure_job_faults(jid, ext_handles_deadman=True)  # r6: ver on_tick (lease_expired)        if case == "stale_callback_isolation":
             self.cb_counter += 1
             req.old_cb = self.cb_counter
             req.cb_max = self.cb_counter
@@ -1014,6 +1026,10 @@ class ActorFakeExt(FakeExt):
         for req in list(self.reqs.values()):
             for j in (req.job, req.post_job):
                 if j is not None and self.jobs.get_state(j) == "running" and self.jobs.is_deadman_tripped(j):
+                    # r6: la limpieza de lo propio corre antes de fallar el trabajo: el gesto pendiente se retira y la
+                    # fila de cierre (exp_pending_id = 0) entra en el trabajo mientras sigue en marcha.
+                    if not req.cancel_requested:
+                        req.cancel(now, "stop")
                     self.jobs.end_job(j, "failed", "lease_expired")
             req.tick(now)
             if req.job is not None and self.jobs.get_state(req.job) == "running":

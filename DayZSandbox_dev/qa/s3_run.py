@@ -63,15 +63,17 @@ class S3PartContext(f03_common.PartContext):
             pbo = _resolve_exp_pbo(self.args)
             if pbo is not None:
                 self.exp_pbo_sha256 = f03_common.sha256_file_hex(pbo)
+            else:
+                # r6 (brief S0, :58 y :124): la ruta del segundo PBO se valida aqui, antes de abrir el contexto. Con
+                # startup_reason ya puesto, PartContext.open no espera a los peers (120 s en diag); si el arbol esta sucio
+                # open() lo pisa con git_dirty, pero exp_detail sigue marcado y run_part añade artifact_unverified.
+                self.exp_detail = "missing_exp_pbo"
+                self.startup_reason = "artifact_unverified"
 
     def open(self):
         super().open()
-        if self.startup_reason is None:
-            if self.exp_stamp is None:
-                self.startup_reason = "stamp_source_unavailable"
-            elif self.build in ("diag", "retail") and self.exp_pbo_sha256 is None:
-                self.startup_reason = "artifact_unverified"
-                self.exp_detail = "missing_exp_pbo"
+        if self.startup_reason is None and self.exp_stamp is None:
+            self.startup_reason = "stamp_source_unavailable"
         self.finalize_manifest()
 
     def close(self):
@@ -762,8 +764,12 @@ def run_part(args, base_dir, argv, part_name):
         reason, detail = ctx.startup_reason, ctx.exp_detail
         ctx.finalize_manifest()
     part_dir = Path(base_dir) / part_name
-    if reason == "artifact_unverified" and detail:
-        verdict = gate_core.make_verdict(SPIKE_ID, 2, reasons=[reason])
+    if detail == "missing_exp_pbo":
+        # artifact_unverified va siempre entre los motivos, tambien con el arbol sucio (git_dirty detras).
+        reasons = ["artifact_unverified"]
+        if reason not in (None, "artifact_unverified"):
+            reasons.append(reason)
+        verdict = gate_core.make_verdict(SPIKE_ID, 2, reasons=reasons)
         verdict["detail"] = detail
     else:
         verdict = s3_eval.evaluate(part_dir)
@@ -775,12 +781,18 @@ def run(args, evidence, argv):
     base_dir = Path(evidence)
     parts = _planned_parts(getattr(args, "part", "all") or "all")
     started = gate_core.utc_now()
-    for part_name in parts:
-        run_part(args, base_dir, argv, part_name)
+    verdicts = [run_part(args, base_dir, argv, part_name) for part_name in parts]
     if not (base_dir / "manifest.json").is_file():
         gate_core.write_json(
             base_dir / "manifest.json",
             gate_core.make_manifest("spike", SPIKE_ID, args, argv, started, gate_core.utc_now()),
         )
+    if verdicts and all(v.get("detail") == "missing_exp_pbo" for v in verdicts):
+        # r6: sin segundo PBO valido no hay nada que agregar (con --part, aggregate_spike daria missing_part de los
+        # mutantes que no se corrieron y taparia el motivo): la raiz lleva el del runner, exit 2.
+        root = gate_core.make_verdict(SPIKE_ID, 2, reasons=list(verdicts[0].get("reasons") or []))
+        root["detail"] = "missing_exp_pbo"
+        gate_core.write_json(base_dir / "verdict.json", root)
+        return 2
     agg = f03_common.aggregate_spike(base_dir, SPIKE_ID)
     return int(agg["exit_code"])
