@@ -175,6 +175,28 @@ def _same_num(val: object, ref: float, tol: float) -> bool:
     return _is_finite_num(val) and abs(float(val) - float(ref)) <= tol
 
 
+def _sea_tide_read_ok(val: object, level: float) -> bool:
+    """La marea leida es un dato observado: con L=1,0 cae en [0,5; 1,0].
+
+    Con L=0,0 (certificacion de la r7) la lectura tiene que decir 0,0.
+    """
+    if not _is_finite_num(val):
+        return False
+    tide = float(val)
+    if float(level) == 1.0:
+        return 0.5 <= tide <= 1.0
+    return abs(tide - 0.0) <= 1e-3
+
+
+def _sea_class_exact(y_m: float, sea_b: float, level: float) -> bool:
+    """``sea_b`` es exactamente 1 si ``y <= L`` y 0 si no (enmienda del mar)."""
+    if sea_b == 1.0:
+        return y_m <= float(level)
+    if sea_b == 0.0:
+        return y_m > float(level)
+    return False
+
+
 def _load_frozen_fixture() -> dict | None:
     try:
         data = json.loads(FROZEN_FIXTURE_PATH.read_text(encoding="utf-8"))
@@ -1248,11 +1270,13 @@ def _verify_certifying_capture(
         if accred.get("accredited_offline") is not True:
             return (None, "unaccredited_fixture")
 
-    # Vinculacion con el mundo e imagen
+    # Vinculacion con el mundo e imagen.  El nivel que clasifica el mar es el
+    # ``sea_level_m`` de la fixture (enmienda del mar, 24-nov): vale 1,0 (el
+    # contrato) o 0,0 (la certificacion de la r7) y tiene que ser el mismo en
+    # la fixture, su acreditacion, la captura y la procedencia.
     for key, exp_val in (
         ("world_name", "chernarusplus"),
         ("world_size_m", 15360.0),
-        ("sea_level_m", 0.0),
         ("width_px", 4096),
         ("height_px", 4096),
         ("step_px_m", 3.75),
@@ -1263,6 +1287,15 @@ def _verify_certifying_capture(
             or cert_cap.get(key) != exp_val
             or provenance.get(key) != exp_val
         ):
+            return (None, "unaccredited_fixture")
+
+    sea_level_raw = fixture.get("sea_level_m")
+    if not _is_finite_num(sea_level_raw) or float(sea_level_raw) not in (0.0, 1.0):
+        return (None, "unaccredited_fixture")
+    sea_level_m = float(sea_level_raw)
+    for source in (accred, cert_cap, provenance):
+        source_sea = source.get("sea_level_m")
+        if not _is_finite_num(source_sea) or float(source_sea) != sea_level_m:
             return (None, "unaccredited_fixture")
 
     luma_range = cert_cap.get("global_luma_range")
@@ -1474,7 +1507,7 @@ def _verify_certifying_capture(
         if abs(img_det[0] - cert_u) > 1e-4 or abs(img_det[1] - cert_v) > 1e-4:
             return (None, "unaccredited_fixture")
 
-        world_det = locate_world_feature_from_patch(samples_256, world_roi_m, str(fkind), 0.0)
+        world_det = locate_world_feature_from_patch(samples_256, world_roi_m, str(fkind), sea_level_m)
         if world_det is None:
             return (None, "unaccredited_fixture")
         cert_x = float(fpt.get("certified_x_m", -1e9))
@@ -1602,7 +1635,10 @@ def _verify_certifying_capture(
             h_y = float(s_cap["hit_y_m"])
             h_cls = s_cap["hit_class_id"]
             exp_prefix = str(spt.get("expected_hit_class_prefix", ""))
-            if exp_prefix == "" or not h_cls.startswith(exp_prefix):
+            # Enmienda del puente (25-nov): no existen clases Land_Bridge* en el
+            # mapa, asi que el prefijo no se exige para P_BRIDGE; con la
+            # superficie medida manda la clase exacta en ``_place_negative``.
+            if sid != "P_BRIDGE" and (exp_prefix == "" or not h_cls.startswith(exp_prefix)):
                 return (None, "unaccredited_fixture")
             # r7: P_BRIDGE/P_ROOF llevan SurfaceY medido pero su cota elevada no
             # se ha verificado en el mundo (hace falta un rayo).  Se acepta la
@@ -1731,6 +1767,9 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
     )
     if cert_err is not None or reconstructed_certified is None:
         return _inconclusive(cert_err or "unaccredited_fixture")
+
+    # Enmienda del mar (24-nov): el nivel que clasifica es el de la fixture.
+    sea_level_m = float(fixture["sea_level_m"])
 
     ops, ops_err = _extract_complete_ops(bridge_rows, build, expected_stamp)
     if ops_err is not None:
@@ -1902,7 +1941,9 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
         for req_nk in ("world_size_m", "sea_level_m", "x0_m", "z0_m", "step_m", "row_n", "tick_ms", "frame"):
             if not _is_finite_num(u_read["num"].get(req_nk)):
                 return _inconclusive("missing_world_read_scalars")
-        if abs(float(u_read["num"]["world_size_m"]) - 15360.0) > 1e-3 or abs(float(u_read["num"]["sea_level_m"]) - 0.0) > 1e-3:
+        if abs(float(u_read["num"]["world_size_m"]) - 15360.0) > 1e-3:
+            return _inconclusive("world_geometry_mismatch")
+        if not _sea_tide_read_ok(u_read["num"].get("sea_level_m"), sea_level_m):
             return _inconclusive("world_geometry_mismatch")
 
         r_glob = idx_g // 4
@@ -1930,7 +1971,7 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
                 return _inconclusive("missing_grid_cell_values")
             yv = float(rdict["y_m"])
             sb = float(rdict["sea_b"])
-            if sb not in (0.0, 1.0) or (yv <= 0.0 and sb != 1.0):
+            if not _sea_class_exact(yv, sb, sea_level_m):
                 return _inconclusive("invalid_sea_classification")
             grid_samples[(r_glob, c_chunk + k_col)] = (yv, sb)
             if sb == 0.0:
@@ -1952,6 +1993,10 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
         for req_nk in ("world_size_m", "sea_level_m", "x0_m", "z0_m", "step_m", "row_n", "tick_ms", "frame"):
             if not _is_finite_num(u_read["num"].get(req_nk)):
                 return _inconclusive("missing_world_read_scalars")
+        if abs(float(u_read["num"]["world_size_m"]) - 15360.0) > 1e-3:
+            return _inconclusive("world_geometry_mismatch")
+        if not _sea_tide_read_ok(u_read["num"].get("sea_level_m"), sea_level_m):
+            return _inconclusive("world_geometry_mismatch")
 
         p_idx = idx_p // 32
         rem = idx_p % 32
@@ -1981,7 +2026,7 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
                 return _inconclusive("missing_patch_cell_values")
             yv = float(rdict["y_m"])
             sb = float(rdict["sea_b"])
-            if sb not in (0.0, 1.0) or (yv <= 0.0 and sb != 1.0):
+            if not _sea_class_exact(yv, sb, sea_level_m):
                 return _inconclusive("invalid_sea_classification")
             patch_samples[(p_idx, r_loc, c_chunk + k_col)] = (yv, sb)
             if sb == 0.0:
@@ -2008,7 +2053,7 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
         cert_info = reconstructed_certified[pid]
         p_256 = [patch_samples[(p_idx, r, c)] for r in range(16) for c in range(16)]
         w_feat = locate_world_feature_from_patch(
-            p_256, cert_info["world_roi_m"], cert_info["feature_kind"], 0.0
+            p_256, cert_info["world_roi_m"], cert_info["feature_kind"], sea_level_m
         )
         if w_feat is None:
             return _inconclusive("missing_independent_correspondence")

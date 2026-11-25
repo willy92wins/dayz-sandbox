@@ -2,7 +2,7 @@
   "accreditation": {
     "accredited_ingame": true,
     "accredited_offline": true,
-    "certifying_capture_sha256": "6ae6dbe7cc121b0631eb31bd0e0d2766505df412508663a14865ace11615bc32",
+    "certifying_capture_sha256": "7c13100773e5a6abd355a7ada60dae64e136c8442824b176a9a0096934d6e6ab",
     "certifying_evidence_relpath": "samples/s_mapa_certifying_capture.json",
     "certifying_probe_stamp": "f041c0eddb6930af",
     "height_px": 4096,
@@ -26384,8 +26384,8 @@
     "step_px_m": 3.75,
     "surfaces": {
       "P_BRIDGE": {
-        "hit_class_id": "Land_Bridge_Concrete_25",
-        "hit_y_m": 51.62660217285156,
+        "hit_class_id": "",
+        "hit_y_m": 33.14181137084961,
         "place_ground_op": {
           "order": {
             "args": {
@@ -26396,8 +26396,8 @@
                 "req_z_m"
               ],
               "nv": [
-                13210.0,
-                4200.0
+                11586.369140625,
+                14255.5771484375
               ],
               "rows": 0,
               "scell": [],
@@ -26441,12 +26441,12 @@
                 "frame"
               ],
               "nv": [
-                13210.0,
-                4200.0,
-                46.12660217285156,
-                51.62660217285156,
+                11586.369140625,
+                14255.5771484375,
+                27.600452423095703,
+                27.8024959564209,
                 1.0,
-                51.62660217285156,
+                33.14181137084961,
                 0.0,
                 0.0,
                 0.0,
@@ -26475,7 +26475,7 @@
                 "P_BRIDGE",
                 "rejected",
                 "elevated_surface",
-                "Land_Bridge_Concrete_25",
+                "",
                 ""
               ]
             },
@@ -26484,12 +26484,12 @@
           }
         },
         "ray_hit_b": 1.0,
-        "req_x_m": 13210.0,
-        "req_z_m": 4200.0,
-        "road_y_m": 51.62660217285156,
-        "terrain_y_m": 46.12660217285156,
-        "verification_note": "no verificado en el mundo: hace falta un rayo; sin puente en este XZ (sonda v4 y v5); punto y clase, pendientes de la sonda v6",
-        "world_verified": false
+        "req_x_m": 11586.369140625,
+        "req_z_m": 14255.5771484375,
+        "road_y_m": 27.8024959564209,
+        "terrain_y_m": 27.600452423095703,
+        "verification_note": "medido con rayo: sonda v10, srv :9605-:9608; forma dz\\structures\\roads\\bridges\\bridge_stone_25.p3d",
+        "world_verified": true
       },
       "P_GROUND": {
         "hit_class_id": "",
@@ -27886,15 +27886,14 @@
     },
     {
       "cfg_name": "Bridge_Coast_SE",
-      "expected_hit_class_prefix": "Land_Bridge_",
       "point_id": "P_BRIDGE",
-      "req_x_m": 13210.0,
-      "req_z_m": 4200.0,
+      "req_x_m": 11586.369140625,
+      "req_z_m": 14255.5771484375,
       "surface_kind": "bridge",
-      "u_px": 3522.6667,
-      "v_px": 2976.0,
-      "verification_note": "no verificado en el mundo: hace falta un rayo; sin puente en este XZ (sonda v4 y v5); punto y clase, pendientes de la sonda v6",
-      "world_verified": false
+      "u_px": 3089.6984375,
+      "v_px": 294.51276041666665,
+      "verification_note": "medido con rayo: sonda v10, srv :9605-:9608; forma dz\\structures\\roads\\bridges\\bridge_stone_25.p3d",
+      "world_verified": true
     },
     {
       "cfg_name": "Roof_Chernogorsk",

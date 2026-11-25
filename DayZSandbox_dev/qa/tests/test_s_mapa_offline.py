@@ -10,6 +10,7 @@ Los tests end-to-end tienen prefijo ``test_e2e_`` y fallan mientras
 from __future__ import annotations
 
 import binascii
+import contextlib
 import copy
 import hashlib
 import json
@@ -472,6 +473,112 @@ def _make_coast_step_fixture(base_fx: dict, land_y: float, col9_y: float | None 
     return fx
 
 
+def _sea_level_fixture(base_fx: dict, level: float) -> dict:
+    """Copia la fixture con el mar en ``level`` y todas las alturas subidas.
+
+    La construccion de la ronda 9 (adenda del mar): suma ``level - 0.0`` a las
+    alturas de los seis parches, a sus ``certified_y_m``, al rango global de
+    luminancia y a las alturas de las ordenes certificadoras (``y_m`` de las
+    filas y ``srv_y_m``); ``prominence_m`` no cambia.  Pone ``sea_level_m`` en
+    la fixture, su acreditacion y la captura, y la vuelve a sellar.
+    """
+    fx = copy.deepcopy(base_fx)
+    delta = float(level) - float(base_fx["sea_level_m"])
+    cert = fx["certifying_capture"]
+
+    for pid in s_mapa_eval.PATCH_IDS:
+        patch = cert["patches"][pid]
+        for cell in patch["samples_256"]:
+            cell[0] = float(cell[0]) + delta
+        for op_entry in patch["patch_row_ops"]:
+            read = op_entry["result"]["read"]
+            ncol = read.get("ncol") or []
+            if "y_m" in ncol:
+                y_idx = ncol.index("y_m")
+                stride = len(ncol)
+                ncell = read["ncell"]
+                for r in range(len(ncell) // stride):
+                    ncell[r * stride + y_idx] = float(ncell[r * stride + y_idx]) + delta
+        loc_read = patch["feature_locate_op"]["result"]["read"]
+        nk = loc_read.get("nk") or []
+        nv = loc_read.get("nv") or []
+        if "srv_y_m" in nk:
+            i_srv_y = nk.index("srv_y_m")
+            nv[i_srv_y] = float(nv[i_srv_y]) + delta
+        ncol = loc_read.get("ncol") or []
+        if "y_m" in ncol:
+            y_idx = ncol.index("y_m")
+            stride = len(ncol)
+            ncell = loc_read["ncell"]
+            for r in range(len(ncell) // stride):
+                ncell[r * stride + y_idx] = float(ncell[r * stride + y_idx]) + delta
+
+    for key in ("calibration_points", "verification_points"):
+        for pt in fx[key]:
+            pt["certified_y_m"] = float(pt["certified_y_m"]) + delta
+
+    cert["global_luma_range"]["y_min_m"] = float(cert["global_luma_range"]["y_min_m"]) + delta
+    cert["global_luma_range"]["y_max_m"] = float(cert["global_luma_range"]["y_max_m"]) + delta
+    fx["sea_level_m"] = float(level)
+    fx["accreditation"]["sea_level_m"] = float(level)
+    cert["sea_level_m"] = float(level)
+    return fx
+
+
+def _bridge_unverified_fixture() -> dict:
+    """Fixture sintetica con el P_BRIDGE sin verificar de e6cd3fc.
+
+    Los tests anteriores que suponian un puente sin rayo se pasan a esta copia
+    (sellada despues con ``_compute_stamped_fixture``), sin cambiar lo que
+    comprueban: la regla de la superficie sin verificar es la de la r8.
+    """
+    fx = gate_core.read_json(FIXTURE_PATH)
+    old = json.loads(
+        _git_run(REPO_ROOT, "show", "e6cd3fc:DayZSandbox_dev/qa/fixtures/s_mapa_puntos.json").stdout
+    )
+    fx["certifying_capture"]["surfaces"]["P_BRIDGE"] = copy.deepcopy(
+        old["certifying_capture"]["surfaces"]["P_BRIDGE"]
+    )
+    old_pt = copy.deepcopy(next(p for p in old["placement_points"] if p["point_id"] == "P_BRIDGE"))
+    for idx, pt in enumerate(fx["placement_points"]):
+        if pt.get("point_id") == "P_BRIDGE":
+            fx["placement_points"][idx] = old_pt
+    return fx
+
+
+def _compat_bridge_fixture() -> dict:
+    """Copia sintetica del P_BRIDGE medido que tambien aceptan los evaluadores viejos.
+
+    La r9 quita el prefijo ``Land_Bridge_`` del P_BRIDGE real porque la clase
+    medida es ``""``.  Los evaluadores historicos (r5..r8) siguen exigiendo un
+    prefijo no vacio; para las pruebas que solo usan el puente como contexto se
+    usa esta copia con el punto y las alturas medidas y la clase de relleno de
+    e6cd3fc.  El evaluador nuevo la acepta igual (clase exacta en el testigo).
+    """
+    fx = gate_core.read_json(FIXTURE_PATH)
+    surface = fx["certifying_capture"]["surfaces"]["P_BRIDGE"]
+    surface["hit_class_id"] = "Land_Bridge_Concrete_25"
+    op = surface["place_ground_op"]
+    read = wire.unpack_payload(op["result"]["read"])
+    read["str"]["hit_class_id"] = "Land_Bridge_Concrete_25"
+    packed = wire.pack_payload(
+        scalars_str=read["str"],
+        scalars_num=read["num"],
+        num_cols=read["ncol"],
+        str_cols=read["scol"],
+        row_dicts=read["rows"],
+    )
+    packed["has"] = ["payload"]
+    op["result"]["read"] = packed
+    for pt in fx["placement_points"]:
+        if pt.get("point_id") == "P_BRIDGE":
+            pt["expected_hit_class_prefix"] = "Land_Bridge_"
+    return fx
+
+
+_COMPAT_FROZEN_FIXTURE: dict | None = None
+
+
 def _write_frozen_fixture(
     custom_fx: dict,
     tmp_dir: Path,
@@ -646,6 +753,8 @@ def _build_synthetic_part(
     tamper_bg_without_tile_url: bool = False,
     spawn_then_reject_all_negatives: bool = False,
     custom_fixture: dict | None = None,
+    read_sea_level_m: float = 0.0,
+    fixture_sea_level_m: float = 0.0,
     nonce: str = "0123456789abcdef",
     exec_port: int = 53100,
     exec_pids: tuple[int, int] = (4101, 4102),
@@ -655,7 +764,9 @@ def _build_synthetic_part(
     samples = pdir / "samples"
     samples.mkdir(parents=True, exist_ok=True)
 
-    base_fx = custom_fixture if custom_fixture is not None else gate_core.read_json(FIXTURE_PATH)
+    # r9: por defecto se usa la copia compatible del P_BRIDGE medido; las
+    # pruebas que necesitan la clase medida "" pasan la fixture real explicita.
+    base_fx = custom_fixture if custom_fixture is not None else _compat_bridge_fixture()
     fx = _compute_stamped_fixture(
         base_fx,
         cert_git_head=git_head,
@@ -847,7 +958,7 @@ def _build_synthetic_part(
                 scalars_str={"world_name": "chernarusplus", "mode_id": "grid_row"},
                 scalars_num={
                     "world_size_m": 15360.0,
-                    "sea_level_m": 0.0,
+                    "sea_level_m": read_sea_level_m,
                     "x0_m": x0,
                     "z0_m": z0,
                     "step_m": 480.0,
@@ -887,7 +998,7 @@ def _build_synthetic_part(
                     scalars_str={"world_name": "chernarusplus", "mode_id": "patch_row"},
                     scalars_num={
                         "world_size_m": 15360.0,
-                        "sea_level_m": 0.0,
+                        "sea_level_m": read_sea_level_m,
                         "x0_m": x0,
                         "z0_m": z0,
                         "step_m": 3.75,
@@ -942,7 +1053,7 @@ def _build_synthetic_part(
         "schema": "dsbx.map.provenance.v4",
         "world_name": "chernarusplus",
         "world_size_m": 15360.0,
-        "sea_level_m": 0.0,
+        "sea_level_m": fixture_sea_level_m,
         "source_kind": "mod_relief_plan_b",
         "image_relpath": "samples/chernarus_local.png",
         "image_sha256": png_sha,
@@ -993,7 +1104,7 @@ def _build_synthetic_part(
         p_idx = s_mapa_eval.PATCH_IDS.index(cid)
         p256 = [patch_samples[(p_idx, r, c)] for r in range(16) for c in range(16)]
         w_det = s_mapa_eval.locate_world_feature_from_patch(
-            p256, p_info["world_roi_m"], p_info["feature_kind"], 0.0
+            p256, p_info["world_roi_m"], p_info["feature_kind"], fixture_sea_level_m
         )
         if w_det is None:
             w_det = {
@@ -1053,7 +1164,7 @@ def _build_synthetic_part(
         p_idx = s_mapa_eval.PATCH_IDS.index(vid)
         p256 = [patch_samples[(p_idx, r, c)] for r in range(16) for c in range(16)]
         w_det = s_mapa_eval.locate_world_feature_from_patch(
-            p256, p_info["world_roi_m"], p_info["feature_kind"], 0.0
+            p256, p_info["world_roi_m"], p_info["feature_kind"], fixture_sea_level_m
         )
         if w_det is None:
             w_det = {
@@ -1274,7 +1385,7 @@ def _build_synthetic_part(
         p_idx = s_mapa_eval.PATCH_IDS.index(vid)
         p256 = [patch_samples[(p_idx, r, c)] for r in range(16) for c in range(16)]
         w_det = s_mapa_eval.locate_world_feature_from_patch(
-            p256, p_info["world_roi_m"], p_info["feature_kind"], 0.0
+            p256, p_info["world_roi_m"], p_info["feature_kind"], fixture_sea_level_m
         )
         if w_det is None:
             w_det = {
@@ -1673,6 +1784,11 @@ def _load_s_mapa_eval_at_commit(rev: str, module_name: str):
     mod.__file__ = str(real_path)
     sys.modules[module_name] = mod
     exec(compile(src, str(real_path), "exec"), mod.__dict__)
+    # r9: los evaluadores historicos siguen exigiendo el prefijo Land_Bridge_;
+    # se les da la copia compatible de la fixture para que acepten las partes
+    # sinteticas que no van sobre el puente medido real.
+    if _COMPAT_FROZEN_FIXTURE is not None:
+        mod._load_frozen_fixture = lambda: copy.deepcopy(_COMPAT_FROZEN_FIXTURE)
     return mod
 
 
@@ -1681,6 +1797,29 @@ class SMapaOracleOfflineTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.real_git_head = gate_core.git_harness(repo_root=REPO_ROOT)["git_head"]
         cls.real_probe_stamp = f03_common.compute_probe_stamp_at_commit(cls.real_git_head, repo_root=REPO_ROOT)
+        # r9: las partes sinteticas que no prueban el puente medido usan la
+        # copia compatible, y el evaluador del arbol la acepta como congelada.
+        global _COMPAT_FROZEN_FIXTURE
+        cls.compat_fx = _compute_stamped_fixture(
+            _compat_bridge_fixture(),
+            cert_git_head=cls.real_git_head,
+            cert_probe_stamp=cls.real_probe_stamp,
+        )
+        _COMPAT_FROZEN_FIXTURE = cls.compat_fx
+        cls._frozen_patcher = mock.patch.object(
+            s_mapa_eval,
+            "_load_frozen_fixture",
+            side_effect=lambda: copy.deepcopy(cls.compat_fx),
+        )
+        cls._frozen_patcher.start()
+        cls.addClassCleanup(cls._frozen_patcher.stop)
+
+    def _real_stamped_fixture(self) -> dict:
+        return _compute_stamped_fixture(
+            gate_core.read_json(FIXTURE_PATH),
+            cert_git_head=self.real_git_head,
+            cert_probe_stamp=self.real_probe_stamp,
+        )
 
     def test_fixture_geometry_and_accreditation_invariants(self) -> None:
         """Verifica las invariantes geometricas (§4.4, N11) y acreditacion de qa/fixtures/s_mapa_puntos.json."""
@@ -2795,7 +2934,7 @@ class SMapaOracleOfflineTests(unittest.TestCase):
         (a) el paquete coherente pasa y (b) el paquete con la etiqueta contraria
         se rechaza; despues se repite con el estado congelado offline.
         """
-        frozen = gate_core.read_json(FIXTURE_PATH)
+        frozen = _bridge_unverified_fixture()
         frozen_ingame = copy.deepcopy(frozen)
         frozen_ingame["accreditation"]["accredited_ingame"] = True
         frozen_ingame["certifying_capture"]["certifying_build"] = "diag"
@@ -4185,8 +4324,14 @@ class SMapaOracleOfflineTests(unittest.TestCase):
         self.assertIs(cert["surfaces"]["P_ROOF"]["world_verified"], True)
         self.assertEqual(cert["surfaces"]["P_ROOF"]["hit_class_id"], "Land_HouseBlock_1F1")
         self.assertIn("v5", cert["surfaces"]["P_ROOF"]["verification_note"])
-        self.assertIs(cert["surfaces"]["P_BRIDGE"]["world_verified"], False)
-        self.assertIn("v6", cert["surfaces"]["P_BRIDGE"]["verification_note"])
+        # r9: P_BRIDGE pasa al puente medido por la sonda v10; ya no se exige
+        # el prefijo Land_Bridge_ (no existe esa clase en el mapa).
+        self.assertIs(cert["surfaces"]["P_BRIDGE"]["world_verified"], True)
+        self.assertEqual(cert["surfaces"]["P_BRIDGE"]["hit_class_id"], "")
+        self.assertIn("v10", cert["surfaces"]["P_BRIDGE"]["verification_note"])
+        bridge_pt = next(p for p in fx["placement_points"] if p["point_id"] == "P_BRIDGE")
+        self.assertNotIn("expected_hit_class_prefix", bridge_pt)
+        self.assertIs(bridge_pt["world_verified"], True)
 
     def test_r7_02_map03_ad_y_reproductores(self) -> None:
         """Punto 2: contacto contra la superficie a-d; honestos y el inverso."""
@@ -4638,6 +4783,16 @@ class SMapaOracleOfflineTests(unittest.TestCase):
                 return
         self.fail(f"no hay colocacion done de {pid}")
 
+    def _edit_grid_read(self, pdir: Path, fn) -> None:
+        rows = f03_common.read_jsonl(pdir / "samples" / "bridge.jsonl")
+        for _row, res, u in _iter_done_reads(rows):
+            if u["str"].get("mode_id") == "grid_row":
+                fn(u)
+                _repack_read(res, u)
+                _write_jsonl(pdir / "samples" / "bridge.jsonl", rows)
+                return
+        self.fail("no hay lectura grid_row done")
+
     def test_fx8_01_fixture_medida(self) -> None:
         """Datos: la fixture r8 congela las lecturas medidas, no cotas sinteticas."""
         fx = gate_core.read_json(FIXTURE_PATH)
@@ -4669,12 +4824,23 @@ class SMapaOracleOfflineTests(unittest.TestCase):
         self.assertIs(roof_pt["world_verified"], True)
 
         bridge = cert["surfaces"]["P_BRIDGE"]
-        self.assertIs(bridge["world_verified"], False)
-        self.assertIn("v6", bridge["verification_note"])
-        self.assertEqual(float(bridge["terrain_y_m"]), 46.12660217285156)
+        self.assertIs(bridge["world_verified"], True)
+        self.assertIn("v10", bridge["verification_note"])
+        self.assertIn(":9605-:9608", bridge["verification_note"])
+        self.assertIn("bridge_stone_25.p3d", bridge["verification_note"])
+        self.assertEqual(float(bridge["req_x_m"]), 11586.369140625)
+        self.assertEqual(float(bridge["req_z_m"]), 14255.5771484375)
+        self.assertAlmostEqual(float(bridge["terrain_y_m"]), 27.600452423095703, places=12)
+        self.assertAlmostEqual(float(bridge["road_y_m"]), 27.8024959564209, places=12)
+        self.assertEqual(float(bridge["ray_hit_b"]), 1.0)
+        self.assertAlmostEqual(float(bridge["hit_y_m"]), 33.14181137084961, places=12)
+        self.assertEqual(bridge["hit_class_id"], "")
         bridge_pt = next(p for p in fx["placement_points"] if p["point_id"] == "P_BRIDGE")
-        self.assertIn("v6", bridge_pt["verification_note"])
-        self.assertEqual(bridge_pt["expected_hit_class_prefix"], "Land_Bridge_")
+        self.assertIn("v10", bridge_pt["verification_note"])
+        self.assertNotIn("expected_hit_class_prefix", bridge_pt)
+        self.assertIs(bridge_pt["world_verified"], True)
+        self.assertEqual(float(bridge_pt["req_x_m"]), 11586.369140625)
+        self.assertEqual(float(bridge_pt["req_z_m"]), 14255.5771484375)
 
         # Comparacion con la fixture de efe577a: deja escrito que cambio y
         # comprueba que no cambio nada fuera de lo medido.
@@ -4705,7 +4871,7 @@ class SMapaOracleOfflineTests(unittest.TestCase):
             if path[:3] == ("certifying_capture", "surfaces", "P_ROOF"):
                 return True
             if path[:3] == ("certifying_capture", "surfaces", "P_BRIDGE"):
-                return path[-1:] == ("verification_note",)
+                return True
             if path[:4] == ("certifying_capture", "surfaces", "P_GROUND", "place_ground_op"):
                 return True
             if path[:1] == ("placement_points",) and len(path) >= 2:
@@ -4714,7 +4880,7 @@ class SMapaOracleOfflineTests(unittest.TestCase):
                 if isinstance(idx, int) and idx < len(pts):
                     pid = pts[idx].get("point_id")
                     if pid == "P_BRIDGE":
-                        return path[-1:] == ("verification_note",)
+                        return True
                     if pid == "P_ROOF":
                         return True
             return False
@@ -4724,6 +4890,8 @@ class SMapaOracleOfflineTests(unittest.TestCase):
         changed_paths = {p for p, _o, _n in changes}
         self.assertIn(("certifying_capture", "surfaces", "P_ROOF", "world_verified"), changed_paths)
         self.assertIn(("certifying_capture", "surfaces", "P_BRIDGE", "verification_note"), changed_paths)
+        self.assertIn(("certifying_capture", "surfaces", "P_BRIDGE", "world_verified"), changed_paths)
+        self.assertIn(("placement_points", 2, "expected_hit_class_prefix"), changed_paths)
         self.assertIn(("accreditation", "certifying_capture_sha256"), changed_paths)
 
     def test_fx8_01_caja_medida_vs_sintetica(self) -> None:
@@ -5000,9 +5168,27 @@ class SMapaOracleOfflineTests(unittest.TestCase):
     def test_r8_02_sol_puente_050(self) -> None:
         """(a) Sol: el puente 0,50 m mas bajo, con clase y rechazo, en offline: PASA."""
         old_eval = _load_s_mapa_eval_at_commit("efe577a", "s_mapa_eval_old_r8_02a")
-        with tempfile.TemporaryDirectory() as tmp:
+        # r9: la fixture real ya lleva P_BRIDGE medido; este test sigue la regla
+        # de la superficie sin verificar de la r8 sobre la copia de e6cd3fc.
+        fx = _compute_stamped_fixture(
+            _bridge_unverified_fixture(),
+            cert_git_head=self.real_git_head,
+            cert_probe_stamp=self.real_probe_stamp,
+        )
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            stack.enter_context(
+                mock.patch.object(s_mapa_eval, "_load_frozen_fixture", return_value=copy.deepcopy(fx))
+            )
+            stack.enter_context(
+                mock.patch.object(old_eval, "_load_frozen_fixture", return_value=copy.deepcopy(fx))
+            )
             pdir = Path(tmp) / "r8_02_sol_puente"
-            _build_synthetic_part(pdir, git_head=self.real_git_head, probe_stamp=self.real_probe_stamp)
+            _build_synthetic_part(
+                pdir,
+                git_head=self.real_git_head,
+                probe_stamp=self.real_probe_stamp,
+                custom_fixture=fx,
+            )
 
             def fn(u):
                 t = float(u["num"]["terrain_y_m"])
@@ -5027,6 +5213,7 @@ class SMapaOracleOfflineTests(unittest.TestCase):
                 git_head=self.real_git_head,
                 probe_stamp=self.real_probe_stamp,
                 mutant="elevated_not_rejected",
+                custom_fixture=fx,
             )
             vmut = s_mapa_eval.evaluate(pmut, repo_root=REPO_ROOT)
             self.assertEqual(vmut["exit_code"], 1, vmut)
@@ -5039,7 +5226,12 @@ class SMapaOracleOfflineTests(unittest.TestCase):
 
             # Control: en el tejado medido, 0,50 m mas bajo da FALLA del testigo.
             proof = Path(tmp) / "r8_02_tejado_050"
-            _build_synthetic_part(proof, git_head=self.real_git_head, probe_stamp=self.real_probe_stamp)
+            _build_synthetic_part(
+                proof,
+                git_head=self.real_git_head,
+                probe_stamp=self.real_probe_stamp,
+                custom_fixture=fx,
+            )
 
             def fn_roof(u):
                 u["num"]["hit_y_m"] = float(u["num"]["hit_y_m"]) - 0.50
@@ -5053,9 +5245,25 @@ class SMapaOracleOfflineTests(unittest.TestCase):
     def test_r8_02_solo_carretera(self) -> None:
         """(b) Solo la carretera acredita D3; el rayo sin impacto no bloquea en offline."""
         old_eval = _load_s_mapa_eval_at_commit("efe577a", "s_mapa_eval_old_r8_02b")
-        with tempfile.TemporaryDirectory() as tmp:
+        fx = _compute_stamped_fixture(
+            _bridge_unverified_fixture(),
+            cert_git_head=self.real_git_head,
+            cert_probe_stamp=self.real_probe_stamp,
+        )
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            stack.enter_context(
+                mock.patch.object(s_mapa_eval, "_load_frozen_fixture", return_value=copy.deepcopy(fx))
+            )
+            stack.enter_context(
+                mock.patch.object(old_eval, "_load_frozen_fixture", return_value=copy.deepcopy(fx))
+            )
             pdir = Path(tmp) / "r8_02_solo_carretera"
-            _build_synthetic_part(pdir, git_head=self.real_git_head, probe_stamp=self.real_probe_stamp)
+            _build_synthetic_part(
+                pdir,
+                git_head=self.real_git_head,
+                probe_stamp=self.real_probe_stamp,
+                custom_fixture=fx,
+            )
 
             def fn(u):
                 t = float(u["num"]["terrain_y_m"])
@@ -5072,9 +5280,25 @@ class SMapaOracleOfflineTests(unittest.TestCase):
     def test_r8_02_motor_medido(self) -> None:
         """(c) El motor medido en (13210; 4200) da INCONCLUSO con el punto."""
         old_eval = _load_s_mapa_eval_at_commit("efe577a", "s_mapa_eval_old_r8_02c")
-        with tempfile.TemporaryDirectory() as tmp:
+        fx = _compute_stamped_fixture(
+            _bridge_unverified_fixture(),
+            cert_git_head=self.real_git_head,
+            cert_probe_stamp=self.real_probe_stamp,
+        )
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            stack.enter_context(
+                mock.patch.object(s_mapa_eval, "_load_frozen_fixture", return_value=copy.deepcopy(fx))
+            )
+            stack.enter_context(
+                mock.patch.object(old_eval, "_load_frozen_fixture", return_value=copy.deepcopy(fx))
+            )
             pdir = Path(tmp) / "r8_02_motor_medido"
-            _build_synthetic_part(pdir, git_head=self.real_git_head, probe_stamp=self.real_probe_stamp)
+            _build_synthetic_part(
+                pdir,
+                git_head=self.real_git_head,
+                probe_stamp=self.real_probe_stamp,
+                custom_fixture=fx,
+            )
 
             def fn(u):
                 u["num"]["terrain_y_m"] = 46.12660217285156
@@ -5094,12 +5318,27 @@ class SMapaOracleOfflineTests(unittest.TestCase):
     def test_r8_02_diag_sin_verificar(self) -> None:
         """(d) Una corrida diag honesta con P_BRIDGE sin verificar -> missing."""
         old_eval = _load_s_mapa_eval_at_commit("efe577a", "s_mapa_eval_old_r8_02d")
-        frozen = gate_core.read_json(FIXTURE_PATH)
+        frozen = _bridge_unverified_fixture()
         frozen_ingame = copy.deepcopy(frozen)
         frozen_ingame["accreditation"]["accredited_ingame"] = True
         frozen_ingame["certifying_capture"]["certifying_build"] = "diag"
         frozen_ingame["certifying_capture"]["certifying_hello"]["build"] = "diag"
-        with tempfile.TemporaryDirectory() as tmp:
+        frozen_ingame = _compute_stamped_fixture(
+            frozen_ingame,
+            cert_git_head=self.real_git_head,
+            cert_probe_stamp=self.real_probe_stamp,
+        )
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            stack.enter_context(
+                mock.patch.object(
+                    s_mapa_eval, "_load_frozen_fixture", return_value=copy.deepcopy(frozen_ingame)
+                )
+            )
+            stack.enter_context(
+                mock.patch.object(
+                    old_eval, "_load_frozen_fixture", return_value=copy.deepcopy(frozen_ingame)
+                )
+            )
             pdir = Path(tmp) / "r8_02_diag"
             _build_synthetic_part(
                 pdir,
@@ -5108,10 +5347,7 @@ class SMapaOracleOfflineTests(unittest.TestCase):
                 build="diag",
                 custom_fixture=frozen_ingame,
             )
-            with mock.patch.object(
-                s_mapa_eval, "_load_frozen_fixture", return_value=copy.deepcopy(frozen_ingame)
-            ):
-                v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
             self.assertEqual(v["exit_code"], 2, v)
             by_id = {c["id"]: c for c in v["checks"]}
             self.assertEqual(by_id["MAP-06"]["status"], "missing")
@@ -5120,6 +5356,298 @@ class SMapaOracleOfflineTests(unittest.TestCase):
                 if cid != "MAP-06":
                     self.assertEqual(c["status"], "pass", (cid, c))
             self.assertEqual(old_eval.evaluate(pdir, repo_root=REPO_ROOT)["exit_code"], 0)
+
+
+    def test_fx9_01_puente_medido(self) -> None:
+        """Datos r9: P_BRIDGE es el puente medido por la sonda v10, leido del ref."""
+        fx = gate_core.read_json(FIXTURE_PATH)
+        ref = json.loads(
+            (REPO_ROOT / "_encargo" / "r9" / "ref" / "valores_medidos_r9.json").read_text(encoding="utf-8")
+        )
+        p = ref["puente"][0]
+        x_m = float(p["num"]["x"])
+        z_m = float(p["num"]["z"])
+        terrain_y = float(p["num"]["y"])
+        road_y = float(p["num"]["road"])
+        hit_y = float(p["num"]["rayo_y"])
+        forma = str(p["texto"]["forma"])
+        self.assertEqual(str(p["texto"]["rayo"]), "")
+
+        br = fx["certifying_capture"]["surfaces"]["P_BRIDGE"]
+        self.assertIs(br["world_verified"], True)
+        self.assertEqual(float(br["req_x_m"]), x_m)
+        self.assertEqual(float(br["req_z_m"]), z_m)
+        self.assertAlmostEqual(float(br["terrain_y_m"]), terrain_y, places=12)
+        self.assertAlmostEqual(float(br["road_y_m"]), road_y, places=12)
+        self.assertEqual(float(br["ray_hit_b"]), 1.0)
+        self.assertAlmostEqual(float(br["hit_y_m"]), hit_y, places=12)
+        self.assertEqual(br["hit_class_id"], "")
+        self.assertIn("v10", br["verification_note"])
+        self.assertIn(":9605-:9608", br["verification_note"])
+        self.assertIn(forma, br["verification_note"])
+
+        pt = next(p for p in fx["placement_points"] if p["point_id"] == "P_BRIDGE")
+        self.assertIs(pt["world_verified"], True)
+        self.assertNotIn("expected_hit_class_prefix", pt)
+        self.assertEqual(float(pt["req_x_m"]), x_m)
+        self.assertEqual(float(pt["req_z_m"]), z_m)
+        self.assertAlmostEqual(float(pt["u_px"]), x_m / 3.75, places=12)
+        self.assertAlmostEqual(float(pt["v_px"]), (15360.0 - z_m) / 3.75, places=12)
+        self.assertIn("v10", pt["verification_note"])
+
+    def test_fx9_02_puente_sin_prefijo_y_sello(self) -> None:
+        """Datos r9: la orden certificada cuadra y el sello se recalcula igual."""
+        fx = gate_core.read_json(FIXTURE_PATH)
+        cert = fx["certifying_capture"]
+        br = cert["surfaces"]["P_BRIDGE"]
+        op = br["place_ground_op"]
+        read = wire.unpack_payload(op["result"]["read"])
+        self.assertEqual(read["str"]["point_id"], "P_BRIDGE")
+        self.assertEqual(read["str"]["decision_id"], "rejected")
+        self.assertEqual(read["str"]["reject_reason_id"], "elevated_surface")
+        self.assertEqual(read["str"]["hit_class_id"], "")
+        self.assertEqual(read["str"]["obs_class_id"], "")
+        for key in ("req_x_m", "req_z_m", "terrain_y_m", "road_y_m", "ray_hit_b", "hit_y_m"):
+            self.assertAlmostEqual(
+                float(read["num"][key]), float(br[key]), places=12
+            )
+
+        stamp = cert["certifying_probe_stamp"]
+        head = cert["certifying_git_head"]
+        expected = _compute_stamped_fixture(
+            fx, cert_git_head=head, cert_probe_stamp=stamp
+        )
+        self.assertEqual(
+            fx["accreditation"]["certifying_capture_sha256"],
+            expected["accreditation"]["certifying_capture_sha256"],
+        )
+        for pid in s_mapa_eval.PATCH_IDS:
+            self.assertEqual(
+                cert["patches"][pid]["patch_luma_sha256"],
+                expected["certifying_capture"]["patches"][pid]["patch_luma_sha256"],
+            )
+        canonical = hashlib.sha256(
+            json.dumps(cert, indent=2, sort_keys=True).encode("utf-8")
+        ).hexdigest()
+        self.assertEqual(fx["accreditation"]["certifying_capture_sha256"], canonical)
+
+    def test_r9_01_a_offline_puente_medido(self) -> None:
+        """(a) Corrida offline honesta sobre el puente medido: MAP-06 PASA."""
+        real_fx = self._real_stamped_fixture()
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+            s_mapa_eval, "_load_frozen_fixture", return_value=copy.deepcopy(real_fx)
+        ):
+            pdir = Path(tmp) / "r9_01a"
+            _build_synthetic_part(
+                pdir,
+                git_head=self.real_git_head,
+                probe_stamp=self.real_probe_stamp,
+                custom_fixture=real_fx,
+            )
+            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(v["exit_code"], 0, v)
+            by_id = {c["id"]: c for c in v["checks"]}
+            self.assertEqual(by_id["MAP-06"]["status"], "pass", by_id["MAP-06"])
+            self.assertTrue(all(c["status"] == "pass" for c in v["checks"]), v)
+
+    def test_r9_01_b_hit_bajo(self) -> None:
+        """(b) El impacto 0,50 m mas bajo rompe el testigo de P_BRIDGE."""
+        real_fx = self._real_stamped_fixture()
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+            s_mapa_eval, "_load_frozen_fixture", return_value=copy.deepcopy(real_fx)
+        ):
+            pdir = Path(tmp) / "r9_01b"
+            _build_synthetic_part(
+                pdir,
+                git_head=self.real_git_head,
+                probe_stamp=self.real_probe_stamp,
+                custom_fixture=real_fx,
+            )
+
+            def fn(u):
+                u["num"]["hit_y_m"] = float(u["num"]["hit_y_m"]) - 0.50
+
+            self._edit_place_read(pdir, "P_BRIDGE", fn)
+            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(v["exit_code"], 1, v)
+            by_id = {c["id"]: c for c in v["checks"]}
+            self.assertEqual(by_id["MAP-06"]["status"], "fail")
+            self.assertEqual(by_id["MAP-06"]["detail"], "surface_witness_mismatch:P_BRIDGE")
+
+    def test_r9_01_c_clase(self) -> None:
+        """(c) Una clase distinta de la medida rompe el testigo de clase."""
+        real_fx = self._real_stamped_fixture()
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+            s_mapa_eval, "_load_frozen_fixture", return_value=copy.deepcopy(real_fx)
+        ):
+            pdir = Path(tmp) / "r9_01c"
+            _build_synthetic_part(
+                pdir,
+                git_head=self.real_git_head,
+                probe_stamp=self.real_probe_stamp,
+                custom_fixture=real_fx,
+            )
+
+            def fn(u):
+                u["str"]["hit_class_id"] = "Land_Bridge_Prueba"
+
+            self._edit_place_read(pdir, "P_BRIDGE", fn)
+            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(v["exit_code"], 1, v)
+            by_id = {c["id"]: c for c in v["checks"]}
+            self.assertEqual(by_id["MAP-06"]["status"], "fail")
+            self.assertEqual(by_id["MAP-06"]["detail"], "hit_class_witness_mismatch:P_BRIDGE")
+
+    def test_r9_01_d_mutante(self) -> None:
+        """(d) Control: el mutante elevated_not_rejected sigue fallando MAP-06/07."""
+        real_fx = self._real_stamped_fixture()
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+            s_mapa_eval, "_load_frozen_fixture", return_value=copy.deepcopy(real_fx)
+        ):
+            pdir = Path(tmp) / "r9_01d"
+            _build_synthetic_part(
+                pdir,
+                git_head=self.real_git_head,
+                probe_stamp=self.real_probe_stamp,
+                mutant="elevated_not_rejected",
+                custom_fixture=real_fx,
+            )
+            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(v["exit_code"], 1, v)
+            by_id = {c["id"]: c for c in v["checks"]}
+            self.assertEqual(by_id["MAP-06"]["status"], "fail")
+            self.assertEqual(by_id["MAP-07"]["status"], "fail")
+            for cid, c in by_id.items():
+                if cid not in ("MAP-06", "MAP-07"):
+                    self.assertEqual(c["status"], "pass", (cid, c))
+
+    def _sea_level_1_fixture(self) -> dict:
+        base = gate_core.read_json(FIXTURE_PATH)
+        return _compute_stamped_fixture(
+            _sea_level_fixture(base, 1.0),
+            cert_git_head=self.real_git_head,
+            cert_probe_stamp=self.real_probe_stamp,
+        )
+
+    def _measured_tides(self) -> list[float]:
+        r8 = json.loads(
+            (REPO_ROOT / "_encargo" / "r8" / "ref" / "valores_medidos_r8.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        r9 = json.loads(
+            (REPO_ROOT / "_encargo" / "r9" / "ref" / "valores_medidos_r9.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        tides = [float(e["nivel_m"]) for e in r8["nivel_mar"]]
+        tides.append(float(r9["marea"]["MAREA_INI"]["num"]["nivel"]))
+        return tides
+
+    def test_r9_02_a_marea_medida(self) -> None:
+        """(a) Fixture a 1,0 y marea medida en [0,5; 1,0]: PASA, una parte por valor."""
+        fx = self._sea_level_1_fixture()
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            stack.enter_context(
+                mock.patch.object(s_mapa_eval, "_load_frozen_fixture", return_value=copy.deepcopy(fx))
+            )
+            for idx, tide in enumerate(self._measured_tides()):
+                pdir = Path(tmp) / f"r9_02a_{idx}"
+                _build_synthetic_part(
+                    pdir,
+                    git_head=self.real_git_head,
+                    probe_stamp=self.real_probe_stamp,
+                    custom_fixture=fx,
+                    read_sea_level_m=tide,
+                    fixture_sea_level_m=1.0,
+                )
+                v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+                self.assertEqual(v["exit_code"], 0, (tide, v))
+                self.assertTrue(all(c["status"] == "pass" for c in v["checks"]), (tide, v))
+
+    def test_r9_02_b_marea_fuera(self) -> None:
+        """(b) Con la fixture a 1,0, una marea fuera de rango da world_geometry_mismatch."""
+        fx = self._sea_level_1_fixture()
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            stack.enter_context(
+                mock.patch.object(s_mapa_eval, "_load_frozen_fixture", return_value=copy.deepcopy(fx))
+            )
+            for idx, tide in enumerate((0.0, 1.2)):
+                pdir = Path(tmp) / f"r9_02b_{idx}"
+                _build_synthetic_part(
+                    pdir,
+                    git_head=self.real_git_head,
+                    probe_stamp=self.real_probe_stamp,
+                    custom_fixture=fx,
+                    read_sea_level_m=tide,
+                    fixture_sea_level_m=1.0,
+                )
+                v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+                self.assertEqual(v["exit_code"], 2, (tide, v))
+                self.assertEqual(v["reasons"], ["world_geometry_mismatch"], (tide, v))
+
+    def test_r9_02_c_muestra_malla_tierra(self) -> None:
+        """(c) Una muestra de malla a 0,6 m marcada como tierra: invalid_sea_classification."""
+        fx = self._sea_level_1_fixture()
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            stack.enter_context(
+                mock.patch.object(s_mapa_eval, "_load_frozen_fixture", return_value=copy.deepcopy(fx))
+            )
+            pdir = Path(tmp) / "r9_02c"
+            _build_synthetic_part(
+                pdir,
+                git_head=self.real_git_head,
+                probe_stamp=self.real_probe_stamp,
+                custom_fixture=fx,
+                read_sea_level_m=self._measured_tides()[-1],
+                fixture_sea_level_m=1.0,
+            )
+
+            def fn(u):
+                u["rows"][0]["y_m"] = 0.6
+                u["rows"][0]["sea_b"] = 0.0
+
+            self._edit_grid_read(pdir, fn)
+            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(v["exit_code"], 2, v)
+            self.assertEqual(v["reasons"], ["invalid_sea_classification"], v)
+
+    def test_r9_02_d_controles(self) -> None:
+        """(d) Controles: fixture real con marea medida, y una fixture a 0,5."""
+        tide = self._measured_tides()[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            preal = Path(tmp) / "r9_02d_real"
+            _build_synthetic_part(
+                preal,
+                git_head=self.real_git_head,
+                probe_stamp=self.real_probe_stamp,
+                read_sea_level_m=tide,
+            )
+            vreal = s_mapa_eval.evaluate(preal, repo_root=REPO_ROOT)
+            self.assertEqual(vreal["exit_code"], 2, vreal)
+            self.assertEqual(vreal["reasons"], ["world_geometry_mismatch"], vreal)
+
+            base = gate_core.read_json(FIXTURE_PATH)
+            fx05 = _compute_stamped_fixture(
+                _sea_level_fixture(base, 0.5),
+                cert_git_head=self.real_git_head,
+                cert_probe_stamp=self.real_probe_stamp,
+            )
+            p05 = Path(tmp) / "r9_02d_05"
+            _build_synthetic_part(
+                p05,
+                git_head=self.real_git_head,
+                probe_stamp=self.real_probe_stamp,
+                custom_fixture=fx05,
+                read_sea_level_m=tide,
+                fixture_sea_level_m=0.5,
+            )
+            with mock.patch.object(
+                s_mapa_eval, "_load_frozen_fixture", return_value=copy.deepcopy(fx05)
+            ):
+                v05 = s_mapa_eval.evaluate(p05, repo_root=REPO_ROOT)
+            self.assertEqual(v05["exit_code"], 2, v05)
+            self.assertEqual(v05["reasons"], ["unaccredited_fixture"], v05)
 
 
 if __name__ == "__main__":
