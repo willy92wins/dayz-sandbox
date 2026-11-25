@@ -5,6 +5,7 @@ runner solo decide el guion, registra en ``scenario.jsonl`` QUE op_ids son cada 
 efectos tomados de lecturas reales. El evaluador (``s3_eval.py``) decide con las lecturas crudas, no con este fichero.
 """
 
+import hashlib
 import json
 import os
 import subprocess
@@ -90,19 +91,35 @@ class S3PartContext(f03_common.PartContext):
                     proc.wait(timeout=5)
             path = self.peer_logs.get(PEER)
             try:
-                cur = path.read_text(encoding="utf-8", errors="replace") if path is not None else ""
-                text = ""
-                for chunk in self.prev_peer_logs + [cur]:
-                    if chunk and not chunk.endswith("\n"):
-                        chunk += "\n"
-                    text += chunk
+                # ronda 8: todo en bytes, sin pasar por texto. Cada tramo anterior va tal cual; si no acaba en \n se
+                # pone un solo \n detras, fuera del tramo. El tramo en curso va el ultimo, tal cual.
+                cur = path.read_bytes() if path is not None else b""
+                log = b""
+                lines = []
+                for seg, chunk in enumerate(self.prev_peer_logs, start=1):
+                    offset = len(log)
+                    log += chunk
+                    lines.append({"peer": PEER, "seg": seg, "offset": offset, "len": len(chunk), "sha256": None})
+                    if not chunk.endswith(b"\n"):
+                        log += b"\n"
+                log += cur
                 if path is not None:
-                    with path.open("w", encoding="utf-8", newline="\n") as fh:
-                        fh.write(text)
+                    with path.open("wb") as fh:
+                        fh.write(log)
+                    for row in lines:
+                        row["sha256"] = hashlib.sha256(log[row["offset"]:row["offset"] + row["len"]]).hexdigest()
+                    self._append_trace_segments(lines)
             except OSError:
                 pass
             self.prev_peer_logs = []
         super().close()
+
+    def _append_trace_segments(self, rows):
+        """Anade lineas JSON a samples/peer_trace_segments.jsonl y cierra el fichero en el acto (LF, sin CR)."""
+        self.samples_dir.mkdir(parents=True, exist_ok=True)
+        data = b"".join((json.dumps(row, sort_keys=True) + "\n").encode("utf-8") for row in rows)
+        with (self.samples_dir / "peer_trace_segments.jsonl").open("ab") as fh:
+            fh.write(data)
 
     def finalize_manifest(self):
         manifest = super().finalize_manifest()
@@ -269,11 +286,13 @@ def _restart_server(ctx, expansion):
     # r5: el peer nuevo lo arranca el contrato comun (PartContext._spawn_peers) para que su PID quede registrado
     # como el de un Popen del PartContext. _spawn_peers abre el log del peer en "w": se guarda antes la traza
     # del proceso anterior y S3PartContext.close() la vuelve a anteponer.
+    # ronda 8: el tramo se lee en bytes, tal cual, y su sha256 se escribe ya, en su propia linea, antes de que
+    # _spawn_peers trunque el log.
     log_path = ctx.peer_logs[PEER]
-    try:
-        ctx.prev_peer_logs.append(log_path.read_text(encoding="utf-8", errors="replace"))
-    except OSError:
-        pass
+    segment = log_path.read_bytes()
+    ctx.prev_peer_logs.append(segment)
+    ctx._append_trace_segments([{"peer": PEER, "seg": len(ctx.prev_peer_logs), "pid": old.pid, "len": len(segment),
+                                 "sha256": hashlib.sha256(segment).hexdigest()}])
     ctx.required_peers = lambda: (PEER,)  # solo el servidor: el cliente sigue vivo
     try:
         ctx._spawn_peers()
