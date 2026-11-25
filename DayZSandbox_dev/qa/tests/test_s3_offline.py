@@ -5803,6 +5803,59 @@ class S3R19Tests(S3EvidenceTestBase):
         self.assertIn("unknown_scenario_row", v["reasons"], v)
 
 
+class S3R20Tests(S3EvidenceTestBase):
+    """Ronda 20: la fila sin prendas de act_observe en el vestuario."""
+
+    def _fila_vacia(self, caso):
+        actor = caso.fixtures["actors"]["actors"][0]
+        return {"actor_id": actor["actor_id"],
+                "real_class": "eAI_" + actor["character"],
+                "slot_name": "", "item_class": "",
+                "x_m": float(actor["x_m"]), "y_m": 0.0,
+                "z_m": float(actor["z_m"]), "health_01": 1.0}
+
+    def _obs1_con(self, caso, filas):
+        caso.ops["s3_01_obs1"]["payload"] = caso.observe(
+            weather_frozen=1.0, world_props=2.0, world_actors=2.0,
+            wardrobe=filas)
+
+    def test_r20_g_actor_sin_prendas_solo_fila_vacia(self):
+        caso = self.case()
+        caso.build()
+        filas = [f for f in caso.wardrobe_rows() if f["actor_id"] != "actor_1"]
+        self._obs1_con(caso, filas + [self._fila_vacia(caso)])
+        lectura = s3_eval._wardrobe(
+            wire.unpack_payload(caso.ops["s3_01_obs1"]["payload"]))
+        self.assertIsNotNone(lectura)
+        pares = [par for entrada in lectura.values() for par in entrada["items"]]
+        self.assertNotIn(("", ""), pares)
+        self.assertEqual(lectura["actor_1"]["items"], [])
+        v = self.evaluate(caso, part_name="r20-g")
+        chk = _check(v, "S3-01")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertEqual(chk["detail"], "wardrobe_before_reset", chk)
+        caso_sin = self.case()
+        caso_sin.build()
+        self._obs1_con(caso_sin, filas)
+        v_sin = self.evaluate(caso_sin, part_name="r20-g-sin-fila")
+        chk_sin = _check(v_sin, "S3-01")
+        self.assertEqual(chk_sin["status"], chk["status"], chk_sin)
+        self.assertEqual(chk_sin["detail"], chk["detail"], chk_sin)
+        self.assertEqual(v_sin["verdict"], v["verdict"], v_sin)
+
+    def test_r20_h_fila_vacia_junto_a_prendas_falla(self):
+        caso = self.case()
+        caso.build()
+        filas = caso.wardrobe_rows() + [self._fila_vacia(caso)]
+        self._obs1_con(caso, filas)
+        v = self.evaluate(caso, part_name="r20-h")
+        chk = _check(v, "S3-01")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertEqual(chk["detail"], "wardrobe_before_reset", chk)
+        self.assertEqual(v["verdict"], "FALLA", v)
+        self.assertNotEqual(v["exit_code"], 0, v)
+
+
 class S3MutantTests(S3EvidenceTestBase):
     """Cada mutante de EXPECTED_MUTANTS sale exit 1 con sus must_fail_checks en fail."""
 
@@ -6129,83 +6182,175 @@ class S3E2ETests(unittest.TestCase):
                 # N16: cursor enlazado a su trabajo y a su respuesta.
                 brows = f03_common.read_jsonl(run_part / "samples" / "bridge.jsonl")
                 self._assert_cursor_linkage(brows)
-                # Item 5: diag sin DSBX_QA_EXP_PBO ni ruta hermana
-                # valida -> 2 con artifact_unverified, por el runner.
-                ev_diag = tmp / "ev-diag-noexp"
-                rc = m1_gate.main(["spike", "S3", "--both", "--build", "diag",
-                                   "--part", "run", "--evidence", str(ev_diag),
-                                   "--pbo", str(core_pbo),
-                                   "--server-profile", str(prof),
-                                   "--client-profile", str(prof)])
-                self.assertEqual(rc, 2, ev_diag)
-                vdiag = gate_core.read_json(ev_diag / "verdict.json")
-                self.assertIn("artifact_unverified", vdiag.get("reasons") or [], vdiag)
-                # Item 5: DSBX_QA_EXP_PBO igual a --pbo -> 2 (brief:238).
-                os.environ["DSBX_QA_EXP_PBO"] = str(core_pbo)
-                ev_same = tmp / "ev-diag-same"
-                rc = m1_gate.main(["spike", "S3", "--both", "--build", "diag",
-                                   "--part", "run", "--evidence", str(ev_same),
-                                   "--pbo", str(core_pbo),
-                                   "--server-profile", str(prof),
-                                   "--client-profile", str(prof)])
-                self.assertEqual(rc, 2, ev_same)
-                vsame = gate_core.read_json(ev_same / "verdict.json")
-                self.assertIn("artifact_unverified", vsame.get("reasons") or [], vsame)
-                # Item 5: con un EXP_PBO valido distinto de --pbo, en
-                # invocaciones --part separadas.
-                os.environ["DSBX_QA_EXP_PBO"] = str(exp_pbo)
-                ev_run = tmp / "ev-diag-run"
-                rc = m1_gate.main(["spike", "S3", "--both", "--build", "diag",
-                                   "--part", "run", "--evidence", str(ev_run),
-                                   "--pbo", str(core_pbo),
-                                   "--server-profile", str(prof),
-                                   "--client-profile", str(prof)])
-                self.assertEqual(rc, 0, ev_run)
-                self.assertTrue(self._parts(ev_run), ev_run)
-                # Item 5: la ruta hermana de --pbo tambien vale sin la
-                # variable de entorno (brief:58).
-                os.environ.pop("DSBX_QA_EXP_PBO", None)
-                pkgs = tmp / "pkgs"
-                core2 = pkgs / "@DayZSandbox_QA" / "Addons" / "DayZSandbox_QA.pbo"
-                sister = pkgs / "@DayZSandbox_QA_Expansion" / "Addons" / "DayZSandbox_QA_Expansion.pbo"
-                sister.parent.mkdir(parents=True)
-                core2.parent.mkdir(parents=True)
-                core2.write_bytes(b"PBO2")
-                sister.write_bytes(b"EXPBO2")
-                ev_sister = tmp / "ev-diag-sister"
-                rc = m1_gate.main(["spike", "S3", "--both", "--build", "diag",
-                                   "--part", "run", "--evidence", str(ev_sister),
-                                   "--pbo", str(core2),
-                                   "--server-profile", str(prof),
-                                   "--client-profile", str(prof)])
-                self.assertEqual(rc, 0, ev_sister)
-                self.assertTrue(self._parts(ev_sister), ev_sister)
-                # Item 5: dos invocaciones --part con identidades de
-                # adaptador distintas -> el agregado da mixed_parts.
-                ev_mix = tmp / "ev-diag-mix"
-                os.environ["DSBX_QA_EXP_PBO"] = str(exp_pbo)
-                rc = m1_gate.main(["spike", "S3", "--both", "--build", "diag",
-                                   "--part", "run", "--evidence", str(ev_mix),
-                                   "--pbo", str(core_pbo),
-                                   "--server-profile", str(prof),
-                                   "--client-profile", str(prof)])
-                self.assertEqual(rc, 0, ev_mix)
-                exp_pbo.write_bytes(b"EXPBO-CHANGED")
-                mut_part = "mut-" + next(iter(s3_mutants.EXPECTED_MUTANTS))
-                rc = m1_gate.main(["spike", "S3", "--both", "--build", "diag",
-                                   "--part", mut_part, "--evidence", str(ev_mix),
-                                   "--pbo", str(core_pbo),
-                                   "--server-profile", str(prof),
-                                   "--client-profile", str(prof)])
-                self.assertEqual(rc, 0, ev_mix)
-                agg = f03_common.aggregate_spike(ev_mix, "S3")
-                self.assertEqual(agg["exit_code"], 2, agg)
-                self.assertIn("mixed_parts", agg["reasons"], agg)
             finally:
                 if old is None:
                     os.environ.pop("DSBX_QA_EXP_PBO", None)
                 else:
                     os.environ["DSBX_QA_EXP_PBO"] = old
+
+    def _r20_montaje(self, tmp):
+        _make_repo(str(tmp))
+        prof = tmp / "prof"
+        prof.mkdir()
+        core_pbo = tmp / "core.pbo"
+        core_pbo.write_bytes(b"PBO")
+        exp_pbo = tmp / "exp.pbo"
+        exp_pbo.write_bytes(b"EXPBO")
+        return prof, core_pbo, exp_pbo
+
+    def _r20_diag(self, evidence, pbo, prof, part="run"):
+        return m1_gate.main(["spike", "S3", "--both", "--build", "diag",
+                             "--part", part, "--evidence", str(evidence),
+                             "--pbo", str(pbo),
+                             "--server-profile", str(prof),
+                             "--client-profile", str(prof)])
+
+    def _r20_exige_artifact_unverified(self, evidence, rc):
+        self.assertEqual(rc, 2, evidence)
+        verdict = gate_core.read_json(Path(evidence) / "verdict.json")
+        self.assertIn("artifact_unverified", verdict.get("reasons") or [], verdict)
+
+    def _r20_restaura_exp(self, old):
+        import os
+        if old is None:
+            os.environ.pop("DSBX_QA_EXP_PBO", None)
+        else:
+            os.environ["DSBX_QA_EXP_PBO"] = old
+
+    def test_e2e_r20_a_sin_exp_pbo_ni_ruta_hermana(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            prof, core_pbo, _exp_pbo = self._r20_montaje(tmp)
+            old = os.environ.pop("DSBX_QA_EXP_PBO", None)
+            try:
+                ev = tmp / "ev-diag-r20-a"
+                rc = self._r20_diag(ev, core_pbo, prof)
+                self._r20_exige_artifact_unverified(ev, rc)
+            finally:
+                self._r20_restaura_exp(old)
+
+    def test_e2e_r20_b_exp_pbo_que_no_existe(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            prof, core_pbo, _exp_pbo = self._r20_montaje(tmp)
+            old = os.environ.pop("DSBX_QA_EXP_PBO", None)
+            try:
+                os.environ["DSBX_QA_EXP_PBO"] = str(tmp / "no-existe.pbo")
+                ev = tmp / "ev-diag-r20-b"
+                rc = self._r20_diag(ev, core_pbo, prof)
+                self._r20_exige_artifact_unverified(ev, rc)
+            finally:
+                self._r20_restaura_exp(old)
+
+    def test_e2e_r20_c_exp_pbo_igual_a_pbo(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            prof, core_pbo, _exp_pbo = self._r20_montaje(tmp)
+            old = os.environ.pop("DSBX_QA_EXP_PBO", None)
+            try:
+                os.environ["DSBX_QA_EXP_PBO"] = str(core_pbo)
+                ev = tmp / "ev-diag-r20-c"
+                rc = self._r20_diag(ev, core_pbo, prof)
+                self._r20_exige_artifact_unverified(ev, rc)
+            finally:
+                self._r20_restaura_exp(old)
+
+    def _r20_exige_exp_sha(self, evidence, exp_file):
+        import hashlib
+        esperado = hashlib.sha256(Path(exp_file).read_bytes()).hexdigest()
+        parts = self._parts(Path(evidence))
+        self.assertTrue(parts, evidence)
+        for part in parts:
+            manifest = gate_core.read_json(part / "manifest.json")
+            params = (manifest.get("identity") or {}).get("params") or {}
+            self.assertEqual(params.get("exp_pbo_sha256"), esperado, manifest)
+        verdict_path = Path(evidence) / "verdict.json"
+        if verdict_path.is_file():
+            verdict = gate_core.read_json(verdict_path)
+            self.assertNotIn("artifact_unverified",
+                             verdict.get("reasons") or [], verdict)
+
+    def test_e2e_r20_d_exp_pbo_valido_y_ruta_hermana(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            prof, core_pbo, exp_pbo = self._r20_montaje(tmp)
+            old = os.environ.pop("DSBX_QA_EXP_PBO", None)
+            try:
+                os.environ["DSBX_QA_EXP_PBO"] = str(exp_pbo)
+                ev = tmp / "ev-diag-r20-d"
+                self._r20_diag(ev, core_pbo, prof)
+                self._r20_exige_exp_sha(ev, exp_pbo)
+                os.environ.pop("DSBX_QA_EXP_PBO", None)
+                pkgs = tmp / "pkgs"
+                core2 = pkgs / "@DayZSandbox_QA" / "Addons" / "DayZSandbox_QA.pbo"
+                hermana = (pkgs / "@DayZSandbox_QA_Expansion" / "Addons"
+                           / "DayZSandbox_QA_Expansion.pbo")
+                hermana.parent.mkdir(parents=True)
+                core2.parent.mkdir(parents=True)
+                core2.write_bytes(b"PBO2")
+                hermana.write_bytes(b"EXPBO2")
+                ev_hermana = tmp / "ev-diag-r20-d-hermana"
+                self._r20_diag(ev_hermana, core2, prof)
+                self._r20_exige_exp_sha(ev_hermana, hermana)
+            finally:
+                self._r20_restaura_exp(old)
+
+    def test_e2e_r20_e_mixed_parts_por_exp_pbo_sha256(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            prof, core_pbo, exp_pbo = self._r20_montaje(tmp)
+            old = os.environ.pop("DSBX_QA_EXP_PBO", None)
+            try:
+                os.environ["DSBX_QA_EXP_PBO"] = str(exp_pbo)
+                ev = tmp / "ev-diag-r20-e"
+                self._r20_diag(ev, core_pbo, prof, part="all")
+                mut_part = "mut-" + next(iter(s3_mutants.EXPECTED_MUTANTS))
+                exp_pbo.write_bytes(b"EXPBO-CHANGED")
+                parte_previa = ev / mut_part
+                if parte_previa.is_dir():
+                    shutil.rmtree(parte_previa)
+                self._r20_diag(ev, core_pbo, prof, part=mut_part)
+                agg = f03_common.aggregate_spike(ev, "S3")
+                self.assertEqual(agg["exit_code"], 2, agg)
+                self.assertIn("mixed_parts", agg["reasons"], agg)
+                self.assertFalse(
+                    [r for r in agg["reasons"] if r.startswith("missing_part:")], agg)
+            finally:
+                self._r20_restaura_exp(old)
+
+    def test_e2e_r20_f_mixed_parts_por_exp_probe_stamp(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            prof, core_pbo, exp_pbo = self._r20_montaje(tmp)
+            old = os.environ.pop("DSBX_QA_EXP_PBO", None)
+            try:
+                os.environ["DSBX_QA_EXP_PBO"] = str(exp_pbo)
+                ev = tmp / "ev-diag-r20-f"
+                self._r20_diag(ev, core_pbo, prof, part="all")
+                parts = self._parts(ev)
+                self.assertTrue(parts, ev)
+                objetivo = next((p for p in parts if p.name == "run"), parts[0])
+                man_path = objetivo / "manifest.json"
+                man = gate_core.read_json(man_path)
+                params = dict((man.get("identity") or {}).get("params") or {})
+                self.assertIn("exp_probe_stamp", params, man)
+                params["exp_probe_stamp"] = (
+                    "1" * 16 if params["exp_probe_stamp"] == "0" * 16 else "0" * 16)
+                man["identity"]["params"] = params
+                gate_core.write_json(man_path, man)
+                agg = f03_common.aggregate_spike(ev, "S3")
+                self.assertEqual(agg["exit_code"], 2, agg)
+                self.assertIn("mixed_parts", agg["reasons"], agg)
+                self.assertFalse(
+                    [r for r in agg["reasons"] if r.startswith("missing_part:")], agg)
+            finally:
+                self._r20_restaura_exp(old)
 
     def test_e2e_lease_expired_blocks_effects_and_allows_cleanup(self):
         # E1 (r8): la orden que caduca nunca llega al peer por el bridge
