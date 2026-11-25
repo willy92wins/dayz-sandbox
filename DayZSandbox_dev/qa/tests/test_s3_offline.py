@@ -701,7 +701,7 @@ class Case:
             ("require_threat", "actor_2", "require_threat", "no_alcanzada"),
         ):
             start, end = self._alloc(15000)
-            mark = (4540.0, 10320.0) if threat == "require_threat" else (4520.0, 10340.0)
+            mark = (4540.0, 10320.0) if threat == "require_threat" else (11250.0, 2550.0)
             args = _pack_args(
                 {"mode": "ONCE", "threat_case": threat, "actor_id": actor},
                 {"reach_timeout_ms": 15000.0, "sample_step_ms": 500.0},
@@ -2028,7 +2028,7 @@ class S3Round6RegressionTests(S3EvidenceTestBase):
         case = self.case()
         case.build(checks={"S3-00", "S3-06"})
         for row in case.jobs["s3_06_unreachable"]["rows"]:
-            row.update({"x_m": 4520.0, "z_m": 10340.0})
+            row.update({"x_m": 11250.0, "z_m": 2550.0})
         verdict = self.evaluate(case, part_name="r6-s306-raw")
         self.assertNotEqual(_check(verdict, "S3-06")["status"], "pass", verdict)
         case = self.case()
@@ -2355,7 +2355,7 @@ class S3R7Tests(S3EvidenceTestBase):
         case = self.case(); case.build()
         rows = case.jobs["s3_06_unreachable"]["rows"]
         mid = _brow(seq_n=99, tick_ms=rows[0]["tick_ms"] + 6500, dtsum_ms=7000,
-                    x_m=4520.0, z_m=10339.7, wp_x_m=4520.0, wp_z_m=10340.0, mark_state="en_ruta")
+                    x_m=11250.0, z_m=2549.7, wp_x_m=11250.0, wp_z_m=2550.0, mark_state="en_ruta")
         rows.insert(1, mid)
         v = self.evaluate(case)
         chk = _check(v, "S3-06")
@@ -3101,8 +3101,8 @@ class S3R8bTests(S3EvidenceTestBase):
         def unreachable_reached(case):
             rows = case.jobs["s3_06_unreachable"]["rows"]
             rows.insert(1, _brow(seq_n=99, tick_ms=rows[0]["tick_ms"] + 6500,
-                                 dtsum_ms=7000, x_m=4520.0, y_m=250.0, z_m=10339.7,
-                                 wp_x_m=4520.0, wp_y_m=250.0, wp_z_m=10340.0,
+                                 dtsum_ms=7000, x_m=11250.0, y_m=250.0, z_m=2549.7,
+                                 wp_x_m=11250.0, wp_y_m=250.0, wp_z_m=2550.0,
                                  mark_state="en_ruta"))
 
         def zero_ids(case):
@@ -4877,13 +4877,13 @@ class S3R13Tests(S3EvidenceTestBase):
         x_parado = x_final + frenada
         filas = [
             _brow(seq_n=1.0, tick_ms=arranque + 500.0, dtsum_ms=500.0,
-                  x_m=4520.0, z_m=10320.0, wp_x_m=4520.0, wp_z_m=10340.0,
+                  x_m=4520.0, z_m=10320.0, wp_x_m=11250.0, wp_z_m=2550.0,
                   dist_mark_m=20.0, mark_state="en_ruta"),
             _brow(seq_n=2.0, tick_ms=arranque + 13500.0, dtsum_ms=13500.0,
-                  x_m=x_previa, z_m=10320.0, wp_x_m=4520.0, wp_z_m=10340.0,
+                  x_m=x_previa, z_m=10320.0, wp_x_m=11250.0, wp_z_m=2550.0,
                   dist_mark_m=20.0, mark_state="en_ruta"),
             _brow(seq_n=3.0, tick_ms=arranque + 14000.0, dtsum_ms=14000.0,
-                  x_m=x_final, z_m=10320.0, wp_x_m=4520.0, wp_z_m=10340.0,
+                  x_m=x_final, z_m=10320.0, wp_x_m=11250.0, wp_z_m=2550.0,
                   dist_mark_m=20.0, mark_state=plantilla["mark_state"]),
         ]
         neg["rows"] = filas
@@ -4986,7 +4986,7 @@ class S3R14Tests(S3EvidenceTestBase):
             z = float(dato[2]) if len(dato) > 2 else 10320.0
             filas.append(_brow(
                 seq_n=float(indice + 1), tick_ms=arranque + off, dtsum_ms=off,
-                x_m=x, z_m=z, wp_x_m=4520.0, wp_z_m=10340.0,
+                x_m=x, z_m=z, wp_x_m=11250.0, wp_z_m=2550.0,
                 dist_mark_m=20.0,
                 mark_state=estado_final if indice == len(filas_datos) - 1 else "en_ruta"))
         neg["rows"] = filas
@@ -5108,12 +5108,12 @@ class S3R14Tests(S3EvidenceTestBase):
             self.assertEqual(chk["detail"], detalle, chk)
 
     def test_r14_08_unreachable_at_14995_is_missing_and_1497_fails(self):
-        for z, estado, detalle in ((10338.5005, "missing", "unreachable:quantization_boundary"),
-                                   (10338.503, "fail", "unreachable:en_marca")):
+        for z, estado, detalle in ((2548.5005, "missing", "unreachable:quantization_boundary"),
+                                   (2548.503, "fail", "unreachable:en_marca")):
             caso = self.case()
             caso.build()
             fila = caso.jobs["s3_06_unreachable"]["rows"][-1]
-            fila["x_m"] = 4520.0
+            fila["x_m"] = 11250.0
             fila["z_m"] = z
             v = self.evaluate(caso, part_name=f"r14-08-{z}")
             chk = _check(v, "S3-06")
@@ -5339,6 +5339,47 @@ class S3R14Tests(S3EvidenceTestBase):
         chk = _check(v, "S3-06")
         self.assertEqual(chk["status"], "missing", chk)
         self.assertEqual(chk["detail"], "require_threat:combat_stage_unsettled", chk)
+
+
+class S3R15Tests(S3EvidenceTestBase):
+    """Ronda 15: la Negativa 1 en mar abierto, apoyada en el tiempo."""
+
+    def _corrida_en_mar(self, z_cierre, nombre):
+        caso = self.case()
+        caso.build()
+        trabajo = caso.jobs["s3_06_unreachable"]
+        arranque = trabajo["start_ms"]
+        lectura_origen = [{"actor_id": "actor_2",
+                           "real_class": "eAI_SurvivorM_Mirek",
+                           "slot_name": "Body",
+                           "item_class": "HikingJacket_Black",
+                           "x_m": 11250.0, "y_m": 4.0, "z_m": 2950.0,
+                           "health_01": 1.0}]
+        caso.ops["s3_06_obs_unreachable"]["payload"] = caso.observe(
+            wardrobe=lectura_origen, tick=arranque - 500.0)
+        filas = []
+        for paso, desfase in enumerate((500.0, 15000.0), start=1):
+            z = 2950.0 + (z_cierre - 2950.0) * desfase / 15000.0
+            filas.append(_brow(
+                seq_n=float(paso), tick_ms=arranque + desfase,
+                dtsum_ms=desfase, x_m=11250.0, y_m=0.0, z_m=z,
+                wp_x_m=11250.0, wp_y_m=0.0, wp_z_m=2550.0,
+                dist_mark_m=z - 2550.0,
+                mark_state="no_alcanzada" if paso == 2 else "en_ruta"))
+        trabajo["rows"] = filas
+        return self.evaluate(caso, part_name=nombre)
+
+    def test_r15_01_swimming_honest_run_stays_far_and_passes(self):
+        v = self._corrida_en_mar(2933.71, "r15-01")
+        chk = _check(v, "S3-06")
+        self.assertEqual(chk["status"], "pass", chk)
+        self.assertEqual(chk["detail"], "ok", chk)
+
+    def test_r15_02_actor_within_15m_of_sea_mark_fails(self):
+        v = self._corrida_en_mar(2551.0, "r15-02")
+        chk = _check(v, "S3-06")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertEqual(chk["detail"], "unreachable:en_marca", chk)
 
 
 class S3MutantTests(S3EvidenceTestBase):

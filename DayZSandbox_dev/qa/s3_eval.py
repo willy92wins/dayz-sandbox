@@ -153,11 +153,18 @@ REGLAS DE ACREDITACION (r8, D5/D6)
   pedido en ``act_scene_apply`` nunca es una lectura.
 * D6: las marcas en llano de la fixture (ONCE, LOOP, HOLD y los centros de
   ROAM) estan a la altura de la ``y`` de su ``P0`` acreditado, asi que la
-  llegada se mide en 3D contra ``(x_M, y_P0, z_M)``. La marca inalcanzable
-  y la de amenaza de la fixture tambien estan en llano (interior de hangar
-  y marca a 20 m del origen, a ras de suelo), asi que usan la misma
-  referencia; una marca elevada futura exigiria una ``y`` medida en la
-  fixture. El radio de ROAM sigue siendo 3D desde ``P0``.
+  llegada se mide en 3D contra ``(x_M, y_P0, z_M)``. La marca de amenaza
+  de la fixture tambien esta en llano, a 20 m del origen y a ras de suelo,
+  asi que usa la misma referencia; una marca elevada futura exigiria una
+  ``y`` medida en la fixture. El radio de ROAM sigue siendo 3D desde
+  ``P0``.
+* La marca inalcanzable de la fixture ya no esta en llano: es un punto en
+  mar abierto (aclaracion del 25-nov). No tiene altura de tierra que tomar
+  de su ``P0``, que queda a 400 m, asi que en ``S3-06`` su distancia se
+  mide en el plano (x, z), como la midio la sonda v10 en XZ. La Negativa 1
+  se apoya solo en ``reach_timeout_ms``: sin ``en_marca`` dentro del plazo
+  y lejos de la marca al cerrar, sin acreditar que el buscador de caminos
+  declare el punto imposible.
 * D5: el asentamiento tiene un unico origen acreditado por
   ``settle_dtsum_ms``: ``L`` (ultima muestra fuera) y ``F`` (primera
   dentro) son consecutivas con hueco ``<= sample_step_ms`` validado mas
@@ -2337,16 +2344,18 @@ def _eval_s3_06(scen_rows, idx, fixtures=None):
         if marks is None or len(marks) != 1:
             return _miss("S3-06", f"{name}:ordered_mark_missing")
         mx_order, mz_order = marks[0]
-        # D6: estas marcas estan en llano; la referencia de altura es la
-        # y del P0 acreditado del actor del trabajo.
+        # D6: la marca de amenaza esta en llano y su referencia de
+        # altura es la y del P0 acreditado del actor del trabajo. La
+        # inalcanzable es un punto en mar abierto (aclaracion del
+        # 25-nov): sin altura de tierra, su distancia va en el plano.
         s_actor = _arg_str(args, "actor_id") or srow.get("actor_id")
         s_p0 = _accredited_pos(idx, job, s_actor)
         if s_p0 is None:
             return _miss("S3-06", f"{name}:missing_initial_position")
         mark_y = s_p0[1]
-        # Punto 14: distancia cruda en 3D contra (x_M, y_P0, z_M) en
-        # TODAS las filas; <1.5 m en cualquiera es fail aunque la sonda
-        # no diga en_marca.
+        # Punto 14: distancia cruda contra la marca en TODAS las filas;
+        # <1.5 m en cualquiera es fail aunque la sonda no diga en_marca.
+        # En llano va en 3D contra (x_M, y_P0, z_M); en mar, en el plano.
         for row in jrows:
             mx_r, mz_r = _num(row, "wp_x_m"), _num(row, "wp_z_m")
             if None in (mx_r, mz_r):
@@ -2356,7 +2365,10 @@ def _eval_s3_06(scen_rows, idx, fixtures=None):
             x, y, z = _pos3(row)
             if None in (x, y, z):
                 return _miss("S3-06", f"{name}:missing_position")
-            dm = _dist3(x, y, z, mx_order, mark_y, mz_order)
+            if threat:
+                dm = _dist3(x, y, z, mx_order, mark_y, mz_order)
+            else:
+                dm = _dist(x, z, mx_order, mz_order)
             if _boundary(dm):
                 return _miss("S3-06", f"{name}:quantization_boundary")
             if dm < 1.5:
@@ -2378,7 +2390,10 @@ def _eval_s3_06(scen_rows, idx, fixtures=None):
         lx, ly, lz = _pos3(last)
         if lx is None or ly is None or lz is None:
             return _miss("S3-06", f"{name}:missing_position")
-        final_dist = _dist3(lx, ly, lz, mx_order, mark_y, mz_order)
+        if threat:
+            final_dist = _dist3(lx, ly, lz, mx_order, mark_y, mz_order)
+        else:
+            final_dist = _dist(lx, lz, mx_order, mz_order)
         if _boundary(final_dist):
             return _miss("S3-06", f"{name}:quantization_boundary")
         if final_dist < 1.5:

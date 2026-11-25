@@ -17,16 +17,16 @@
     },
     "once_unreachable_origin": {
       "mode": "ONCE",
-      "x_m": 4520.0,
-      "z_m": 10320.0
+      "x_m": 11250.0,
+      "z_m": 2950.0
     },
     "once_unreachable": {
       "mode": "ONCE",
-      "x_m": 4520.0,
-      "z_m": 10340.0,
+      "x_m": 11250.0,
+      "z_m": 2550.0,
       "dist_from": "once_unreachable_origin",
-      "dist_m": 20.0,
-      "note": "interior de un hangar grande, sin acceso directo desde el llano; en llano a la altura de su origen (regla D6: referencia y_P0)"
+      "dist_m": 400.0,
+      "note": "en mar abierto, a unos 400 m de la costa; el actor nada desde su origen y no entra en 1,5 m dentro de reach_timeout_ms (sonda v10, 25-nov)"
     },
     "threat_origin": {
       "mode": "ONCE",
