@@ -5382,6 +5382,105 @@ class S3R15Tests(S3EvidenceTestBase):
         self.assertEqual(chk["detail"], "unreachable:en_marca", chk)
 
 
+class S3R16Tests(S3EvidenceTestBase):
+    """Ronda 16: la segunda lectura en reposo tras la Negativa 1."""
+
+    def _segunda_lectura(self, caso, x, z):
+        neg = caso.jobs["s3_06_unreachable"]
+        final = neg["rows"][-1]
+        caso._observe_at(
+            "r16_lectura_reposo", {"actor_2": (float(x), 0.0, float(z))},
+            tick=float(final["tick_ms"]) + 1000.0)
+        caso.ops["r16_lectura_reposo"]["seq"] = neg["seq"] + 0.05
+        caso.ops["r16_lectura_reposo"]["t"] = caso.ops["s3_06_stage"]["t"] - 0.25
+
+    def _caso_c9r(self, x_despues, parte):
+        caso = self.case()
+        caso.build()
+        etapa = caso.ops["s3_06_stage"]
+        etapa["seq"] = caso.ops["s3_06_obs_require_threat"]["seq"] - 0.5
+        filas_obs = [{"actor_id": "actor_2", "real_class": "eAI_SurvivorM_Mirek",
+                      "slot_name": "Body", "item_class": "HikingJacket_Black",
+                      "x_m": float(x_despues), "y_m": 0.0, "z_m": 10320.0,
+                      "health_01": 1.0}]
+        caso.ops["s3_06_obs_require_threat"]["payload"] = caso.observe(wardrobe=filas_obs)
+        for fila in caso.jobs["s3_06_require_threat"]["rows"]:
+            fila["x_m"] = float(x_despues)
+        final = caso.jobs["s3_06_unreachable"]["rows"][-1]
+        self._segunda_lectura(caso, final["x_m"], final["z_m"])
+        return self.evaluate(caso, part_name=parte)
+
+    def _caso_d03r(self, deshonesto, parte):
+        caso = self.case()
+        caso.build()
+        neg = caso.jobs["s3_06_unreachable"]
+        movido = (4519.3, 10320.2)
+        filas_neg = neg["rows"]
+        for fila in filas_neg[1:]:
+            fila["x_m"], fila["z_m"] = movido
+            fila["dist_mark_m"] = math.hypot(4520.0 - movido[0], 10340.0 - movido[1])
+        etapa = caso.ops["s3_06_stage"]
+        etapa["seq"] = neg["seq"] + 0.1
+        etapa["t"] = (caso.ops["s3_06_obs_unreachable"]["t"]
+                      + caso.ops["s3_06_obs_require_threat"]["t"]) / 2.0
+        trabajo_amenaza = caso.jobs.get("s3_06_require_threat")
+        if deshonesto:
+            inf_x, inf_z = 4524.0, 10320.0
+        else:
+            dx, dz = 4540.0 - movido[0], 10320.0 - movido[1]
+            norma = math.hypot(dx, dz)
+            inf_x = movido[0] + 4.0 * dx / norma
+            inf_z = movido[1] + 4.0 * dz / norma
+        etapa["payload"] = wire.pack_payload(
+            {"infected_id": "inf_1", "faction_class": "eAIFactionRaiders"},
+            {"init_dist_m": 4.0, "actor_health_init": 100.0, "inf_health_init": 80.0,
+             "inf_x0_m": float(inf_x),
+             "inf_z0_m": float(inf_z),
+             "tick_ms": float(trabajo_amenaza["start_ms"] - 700.0), "frame": 10.0})
+        filas_obs = [{"actor_id": "actor_2", "real_class": "eAI_SurvivorM_Mirek",
+                      "slot_name": "Body", "item_class": "HikingJacket_Black",
+                      "x_m": movido[0], "y_m": 0.0, "z_m": movido[1],
+                      "health_01": 1.0}]
+        caso.ops["s3_06_obs_require_threat"]["payload"] = caso.observe(
+            wardrobe=filas_obs, tick=float(trabajo_amenaza["start_ms"] - 500.0))
+        for indice, fila in enumerate(trabajo_amenaza["rows"]):
+            fila["x_m"] = movido[0]
+            fila["z_m"] = movido[1] + float(indice)
+            fila["dist_mark_m"] = math.hypot(4540.0 - fila["x_m"], 10320.0 - fila["z_m"])
+        self._segunda_lectura(caso, movido[0], movido[1])
+        return self.evaluate(caso, part_name=parte)
+
+    def test_r16_01_c9a_reposo_passes(self):
+        v = self._caso_c9r(4520.0, "r16-01")
+        chk = _check(v, "S3-06")
+        self.assertEqual(chk["status"], "pass", chk)
+        self.assertEqual(chk["detail"], "ok", chk)
+
+    def test_r16_02_c9b_reposo_passes(self):
+        v = self._caso_c9r(4519.6, "r16-02")
+        chk = _check(v, "S3-06")
+        self.assertEqual(chk["status"], "pass", chk)
+        self.assertEqual(chk["detail"], "ok", chk)
+
+    def test_r16_03_c9c_reposo_passes(self):
+        v = self._caso_c9r(4520.3, "r16-03")
+        chk = _check(v, "S3-06")
+        self.assertEqual(chk["status"], "pass", chk)
+        self.assertEqual(chk["detail"], "ok", chk)
+
+    def test_r16_04_v1r_reposo_passes(self):
+        v = self._caso_d03r(False, "r16-04")
+        chk = _check(v, "S3-06")
+        self.assertEqual(chk["status"], "pass", chk)
+        self.assertEqual(chk["detail"], "ok", chk)
+
+    def test_r16_05_v2r_reposo_fails_stage_mismatch(self):
+        v = self._caso_d03r(True, "r16-05")
+        chk = _check(v, "S3-06")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertEqual(chk["detail"], "require_threat:combat_stage_mismatch", chk)
+
+
 class S3MutantTests(S3EvidenceTestBase):
     """Cada mutante de EXPECTED_MUTANTS sale exit 1 con sus must_fail_checks en fail."""
 

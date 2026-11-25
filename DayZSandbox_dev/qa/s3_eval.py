@@ -1180,9 +1180,15 @@ def _lectura_vigente(idx, peer, inst, actor_id, ancla):
             if e_enq.get("verb") == "job_read":
                 # r11-2: las paginas pueden recogerse despues de la
                 # lectura; manda el end_tick_ms frente a su tick_ms.
+                # r16: una pagina terminal recogida antes de la lectura
+                # en el bridge tambien acredita la terminacion, aunque
+                # su tick_ms coincida con el end_tick_ms del trabajo.
                 p, _perr = _done_payload(idx, e_id)
                 if p is None or p["str"].get("state") not in ("done", "stopped", "failed"):
                     continue
+                e_seq = e_enq.get("_seq")
+                if isinstance(e_seq, int) and isinstance(reading_seq, int) and e_seq < reading_seq:
+                    return True
                 end_tick = _num(p["num"], "end_tick_ms")
                 if end_tick is not None and reading_tick is not None and end_tick < reading_tick:
                     return True
