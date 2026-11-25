@@ -455,13 +455,26 @@ def _post_watch(ctx, key, actor="actor_1"):
     return out, pages, rows
 
 
-def _case_row(kind, actor, out, pages, stop, post=None):
-    row = {"kind": kind, "actor_id": actor, "start_op_id": out.op_id, "page_op_ids": pages,
-           "stop_op_id": stop.op_id}
+def _case_row(kind, actor, out, pages, stop=None, post=None):
+    row = {"kind": kind, "actor_id": actor, "start_op_id": out.op_id, "page_op_ids": pages}
+    if stop is not None:
+        row["stop_op_id"] = stop.op_id
     if post is not None:
         row["post_watch_start_op_id"] = post[0].op_id
         row["post_watch_page_op_ids"] = post[1]
     return row
+
+
+def _self_closed(ctx, out, timeout_s=40.0):
+    """Trabajo que la sonda cierra sola en ``done`` (sin job_stop): espera el estado terminal y lo lee (r4).
+
+    never_starts, interrupt_between_samples y stale_callback_isolation no reciben job_stop (brief §2.3 y §4 S4;
+    s3_eval.py:2603-2631 exige ``state == "done"``): la sonda retira la peticion, vigila ``post_watch_ms`` desde la
+    limpieza y cierra con EndJob(done), como TickEmote / SettleAfterCleanup en DSBX_QA_X_Actor.c.
+    """
+    _wait_terminal(ctx, out.op_id, timeout_s)
+    pages, rows, _ = _finish_job(ctx, out)
+    return pages, rows
 
 
 def step_s4_negatives(ctx, fx, tags, faults, full=True):
@@ -474,13 +487,14 @@ def step_s4_negatives(ctx, fx, tags, faults, full=True):
     key = "nod"
     obs = {}
 
-    # never_starts: el objeto pesado bloquea las manos; vence start_timeout_ms y la sonda retira la peticion
+    # never_starts: el objeto pesado bloquea las manos; vence start_timeout_ms, la sonda retira la peticion, vigila
+    # post_watch_ms desde la limpieza y cierra el trabajo sola en "done". Sin job_stop y sin post_stop_watch: la sonda
+    # retira la peticion al cerrar, asi que un post_stop_watch posterior seria rechazado (StartPostStopWatch) y el
+    # oraculo vigila con las filas del propio trabajo (s3_eval.py:2603-2617, :3190-3192).
     out = _need(_emote(ctx, key, "never_starts", fault=faults.get("never_starts")), "never_starts")
-    _poll_rows(ctx, out.op_id, lambda r: r["cancel_req_tick_ms"] > 0, 30.0)
-    stop, pages, rows = _stop_and_read(ctx, out)
-    post = _post_watch(ctx, key)
-    _rec(ctx, tags, _case_row("never_starts", "actor_1", out, pages, stop, post))
-    obs["never_starts"] = post[2][-1]
+    pages, rows = _self_closed(ctx, out)
+    _rec(ctx, tags, _case_row("never_starts", "actor_1", out, pages))
+    obs["never_starts"] = rows[-1]
 
     # cancel_before_start: manos bloqueadas, el stop llega antes del inicio
     out = _need(_emote(ctx, key, "cancel_before_start", fault=faults.get("cancel_before_start")),
@@ -500,24 +514,20 @@ def step_s4_negatives(ctx, fx, tags, faults, full=True):
     obs["cancel_after_start"] = post[2][-1]
 
     if full and "S3-08" in tags:
-        # interrupt_between_samples: la sonda arranca y cancela entre dos muestras periodicas
+        # interrupt_between_samples: la sonda arranca y cancela entre dos muestras periodicas y cierra sola en "done"
+        # (sin job_stop: s3_eval.py:2618-2631); la lectura terminal ya trae la muestra P_2 posterior a la limpieza.
         out = _need(_emote(ctx, key, "interrupt_between_samples",
                            {"start_timeout_ms": 5000.0, "finish_timeout_ms": 15000.0, "sample_step_ms": 500.0},
                            fault=faults.get("interrupt_between_samples")), "interrupt_between_samples")
-        _poll_rows(ctx, out.op_id, lambda r: r["cleanup_tick_ms"] > 0, 15.0)
-        time.sleep(0.6)  # deja que la sonda emita al menos la muestra P_2 despues de la limpieza
-        stop, pages, rows = _stop_and_read(ctx, out)
-        _rec(ctx, ("S3-08",), _case_row("interrupt_between_samples", "actor_1", out, pages, stop))
+        pages, rows = _self_closed(ctx, out)
+        _rec(ctx, ("S3-08",), _case_row("interrupt_between_samples", "actor_1", out, pages))
 
-        # stale_callback_isolation: un callback previo termina durante la peticion y no se liga a ella
+        # stale_callback_isolation: un callback previo termina durante la peticion y no se liga a ella; la sonda
+        # retira la peticion y cierra sola en "done" (sin job_stop ni post_stop_watch, r3 y r4).
         out = _need(_emote(ctx, key, "stale_callback_isolation", fault=faults.get("stale_callback_isolation")),
                     "stale_callback_isolation")
-        _poll_rows(ctx, out.op_id, lambda r: r["foreign_cb_events_n"] >= 1, 15.0)
-        stop, pages, rows = _stop_and_read(ctx, out)
-        # r3: sin post_stop_watch. El oraculo solo admite post_watch_* en las filas cancel_*/never_starts (r11-3) y
-        # juzga esta fila con las filas del propio trabajo (s3_eval.py:3117-3132); un arranque sin fila ni lectura
-        # terminal daria job_unread (s3_eval.py:3616-3625).
-        _rec(ctx, ("S3-08",), _case_row("stale_callback_isolation", "actor_1", out, pages, stop))
+        pages, rows = _self_closed(ctx, out)
+        _rec(ctx, ("S3-08",), _case_row("stale_callback_isolation", "actor_1", out, pages))
         obs["stale"] = rows[-1]
     if unknown is not None:
         ctx.record_scenario({"check": "S3-08", "kind": "unknown_emote", "op_id": unknown.op_id})

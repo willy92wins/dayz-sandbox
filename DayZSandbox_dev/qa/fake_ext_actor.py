@@ -67,7 +67,10 @@ O_SCOLS = ("actor_id", "real_class", "slot_name", "item_class")
 
 SPEED = 400.0  # ms virtuales por ms real en los trabajos de comportamiento
 VSTEP_MS = 50.0
-ONCE_SPEED_MPS = 5.0
+# r4: 4.8 m/s y no 5.0. A 5.0 m/s el actor pasaba por dm = 15.0 m exacto en la fila de t = 1000 ms (20 m de recorrido,
+# 2.5 m por fila de 500 ms): el evaluador lo declara quantization_boundary (s3_eval.py:192,1395). Con 4.8 m/s las filas
+# caen en 17.6, 15.2, 12.8 ... 3.2 y 1.28 m: ninguna a menos de 2e-3 m de 0.5, 1.5 o 15.0.
+ONCE_SPEED_MPS = 4.8
 WALK_SPEED_MPS = 4.0
 STOP_RADIUS_M = 1.3
 SETTLE_DELAY_MS = 3000.0  # t_s = t_in + 3000 ms de dtsum (brief, enmienda del 24-nov, punto 2)
@@ -79,6 +82,9 @@ EMOTE_DRAIN_INTERRUPT_MS = 40.0
 EMOTE_CLEANUP_MS = 50.0
 EMOTE_LATE_START_MS = 300.0
 RETAIN_CAP = 256
+# r4: casos que no reciben job_stop: la sonda los cierra sola en "done" tras post_watch_ms de quietud
+# (brief §2.3 y §4 S4; s3_eval.py:2603-2631). Igual que TickEmote / SettleAfterCleanup en DSBX_QA_X_Actor.c.
+SELF_CLOSE_CASES = frozenset({"never_starts", "interrupt_between_samples", "stale_callback_isolation"})
 
 CHARACTERS = frozenset(
     ["SurvivorM_" + n for n in (
@@ -190,6 +196,11 @@ class Beh:
             self.target = self.wps[0]
         else:
             self.target = tuple(self.p0)
+        if mode == "ROAM" and fault != "roam_stand_still":
+            # r4: el primer destino ya vale en la primera fila (la sonda lo manda en el primer tick, SendRoamDest);
+            # antes la marca era P0 mismo (anillo = 0 m) y el evaluador la veia fuera de [0.35 r, 0.75 r].
+            self.target = _roam_dest(0, self.p0, self.radius, self.seed, False)
+            self.roam_k = 1
 
     # ------------------------------------------------------------------ fisica
     def _walk(self, speed):
@@ -259,9 +270,6 @@ class Beh:
                         bad = self.fault == "roam_ignore_radius" and self.roam_k == 2
                         self.target = _roam_dest(self.roam_k, self.p0, self.radius, self.seed, bad)
                         self.roam_k += 1
-                elif self.roam_k == 0:
-                    self.dwell_until = self.vt + 1000.0
-                    self.dest_reached += 1
                 elif self._walk(WALK_SPEED_MPS):
                     self.dest_reached += 1
                     self.legs += 1
@@ -357,6 +365,7 @@ class Req:
         self.cancel_tick = 0.0
         self.end_tick = 0.0
         self.cleanup_tick = 0.0
+        self.settle_tick = 0.0  # r4: inicio de la quietud cuando no hay limpieza (mutante accept_stale_cb)
         self.cause = ""
         self.state = "pedido"
         self.start_due = None if (self.blocked or case == "require_combat") else now + EMOTE_START_DELAY_MS
@@ -417,6 +426,14 @@ class Req:
         self.retained.append((nums, svals))
         while len(self.retained) > RETAIN_CAP:
             self.retained.pop(0)
+
+    def quiet_since(self):
+        """Instante desde el que corre post_watch_ms en los casos que se cierran solos (None si aun no hay)."""
+        if self.cleanup_tick > 0.0:
+            return self.cleanup_tick
+        if self.settle_tick > 0.0:
+            return self.settle_tick
+        return None
 
     # ------------------------------------------------------------------ transiciones nativas
     def bind_callback(self, now):
@@ -505,7 +522,13 @@ class Req:
                 self.cause = "cb_normal"
                 self.end_tick = now
                 self.state = "terminado"
+                self.settle_tick = now
             self.emit("event", now)
+        if (self.case == "stale_callback_isolation" and self.foreign >= 1 and not self.cancel_requested
+                and self.fault != "accept_stale_cb"):
+            # como TickActive en DSBX_QA_X_Actor.c: el callback ajeno ya llego y la peticion no arranca nunca;
+            # la sonda la retira (cancelacion por plazo, estado "agotado") y deja correr la quietud.
+            self.cancel(now, "timeout")
         if self.start_due is not None and now >= self.start_due and not self.cancel_requested:
             self.start_due = None
             self.bind_callback(now)
@@ -993,7 +1016,12 @@ class ActorFakeExt(FakeExt):
                     self.jobs.end_job(j, "failed", "lease_expired")
             req.tick(now)
             if req.job is not None and self.jobs.get_state(req.job) == "running":
+                quiet = req.quiet_since() if req.case in SELF_CLOSE_CASES else None
                 if req.done_at is not None and now >= req.done_at:
+                    self.jobs.end_job(req.job, "done", "")
+                elif quiet is not None and now - quiet >= req.post_watch:
+                    # r4: vigilancia de quietud cumplida: ultima muestra y cierre en "done" sin job_stop.
+                    req.emit("periodic", now)
                     self.jobs.end_job(req.job, "done", "")
                 elif now - req.t_req >= 60000.0:
                     self.jobs.end_job(req.job, "done", "")
