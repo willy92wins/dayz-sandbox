@@ -425,9 +425,9 @@ def _emote(ctx, key, case, nums=None, fault=None, actor="actor_1"):
 
 
 def step_s4_positive(ctx, fx, fault=None):
-    unknown = _emote(ctx, "unknown_test_emote", "normal")
-    if unknown.status != "rejected" or unknown.reason != "unknown_emote":
-        raise RuntimeError(f"unknown emote: {unknown.status}/{unknown.reason}")
+    # r3: el rechazo de un gesto desconocido lo juzga S3-08 (fila ``unknown_emote`` de step_s4_negatives); aqui seria
+    # un arranque act_emote_run que ninguna fila nombra y que nadie lee, asi que no se lanza.
+    unknown = None
     info = {}
     for key in EMOTE_KEYS:
         out = _need(_emote(ctx, key, "normal", fault=(fault if key == "nod" else None)), f"emote {key}")
@@ -514,10 +514,11 @@ def step_s4_negatives(ctx, fx, tags, faults, full=True):
                     "stale_callback_isolation")
         _poll_rows(ctx, out.op_id, lambda r: r["foreign_cb_events_n"] >= 1, 15.0)
         stop, pages, rows = _stop_and_read(ctx, out)
-        post = _post_watch(ctx, key)
-        # r11-3: el oraculo solo admite post_watch_* en las filas cancel_*/never_starts; esta fila no los lleva.
+        # r3: sin post_stop_watch. El oraculo solo admite post_watch_* en las filas cancel_*/never_starts (r11-3) y
+        # juzga esta fila con las filas del propio trabajo (s3_eval.py:3117-3132); un arranque sin fila ni lectura
+        # terminal daria job_unread (s3_eval.py:3616-3625).
         _rec(ctx, ("S3-08",), _case_row("stale_callback_isolation", "actor_1", out, pages, stop))
-        obs["stale"] = post[2][-1]
+        obs["stale"] = rows[-1]
     if unknown is not None:
         ctx.record_scenario({"check": "S3-08", "kind": "unknown_emote", "op_id": unknown.op_id})
     return obs
