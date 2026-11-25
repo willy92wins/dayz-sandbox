@@ -577,6 +577,24 @@ def _compat_bridge_fixture() -> dict:
 
 
 _COMPAT_FROZEN_FIXTURE: dict | None = None
+REAL_FIXTURE_PATH = QA_DIR / "fixtures" / "s_mapa_puntos.json"
+
+
+def _load_fixture_or_compat(path) -> dict | None:
+    """Carga la fixture de ``path`` o, si es la real, la copia compatible r9.
+
+    Las pruebas r5/r6/r7 que recongelan una fixture propia parchean
+    ``FROZEN_FIXTURE_PATH``; el cargador del r9 tiene que respetar ese parche y
+    no devolver siempre la copia compatible.
+    """
+    try:
+        candidate = Path(path)
+        if candidate.resolve() != REAL_FIXTURE_PATH.resolve():
+            data = json.loads(candidate.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+    return copy.deepcopy(_COMPAT_FROZEN_FIXTURE)
 
 
 def _write_frozen_fixture(
@@ -1788,7 +1806,7 @@ def _load_s_mapa_eval_at_commit(rev: str, module_name: str):
     # se les da la copia compatible de la fixture para que acepten las partes
     # sinteticas que no van sobre el puente medido real.
     if _COMPAT_FROZEN_FIXTURE is not None:
-        mod._load_frozen_fixture = lambda: copy.deepcopy(_COMPAT_FROZEN_FIXTURE)
+        mod._load_frozen_fixture = lambda: _load_fixture_or_compat(mod.FROZEN_FIXTURE_PATH)
     return mod
 
 
@@ -1809,7 +1827,7 @@ class SMapaOracleOfflineTests(unittest.TestCase):
         cls._frozen_patcher = mock.patch.object(
             s_mapa_eval,
             "_load_frozen_fixture",
-            side_effect=lambda: copy.deepcopy(cls.compat_fx),
+            side_effect=lambda: _load_fixture_or_compat(s_mapa_eval.FROZEN_FIXTURE_PATH),
         )
         cls._frozen_patcher.start()
         cls.addClassCleanup(cls._frozen_patcher.stop)
@@ -1988,9 +2006,13 @@ class SMapaOracleOfflineTests(unittest.TestCase):
                 if r.get("ev") == "result" and isinstance(r.get("result"), dict):
                     u_rd = wire.unpack_payload(r["result"]["read"])
                     if u_rd["str"].get("mode_id") == "patch_row" and abs(float(u_rd["num"].get("row_n", -1)) - 24.0) < 1e-3:
-                        # Desplazar el pico de C2 en las muestras crudas mientras srv_x_m sigue copiando certified_x_m (13920.0)
+                        # Desplazar el pico de C2 en las muestras crudas mientras srv_x_m sigue copiando certified_x_m (13920.0).
+                        # r10: las alturas subidas son tierra, asi que el sea_b de esas celdas pasa a 0
+                        # (la regla del mar exige sea_b=1 si y solo si y <= L).
                         r["result"]["read"]["ncell"][0] = 100.0
+                        r["result"]["read"]["ncell"][1] = 0.0
                         r["result"]["read"]["ncell"][4] = 125.0
+                        r["result"]["read"]["ncell"][5] = 0.0
             _write_jsonl(p_copy / "samples" / "bridge.jsonl", br_rows)
             v_copy = s_mapa_eval.evaluate(p_copy, repo_root=REPO_ROOT)
             self.assertNotEqual(v_copy["exit_code"], 0)
@@ -2188,10 +2210,12 @@ class SMapaOracleOfflineTests(unittest.TestCase):
             for r in br_22:
                 if r.get("ev") == "result" and isinstance(r.get("result"), dict):
                     u_rd = wire.unpack_payload(r["result"]["read"])
-                    # En parche 0 (C1, coast_ns), filas 0..7 tienen row_n 0..7: rebajar altura de tierra a 0.15 m (< 0.20 m)
+                    # En parche 0 (C1, coast_ns), filas 0..7 tienen row_n 0..7: rebajar altura de tierra a 0.15 m (< 0.20 m).
+                    # r10: solo las celdas que ya son tierra; las de mar conservan su y y su sea_b=1.
                     if u_rd["str"].get("mode_id") == "patch_row" and 0.0 <= float(u_rd["num"].get("row_n", -1)) <= 7.0:
                         for idx_c in range(0, len(r["result"]["read"]["ncell"]), 2):
-                            r["result"]["read"]["ncell"][idx_c] = 0.15
+                            if float(r["result"]["read"]["ncell"][idx_c + 1]) == 0.0:
+                                r["result"]["read"]["ncell"][idx_c] = 0.15
             _write_jsonl(p_n22 / "samples" / "bridge.jsonl", br_22)
             v_n22 = s_mapa_eval.evaluate(p_n22, repo_root=REPO_ROOT)
             self.assertEqual(v_n22["exit_code"], 2)
@@ -3191,8 +3215,11 @@ class SMapaOracleOfflineTests(unittest.TestCase):
                 mode = u["str"].get("mode_id")
                 if mode == "patch_row" and 48.0 <= float(u["num"].get("row_n", -1)) <= 63.0:
                     ncell = res["read"]["ncell"]
+                    # r10: subir solo la tierra; las muestras de mar conservan su y
+                    # y su sea_b=1 para que la clasificacion siga siendo coherente.
                     for idx_c in range(0, len(ncell), 2):
-                        ncell[idx_c] = float(ncell[idx_c]) + 4.0
+                        if float(ncell[idx_c + 1]) == 0.0:
+                            ncell[idx_c] = float(ncell[idx_c]) + 4.0
                 elif u["str"].get("point_id") == "V1" and mode in ("calibrate", "verify"):
                     u["num"]["srv_y_m"] = float(u["num"]["srv_y_m"]) + 4.0
                     for audit_row in u["rows"]:
@@ -3455,7 +3482,7 @@ class SMapaOracleOfflineTests(unittest.TestCase):
 
             # Honesto de Claude: acantilado de 14 m con terreno interpolado 7,0
             # en la pedida y base sobre la superficie interpolada.
-            cliff = _make_coast_step_fixture(gate_core.read_json(FIXTURE_PATH), 14.0)
+            cliff = _make_coast_step_fixture(_compat_bridge_fixture(), 14.0)
             p_cliff = Path(tmp) / "r5_01_honest_cliff"
             _build_synthetic_part(
                 p_cliff,
@@ -3692,7 +3719,7 @@ class SMapaOracleOfflineTests(unittest.TestCase):
 
     def test_r5_06_interpolation_independent_expected_values(self) -> None:
         """Sol 5: valores esperados a mano, celda asimetrica, bordes y terreno del constructor."""
-        base = gate_core.read_json(FIXTURE_PATH)
+        base = _compat_bridge_fixture()
         old_eval = _load_s_mapa_eval_at_commit("723d08c", "s_mapa_eval_old_r5_06")
         roi = [100, 200, 115, 215]
         samples = [
@@ -3775,7 +3802,7 @@ class SMapaOracleOfflineTests(unittest.TestCase):
 
     def test_r5_07_terrain_witness_uses_interpolated_surface(self) -> None:
         """Claude MEN: el testigo de terreno no compara con la altura del rasgo."""
-        base = gate_core.read_json(FIXTURE_PATH)
+        base = _compat_bridge_fixture()
         old_eval = _load_s_mapa_eval_at_commit("723d08c", "s_mapa_eval_old_r5_07")
         cliff = _make_coast_step_fixture(base, 14.0)
         with tempfile.TemporaryDirectory() as tmp:
