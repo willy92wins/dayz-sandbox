@@ -8073,5 +8073,115 @@ class TestFinal8Regressions(unittest.TestCase):
             self.assertNotEqual(_chk(v, "PRF-06"), "fail", v["reasons"][:4])
 
 
+class TestFinal9Regressions(unittest.TestCase):
+    """R9: five tests for the five surviving mutants of the r8 mutation run."""
+
+    def setUp(self):
+        self.maxDiff = None
+
+    _HDR9 = "class DSBX_QA_X_Perf : DSBX_QA_Ext\n{\n"
+
+    def _scan9(self, body):
+        return s_perf_eval.scan_perf_enforcescript_source(self._HDR9 + body + "}\n")
+
+    # -- M01d: ambiguous receiver alias ------------------------------------
+    def test_r9m_01d_alias_reassigned_chest_key_is_violation(self):
+        src = (
+            "\tprotected EntityAI m_ChestRag;\n"
+            "\tprotected EntityAI m_GarmentRag;\n"
+            "\tprotected void WriteForeign(DSBX_QA_Result res, DSBX_QA_Read cargo) {\n"
+            "\t\tint lo; int hi; int lo2; int hi2;\n"
+            "\t\tm_ChestRag.GetNetworkID(lo, hi);\n"
+            "\t\tm_GarmentRag.GetNetworkID(lo2, hi2);\n"
+            "\t\tDSBX_QA_Read y = cargo;\n"
+            "\t\ty.nk.Insert(\"foreign_chest_id_n\");\n"
+            "\t\ty = res.read;\n"
+            "\t\tres.read.nv.Insert(lo);\n"
+            "\t\tres.read.nk.Insert(\"foreign_garment_id_n\");\n"
+            "\t\tres.read.nv.Insert(lo2);\n\t}\n"
+        )
+        v = self._scan9(src)
+        self.assertTrue(
+            any("foreign_chest_id written through an unrecognized" in x for x in v), v
+        )
+
+    # -- M06b/M06c/M06d: clap deficit window and min() ----------------------
+    def _r9_rows(self, gaps):
+        rows = _build_window_rows("fixture")
+        for seq, pair in gaps.items():
+            rows[seq]["emote_active_actors_n"] = pair[0]
+            rows[seq]["emote_cb_cmd1101_actors_n"] = pair[1]
+        return rows
+
+    def _r9_prf02(self, rows, name):
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(
+                [_preflight_done()] + _step_segment("fixture", rows=rows), td, name
+            )
+            return _chk(v, "PRF-02"), _chk_detail(v, "PRF-02")
+
+    def test_r9m_06b_deficit_2000ms_fails_prf02(self):
+        status, detail = self._r9_prf02(
+            self._r9_rows({10: (0, 0), 12: (0, 0)}), "r9m06b"
+        )
+        self.assertEqual(status, "fail", detail)
+        self.assertIn("emote callback 1101 inactive", detail)
+
+    def test_r9m_06c_honest_gap_3000ms_passes_prf02(self):
+        status, detail = self._r9_prf02(
+            self._r9_rows({10: (0, 0), 13: (0, 0)}), "r9m06c"
+        )
+        self.assertEqual(status, "pass", detail)
+
+    def test_r9m_06d_playing_without_cb1101_fails_prf02(self):
+        rows = _build_window_rows("fixture")
+        for r in rows:
+            r["emote_active_actors_n"] = 1
+            r["emote_cb_cmd1101_actors_n"] = 0
+        status, detail = self._r9_prf02(rows, "r9m06d")
+        self.assertEqual(status, "fail", detail)
+        self.assertIn("emote callback 1101 inactive", detail)
+
+    # -- M07c: foreign identities must be exact in float32 (< 2**24) --------
+    def _r9_foreign_run(self, chest, garment):
+        out = []
+        for rec in _full_run():
+            read_env = rec.get("read") or {}
+            if rec["verb"] == "perf_snap" and read_env.get("status") == "done":
+                try:
+                    packed = {k: rec["read"][k] for k in wire.PAYLOAD_KEYS}
+                    num = wire.unpack_payload(packed)
+                except Exception:
+                    num = None
+                if num is not None and float(
+                    num["num"].get("foreign_chest_id_n", 0) or 0
+                ) == FOREIGN_CHEST_ID:
+                    num["num"]["foreign_chest_id_n"] = chest
+                    num["num"]["foreign_garment_id_n"] = garment
+                    rec = dict(rec)
+                    rec["read"] = dict(rec["read"])
+                    rec["read"].update(
+                        _pack_payload(
+                            scalars_str=num["str"],
+                            scalars_num=num["num"],
+                            num_cols=list(num.get("ncol") or []),
+                            str_cols=list(num.get("scol") or []),
+                            row_dicts=num["rows"],
+                        )
+                    )
+            out.append(rec)
+        return out
+
+    def test_r9m_07c_getid_not_float32_exact_fails_prf06(self):
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(
+                self._r9_foreign_run(654356864.0, 654356928.0), td, "r9m07c"
+            )
+            self.assertEqual(_chk(v, "PRF-06"), "fail", v["reasons"][:4])
+            self.assertIn(
+                "carries no foreign identity", _chk_detail(v, "PRF-06")
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
