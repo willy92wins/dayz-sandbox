@@ -54,6 +54,7 @@ class S3PartContext(f03_common.PartContext):
         self.exp_stamp = None
         self.exp_pbo_sha256 = None
         self.exp_detail = ""
+        self.prev_peer_logs = []  # trazas de los procesos del servidor anteriores a cada reinicio (S0, S8, S9)
         try:
             self.exp_stamp = s3_eval.compute_exp_stamp_at_commit(self.git_head or "", repo_root=self.repo_root)
         except f03_common.StampSourceUnavailableError:
@@ -72,6 +73,34 @@ class S3PartContext(f03_common.PartContext):
                 self.startup_reason = "artifact_unverified"
                 self.exp_detail = "missing_exp_pbo"
         self.finalize_manifest()
+
+    def close(self):
+        # _spawn_peers trunca el log del servidor en cada reinicio: se para el servidor actual y se antepone la traza
+        # de los procesos anteriores, para que el testigo vea el log entero (el PID de cada uno tiene su wit_start).
+        if self.prev_peer_logs:
+            proc = self.procs.get(PEER)
+            if proc is not None and proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5)
+            path = self.peer_logs.get(PEER)
+            try:
+                cur = path.read_text(encoding="utf-8", errors="replace") if path is not None else ""
+                text = ""
+                for chunk in self.prev_peer_logs + [cur]:
+                    if chunk and not chunk.endswith("\n"):
+                        chunk += "\n"
+                    text += chunk
+                if path is not None:
+                    with path.open("w", encoding="utf-8", newline="\n") as fh:
+                        fh.write(text)
+            except OSError:
+                pass
+            self.prev_peer_logs = []
+        super().close()
 
     def finalize_manifest(self):
         manifest = super().finalize_manifest()
@@ -143,15 +172,24 @@ def _scene(ctx, fx, *, props=2, actors=2, seed=None, cap_mode="normal", fail_slo
 
 
 def _job_read(ctx, jid, page):
-    return f03_common.issue_one(ctx, PEER, "job_read", wire.pack_payload({"job": jid}, {"page_n": page}))
+    # cursor en vivo (brief s3 :122, N16): la pagina pedida viaja tambien como cursor_page_n
+    return f03_common.issue_one(ctx, PEER, "job_read",
+                                wire.pack_payload({"job": jid}, {"page_n": page, "cursor_page_n": page}))
 
 
 def _wait_terminal(ctx, jid, timeout_s=90.0):
+    """Espera el estado terminal leyendo por cursor (brief s3 :122): pagina 0 y, si hay mas, salta a la ultima."""
     deadline = time.monotonic() + timeout_s
+    cursor = 0
     while time.monotonic() < deadline:
-        out = _job_read(ctx, jid, 0)
-        if out.status == "done" and out.payload["str"].get("state") in f03_common.TERMINAL_JOB_STATES:
-            return out.payload["str"].get("state")
+        out = _job_read(ctx, jid, cursor)
+        if out.status == "done":
+            pages_n = int(out.payload["num"].get("pages_n", 0))
+            if pages_n > cursor + 1:
+                cursor = pages_n - 1
+                continue
+            if out.payload["str"].get("state") in f03_common.TERMINAL_JOB_STATES:
+                return out.payload["str"].get("state")
         time.sleep(0.05)
     raise RuntimeError(f"job {jid} did not finish in {timeout_s}s")
 
@@ -216,7 +254,6 @@ def _restart_server(ctx, expansion):
     old = ctx.procs.get(PEER)
     if old is None:
         return None
-    cmd = list(old.args)
     prof = ctx.profiles[PEER]
     flag = prof / "s3_restart.flag"
     flag.write_text("1", encoding="utf-8")
@@ -227,12 +264,20 @@ def _restart_server(ctx, expansion):
         old.wait(timeout=5)
     flag.unlink(missing_ok=True)
     (prof / "s3_modset.json").write_text(json.dumps({"expansion": bool(expansion)}), encoding="utf-8")
-    fh = ctx.peer_logs[PEER].open("a", encoding="utf-8", newline="\n")
-    ctx._log_handles.append(fh)
-    proc = subprocess.Popen(cmd, stdout=fh, stderr=subprocess.STDOUT)
-    ctx.procs[PEER] = proc
-    ctx.fake_peer_pids[PEER] = proc.pid
-    return proc.pid
+    # r5: el peer nuevo lo arranca el contrato comun (PartContext._spawn_peers) para que su PID quede registrado
+    # como el de un Popen del PartContext. _spawn_peers abre el log del peer en "w": se guarda antes la traza
+    # del proceso anterior y S3PartContext.close() la vuelve a anteponer.
+    log_path = ctx.peer_logs[PEER]
+    try:
+        ctx.prev_peer_logs.append(log_path.read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        pass
+    ctx.required_peers = lambda: (PEER,)  # solo el servidor: el cliente sigue vivo
+    try:
+        ctx._spawn_peers()
+    finally:
+        del ctx.required_peers
+    return ctx.procs[PEER].pid
 
 
 def _server_insts(ctx):

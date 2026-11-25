@@ -670,14 +670,15 @@ class ActorFakeExt(FakeExt):
         self._ensure_reg()
         if verb == "act_observe":
             return self._observe()
+        if verb == "act_reset":
+            # la limpieza de lo propio corre siempre, tambien con el lease caducado (comun:45; E1)
+            return self._reset()
         if not self.peer.lease_valid():
             return ("error", "lease_expired", wire.empty_payload())
         if verb == "act_env_freeze":
             return self._env_freeze(args_unpacked)
         if verb == "act_scene_apply":
             return self._scene_apply(op, args_unpacked)
-        if verb == "act_reset":
-            return self._reset()
         if verb == "act_combat_stage":
             return self._combat_stage(args_unpacked)
         if verb == "act_behaviour_run":
