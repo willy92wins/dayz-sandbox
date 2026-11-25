@@ -798,6 +798,8 @@ def _wardrobe(payload):
     if payload is None:
         return None
     out = {}
+    sin_prendas = set()
+    con_prendas = set()
     for row in payload["rows"]:
         aid = _text(row, "actor_id")
         real = _text(row, "real_class")
@@ -806,6 +808,14 @@ def _wardrobe(payload):
         if None in (aid, real, slot, item):
             return None
         out.setdefault(aid, {"real_class": real, "items": []})
+        if slot == "" and item == "":
+            if aid in con_prendas:
+                return None
+            sin_prendas.add(aid)
+            continue
+        if aid in sin_prendas:
+            return None
+        con_prendas.add(aid)
         out[aid]["items"].append((slot, item))
     return out
 
