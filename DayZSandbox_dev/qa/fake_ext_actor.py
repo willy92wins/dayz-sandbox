@@ -736,6 +736,12 @@ class ActorFakeExt(FakeExt):
             for slot, item in a["items"]:
                 rows.append({"x_m": _r6(a["x"]), "y_m": 0.0, "z_m": _r6(a["z"]), "health_01": 1.0,
                              "actor_id": aid, "real_class": a["real_class"], "slot_name": slot, "item_class": item})
+            if not a["items"]:
+                # r7: un actor vivo sin prendas (escena con wardrobe_spec vacio) tambien da su lectura de posicion: una fila
+                # con slot_name e item_class vacios. Sin ella act_observe no devolvia al actor y el e2e del lease caducado
+                # no encontraba a actor_1 en el mundo (test_s3_offline.py:6353-6354). Igual que DoObserve en DSBX_QA_X_Actor.c.
+                rows.append({"x_m": _r6(a["x"]), "y_m": 0.0, "z_m": _r6(a["z"]), "health_01": 1.0,
+                             "actor_id": aid, "real_class": a["real_class"], "slot_name": "", "item_class": ""})
         avail = self._available()
         strs = {
             "core_ver": self.peer.resolve_probe_ver(),

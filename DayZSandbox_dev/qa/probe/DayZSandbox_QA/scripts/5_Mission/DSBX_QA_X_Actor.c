@@ -1343,6 +1343,7 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 				actorsN = actorsN + 1;
 				GameInventory inv = rec.m_Ent.GetInventory();
 				int slotsN = inv.GetAttachmentSlotsCount();
+				int rowsBefore = rowsN;
 				int si = 0;
 				while (si < slotsN)
 				{
@@ -1369,6 +1370,25 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 						rowsN = rowsN + 1;
 					}
 					si = si + 1;
+				}
+				if (rowsN == rowsBefore)
+				{
+					// Actor vivo sin ninguna prenda: una fila con slot_name e item_class vacios, para que su posición se lea.
+					if (rowsN >= DSBX_QA_ACT_OBS_MAX_ROWS)
+					{
+						Fail(res, "payload_overflow");
+						return;
+					}
+					scell.Insert(rec.m_Id);
+					scell.Insert(rec.m_Ent.GetType());
+					scell.Insert("");
+					scell.Insert("");
+					vector bpos = rec.m_Ent.GetPosition();
+					ncell.Insert(bpos[0]);
+					ncell.Insert(bpos[1]);
+					ncell.Insert(bpos[2]);
+					ncell.Insert(rec.m_Ent.GetHealth01("", ""));
+					rowsN = rowsN + 1;
 				}
 			}
 			ai = ai + 1;
