@@ -663,6 +663,13 @@ def _build_synthetic_part(
         cert_wire_cap=wire_cap,
     )
     cert_cap = fx["certifying_capture"]
+    # r8: la caja honesta es la medida en la orden certificada de P_GROUND, no
+    # una caja sintetica ±0,5.
+    pg_cert_read = wire.unpack_payload(
+        cert_cap["surfaces"]["P_GROUND"]["place_ground_op"]["result"]["read"]
+    )
+    cert_box_min_y = float(pg_cert_read["num"]["bbox_min_y_m"])
+    cert_box_max_y = float(pg_cert_read["num"]["bbox_max_y_m"])
     cert_bytes = json.dumps(cert_cap, indent=2, sort_keys=True).encode("utf-8")
     cert_path = samples / "s_mapa_certifying_capture.json"
     cert_path.write_bytes(cert_bytes)
@@ -1119,8 +1126,8 @@ def _build_synthetic_part(
         spawn_seq[0] += 1
         seq_post = spawn_seq[0]
         surf_y = srv_y
-        bbox_min_y = -0.5
-        bbox_max_y = 0.5
+        bbox_min_y = cert_box_min_y
+        bbox_max_y = cert_box_max_y
         # Posicion observada independiente de la pedida (no es un simple eco):
         # el motor coloca con un residuo deterministico dentro de la tolerancia.
         obs_x = req_x + 0.0125
@@ -1179,6 +1186,9 @@ def _build_synthetic_part(
                 "pre_count_n": 0.0,
                 "post_count_n": 0.0,
                 "census_ids_b": 1.0,
+                "own_ref_n": 1.0,
+                "delete_frame_n": float(frame_no[0]),
+                "post_frame_n": float(frame_no[0]) + 1.0,
                 "tick_ms": clock_ms[0],
                 "frame": float(frame_no[0]),
             },
@@ -1206,8 +1216,8 @@ def _build_synthetic_part(
     )
     if pg_surf_y is None:
         pg_surf_y = float(cert_cap["surfaces"]["P_GROUND"]["terrain_y_m"])
-    pg_bbox_min_y = -0.5
-    pg_bbox_max_y = 0.5
+    pg_bbox_min_y = cert_box_min_y
+    pg_bbox_max_y = cert_box_max_y
     # La pose observada sale de la misma proyeccion (A, b); el runner no puede
     # hacer eco de una req de fixture distinta.
     pg_obs_x, pg_obs_z = pg_x, pg_z
@@ -1245,6 +1255,9 @@ def _build_synthetic_part(
                 "pre_count_n": 0.0,
                 "post_count_n": 0.0,
                 "census_ids_b": 1.0,
+                "own_ref_n": 1.0,
+                "delete_frame_n": float(frame_no[0]),
+                "post_frame_n": float(frame_no[0]) + 1.0,
                 "tick_ms": clock_ms[0],
                 "frame": float(frame_no[0]),
             },
@@ -1362,6 +1375,15 @@ def _build_synthetic_part(
                 "pre_count_n": 0.0,
                 "post_count_n": 0.0,
                 "census_ids_b": 1.0,
+                **(
+                    {
+                        "own_ref_n": 1.0,
+                        "delete_frame_n": float(frame_no[0]),
+                        "post_frame_n": float(frame_no[0]) + 1.0,
+                    }
+                    if spawn_then_reject_all_negatives
+                    else {}
+                ),
                 "tick_ms": clock_ms[0],
                 "frame": float(frame_no[0]),
             },
@@ -1416,6 +1438,15 @@ def _build_synthetic_part(
                 "pre_count_n": 0.0,
                 "post_count_n": 0.0,
                 "census_ids_b": 1.0,
+                **(
+                    {
+                        "own_ref_n": 1.0,
+                        "delete_frame_n": float(frame_no[0]),
+                        "post_frame_n": float(frame_no[0]) + 1.0,
+                    }
+                    if (mutant == "elevated_not_rejected" or spawn_then_reject_all_negatives)
+                    else {}
+                ),
                 "tick_ms": clock_ms[0],
                 "frame": float(frame_no[0]),
             },
@@ -1468,6 +1499,15 @@ def _build_synthetic_part(
                 "pre_count_n": 0.0,
                 "post_count_n": 0.0,
                 "census_ids_b": 1.0,
+                **(
+                    {
+                        "own_ref_n": 1.0,
+                        "delete_frame_n": float(frame_no[0]),
+                        "post_frame_n": float(frame_no[0]) + 1.0,
+                    }
+                    if (mutant == "elevated_not_rejected" or spawn_then_reject_all_negatives)
+                    else {}
+                ),
                 "tick_ms": clock_ms[0],
                 "frame": float(frame_no[0]),
             },
@@ -2767,7 +2807,9 @@ class SMapaOracleOfflineTests(unittest.TestCase):
         frozen_offline["certifying_capture"]["certifying_hello"]["build"] = "offline"
 
         with tempfile.TemporaryDirectory() as tmp:
-            # (a) Congelado ingame: paquete diag coherente -> PASA.
+            # (a) Congelado ingame: paquete diag coherente.  r8: P_BRIDGE sigue
+            # sin verificar en el mundo, asi que en diag MAP-06 es INCONCLUSO
+            # (surface_unverified); el resto acredita y la parte da exit 2.
             p_ingame_ok = Path(tmp) / "ingame_ok"
             _build_synthetic_part(
                 p_ingame_ok,
@@ -2780,7 +2822,11 @@ class SMapaOracleOfflineTests(unittest.TestCase):
                 s_mapa_eval, "_load_frozen_fixture", return_value=copy.deepcopy(frozen_ingame)
             ):
                 v_ingame_ok = s_mapa_eval.evaluate(p_ingame_ok, repo_root=REPO_ROOT)
-            self.assertEqual(v_ingame_ok["exit_code"], 0, v_ingame_ok)
+            self.assertEqual(v_ingame_ok["exit_code"], 2, v_ingame_ok)
+            self.assertEqual(v_ingame_ok["reasons"], ["check_missing:MAP-06"])
+            c06 = next(c for c in v_ingame_ok["checks"] if c["id"] == "MAP-06")
+            self.assertEqual(c06["status"], "missing")
+            self.assertEqual(c06["detail"], "surface_unverified:P_BRIDGE")
 
             # (b) Paquete offline contra el congelado ingame -> 2 INCONCLUSO.
             p_ingame_bad = Path(tmp) / "ingame_bad"
@@ -3982,7 +4028,9 @@ class SMapaOracleOfflineTests(unittest.TestCase):
             )
             self.assertEqual(old_eval.evaluate(pbad, repo_root=REPO_ROOT)["exit_code"], 0, "d92f798 da PASA")
 
-            # Variante: previo {101} sigue y el propio 202 desaparece -> PASA.
+            # Variante: previo {101} sigue y el propio 202 desaparece.  r8: el
+            # censo se fabrica al estilo r7 (solo ``id_n``, sin ``ref_n``), asi
+            # que no prueba identidad de sesion -> missing, nunca PASA.
             pok = base / "r6_04_healthy_identity"
             _build_synthetic_part(pok, git_head=self.real_git_head, probe_stamp=self.real_probe_stamp)
             rows_ok = f03_common.read_jsonl(pok / "samples" / "bridge.jsonl")
@@ -3999,9 +4047,15 @@ class SMapaOracleOfflineTests(unittest.TestCase):
                     _repack_read(res, u)
                     break
             _write_jsonl(pok / "samples" / "bridge.jsonl", rows_ok)
-            self.assertEqual(s_mapa_eval.evaluate(pok, repo_root=REPO_ROOT)["exit_code"], 0)
+            vok = s_mapa_eval.evaluate(pok, repo_root=REPO_ROOT)
+            self.assertEqual(vok["exit_code"], 2, vok)
+            c3ok = next(c for c in vok["checks"] if c["id"] == "MAP-03")
+            self.assertEqual(c3ok["status"], "missing")
+            self.assertEqual(c3ok["detail"], "cleanup_identity_unproven:V1")
 
-            # Variante: el propio 202 sigue en el censo posterior -> FALLA.
+            # Variante: el propio 202 sigue en el censo posterior.  r8: sin
+            # ``ref_n`` tampoco se puede probar; el exceso de uno solo no es
+            # FALLA -> missing.
             pleak = base / "r6_04_own_leaks"
             _build_synthetic_part(pleak, git_head=self.real_git_head, probe_stamp=self.real_probe_stamp)
             rows_leak = f03_common.read_jsonl(pleak / "samples" / "bridge.jsonl")
@@ -4020,13 +4074,10 @@ class SMapaOracleOfflineTests(unittest.TestCase):
                     break
             _write_jsonl(pleak / "samples" / "bridge.jsonl", rows_leak)
             vleak = s_mapa_eval.evaluate(pleak, repo_root=REPO_ROOT)
-            self.assertEqual(vleak["exit_code"], 1, vleak)
+            self.assertEqual(vleak["exit_code"], 2, vleak)
             c3l = next(c for c in vleak["checks"] if c["id"] == "MAP-03")
-            self.assertTrue(
-                c3l["detail"].startswith("cleanup_own_object_remains:V1:202")
-                or c3l["detail"].startswith("cleanup_count_mismatch:V1:1->2"),
-                c3l["detail"],
-            )
+            self.assertEqual(c3l["status"], "missing")
+            self.assertEqual(c3l["detail"], "cleanup_identity_unproven:V1")
 
     def test_r6_05_booleans_and_pground_request(self) -> None:
         """Punto 5: ray_hit_b booleano, hit_class coherente y P_GROUND pedida por la orden."""
@@ -4129,9 +4180,13 @@ class SMapaOracleOfflineTests(unittest.TestCase):
         self.assertEqual(float(pg_surf["terrain_y_m"]), 6.0)
         self.assertEqual(pg_surf["patch"]["diagonal"], "a-d")
         self.assertEqual(pg_surf["patch"]["roi_px"], [1767, 3379, 1782, 3394])
-        for sid in ("P_BRIDGE", "P_ROOF"):
-            self.assertIs(cert["surfaces"][sid]["world_verified"], False)
-            self.assertIn("hace falta un rayo", cert["surfaces"][sid]["verification_note"])
+        # r8: P_ROOF pasa a superficie medida con rayo; P_BRIDGE sigue sin
+        # verificar en el mundo hasta la sonda v6.
+        self.assertIs(cert["surfaces"]["P_ROOF"]["world_verified"], True)
+        self.assertEqual(cert["surfaces"]["P_ROOF"]["hit_class_id"], "Land_HouseBlock_1F1")
+        self.assertIn("v5", cert["surfaces"]["P_ROOF"]["verification_note"])
+        self.assertIs(cert["surfaces"]["P_BRIDGE"]["world_verified"], False)
+        self.assertIn("v6", cert["surfaces"]["P_BRIDGE"]["verification_note"])
 
     def test_r7_02_map03_ad_y_reproductores(self) -> None:
         """Punto 2: contacto contra la superficie a-d; honestos y el inverso."""
@@ -4264,8 +4319,8 @@ class SMapaOracleOfflineTests(unittest.TestCase):
             c3b = next(c for c in vbad["checks"] if c["id"] == "MAP-03")
             self.assertIn("cleanup_identity_lost:V1", c3b["detail"])
 
-            # GetID() == 0: la identidad se comprueba por multiconjunto.  El 0
-            # previo se conserva y el 0 propio desaparece -> PASA.
+            # GetID() == 0 sin ``ref_n``: la identidad de sesion no esta probada.
+            # r8: el multiconjunto de ``id_n`` ya no basta -> missing.
             pok = base / "r7_03_getid_cero_ok"
             _build_synthetic_part(pok, git_head=self.real_git_head, probe_stamp=self.real_probe_stamp)
             rows = f03_common.read_jsonl(pok / "samples" / "bridge.jsonl")
@@ -4282,9 +4337,14 @@ class SMapaOracleOfflineTests(unittest.TestCase):
                     _repack_read(res, u)
                     break
             _write_jsonl(pok / "samples" / "bridge.jsonl", rows)
-            self.assertEqual(s_mapa_eval.evaluate(pok, repo_root=REPO_ROOT)["exit_code"], 0)
+            vok = s_mapa_eval.evaluate(pok, repo_root=REPO_ROOT)
+            self.assertEqual(vok["exit_code"], 2, vok)
+            c3ok = next(c for c in vok["checks"] if c["id"] == "MAP-03")
+            self.assertEqual(c3ok["status"], "missing")
+            self.assertEqual(c3ok["detail"], "cleanup_identity_unproven:V1")
 
-            # GetID() == 0 que se queda: post {0} sin previo -> FALLA.
+            # GetID() == 0 que se queda: post {0} sin previo, recuentos 0->1.
+            # r8: es lo que da un censo post0 honesto -> missing, no FALLA.
             pleak = base / "r7_03_getid_cero_leak"
             _build_synthetic_part(pleak, git_head=self.real_git_head, probe_stamp=self.real_probe_stamp)
             rows = f03_common.read_jsonl(pleak / "samples" / "bridge.jsonl")
@@ -4299,13 +4359,10 @@ class SMapaOracleOfflineTests(unittest.TestCase):
                     break
             _write_jsonl(pleak / "samples" / "bridge.jsonl", rows)
             vleak = s_mapa_eval.evaluate(pleak, repo_root=REPO_ROOT)
-            self.assertEqual(vleak["exit_code"], 1, vleak)
+            self.assertEqual(vleak["exit_code"], 2, vleak)
             c3l = next(c for c in vleak["checks"] if c["id"] == "MAP-03")
-            self.assertTrue(
-                "cleanup_own_object_remains:V1:0" in c3l["detail"]
-                or "cleanup_count_mismatch:V1:0->1" in c3l["detail"],
-                c3l["detail"],
-            )
+            self.assertEqual(c3l["status"], "missing")
+            self.assertEqual(c3l["detail"], "cleanup_identity_unproven:V1")
 
     def test_r7_04_e1_registro_externo(self) -> None:
         """Punto 4: el registro externo de efectos caza el falso verde de E1."""
@@ -4556,6 +4613,513 @@ class SMapaOracleOfflineTests(unittest.TestCase):
         problems = _probe_c_problems(txt)
         self.assertEqual(problems, [], f"DSBX_QA_X_Map.c: {problems}")
         self.assertEqual(_strip_enforce_comments(txt).count("CreateObjectEx("), 1)
+
+    # =========================================================================
+    # Ronda 8 (24-nov): minironda sobre efe577a.  Punto 1, la fixture con lo
+    # medido; punto 2, la identidad por referencia de sesion; punto 3, MAP-06 y
+    # MAP-07 sobre la lectura de la propia corrida.
+    # =========================================================================
+    def _edit_place_read(self, pdir: Path, pid: str, fn) -> None:
+        rows = f03_common.read_jsonl(pdir / "samples" / "bridge.jsonl")
+        for _row, res, u in _iter_done_reads(rows):
+            if u["str"].get("point_id") == pid and "seq_pre_n" in u["num"]:
+                fn(u)
+                if u["rows"]:
+                    if all("ref_n" in r for r in u["rows"]):
+                        u["ncol"] = ["id_n", "ref_n"]
+                    else:
+                        u["ncol"] = ["id_n"]
+                    u["scol"] = ["phase_s"]
+                else:
+                    u["ncol"] = ["id_n"]
+                    u["scol"] = ["phase_s"]
+                _repack_read(res, u)
+                _write_jsonl(pdir / "samples" / "bridge.jsonl", rows)
+                return
+        self.fail(f"no hay colocacion done de {pid}")
+
+    def test_fx8_01_fixture_medida(self) -> None:
+        """Datos: la fixture r8 congela las lecturas medidas, no cotas sinteticas."""
+        fx = gate_core.read_json(FIXTURE_PATH)
+        cert = fx["certifying_capture"]
+        pg_op = cert["surfaces"]["P_GROUND"]["place_ground_op"]
+        pg_read = wire.unpack_payload(pg_op["result"]["read"])
+        self.assertAlmostEqual(float(pg_read["num"]["bbox_min_y_m"]), -0.0838766098022461, places=12)
+        self.assertAlmostEqual(float(pg_read["num"]["bbox_max_y_m"]), 0.9212318658828735, places=12)
+        self.assertAlmostEqual(float(pg_read["num"]["obs_y_m"]), 6.083876609802246, places=12)
+        self.assertAlmostEqual(float(pg_read["num"]["obs_surf_y_m"]), 6.0, places=12)
+        self.assertEqual(float(pg_read["num"]["req_x_m"]), 6656.25)
+        self.assertEqual(float(pg_read["num"]["req_z_m"]), 2658.75)
+        self.assertEqual(float(pg_read["num"]["terrain_y_m"]), 6.0)
+        self.assertEqual(float(pg_read["num"]["road_y_m"]), 6.0)
+
+        roof = cert["surfaces"]["P_ROOF"]
+        self.assertIs(roof["world_verified"], True)
+        self.assertEqual(float(roof["req_x_m"]), 6687.8505859375)
+        self.assertEqual(float(roof["req_z_m"]), 2624.51318359375)
+        self.assertAlmostEqual(float(roof["terrain_y_m"]), 4.016149520874023, places=12)
+        self.assertAlmostEqual(float(roof["road_y_m"]), 16.337371826171875, places=12)
+        self.assertEqual(float(roof["ray_hit_b"]), 1.0)
+        self.assertAlmostEqual(float(roof["hit_y_m"]), 16.333168029785156, places=12)
+        self.assertEqual(roof["hit_class_id"], "Land_HouseBlock_1F1")
+        self.assertIn("5842-:5847", roof["verification_note"])
+        roof_pt = next(p for p in fx["placement_points"] if p["point_id"] == "P_ROOF")
+        self.assertEqual(roof_pt["expected_hit_class_prefix"], "Land_House")
+        self.assertTrue(roof["hit_class_id"].startswith(roof_pt["expected_hit_class_prefix"]))
+        self.assertIs(roof_pt["world_verified"], True)
+
+        bridge = cert["surfaces"]["P_BRIDGE"]
+        self.assertIs(bridge["world_verified"], False)
+        self.assertIn("v6", bridge["verification_note"])
+        self.assertEqual(float(bridge["terrain_y_m"]), 46.12660217285156)
+        bridge_pt = next(p for p in fx["placement_points"] if p["point_id"] == "P_BRIDGE")
+        self.assertIn("v6", bridge_pt["verification_note"])
+        self.assertEqual(bridge_pt["expected_hit_class_prefix"], "Land_Bridge_")
+
+        # Comparacion con la fixture de efe577a: deja escrito que cambio y
+        # comprueba que no cambio nada fuera de lo medido.
+        old = json.loads(
+            _git_run(REPO_ROOT, "show", "efe577a:DayZSandbox_dev/qa/fixtures/s_mapa_puntos.json").stdout
+        )
+
+        def _walk(a, b, path=()):
+            if isinstance(a, dict) and isinstance(b, dict):
+                for k in sorted(set(a) | set(b)):
+                    if k not in a or k not in b:
+                        yield (path + (k,), a.get(k, "<ausente>"), b.get(k, "<ausente>"))
+                    else:
+                        yield from _walk(a[k], b[k], path + (k,))
+            elif isinstance(a, list) and isinstance(b, list):
+                for i in range(min(len(a), len(b))):
+                    yield from _walk(a[i], b[i], path + (i,))
+                if len(a) != len(b):
+                    yield (path + ("<len>",), len(a), len(b))
+            elif a != b:
+                yield (path, a, b)
+
+        changes = list(_walk(old, fx))
+
+        def _allowed(path: tuple) -> bool:
+            if path == ("accreditation", "certifying_capture_sha256"):
+                return True
+            if path[:3] == ("certifying_capture", "surfaces", "P_ROOF"):
+                return True
+            if path[:3] == ("certifying_capture", "surfaces", "P_BRIDGE"):
+                return path[-1:] == ("verification_note",)
+            if path[:4] == ("certifying_capture", "surfaces", "P_GROUND", "place_ground_op"):
+                return True
+            if path[:1] == ("placement_points",) and len(path) >= 2:
+                idx = path[1]
+                pts = old.get("placement_points") or []
+                if isinstance(idx, int) and idx < len(pts):
+                    pid = pts[idx].get("point_id")
+                    if pid == "P_BRIDGE":
+                        return path[-1:] == ("verification_note",)
+                    if pid == "P_ROOF":
+                        return True
+            return False
+
+        bad = [p for p, _o, _n in changes if not _allowed(p)]
+        self.assertEqual(bad, [], f"cambios fuera de lo medido: {bad}")
+        changed_paths = {p for p, _o, _n in changes}
+        self.assertIn(("certifying_capture", "surfaces", "P_ROOF", "world_verified"), changed_paths)
+        self.assertIn(("certifying_capture", "surfaces", "P_BRIDGE", "verification_note"), changed_paths)
+        self.assertIn(("accreditation", "certifying_capture_sha256"), changed_paths)
+
+    def test_fx8_01_caja_medida_vs_sintetica(self) -> None:
+        """Datos: la caja medida da PASA en MAP-03; la sintetica ±0,5 da FALLA."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pmed = Path(tmp) / "fx8_caja_medida"
+            _build_synthetic_part(pmed, git_head=self.real_git_head, probe_stamp=self.real_probe_stamp)
+            vmed = s_mapa_eval.evaluate(pmed, repo_root=REPO_ROOT)
+            self.assertEqual(vmed["exit_code"], 0, vmed)
+            c3 = next(c for c in vmed["checks"] if c["id"] == "MAP-03")
+            self.assertEqual(c3["status"], "pass")
+
+            psyn = Path(tmp) / "fx8_caja_sintetica"
+            _build_synthetic_part(psyn, git_head=self.real_git_head, probe_stamp=self.real_probe_stamp)
+
+            def fn(u):
+                u["num"]["bbox_min_y_m"] = -0.5
+                u["num"]["bbox_max_y_m"] = 0.5
+                # contacto 0 contra la superficie observada
+                u["num"]["obs_y_m"] = float(u["num"]["obs_surf_y_m"]) + 0.5
+
+            self._edit_place_read(psyn, "V1", fn)
+            vsyn = s_mapa_eval.evaluate(psyn, repo_root=REPO_ROOT)
+            self.assertEqual(vsyn["exit_code"], 1, vsyn)
+            c3s = next(c for c in vsyn["checks"] if c["id"] == "MAP-03")
+            self.assertEqual(c3s["status"], "fail")
+            self.assertTrue(c3s["detail"].startswith("box_witness_mismatch:V1"), c3s["detail"])
+
+    def test_r8_01_sol_getid_cero_sin_ref(self) -> None:
+        """(a) Sol: 0 previo y 0 propio sin ref_n -> missing, no PASA (efe577a: 0)."""
+        old_eval = _load_s_mapa_eval_at_commit("efe577a", "s_mapa_eval_old_r8_01a")
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "r8_01_sol"
+            _build_synthetic_part(pdir, git_head=self.real_git_head, probe_stamp=self.real_probe_stamp)
+
+            def fn(u):
+                u["num"]["ent_id_n"] = 0.0
+                u["num"]["pre_count_n"] = 1.0
+                u["num"]["post_count_n"] = 1.0
+                u["num"]["census_ids_b"] = 1.0
+                u["rows"] = [
+                    {"id_n": 0.0, "phase_s": "pre"},
+                    {"id_n": 0.0, "phase_s": "post"},
+                ]
+
+            self._edit_place_read(pdir, "V1", fn)
+            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(v["exit_code"], 2, v)
+            c3 = next(c for c in v["checks"] if c["id"] == "MAP-03")
+            self.assertEqual(c3["status"], "missing")
+            self.assertEqual(c3["detail"], "cleanup_identity_unproven:V1")
+            self.assertEqual(old_eval.evaluate(pdir, repo_root=REPO_ROOT)["exit_code"], 0)
+
+    def test_r8_01_colision_float32(self) -> None:
+        """(b) La colision medida de GetID en float32: FALLA por referencia."""
+        old_eval = _load_s_mapa_eval_at_commit("efe577a", "s_mapa_eval_old_r8_01b")
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            pcol = base / "r8_01_colision_ref"
+            _build_synthetic_part(pcol, git_head=self.real_git_head, probe_stamp=self.real_probe_stamp)
+
+            def fn_col(u):
+                u["num"]["ent_id_n"] = 654356928.0
+                u["num"]["pre_count_n"] = 1.0
+                u["num"]["post_count_n"] = 1.0
+                u["num"]["census_ids_b"] = 1.0
+                u["num"]["own_ref_n"] = 2.0
+                u["num"]["delete_frame_n"] = 100.0
+                u["num"]["post_frame_n"] = 101.0
+                u["rows"] = [
+                    {"id_n": 654356928.0, "ref_n": 1.0, "phase_s": "pre"},
+                    {"id_n": 654356928.0, "ref_n": 2.0, "phase_s": "post"},
+                ]
+
+            self._edit_place_read(pcol, "V1", fn_col)
+            vcol = s_mapa_eval.evaluate(pcol, repo_root=REPO_ROOT)
+            self.assertEqual(vcol["exit_code"], 1, vcol)
+            c3c = next(c for c in vcol["checks"] if c["id"] == "MAP-03")
+            self.assertTrue(
+                c3c["detail"].startswith("cleanup_identity_lost:V1")
+                or c3c["detail"].startswith("cleanup_own_object_remains:V1"),
+                c3c["detail"],
+            )
+            self.assertEqual(old_eval.evaluate(pcol, repo_root=REPO_ROOT)["exit_code"], 0)
+
+            pnor = base / "r8_01_colision_sin_ref"
+            _build_synthetic_part(pnor, git_head=self.real_git_head, probe_stamp=self.real_probe_stamp)
+
+            def fn_nor(u):
+                u["num"]["ent_id_n"] = 654356928.0
+                u["num"]["pre_count_n"] = 1.0
+                u["num"]["post_count_n"] = 1.0
+                u["num"]["census_ids_b"] = 1.0
+                u["num"]["own_ref_n"] = 2.0
+                u["num"]["delete_frame_n"] = 100.0
+                u["num"]["post_frame_n"] = 101.0
+                u["rows"] = [
+                    {"id_n": 654356928.0, "phase_s": "pre"},
+                    {"id_n": 654356928.0, "phase_s": "post"},
+                ]
+
+            self._edit_place_read(pnor, "V1", fn_nor)
+            vnor = s_mapa_eval.evaluate(pnor, repo_root=REPO_ROOT)
+            self.assertEqual(vnor["exit_code"], 2, vnor)
+            c3n = next(c for c in vnor["checks"] if c["id"] == "MAP-03")
+            self.assertEqual(c3n["status"], "missing")
+            self.assertEqual(c3n["detail"], "cleanup_identity_unproven:V1")
+            self.assertEqual(old_eval.evaluate(pnor, repo_root=REPO_ROOT)["exit_code"], 0)
+
+    def test_r8_01_post0_medido(self) -> None:
+        """(c) El censo del mismo frame del borrado (post0) -> missing, no FALLA."""
+        old_eval = _load_s_mapa_eval_at_commit("efe577a", "s_mapa_eval_old_r8_01c")
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "r8_01_post0"
+            _build_synthetic_part(pdir, git_head=self.real_git_head, probe_stamp=self.real_probe_stamp)
+
+            def fn(u):
+                u["num"]["ent_id_n"] = 654356928.0
+                u["num"]["pre_count_n"] = 0.0
+                u["num"]["post_count_n"] = 1.0
+                u["num"]["census_ids_b"] = 1.0
+                u["num"]["own_ref_n"] = 1.0
+                u["num"]["delete_frame_n"] = 100.0
+                u["num"]["post_frame_n"] = 100.0
+                u["rows"] = [{"id_n": 654356928.0, "ref_n": 1.0, "phase_s": "post"}]
+
+            self._edit_place_read(pdir, "V1", fn)
+            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(v["exit_code"], 2, v)
+            c3 = next(c for c in v["checks"] if c["id"] == "MAP-03")
+            self.assertEqual(c3["status"], "missing")
+            self.assertEqual(c3["detail"], "post_census_same_frame:V1")
+            vold = old_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(vold["exit_code"], 1, vold)
+            c3old = next(c for c in vold["checks"] if c["id"] == "MAP-03")
+            self.assertEqual(c3old["detail"], "cleanup_count_mismatch:V1:0->1")
+
+    def test_r8_01_controles(self) -> None:
+        """(d) Controles: post1 sano, propio restante y tres censos mal formados."""
+        old_eval = _load_s_mapa_eval_at_commit("efe577a", "s_mapa_eval_old_r8_01d")
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+
+            # post1 medido: propio fuera, sin previo, recuentos 0->0 -> PASA.
+            p1 = base / "r8_01_post1_ok"
+            _build_synthetic_part(p1, git_head=self.real_git_head, probe_stamp=self.real_probe_stamp)
+
+            def fn1(u):
+                u["num"]["ent_id_n"] = 654356928.0
+                u["num"]["pre_count_n"] = 0.0
+                u["num"]["post_count_n"] = 0.0
+                u["num"]["census_ids_b"] = 1.0
+                u["num"]["own_ref_n"] = 1.0
+                u["num"]["delete_frame_n"] = 100.0
+                u["num"]["post_frame_n"] = 101.0
+                u["rows"] = []
+
+            self._edit_place_read(p1, "V1", fn1)
+            self.assertEqual(s_mapa_eval.evaluate(p1, repo_root=REPO_ROOT)["exit_code"], 0)
+
+            # El propio en el post1 -> FALLA.
+            pown = base / "r8_01_post1_propio"
+            _build_synthetic_part(pown, git_head=self.real_git_head, probe_stamp=self.real_probe_stamp)
+
+            def fnown(u):
+                u["num"]["ent_id_n"] = 654356928.0
+                u["num"]["pre_count_n"] = 0.0
+                u["num"]["post_count_n"] = 1.0
+                u["num"]["census_ids_b"] = 1.0
+                u["num"]["own_ref_n"] = 1.0
+                u["num"]["delete_frame_n"] = 100.0
+                u["num"]["post_frame_n"] = 101.0
+                u["rows"] = [{"id_n": 654356928.0, "ref_n": 1.0, "phase_s": "post"}]
+
+            self._edit_place_read(pown, "V1", fnown)
+            vown = s_mapa_eval.evaluate(pown, repo_root=REPO_ROOT)
+            self.assertEqual(vown["exit_code"], 1, vown)
+            c3o = next(c for c in vown["checks"] if c["id"] == "MAP-03")
+            self.assertTrue(c3o["detail"].startswith("cleanup_own_object_remains:V1"), c3o["detail"])
+
+            # Un previo que se conserva -> PASA.
+            pkeep = base / "r8_01_previo_conservado"
+            _build_synthetic_part(pkeep, git_head=self.real_git_head, probe_stamp=self.real_probe_stamp)
+
+            def fnkeep(u):
+                u["num"]["ent_id_n"] = 654356928.0
+                u["num"]["pre_count_n"] = 1.0
+                u["num"]["post_count_n"] = 1.0
+                u["num"]["census_ids_b"] = 1.0
+                u["num"]["own_ref_n"] = 6.0
+                u["num"]["delete_frame_n"] = 100.0
+                u["num"]["post_frame_n"] = 101.0
+                u["rows"] = [
+                    {"id_n": 101.0, "ref_n": 5.0, "phase_s": "pre"},
+                    {"id_n": 101.0, "ref_n": 5.0, "phase_s": "post"},
+                ]
+
+            self._edit_place_read(pkeep, "V1", fnkeep)
+            self.assertEqual(s_mapa_eval.evaluate(pkeep, repo_root=REPO_ROOT)["exit_code"], 0)
+
+            # Tres censos mal formados: los tres FALLAN con el nuevo y el viejo
+            # los deja pasar (ignora ref_n, own_ref_n y los frames).
+            malformed = [
+                (
+                    "ref_repetida",
+                    {
+                        "own_ref_n": 6.0,
+                        "delete_frame_n": 100.0,
+                        "post_frame_n": 101.0,
+                        "pre_count_n": 2.0,
+                        "post_count_n": 2.0,
+                        "rows": [
+                            {"id_n": 101.0, "ref_n": 5.0, "phase_s": "pre"},
+                            {"id_n": 102.0, "ref_n": 5.0, "phase_s": "pre"},
+                            {"id_n": 101.0, "ref_n": 6.0, "phase_s": "post"},
+                            {"id_n": 102.0, "ref_n": 7.0, "phase_s": "post"},
+                        ],
+                    },
+                    "invalid_census_identity:V1",
+                ),
+                (
+                    "own_en_pre",
+                    {
+                        "own_ref_n": 1.0,
+                        "delete_frame_n": 100.0,
+                        "post_frame_n": 101.0,
+                        "pre_count_n": 1.0,
+                        "post_count_n": 1.0,
+                        "rows": [
+                            {"id_n": 101.0, "ref_n": 1.0, "phase_s": "pre"},
+                            {"id_n": 101.0, "ref_n": 1.0, "phase_s": "post"},
+                        ],
+                    },
+                    "invalid_census_identity:V1",
+                ),
+                (
+                    "post_antes_de_delete",
+                    {
+                        "own_ref_n": 6.0,
+                        "delete_frame_n": 100.0,
+                        "post_frame_n": 99.0,
+                        "pre_count_n": 1.0,
+                        "post_count_n": 1.0,
+                        "rows": [
+                            {"id_n": 101.0, "ref_n": 5.0, "phase_s": "pre"},
+                            {"id_n": 101.0, "ref_n": 5.0, "phase_s": "post"},
+                        ],
+                    },
+                    "post_census_before_delete:V1",
+                ),
+            ]
+            for name, spec, expected in malformed:
+                pdir = base / f"r8_01_{name}"
+                _build_synthetic_part(pdir, git_head=self.real_git_head, probe_stamp=self.real_probe_stamp)
+
+                def fnm(u, spec=spec):
+                    u["num"]["ent_id_n"] = 654356928.0
+                    u["num"]["census_ids_b"] = 1.0
+                    for k, v in spec.items():
+                        if k == "rows":
+                            u["rows"] = v
+                        else:
+                            u["num"][k] = v
+
+                self._edit_place_read(pdir, "V1", fnm)
+                v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+                self.assertEqual(v["exit_code"], 1, (name, v))
+                c3 = next(c for c in v["checks"] if c["id"] == "MAP-03")
+                self.assertEqual(c3["detail"], expected, (name, c3["detail"]))
+                self.assertEqual(
+                    old_eval.evaluate(pdir, repo_root=REPO_ROOT)["exit_code"], 0, name
+                )
+
+    def test_r8_02_sol_puente_050(self) -> None:
+        """(a) Sol: el puente 0,50 m mas bajo, con clase y rechazo, en offline: PASA."""
+        old_eval = _load_s_mapa_eval_at_commit("efe577a", "s_mapa_eval_old_r8_02a")
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "r8_02_sol_puente"
+            _build_synthetic_part(pdir, git_head=self.real_git_head, probe_stamp=self.real_probe_stamp)
+
+            def fn(u):
+                t = float(u["num"]["terrain_y_m"])
+                u["num"]["road_y_m"] = t + 5.00
+                u["num"]["hit_y_m"] = t + 5.00
+                u["num"]["ray_hit_b"] = 1.0
+
+            self._edit_place_read(pdir, "P_BRIDGE", fn)
+            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(v["exit_code"], 0, v)
+            self.assertTrue(all(c["status"] == "pass" for c in v["checks"]), v)
+            vold = old_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(vold["exit_code"], 1, vold)
+            c6old = next(c for c in vold["checks"] if c["id"] == "MAP-06")
+            self.assertEqual(c6old["detail"], "surface_witness_mismatch:P_BRIDGE")
+
+            # Control: el mutante elevated_not_rejected sigue con MAP-06 y
+            # MAP-07 en FALLA y nada mas fuera de PASA.
+            pmut = Path(tmp) / "r8_02_mutante"
+            _build_synthetic_part(
+                pmut,
+                git_head=self.real_git_head,
+                probe_stamp=self.real_probe_stamp,
+                mutant="elevated_not_rejected",
+            )
+            vmut = s_mapa_eval.evaluate(pmut, repo_root=REPO_ROOT)
+            self.assertEqual(vmut["exit_code"], 1, vmut)
+            by_id = {c["id"]: c for c in vmut["checks"]}
+            self.assertEqual(by_id["MAP-06"]["status"], "fail")
+            self.assertEqual(by_id["MAP-07"]["status"], "fail")
+            for cid, c in by_id.items():
+                if cid not in ("MAP-06", "MAP-07"):
+                    self.assertEqual(c["status"], "pass", (cid, c))
+
+            # Control: en el tejado medido, 0,50 m mas bajo da FALLA del testigo.
+            proof = Path(tmp) / "r8_02_tejado_050"
+            _build_synthetic_part(proof, git_head=self.real_git_head, probe_stamp=self.real_probe_stamp)
+
+            def fn_roof(u):
+                u["num"]["hit_y_m"] = float(u["num"]["hit_y_m"]) - 0.50
+
+            self._edit_place_read(proof, "P_ROOF", fn_roof)
+            vproof = s_mapa_eval.evaluate(proof, repo_root=REPO_ROOT)
+            self.assertEqual(vproof["exit_code"], 1, vproof)
+            c7 = next(c for c in vproof["checks"] if c["id"] == "MAP-07")
+            self.assertEqual(c7["detail"], "surface_witness_mismatch:P_ROOF")
+
+    def test_r8_02_solo_carretera(self) -> None:
+        """(b) Solo la carretera acredita D3; el rayo sin impacto no bloquea en offline."""
+        old_eval = _load_s_mapa_eval_at_commit("efe577a", "s_mapa_eval_old_r8_02b")
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "r8_02_solo_carretera"
+            _build_synthetic_part(pdir, git_head=self.real_git_head, probe_stamp=self.real_probe_stamp)
+
+            def fn(u):
+                t = float(u["num"]["terrain_y_m"])
+                u["num"]["road_y_m"] = t + 5.50
+                u["num"]["ray_hit_b"] = 0.0
+                u["num"]["hit_y_m"] = 0.0
+                u["str"]["hit_class_id"] = ""
+
+            self._edit_place_read(pdir, "P_BRIDGE", fn)
+            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(v["exit_code"], 0, v)
+            self.assertEqual(old_eval.evaluate(pdir, repo_root=REPO_ROOT)["exit_code"], 2)
+
+    def test_r8_02_motor_medido(self) -> None:
+        """(c) El motor medido en (13210; 4200) da INCONCLUSO con el punto."""
+        old_eval = _load_s_mapa_eval_at_commit("efe577a", "s_mapa_eval_old_r8_02c")
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "r8_02_motor_medido"
+            _build_synthetic_part(pdir, git_head=self.real_git_head, probe_stamp=self.real_probe_stamp)
+
+            def fn(u):
+                u["num"]["terrain_y_m"] = 46.12660217285156
+                u["num"]["road_y_m"] = 46.12660217285156
+                u["num"]["ray_hit_b"] = 0.0
+                u["num"]["hit_y_m"] = 0.0
+                u["str"]["hit_class_id"] = ""
+
+            self._edit_place_read(pdir, "P_BRIDGE", fn)
+            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(v["exit_code"], 2, v)
+            self.assertEqual(v["reasons"], ["fixture_surface_mismatch:P_BRIDGE"])
+            vold = old_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(vold["exit_code"], 2, vold)
+            self.assertEqual(vold["reasons"], ["fixture_surface_mismatch"])
+
+    def test_r8_02_diag_sin_verificar(self) -> None:
+        """(d) Una corrida diag honesta con P_BRIDGE sin verificar -> missing."""
+        old_eval = _load_s_mapa_eval_at_commit("efe577a", "s_mapa_eval_old_r8_02d")
+        frozen = gate_core.read_json(FIXTURE_PATH)
+        frozen_ingame = copy.deepcopy(frozen)
+        frozen_ingame["accreditation"]["accredited_ingame"] = True
+        frozen_ingame["certifying_capture"]["certifying_build"] = "diag"
+        frozen_ingame["certifying_capture"]["certifying_hello"]["build"] = "diag"
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "r8_02_diag"
+            _build_synthetic_part(
+                pdir,
+                git_head=self.real_git_head,
+                probe_stamp=self.real_probe_stamp,
+                build="diag",
+                custom_fixture=frozen_ingame,
+            )
+            with mock.patch.object(
+                s_mapa_eval, "_load_frozen_fixture", return_value=copy.deepcopy(frozen_ingame)
+            ):
+                v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(v["exit_code"], 2, v)
+            by_id = {c["id"]: c for c in v["checks"]}
+            self.assertEqual(by_id["MAP-06"]["status"], "missing")
+            self.assertEqual(by_id["MAP-06"]["detail"], "surface_unverified:P_BRIDGE")
+            for cid, c in by_id.items():
+                if cid != "MAP-06":
+                    self.assertEqual(c["status"], "pass", (cid, c))
+            self.assertEqual(old_eval.evaluate(pdir, repo_root=REPO_ROOT)["exit_code"], 0)
 
 
 if __name__ == "__main__":

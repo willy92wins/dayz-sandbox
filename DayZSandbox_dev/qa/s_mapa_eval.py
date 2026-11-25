@@ -2136,32 +2136,27 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
             if not _is_finite_num(pl_op["read"]["num"].get(nk_k)):
                 return _inconclusive(f"missing_place_num:{nk_k}")
 
-    # Verificar que en P_BRIDGE y P_ROOF el mundo presenta geometria elevada.
-    # r7: esas dos superficies llevan SurfaceY medido pero su cota elevada no se
-    # ha verificado en el mundo (hace falta un rayo).  Para ellas basta la
-    # evidencia de impacto elevado declarada (ray_hit_b == 1 y clase de impacto).
+    # Enmienda 24-nov, punto 1: D3 se decide con la lectura de la propia
+    # corrida, este o no verificada la superficie.  En P_BRIDGE (MAP-06) vale la
+    # rama de la carretera (brief:220); en P_ROOF (MAP-07), el rayo con clase
+    # (brief:221).  Si la lectura no es elevada, toda la parte es INCONCLUSO con
+    # el punto (brief:209).
     b_num = pbridge_op["read"]["num"]
     b_hit_cls = pbridge_op["read"]["str"]["hit_class_id"]
-    b_verified = cert_cap["surfaces"]["P_BRIDGE"].get("world_verified") is not False
-    if b_verified:
-        b_elevated = (float(b_num["road_y_m"]) - float(b_num["terrain_y_m"]) > 0.25) or (
-            float(b_num["ray_hit_b"]) == 1.0 and float(b_num["hit_y_m"]) - float(b_num["terrain_y_m"]) > 0.25
-        )
-    else:
-        b_elevated = float(b_num["ray_hit_b"]) == 1.0 and b_hit_cls != ""
+    b_elevated = (float(b_num["road_y_m"]) - float(b_num["terrain_y_m"]) > 0.25) or (
+        float(b_num["ray_hit_b"]) == 1.0 and float(b_num["hit_y_m"]) - float(b_num["terrain_y_m"]) > 0.25
+    )
+    if not b_elevated:
+        return _inconclusive("fixture_surface_mismatch:P_BRIDGE")
     r_num = proof_op["read"]["num"]
     r_hit_cls = proof_op["read"]["str"]["hit_class_id"]
-    r_verified = cert_cap["surfaces"]["P_ROOF"].get("world_verified") is not False
-    if r_verified:
-        r_elevated = (
-            float(r_num["ray_hit_b"]) == 1.0
-            and float(r_num["hit_y_m"]) - float(r_num["terrain_y_m"]) > 0.25
-            and r_hit_cls != ""
-        )
-    else:
-        r_elevated = float(r_num["ray_hit_b"]) == 1.0 and r_hit_cls != ""
-    if not b_elevated or not r_elevated:
-        return _inconclusive("fixture_surface_mismatch")
+    r_elevated = (
+        float(r_num["ray_hit_b"]) == 1.0
+        and float(r_num["hit_y_m"]) - float(r_num["terrain_y_m"]) > 0.25
+        and r_hit_cls != ""
+    )
+    if not r_elevated:
+        return _inconclusive("fixture_surface_mismatch:P_ROOF")
 
     checks_out: list[dict[str, str]] = []
     metrics_out: dict[str, object] = {
@@ -2556,18 +2551,17 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
             exact_vals[ck] = cval
         if not counters_ok:
             break
-        if exact_vals["pre_count_n"] != exact_vals["post_count_n"]:
-            counters_ok = False
-            counters_detail = f"cleanup_count_mismatch:{cpid}:{exact_vals['pre_count_n']}->{exact_vals['post_count_n']}"
-            break
-        # Sol 3 (r7): la limpieza solo da PASA con censo por identidad.  Sin
-        # evidencia del censo el resultado es ``missing``, nunca PASA.  La
-        # identidad se comprueba por multiconjunto: el censo previo debe
-        # conservarse exactamente y el objeto propio (creado despues del censo
-        # previo) tiene que desaparecer, aunque ``GetID()`` devuelva 0
-        # (brief:113): la multiplicidad distingue un 0 propio de un 0 previo.
+
+        # Enmienda 24-nov, punto 3: la identidad de un objeto del censo es una
+        # referencia de sesion (``ref_n``), no ``GetID`` (que colisiona por
+        # encima de 2^24 en float32).  ``read.nk`` lleva ``own_ref_n``,
+        # ``delete_frame_n``, ``post_frame_n`` y ``census_ids_b``; las filas
+        # llevan ``id_n``, ``ref_n`` y ``phase_s``.  Una orden que crea solo da
+        # PASA con identidad de sesion y con el censo de un frame posterior al
+        # borrado (post1); con el censo del mismo frame es INCONCLUSO.
+        cnum = cop["read"]["num"]
         census_rows = cop["read"].get("rows") or []
-        marker = cop["read"]["num"].get("census_ids_b")
+        marker = cnum.get("census_ids_b")
         has_census = False
         if marker is not None:
             if marker not in (0.0, 1.0):
@@ -2576,51 +2570,147 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
                 break
             if marker == 1.0:
                 has_census = True
-        pre_ids: list[int] = []
-        post_ids: list[int] = []
-        for crow in census_rows:
-            if not isinstance(crow, dict) or "id_n" not in crow or "phase_s" not in crow:
-                counters_ok = False
-                counters_detail = f"invalid_census_row:{cpid}"
-                break
-            id_val = _exact_int(crow.get("id_n"))
-            phase = crow.get("phase_s")
-            if id_val is None or id_val < 0 or phase not in ("pre", "post"):
-                counters_ok = False
-                counters_detail = f"invalid_census_identity:{cpid}"
-                break
+        if census_rows:
             has_census = True
-            if phase == "pre":
-                pre_ids.append(id_val)
-            else:
-                post_ids.append(id_val)
-        if not counters_ok:
-            break
         if not has_census:
             map03_ok = False
             map03_status = "missing"
             map03_detail = f"cleanup_census_missing:{cpid}"
             break
+
+        def _opt_int(name: str) -> tuple[int | None, bool]:
+            if name not in cnum:
+                return (None, False)
+            return (_exact_int(cnum.get(name)), True)
+
+        own_ref, own_present = _opt_int("own_ref_n")
+        del_frame, del_present = _opt_int("delete_frame_n")
+        post_frame, post_present = _opt_int("post_frame_n")
+
+        malformed = False
+        if own_present and (own_ref is None or own_ref < 0):
+            malformed = True
+        if del_present and (del_frame is None or del_frame < 0):
+            malformed = True
+        if post_present and (post_frame is None or post_frame < 0):
+            malformed = True
+        pre_refs: list[int] = []
+        post_refs: list[int] = []
+        pre_ids: list[int] = []
+        post_ids: list[int] = []
+        seen_pre_ref: set[int] = set()
+        seen_post_ref: set[int] = set()
+        rows_all_ref = True
+        if not malformed:
+            for crow in census_rows:
+                if not isinstance(crow, dict) or "id_n" not in crow or "phase_s" not in crow:
+                    malformed = True
+                    break
+                id_val = _exact_int(crow.get("id_n"))
+                phase = crow.get("phase_s")
+                if id_val is None or id_val < 0 or phase not in ("pre", "post"):
+                    malformed = True
+                    break
+                if "ref_n" not in crow:
+                    rows_all_ref = False
+                else:
+                    ref_val = _exact_int(crow.get("ref_n"))
+                    if ref_val is None or ref_val < 1:
+                        malformed = True
+                        break
+                    if phase == "pre":
+                        if ref_val in seen_pre_ref:
+                            malformed = True
+                            break
+                        seen_pre_ref.add(ref_val)
+                        pre_refs.append(ref_val)
+                    else:
+                        if ref_val in seen_post_ref:
+                            malformed = True
+                            break
+                        seen_post_ref.add(ref_val)
+                        post_refs.append(ref_val)
+                if phase == "pre":
+                    pre_ids.append(id_val)
+                else:
+                    post_ids.append(id_val)
+        if not malformed and own_present and own_ref is not None and own_ref in seen_pre_ref:
+            malformed = True
+        if malformed:
+            counters_ok = False
+            counters_detail = f"invalid_census_identity:{cpid}"
+            break
+
         if len(pre_ids) != exact_vals["pre_count_n"] or len(post_ids) != exact_vals["post_count_n"]:
             counters_ok = False
             counters_detail = f"census_identity_count_mismatch:{cpid}"
             break
-        pre_c = Counter(pre_ids)
-        post_c = Counter(post_ids)
+
+        # Comparacion por referencia si todas las filas la llevan; si no, por
+        # ``id_n`` (formato de la r7).
+        use_refs = bool(census_rows) and rows_all_ref
+        pre_c = Counter(pre_refs if use_refs else pre_ids)
+        post_c = Counter(post_refs if use_refs else post_ids)
         if pre_c - post_c:
             counters_ok = False
             counters_detail = f"cleanup_identity_lost:{cpid}"
             break
-        extra = post_c - pre_c
-        if extra:
-            own_id = exact_vals["ent_id_n"]
-            if own_id in extra:
-                counters_ok = False
-                counters_detail = f"cleanup_own_object_remains:{cpid}:{own_id}"
-                break
+        if exact_vals["post_count_n"] < exact_vals["pre_count_n"]:
             counters_ok = False
-            counters_detail = f"cleanup_leaked_object:{cpid}:{sorted(extra.elements())}"
+            counters_detail = f"cleanup_count_mismatch:{cpid}:{exact_vals['pre_count_n']}->{exact_vals['post_count_n']}"
             break
+
+        has_creation = exact_vals["seq_post_n"] == exact_vals["seq_pre_n"] + 1
+        if not has_creation:
+            # Sin creacion: ``pre`` y ``post`` iguales (por referencia si la hay;
+            # si no, por ``id_n``).  Un objeto de mas es un resto ajeno.
+            extra = post_c - pre_c
+            if extra:
+                counters_ok = False
+                counters_detail = f"cleanup_leaked_object:{cpid}:{sorted(extra.elements())}"
+                break
+        else:
+            session_identity = (
+                own_present
+                and own_ref is not None
+                and own_ref >= 1
+                and del_present
+                and del_frame is not None
+                and post_present
+                and post_frame is not None
+                and rows_all_ref
+            )
+            if not session_identity:
+                if exact_vals["post_count_n"] > exact_vals["pre_count_n"] + 1:
+                    counters_ok = False
+                    counters_detail = f"cleanup_count_mismatch:{cpid}:{exact_vals['pre_count_n']}->{exact_vals['post_count_n']}"
+                    break
+                map03_ok = False
+                map03_status = "missing"
+                map03_detail = f"cleanup_identity_unproven:{cpid}"
+                break
+            if post_frame < del_frame:
+                counters_ok = False
+                counters_detail = f"post_census_before_delete:{cpid}"
+                break
+            if post_frame == del_frame:
+                map03_ok = False
+                map03_status = "missing"
+                map03_detail = f"post_census_same_frame:{cpid}"
+                break
+            if own_ref in post_refs:
+                counters_ok = False
+                counters_detail = f"cleanup_own_object_remains:{cpid}:{own_ref}"
+                break
+            leaked = [r for r in post_refs if r not in seen_pre_ref]
+            if leaked:
+                counters_ok = False
+                counters_detail = f"cleanup_leaked_object:{cpid}:{sorted(leaked)}"
+                break
+            if exact_vals["pre_count_n"] != exact_vals["post_count_n"]:
+                counters_ok = False
+                counters_detail = f"cleanup_count_mismatch:{cpid}:{exact_vals['pre_count_n']}->{exact_vals['post_count_n']}"
+                break
         if prev_post is not None and exact_vals["seq_pre_n"] != prev_post:
             counters_ok = False
             counters_detail = f"spawn_seq_not_continuous:{cpid}:{exact_vals['seq_pre_n']}!={prev_post}"
@@ -3053,7 +3143,7 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
         cap_surf: dict,
         expect_reason: str,
         require_elevated: bool,
-    ) -> tuple[bool, str]:
+    ) -> tuple[str, str]:
         n_str = neg_op["read"]["str"]
         n_num = neg_op["read"]["num"]
         n_args = neg_op["args"]
@@ -3061,61 +3151,57 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
         arg_req_z = n_args["num"].get("req_z_m")
         arg_class = n_args["str"].get("class_id")
         if not (_is_finite_num(arg_req_x) and _is_finite_num(arg_req_z)):
-            return (False, f"missing_req_args:{neg_id}")
+            return ("fail", f"missing_req_args:{neg_id}")
         req_x = float(arg_req_x)
         req_z = float(arg_req_z)
         if not (_same_num(n_num.get("req_x_m"), req_x, 1e-6) and _same_num(n_num.get("req_z_m"), req_z, 1e-6)):
-            return (False, f"req_echo_mismatch:{neg_id}")
+            return ("fail", f"req_echo_mismatch:{neg_id}")
         if not isinstance(arg_class, str) or arg_class == "":
-            return (False, f"missing_class_args:{neg_id}")
+            return ("fail", f"missing_class_args:{neg_id}")
         if arg_class != CONTRACT_CLASS:
-            return (False, f"wrong_contract_class_args:{neg_id}:{arg_class}")
+            return ("fail", f"wrong_contract_class_args:{neg_id}:{arg_class}")
         if n_str.get("point_id") != neg_id:
-            return (False, f"point_mismatch:{neg_id}")
+            return ("fail", f"point_mismatch:{neg_id}")
 
         # r7 Sol MENOR 5: booleanos exactos en {0,1} antes de cualquier
         # predicado de elevacion.
         for bkey, bval in n_num.items():
             if isinstance(bkey, str) and bkey.endswith("_b"):
                 if not (bval == 0.0 or bval == 1.0):
-                    return (False, f"non_boolean:{neg_id}:{bkey}")
+                    return ("fail", f"non_boolean:{neg_id}:{bkey}")
 
-        # La superficie de la captura certificada es el testigo independiente:
-        # las lecturas de la corrida tienen que coincidir con ella.
-        if not (
-            _same_num(req_x, float(cap_surf["req_x_m"]), 1e-3)
-            and _same_num(req_z, float(cap_surf["req_z_m"]), 1e-3)
-            and _same_num(n_num.get("terrain_y_m"), float(cap_surf["terrain_y_m"]), 0.05)
-            and _same_num(n_num.get("road_y_m"), float(cap_surf["road_y_m"]), 0.05)
-            and n_num.get("ray_hit_b") == float(cap_surf["ray_hit_b"])
-            and _same_num(n_num.get("hit_y_m"), float(cap_surf["hit_y_m"]), 0.05)
-        ):
-            return (False, f"surface_witness_mismatch:{neg_id}")
-        if n_str.get("hit_class_id", "") != cap_surf["hit_class_id"]:
-            return (False, f"hit_class_witness_mismatch:{neg_id}")
+        verified = cap_surf.get("world_verified") is not False
+        if verified:
+            # Superficie medida: el testigo de hoy, sin cambios.
+            if not (
+                _same_num(req_x, float(cap_surf["req_x_m"]), 1e-3)
+                and _same_num(req_z, float(cap_surf["req_z_m"]), 1e-3)
+                and _same_num(n_num.get("terrain_y_m"), float(cap_surf["terrain_y_m"]), 0.05)
+                and _same_num(n_num.get("road_y_m"), float(cap_surf["road_y_m"]), 0.05)
+                and n_num.get("ray_hit_b") == float(cap_surf["ray_hit_b"])
+                and _same_num(n_num.get("hit_y_m"), float(cap_surf["hit_y_m"]), 0.05)
+            ):
+                return ("fail", f"surface_witness_mismatch:{neg_id}")
+            if n_str.get("hit_class_id", "") != cap_surf["hit_class_id"]:
+                return ("fail", f"hit_class_witness_mismatch:{neg_id}")
 
-        cap_t_y = float(cap_surf["terrain_y_m"])
-        cap_r_y = float(cap_surf["road_y_m"])
-        cap_ray = float(cap_surf["ray_hit_b"])
-        cap_h_y = float(cap_surf["hit_y_m"])
-        if require_elevated and cap_surf.get("world_verified") is False:
-            # r7: superficie declarada no verificada en el mundo; se exige la
-            # evidencia de impacto elevado, no la coherencia de alturas.
-            if cap_ray != 1.0 or cap_surf["hit_class_id"] == "":
-                return (False, f"fixture_surface_mismatch:{neg_id}")
-        elif require_elevated:
-            cap_elevated = (cap_r_y - cap_t_y > 0.25) or (cap_ray == 1.0 and cap_h_y - cap_t_y > 0.25)
-            if not cap_elevated:
-                return (False, f"fixture_surface_mismatch:{neg_id}")
-        else:
-            if not (req_x < 0.0 or req_x > 15360.0 or req_z < 0.0 or req_z > 15360.0):
-                return (False, f"out_of_map_check_failed:{neg_id}")
+            cap_t_y = float(cap_surf["terrain_y_m"])
+            cap_r_y = float(cap_surf["road_y_m"])
+            cap_ray = float(cap_surf["ray_hit_b"])
+            cap_h_y = float(cap_surf["hit_y_m"])
+            if require_elevated:
+                cap_elevated = (cap_r_y - cap_t_y > 0.25) or (cap_ray == 1.0 and cap_h_y - cap_t_y > 0.25)
+                if not cap_elevated:
+                    return ("fail", f"fixture_surface_mismatch:{neg_id}")
+            else:
+                if not (req_x < 0.0 or req_x > 15360.0 or req_z < 0.0 or req_z > 15360.0):
+                    return ("fail", f"out_of_map_check_failed:{neg_id}")
 
         vals = {}
         for nk in ("seq_pre_n", "seq_post_n", "ent_id_n", "pre_count_n", "post_count_n"):
             iv = _exact_int(n_num.get(nk))
             if iv is None or iv < 0:
-                return (False, f"non_exact_counter:{neg_id}:{nk}")
+                return ("fail", f"non_exact_counter:{neg_id}:{nk}")
             vals[nk] = iv
         if not (
             vals["seq_post_n"] == vals["seq_pre_n"]
@@ -3123,23 +3209,32 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
             and vals["ent_id_n"] == 0
             and vals["post_count_n"] == vals["pre_count_n"]
         ):
-            return (False, f"spawned_on_reject:{neg_id}")
+            return ("fail", f"spawned_on_reject:{neg_id}")
         if n_str.get("decision_id") != "rejected" or n_str.get("reject_reason_id") != expect_reason:
-            return (False, f"reason_failed:{neg_id}:{n_str.get('decision_id')}:{n_str.get('reject_reason_id')}")
-        return (True, "ok")
+            return ("fail", f"reason_failed:{neg_id}:{n_str.get('decision_id')}:{n_str.get('reject_reason_id')}")
+        if not verified:
+            # Enmienda punto 1: superficie sin verificar.  Sin testigo de
+            # alturas, clase ni prefijo; un rechazo correcto solo acredita en
+            # offline.  En diag/retail es INCONCLUSO, nunca PASA.
+            if build == "offline":
+                return ("pass", "ok")
+            return ("missing", f"surface_unverified:{neg_id}")
+        return ("pass", "ok")
 
-    map05_ok, map05_detail = _place_negative("P_OUT", pout_op, cert_cap["surfaces"]["P_OUT"], "out_of_map", False)
-    checks_out.append({"id": "MAP-05", "status": "pass" if map05_ok else "fail", "detail": map05_detail})
+    map05_status, map05_detail = _place_negative(
+        "P_OUT", pout_op, cert_cap["surfaces"]["P_OUT"], "out_of_map", False
+    )
+    checks_out.append({"id": "MAP-05", "status": map05_status, "detail": map05_detail})
 
-    map06_ok, map06_detail = _place_negative(
+    map06_status, map06_detail = _place_negative(
         "P_BRIDGE", pbridge_op, cert_cap["surfaces"]["P_BRIDGE"], "elevated_surface", True
     )
-    checks_out.append({"id": "MAP-06", "status": "pass" if map06_ok else "fail", "detail": map06_detail})
+    checks_out.append({"id": "MAP-06", "status": map06_status, "detail": map06_detail})
 
-    map07_ok, map07_detail = _place_negative(
+    map07_status, map07_detail = _place_negative(
         "P_ROOF", proof_op, cert_cap["surfaces"]["P_ROOF"], "elevated_surface", True
     )
-    checks_out.append({"id": "MAP-07", "status": "pass" if map07_ok else "fail", "detail": map07_detail})
+    checks_out.append({"id": "MAP-07", "status": map07_status, "detail": map07_detail})
 
     fail_ids = [c["id"] for c in checks_out if c["status"] == "fail"]
     missing_ids = [c["id"] for c in checks_out if c["status"] == "missing"]

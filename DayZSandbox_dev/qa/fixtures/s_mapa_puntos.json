@@ -2,7 +2,7 @@
   "accreditation": {
     "accredited_ingame": true,
     "accredited_offline": true,
-    "certifying_capture_sha256": "b52d55d3470007dd36890911370174a297a9c4fcfd5aa0c98cbf76bfc65225a1",
+    "certifying_capture_sha256": "6ae6dbe7cc121b0631eb31bd0e0d2766505df412508663a14865ace11615bc32",
     "certifying_evidence_relpath": "samples/s_mapa_certifying_capture.json",
     "certifying_probe_stamp": "f041c0eddb6930af",
     "height_px": 4096,
@@ -26488,7 +26488,7 @@
         "req_z_m": 4200.0,
         "road_y_m": 51.62660217285156,
         "terrain_y_m": 46.12660217285156,
-        "verification_note": "no verificado en el mundo: hace falta un rayo",
+        "verification_note": "no verificado en el mundo: hace falta un rayo; sin puente en este XZ (sonda v4 y v5); punto y clase, pendientes de la sonda v6",
         "world_verified": false
       },
       "P_GROUND": {
@@ -27603,10 +27603,10 @@
                 1.0,
                 0.0,
                 6656.25,
-                6.5,
+                6.083876609802246,
                 2658.75,
-                -0.5,
-                0.5,
+                -0.0838766098022461,
+                0.9212318658828735,
                 6.0,
                 0.0,
                 0.0,
@@ -27750,8 +27750,8 @@
         "world_verified": true
       },
       "P_ROOF": {
-        "hit_class_id": "Land_House_2W01",
-        "hit_y_m": 14.736665725708008,
+        "hit_class_id": "Land_HouseBlock_1F1",
+        "hit_y_m": 16.333168029785156,
         "place_ground_op": {
           "order": {
             "args": {
@@ -27762,8 +27762,8 @@
                 "req_z_m"
               ],
               "nv": [
-                6680.0,
-                2628.0
+                6687.8505859375,
+                2624.51318359375
               ],
               "rows": 0,
               "scell": [],
@@ -27807,12 +27807,12 @@
                 "frame"
               ],
               "nv": [
-                6680.0,
-                2628.0,
-                5.986665725708008,
-                5.986665725708008,
+                6687.8505859375,
+                2624.51318359375,
+                4.016149520874023,
+                16.337371826171875,
                 1.0,
-                14.736665725708008,
+                16.333168029785156,
                 0.0,
                 0.0,
                 0.0,
@@ -27841,7 +27841,7 @@
                 "P_ROOF",
                 "rejected",
                 "elevated_surface",
-                "Land_House_2W01",
+                "Land_HouseBlock_1F1",
                 ""
               ]
             },
@@ -27850,12 +27850,12 @@
           }
         },
         "ray_hit_b": 1.0,
-        "req_x_m": 6680.0,
-        "req_z_m": 2628.0,
-        "road_y_m": 5.986665725708008,
-        "terrain_y_m": 5.986665725708008,
-        "verification_note": "no verificado en el mundo: hace falta un rayo",
-        "world_verified": false
+        "req_x_m": 6687.8505859375,
+        "req_z_m": 2624.51318359375,
+        "road_y_m": 16.337371826171875,
+        "terrain_y_m": 4.016149520874023,
+        "verification_note": "medido con rayo: sonda combinada v5, srv :5842-:5847",
+        "world_verified": true
       }
     },
     "width_px": 4096,
@@ -27893,20 +27893,20 @@
       "surface_kind": "bridge",
       "u_px": 3522.6667,
       "v_px": 2976.0,
-      "verification_note": "no verificado en el mundo: hace falta un rayo",
+      "verification_note": "no verificado en el mundo: hace falta un rayo; sin puente en este XZ (sonda v4 y v5); punto y clase, pendientes de la sonda v6",
       "world_verified": false
     },
     {
       "cfg_name": "Roof_Chernogorsk",
-      "expected_hit_class_prefix": "Land_House_",
+      "expected_hit_class_prefix": "Land_House",
       "point_id": "P_ROOF",
-      "req_x_m": 6680.0,
-      "req_z_m": 2628.0,
+      "req_x_m": 6687.8505859375,
+      "req_z_m": 2624.51318359375,
       "surface_kind": "roof",
-      "u_px": 1781.3333,
-      "v_px": 3395.2,
-      "verification_note": "no verificado en el mundo: hace falta un rayo",
-      "world_verified": false
+      "u_px": 1783.4268229166667,
+      "v_px": 3396.129817708333,
+      "verification_note": "medido con rayo: sonda combinada v5, srv :5842-:5847",
+      "world_verified": true
     }
   ],
   "schema": "dsbx.map.fixture.v4",
