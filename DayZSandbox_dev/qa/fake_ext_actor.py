@@ -986,7 +986,8 @@ class ActorFakeExt(FakeExt):
         self.req_counter += 1
         req = Req(self, self.req_counter, aid, key, case, op.get("qa_fault", ""), now, nums)
         req.job = jid
-        self.jobs.configure_job_faults(jid, ext_handles_deadman=True)  # r6: ver on_tick (lease_expired)        if case == "stale_callback_isolation":
+        self.jobs.configure_job_faults(jid, ext_handles_deadman=True)  # r6: ver on_tick (lease_expired)
+        if case == "stale_callback_isolation":
             self.cb_counter += 1
             req.old_cb = self.cb_counter
             req.cb_max = self.cb_counter
