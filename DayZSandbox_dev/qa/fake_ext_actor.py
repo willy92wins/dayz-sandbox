@@ -600,7 +600,11 @@ class ActorFakeExt(FakeExt):
         self.catalog = _load_catalog()
         self.core_start = max(0.001, peer.local_ms())
         try:
-            cfg = Path(str(peer.config))
+            # el peer real trae `config`; el _StubPeer del oraculo no (sin config: expansion por defecto, sin flag)
+            cfg_attr = getattr(peer, "config", None)
+            if cfg_attr is None:
+                raise TypeError("peer sin config")
+            cfg = Path(str(cfg_attr))
             self._flag_path = cfg.parent / "s3_restart.flag"
             modset = json.loads((cfg.parent / "s3_modset.json").read_text(encoding="utf-8"))
             self.expansion = bool(modset.get("expansion", True))

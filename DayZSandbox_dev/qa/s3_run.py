@@ -515,7 +515,8 @@ def step_s4_negatives(ctx, fx, tags, faults, full=True):
         _poll_rows(ctx, out.op_id, lambda r: r["foreign_cb_events_n"] >= 1, 15.0)
         stop, pages, rows = _stop_and_read(ctx, out)
         post = _post_watch(ctx, key)
-        _rec(ctx, ("S3-08",), _case_row("stale_callback_isolation", "actor_1", out, pages, stop, post))
+        # r11-3: el oraculo solo admite post_watch_* en las filas cancel_*/never_starts; esta fila no los lleva.
+        _rec(ctx, ("S3-08",), _case_row("stale_callback_isolation", "actor_1", out, pages, stop))
         obs["stale"] = post[2][-1]
     if unknown is not None:
         ctx.record_scenario({"check": "S3-08", "kind": "unknown_emote", "op_id": unknown.op_id})
