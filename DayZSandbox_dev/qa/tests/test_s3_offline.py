@@ -5774,6 +5774,35 @@ class S3R18Tests(S3EvidenceTestBase):
                 self.assertIn("unknown_scenario_row", v["reasons"], v)
 
 
+class S3R19Tests(S3EvidenceTestBase):
+    """Ronda 19: dos mutantes vivos de la r18 en las filas de operador."""
+
+    def test_r19_m18c_ev_ajeno_con_paso_de_operador_es_desconocida(self):
+        caso = self.case()
+        caso.build()
+        fila = {"action": "restart_server_without_expansion",
+                "ev": "operator_started", "mode": "offline",
+                "step": "S8_restart_no_expansion"}
+        fila["t_ms"] = caso._t()
+        caso.scenario.append(fila)
+        v = self.evaluate(caso, part_name="r19-m18c")
+        self.assertEqual(v["exit_code"], 2, v)
+        self.assertIn("unknown_scenario_row", v["reasons"], v)
+
+    def test_r19_m18d_handshake_con_ev_es_desconocida(self):
+        caso = self.case()
+        caso.build()
+        elegidas = [fila for fila in caso.scenario
+                    if fila.get("check") == "S3-00"
+                    and fila.get("kind") == "handshake"
+                    and fila.get("phase") == "S0_handshake"]
+        self.assertEqual(len(elegidas), 1, caso.scenario)
+        elegidas[0]["ev"] = "operator_done"
+        v = self.evaluate(caso, part_name="r19-m18d")
+        self.assertEqual(v["exit_code"], 2, v)
+        self.assertIn("unknown_scenario_row", v["reasons"], v)
+
+
 class S3MutantTests(S3EvidenceTestBase):
     """Cada mutante de EXPECTED_MUTANTS sale exit 1 con sus must_fail_checks en fail."""
 
