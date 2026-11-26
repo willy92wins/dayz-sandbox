@@ -1415,11 +1415,13 @@ def _eval_env_01(idx: dict, ops: dict, cases: dict, build: str) -> dict:
             return _chk("ENV-01", "fail", "worst_date_tick_out_of_bounds")
 
         # BLOQ 4: Verificar que worst_date_tick_ms esta dentro de la rodaja actual
-        # Para filas PERIODIC/FINAL: estrictamente entre slice_start_tick (corte anterior) y row_tick
+        # Para filas PERIODIC/FINAL: entre slice_start_tick (corte anterior) y row_tick. La cota izquierda no es
+        # estricta (enmienda del orquestador, 26-nov): tick_ms tiene resolucion de 1 ms y el servidor da ~4,8 frames
+        # por ms, asi que el primer frame tras el corte puede compartir el ms del corte (partida diag, zip 2e1b8398...).
         # Para filas EVENT: en el frame observado (worst_tick == row_tick)
         row_kind = float(row["row_kind_n"])
         if row_kind in (ROW_KIND_PERIODIC, ROW_KIND_FINAL):
-            if not (slice_start_tick < worst_tick <= row_tick):
+            if not (slice_start_tick <= worst_tick <= row_tick):
                 return _chk("ENV-01", "fail", f"worst_witness_out_of_slice_at_seq_{idx_r}")
             # Actualizar inicio de rodaja para la siguiente
             slice_start_tick = row_tick
