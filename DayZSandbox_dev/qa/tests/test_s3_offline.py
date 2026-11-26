@@ -5856,6 +5856,33 @@ class S3R20Tests(S3EvidenceTestBase):
         self.assertNotEqual(v["exit_code"], 0, v)
 
 
+class S3R21Tests(S3EvidenceTestBase):
+    """Ronda 21: la fila vacia antes de las prendas de un actor."""
+
+    def test_r21_h2_fila_vacia_antes_de_prendas_falla(self):
+        caso = self.case()
+        caso.build()
+        actor = caso.fixtures["actors"]["actors"][0]
+        vacia = {"actor_id": actor["actor_id"],
+                 "real_class": "eAI_" + actor["character"],
+                 "slot_name": "", "item_class": "",
+                 "x_m": float(actor["x_m"]), "y_m": 0.0,
+                 "z_m": float(actor["z_m"]), "health_01": 1.0}
+        filas = caso.wardrobe_rows()
+        propias = [f for f in filas if f["actor_id"] == "actor_1"]
+        resto = [f for f in filas if f["actor_id"] != "actor_1"]
+        self.assertEqual(len(propias), 5, propias)
+        caso.ops["s3_01_obs1"]["payload"] = caso.observe(
+            weather_frozen=1.0, world_props=2.0, world_actors=2.0,
+            wardrobe=[vacia] + propias + resto)
+        v = self.evaluate(caso, part_name="r21-h2")
+        chk = _check(v, "S3-01")
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertEqual(chk["detail"], "wardrobe_before_reset", chk)
+        self.assertEqual(v["verdict"], "FALLA", v)
+        self.assertNotEqual(v["exit_code"], 0, v)
+
+
 class S3MutantTests(S3EvidenceTestBase):
     """Cada mutante de EXPECTED_MUTANTS sale exit 1 con sus must_fail_checks en fail."""
 
