@@ -146,6 +146,11 @@ Secuencia JSONL producida por `bridge_qa.QABridge`:
     - `"cleanup_done"` (R5-N5): `subject_id = take_id`, `state_or_origin =
       "<take_state>:<take_origin>"`, `v1 = cleanup_end_frame`,
       `v2 = cleanup_end_tick_ms`, `v3 = allow_dmg_post_b`, `v4 = director_alive_b`.
+    - `"actor_state"` (Q4 con FTO 0 y precarga, decision de Guillermo del
+      25-nov): `subject_id` en `{"actor_1", "actor_2"}`, `v1 = dormido_b`
+      (1 = dormido, 0 = despierto), `v2 = fto` vigente, `v3 = comportamiento
+      de waypoints` (0 = HALT, 3 = ONCE), `v4 = n de waypoints`. Contrato
+      exacto en `_encargo/r7/CONTRATO_q4.md`.
 
 - `take_cli_watch_start` (`client`, trabajo `resource = "take_cli_watch"`,
   `page_size = 4`, `deadman = "continue"`):
@@ -290,7 +295,16 @@ def _make_inconcluso(reasons, checks=None):
     dedup = list(dict.fromkeys(str(r) for r in reasons if r))
     first_reason = dedup[0] if dedup else "inconclusive"
     if checks is None:
-        checks = _all_missing_checks(reason=first_reason)
+        # N20: al agregador solo van los seis checks decisorios; TOM-07 es
+        # diagnostico y viaja en `metrics`, tambien en el INCONCLUSO temprano.
+        checks = [_chk(cid, "missing", reason=first_reason) for cid in CHECK_IDS if cid != "TOM-07"]
+        return gate_core.make_verdict(
+            SPIKE_ID,
+            2,
+            checks=checks,
+            metrics={"tom07": {"detail": first_reason, "id": "TOM-07", "reason": first_reason, "status": "missing"}},
+            reasons=dedup or [first_reason],
+        )
     return gate_core.make_verdict(
         SPIKE_ID,
         2,
@@ -1116,6 +1130,7 @@ def _compute_rep_start_intervals(tslice, srv_cal, cli_cal, fixture):
     d1_frame = int(disp_by_actor["actor_1"].get("v1", disp_by_actor["actor_1"].get("srv_frame", 0)))
     d2_frame = int(disp_by_actor["actor_2"].get("v1", disp_by_actor["actor_2"].get("srv_frame", 0)))
     d1_tick = float(disp_by_actor["actor_1"].get("srv_tick_ms", 0.0))
+    d2_tick = float(disp_by_actor["actor_2"].get("srv_tick_ms", 0.0))
 
     if mode == "rpc":
         if d1_frame != go_send_frame or d2_frame != go_send_frame:
@@ -1268,12 +1283,26 @@ def _compute_rep_start_intervals(tslice, srv_cal, cli_cal, fixture):
     res2_lo = (float(a2_neg["srv_tick_ms"]) - go_send_tick) - (float(cam_pos["cli_tick_ms"]) - go_deliver_tick)
     res2_hi = (float(a2_pos["srv_tick_ms"]) - go_send_tick) - (float(cam_neg["cli_tick_ms"]) - go_deliver_tick)
 
+    # Desfase en tres partes (diagnostico, sin efecto en el veredicto; Q4
+    # sigue juzgando el total): entrega (envio del RPC en el servidor frente
+    # a recepcion en el cliente), aplicacion en el cliente (recepcion frente
+    # al frame en que la camara aplica) y reaccion de cada actor (orden en
+    # el servidor frente a su primer movimiento o gesto). Cada parte es un
+    # intervalo en h_ms y su cota de error es su anchura.
+    _gr_lo_h, _gr_hi_h = _project_interval(go_recv_tick, go_recv_tick, cli_cal)
+    _dp1_lo_h, _dp1_hi_h = _project_interval(d1_tick, d1_tick, srv_cal)
+    _dp2_lo_h, _dp2_hi_h = _project_interval(d2_tick, d2_tick, srv_cal)
+
     return {
         "c_interval_h": (c_lo_h, c_hi_h),
         "a1_interval_h": (a1_lo_h, a1_hi_h),
         "a2_interval_h": (a2_lo_h, a2_hi_h),
         "d1_interval_ms": (d1_lo, d1_hi),
         "d2_interval_ms": (d2_lo, d2_hi),
+        "entrega_interval_ms": (_gr_lo_h - go_send_hi_h, _gr_hi_h - go_send_lo_h),
+        "aplicacion_interval_ms": (c_lo_h - _gr_hi_h, c_hi_h - _gr_lo_h),
+        "reaccion1_interval_ms": (a1_lo_h - _dp1_hi_h, a1_hi_h - _dp1_lo_h),
+        "reaccion2_interval_ms": (a2_lo_h - _dp2_hi_h, a2_hi_h - _dp2_lo_h),
         "res1_interval_ms": (res1_lo, res1_hi),
         "res2_interval_ms": (res2_lo, res2_hi),
         "deliv_mid_ms": deliv_mid,
@@ -1349,6 +1378,72 @@ def _evaluate_series_tom01(stage_name, reps_expected, bundle, ops, fixture):
         "res_lo": max(r1_lo, r2_lo),
         "res_hi": max(r1_hi, r2_hi),
     }, "ok", None
+
+
+def _q4_precarga_gap(tslice):
+    """Hueco de acreditacion del mecanismo Q4 con FTO 0 y precarga en una toma.
+
+    Evidencia (ver `_encargo/r7/CONTRATO_q4.md`): filas `actor_state` del
+    observador del servidor, con `v1 = dormido_b` (0 = despierto),
+    `v2 = fto`, `v3 = comportamiento de waypoints` (0 = HALT, 3 = ONCE) y
+    `v4 = n de waypoints`. Devuelve el motivo de `missing` o None si la
+    toma acredita: cada actor despierto antes de bajar el FTO, el FTO en 0
+    desde la bajada, el camino en HALT antes del GO y un GO que solo pasa
+    a ONCE con el mismo numero de waypoints."""
+    states = sorted(
+        [r for r in tslice["srv_rows"] if r.get("row_kind") == "actor_state"],
+        key=lambda r: (int(r.get("srv_frame", 0)), float(r.get("srv_tick_ms", 0.0))),
+    )
+    if not states:
+        return "q4_precarga_sin_evidencia"
+    go_rows = [r for r in tslice["arm_rows"] if r.get("row_kind") == "go_sent"]
+    if not go_rows:
+        return "q4_precarga_sin_evidencia"
+    go_tick = float(go_rows[0].get("v2", go_rows[0].get("srv_tick_ms", 0.0)))
+    drops = [float(r.get("srv_tick_ms", 0.0)) for r in states if float(r.get("v2", -1.0)) == 0.0]
+    if not drops:
+        return "q4_fto_no_quedo_en_0"
+    drop_tick = min(drops)
+    for actor in ("actor_1", "actor_2"):
+        pre = [r for r in states if r.get("subject_id") == actor and float(r.get("srv_tick_ms", 0.0)) < drop_tick]
+        if not pre or int(pre[-1].get("v1", 1)) != 0:
+            return "q4_actor_no_despierto_antes_de_fto0"
+    if any(float(r.get("v2", -1.0)) != 0.0 for r in states if float(r.get("srv_tick_ms", 0.0)) >= drop_tick):
+        return "q4_fto_no_quedo_en_0"
+    halts = [
+        r for r in states
+        if drop_tick <= float(r.get("srv_tick_ms", 0.0)) < go_tick
+        and int(r.get("v3", -1)) == 0 and float(r.get("v4", 0.0)) >= 1.0
+    ]
+    if not halts:
+        return "q4_sin_precarga_en_halt"
+    halt_wp = float(halts[-1].get("v4", 0.0))
+    onces = [r for r in states if int(r.get("v3", -1)) == 3]
+    if not onces:
+        return "q4_go_no_acredita_once"
+    if float(onces[0].get("srv_tick_ms", 0.0)) < go_tick:
+        return "q4_go_no_solo_paso_a_once"
+    if float(onces[0].get("v4", 0.0)) != halt_wp:
+        return "q4_go_cargo_waypoints"
+    return None
+
+
+def _desfase_entries(stage_name, series_res):
+    """Partes del desfase por repeticion para `metrics` (diagnostico)."""
+    out = []
+    for idx, m in enumerate(series_res["reps"], start=1):
+        entry = {"stage": stage_name, "rep": idx}
+        for key, name in (
+            ("entrega_interval_ms", "entrega"),
+            ("aplicacion_interval_ms", "aplicacion"),
+            ("reaccion1_interval_ms", "reaccion_actor_1"),
+            ("reaccion2_interval_ms", "reaccion_actor_2"),
+        ):
+            lo, hi = m[key]
+            entry[name] = [round(float(lo), 2), round(float(hi), 2)]
+            entry[name + "_error_ms"] = round(float(hi) - float(lo), 2)
+        out.append(entry)
+    return out
 
 
 def _eval_tom_01(bundle, ops, fixture):
@@ -1449,6 +1544,18 @@ def _eval_tom_01(bundle, ops, fixture):
     s1_res, s1_st, s1_reason = _evaluate_series_tom01("S1", 3, bundle, ops, fixture)
     if s1_st != "ok":
         return _chk("TOM-01", s1_st, reason=s1_reason), None
+    bundle["_tom01_diag"] = {"desfase": _desfase_entries("S1", s1_res), "q4_precarga": []}
+    # Q4 con FTO 0 y precarga (decision de Guillermo, brief:478-501): por
+    # toma, si la evidencia no acredita el mecanismo, la toma no vale para
+    # Q4 (`missing`, nunca PASA). El umbral de 100 ms no se toca.
+    for _qk in _stage_keys(bundle, "S1")[:3]:
+        _qts = _get_take_slice(_qk, bundle, ops)
+        _qrep = int(_qts["meta"].get("rep", 0))
+        _gap = _q4_precarga_gap(_qts)
+        bundle["_tom01_diag"]["q4_precarga"].append(
+            {"stage": "S1", "rep": _qrep, "acreditada": _gap is None, "motivo": _gap or ""})
+        if _gap is not None:
+            return _chk("TOM-01", "missing", reason=f"S1_r{_qrep}_{_gap}"), None
 
     if s1_res["var_hi"] <= 100.0:
         return _chk(
@@ -1489,6 +1596,15 @@ def _eval_tom_01(bundle, ops, fixture):
                 observed={"s1c_var_lo_ms": round(s1c_res["var_lo"], 2), "s1c_res_lo_ms": round(s1c_res["res_lo"], 2)},
                 reason="common_time_variation_gt_100ms",
             ), None
+        for _qk in _stage_keys(bundle, "S1c")[:3]:
+            _qts = _get_take_slice(_qk, bundle, ops)
+            _qrep = int(_qts["meta"].get("rep", 0))
+            _gap = _q4_precarga_gap(_qts)
+            bundle["_tom01_diag"]["q4_precarga"].append(
+                {"stage": "S1c", "rep": _qrep, "acreditada": _gap is None, "motivo": _gap or ""})
+            if _gap is not None:
+                return _chk("TOM-01", "missing", reason=f"S1c_r{_qrep}_{_gap}"), None
+        bundle["_tom01_diag"]["desfase"] += _desfase_entries("S1c", s1c_res)
         if s1c_res["var_hi"] <= 100.0:
             return _chk(
                 "TOM-01",
@@ -1562,9 +1678,22 @@ def _actor1_stalled(samples, dest_pos):
                 _steps.append([_pb[q] - _pa[q] for q in range(3)])
             _tot = [pj[q] - pi[q] for q in range(3)]
             _adv = _dist3(pj, pi)
-            if _adv > 0.01 and _steps and all(
+            # La resolucion acreditable es por intervalo a la cadencia observada
+            # (2 mm), no un total fijo de ventana: a 80 fps un avance de
+            # 0,20 m/s suma unos 7,5 mm en tres intervalos y a 0,06 m/s con
+            # pasos de 50 ms suma 9 mm; ambos quedan bajo 1 cm y aun asi cada
+            # intervalo avanza por encima de la resolucion en la direccion
+            # comun. La velocidad cruda (`v4`) corrobora el avance cuando el
+            # paso por intervalo cae bajo la resolucion: el desplazamiento de
+            # la ventana cubre al menos la mitad del esperado a esa velocidad.
+            _spd = sorted(float(samples[k].get("v4", 0.0)) for k in range(i, j + 1))
+            _min_spd = _spd[0] if _spd else 0.0
+            _expect = _min_spd * (ticks[j] - ticks[i]) / 1000.0
+            if _steps and all(
                     _dist3(s, [0.0, 0.0, 0.0]) >= 0.002
                     and sum(s[q] * _tot[q] for q in range(3)) > 0.0 for s in _steps):
+                continue
+            if _min_spd > 0.05 and _expect > 0.0 and _adv >= 0.5 * _expect and _adv > 0.002:
                 continue
             return True
     return False
@@ -1632,15 +1761,56 @@ def _evaluate_stop_repetition(stage_name, rep_idx, tslice, bundle, expected_orig
         # Se reconoce desde t0 y el watch antes de exigir `parada:juego`.
         _key_stims = [s for s in tslice["stimuli"] if s.get("stim_type") in ("key_press", "key_hold")]
         _cli = tslice["cli_rows"]
-        _dead = (
+        _dead = False
+        if (
             term_row.get("state_or_origin") == "terminada:fin"
             and float(term_row.get("v3", 0.0)) >= 4000.0
             and bool(_key_stims)
             and not any(r.get("row_kind") == "key_edge" and r.get("detail") == "press_accepted" for r in _cli)
             and not any(r.get("row_kind") == "rpc_stop_sent" for r in _cli)
             and not any(r.get("row_kind") == "ack_recv" for r in _cli)
-            and any(r.get("row_kind") == "frame_sample" and int(r.get("sandbox_cam_active_b", 0)) == 1 for r in _cli)
-        )
+        ):
+            # La excepcion se acredita en la ventana exigida, no con cualquier
+            # frame anterior: `t0` se proyecta al reloj del cliente y en esa
+            # ventana la camara de Sandbox, el HUD y la barra han de estar
+            # como manda la ventana C(r)..t0, y el bit crudo de pulsacion de
+            # los `frame_sample` (`aux_n`: borde + mantenida) ha de estar a
+            # cero desde `t0`: si el bit registra la pulsacion, la tecla llego
+            # al cliente y que el manejador no emita borde es un FALLA, no
+            # una tecla muerta.
+            _srv_c0, _cli_c0, _cal_err0 = _calibrate_take(bundle, tslice, stage_name, rep_idx)
+            if _cal_err0 is None and _cli_c0 is not None:
+                _t0_h = float(_key_stims[0]["h_ms"])
+                _lo0 = _t0_h - _cli_c0["theta_hi"]
+                _hi0 = _t0_h - _cli_c0["theta_lo"]
+                _fr0 = sorted(
+                    [r for r in _cli if r.get("row_kind") == "frame_sample"],
+                    key=lambda r: int(r.get("cli_frame", 0)),
+                )
+                # La ventana proyectada es mas estrecha que la cadencia de
+                # frames: el estado en `t0` lo acreditan los dos frames que
+                # lo abrazan (el ultimo hasta la ventana y el primero desde
+                # ella); si la camara salio entre ambos, uno trae la del
+                # jugador y la excepcion no aplica.
+                _bef0 = [r for r in _fr0 if float(r.get("cli_tick_ms", 0.0)) <= _hi0]
+                _aft0 = [r for r in _fr0 if float(r.get("cli_tick_ms", 0.0)) >= _lo0]
+                _win0 = ([_bef0[-1]] if _bef0 else []) + ([_aft0[0]] if _aft0 else [])
+                _cols0 = ("sandbox_cam_active_b", "hud_hidden_b", "quickbar_hide_flag_b", "quickbar_widget_visible_b")
+                _dead = (
+                    bool(_bef0) and bool(_aft0)
+                    and all(all(c in r for c in _cols0) for r in _win0)
+                    and all(
+                        int(r["sandbox_cam_active_b"]) == 1
+                        and int(r["hud_hidden_b"]) == 1
+                        and int(r["quickbar_hide_flag_b"]) == 1
+                        and int(r["quickbar_widget_visible_b"]) == 0
+                        for r in _win0
+                    )
+                    and not any(
+                        float(r.get("cli_tick_ms", 0.0)) >= _lo0 and (int(r.get("aux_n", 0)) & 3) != 0
+                        for r in _fr0
+                    )
+                )
         if _dead:
             return "missing", f"{pref}_key_dead_with_sandbox_cam"
         return "fail", f"{pref}_unexpected_terminal_{term_row.get('state_or_origin')}"
@@ -3189,8 +3359,10 @@ def evaluate(part_dir, *, repo_root=None, sources=None):
         _eval_tom_07(bundle, ops, ctx, hellos=hellos),
     ]
 
-    # TOM-07 es solo informativo (brief:467, :474): se calcula y se publica, pero no
-    # entra ni en el exit ni en los motivos del veredicto.
+    # N20 (brief:467, :474): TOM-07 es diagnostico. Se calcula y se publica
+    # en `metrics`, pero no entra ni en el exit, ni en los motivos, ni en los
+    # checks que recibe el agregador: solo van los seis decisorios.
+    _tom07 = next(c for c in checks if c["id"] == "TOM-07")
     _deciding = [c for c in checks if c["id"] != "TOM-07"]
     statuses = [c["status"] for c in _deciding]
     reasons = [c["reason"] for c in _deciding if c["status"] != "pass" and c.get("reason")]
@@ -3202,12 +3374,24 @@ def evaluate(part_dir, *, repo_root=None, sources=None):
     else:
         exit_code = 0
 
+    _diag = bundle.get("_tom01_diag") or {"desfase": [], "q4_precarga": []}
     wire_cap = int(manifest["identity"]["params"]["wire_cap"])
     return gate_core.make_verdict(
         SPIKE_ID,
         exit_code,
-        checks=checks,
-        metrics={"wire_cap": wire_cap, "channel": channel or "none"},
+        checks=_deciding,
+        metrics={
+            "wire_cap": wire_cap,
+            "channel": channel or "none",
+            "tom07": {
+                "detail": _tom07.get("detail", ""),
+                "id": "TOM-07",
+                "reason": _tom07.get("reason", ""),
+                "status": _tom07["status"],
+            },
+            "desfase": _diag.get("desfase", []),
+            "q4_precarga": _diag.get("q4_precarga", []),
+        },
         reasons=list(dict.fromkeys(reasons)),
     )
 
@@ -3687,16 +3871,24 @@ def _verify_lease_discipline(cw, bc, tslice, lease_ms, hold_ms=2000.0, bundle=No
     if _rates:
         _rates.sort()
         _transit = _rates[len(_rates) // 2]
-    # El vencimiento se ancla al callback de ese 200: el peer lo procesa dentro
-    # del frame que contiene a `last_ok_tick`, no en un frame mediano. Ese
-    # intervalo vecino del mismo peer acota el transito; sin frame que lo
-    # contenga, vale el mayor intervalo observado de ese peer.
+    # El vencimiento se ancla al callback de ese 200 (`OnSuccess`,
+    # DSBX_QA_Probe.c:979, que fija `m_LastOkPollMs = now`), no al envio del
+    # poll (`SendPoll`, DSBX_QA_Probe.c:872, cuyo tick viaja en el puente
+    # como `last_ok_tick`). El callback cae en un frame posterior del mismo
+    # peer: se estima un frame tras el envio y el transito lo acota el
+    # intervalo de frames que rodea ese callback estimado; sin frame que lo
+    # rodee, vale el mayor intervalo observado de ese peer.
     _last_ok = float(bc["last_ok_tick"])
-    _bracket = None
-    for (fa, ta), (fb, tb) in zip(_fr, _fr[1:]):
-        if fb - fa == 1 and tb > ta and ta <= _last_ok < tb:
-            _bracket = tb - ta
-            break
+
+    def _bracket_around(_tick):
+        _best = None
+        for (fa, ta), (fb, tb) in zip(_fr, _fr[1:]):
+            if fb - fa == 1 and tb > ta and ta <= _tick <= tb:
+                _best = tb - ta
+                break
+        return _best
+
+    _bracket = _bracket_around(_last_ok + _transit)
     if _bracket is not None:
         _transit = max(_transit, _bracket)
     expire = float(bc["last_ok_tick"]) + float(lease_ms)
@@ -3738,9 +3930,38 @@ def _verify_lease_discipline(cw, bc, tslice, lease_ms, hold_ms=2000.0, bundle=No
                 if float(r.get("v1", 0.0)) > float(lease_ms):
                     return "fail", "server_emitted_rpc_with_expired_lease"
                 if expire_hi < float(r.get("srv_tick_ms", 0.0)) < reconn:
-                    if float(r.get("srv_tick_ms", 0.0)) > expire_hi + _transit:
+                    # El 200 se correlaciona con su `OnSuccess` en el mismo
+                    # peer (DSBX_QA_Probe.c:979): la edad cruda implica el
+                    # instante del callback (`emision - lease_age`), que solo
+                    # se acredita a ese 200 si cae dentro de los dos primeros
+                    # intervalos de frames consecutivos tras el envio + held_ms.
+                    # Sin frames consecutivos que acrediten un frame largo, o
+                    # con un callback mas tardio, una emision tras `expire_hi`
+                    # es FALLA (`server_emitted_rpc_with_expired_lease`).
+                    _emit_e = float(r.get("srv_tick_ms", 0.0))
+                    _cb_e = _emit_e - float(r.get("v1", 0.0))
+                    _win_base = _last_ok + _held
+                    _consec = [
+                        (fa, ta, fb, tb)
+                        for (fa, ta), (fb, tb) in zip(_fr, _fr[1:])
+                        if fb - fa == 1 and tb > ta
+                    ]
+                    _plausible = []
+                    for _idx_c, _pair_c in enumerate(_consec):
+                        _fa, _ta, _fb, _tb = _pair_c
+                        if _tb > _win_base and _ta <= _win_base + _deliv + _transit:
+                            _plausible.append(_pair_c)
+                            if _idx_c + 1 < len(_consec) and _consec[_idx_c + 1][0] == _fb:
+                                _plausible.append(_consec[_idx_c + 1])
+                            break
+                    _cb_match = next(
+                        (p for p in _plausible if p[1] - 1e-6 <= _cb_e <= p[3] + 1e-6),
+                        None,
+                    )
+                    if _cb_match is None or _cb_e + 1e-6 < _last_ok:
                         return "fail", "server_emitted_rpc_with_expired_lease"
-                    return "missing", "server_rpc_emission_inside_lease_transit_uncertainty"
+                    if _emit_e > _cb_e + float(lease_ms) + 1e-6:
+                        return "fail", "server_emitted_rpc_with_expired_lease"
         cleanups = [r for r in gen_rows_srv if r.get("row_kind") == "cleanup_done" and r.get("subject_id") == tslice["take_id"]]
         if len(cleanups) != 1:
             return "fail", "server_safety_cleanup_not_run_exactly_once"

@@ -542,6 +542,13 @@ def _build_positive_take_rows(
     srv.append(S(pre_tick, "act_sample", "actor_1", "pre_go", frame=disp_f - 1, v1=mark1[0], v2=mark1[1], v3=mark1[2], v4=0.0))
     srv.append(S(pre_tick, "act_sample", "actor_2", "pre_go", frame=disp_f - 1, v1=mark2[0], v2=mark2[1], v3=mark2[2],
                  v5=0, v6=0, v7=0, v8=10, v9=0, v10=2, v11=0))
+    # Mecanismo Q4 con FTO 0 y precarga (CONTRATO_q4): despierto con FTO 2,
+    # bajada a FTO 0, camino en HALT y GO que solo pasa a ONCE.
+    for _actor in ("actor_1", "actor_2"):
+        srv.append(S(go_send_tick - 45.0, "actor_state", _actor, "precarga", v1=0, v2=2, v3=0, v4=0))
+        srv.append(S(go_send_tick - 35.0, "actor_state", _actor, "precarga", v1=0, v2=0, v3=0, v4=0))
+        srv.append(S(go_send_tick - 25.0, "actor_state", _actor, "precarga", v1=0, v2=0, v3=0, v4=2))
+        srv.append(S(disp_tick + 6.0, "actor_state", _actor, "precarga", v1=0, v2=0, v3=3, v4=2))
     a1_start = disp_tick + 4.0 + actor1_lag_ms
     if actor1_lag_ms > 0:
         srv.append(S(a1_start - 8.0, "act_sample", "actor_1", "pre_go", frame=_sf(a1_start - 8.0), v1=mark1[0], v2=mark1[1],
@@ -1705,7 +1712,13 @@ def _row_of(rows, **match):
 
 
 def _verdict_checks(verdict):
-    return {c["id"]: c for c in verdict["checks"]}
+    # N20: TOM-07 ya no viaja en `checks` (solo los seis decisorios); el
+    # helper lo expone desde el diagnostico de `metrics` para las aserciones.
+    out = {c["id"]: c for c in verdict["checks"]}
+    _t7 = (verdict.get("metrics") or {}).get("tom07")
+    if isinstance(_t7, dict) and "TOM-07" not in out:
+        out["TOM-07"] = _t7
+    return out
 
 
 def _assert_not_pass(case, verdict, check_id=None, reason_part=None):
@@ -1808,12 +1821,15 @@ class TestSTomaOracleOffline(unittest.TestCase):
         self.assertEqual(test_probe_static.check_12_blind_evaluators(QA_DIR), [])
 
     def test_healthy_part_passes_all_7_checks(self):
+        # N20: pasan los seis checks decisorios y el diagnostico TOM-07.
         verdict = _healthy_verdict()
         self.assertEqual(verdict["exit_code"], 0, verdict)
         self.assertEqual(verdict["verdict"], "PASA")
-        checks_by_id = {c["id"]: c["status"] for c in verdict["checks"]}
+        self.assertEqual(len(verdict["checks"]), 6, verdict)
+        self.assertNotIn("TOM-07", {c["id"] for c in verdict["checks"]}, verdict)
+        checks_by_id = _verdict_checks(verdict)
         for cid in s_toma_eval.CHECK_IDS:
-            self.assertEqual(checks_by_id.get(cid), "pass", f"{cid} no dio pass: {verdict}")
+            self.assertEqual(checks_by_id.get(cid, {}).get("status"), "pass", f"{cid} no dio pass: {verdict}")
         self.assertEqual(verdict["metrics"]["channel"], "rpc")
 
     def test_healthy_evidence_contains_the_raw_observations_sol_found_missing(self):
@@ -4054,7 +4070,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
     def _check_vector(self, mname, verdict, spec):
         self.assertEqual(verdict["exit_code"], 1, f"{mname}: {verdict}")
         self.assertEqual(verdict["verdict"], "FALLA")
-        checks_by_id = {c["id"]: c["status"] for c in verdict["checks"]}
+        checks_by_id = {cid: c["status"] for cid, c in _verdict_checks(verdict).items()}
         must_fail = set(spec["must_fail_checks"])
         allowed_non_pass = spec.get("allowed_non_pass") or {}
         for cid in s_toma_eval.CHECK_IDS:
@@ -5916,7 +5932,17 @@ class TestSTomaOracleOffline(unittest.TestCase):
     def _f6_dead_key(label):
         def mut(_m, bridge, _s):
             def fc(rows):
-                return [r for r in rows if r.get("row_kind") not in ("key_edge", "rpc_stop_sent", "ack_recv")]
+                # Tecla muerta de verdad: ni borde, ni envio, ni acuse, y el
+                # bit crudo de pulsacion de los frames tampoco la registra
+                # (N21: si el bit la registra, la tecla llego al cliente).
+                out = []
+                for r in rows:
+                    if r.get("row_kind") in ("key_edge", "rpc_stop_sent", "ack_recv"):
+                        continue
+                    if r.get("row_kind") == "frame_sample":
+                        r = dict(r, aux_n=0)
+                    out.append(r)
+                return out
             edit_job(bridge, f"job-take_cli_watch_start-{_tid(label)}", fc)
             def fs(rows):
                 out = []
@@ -6111,6 +6137,285 @@ class TestSTomaOracleOffline(unittest.TestCase):
         # Control deshonesto de N15: lease_age crudo por encima del lease.
         v = _eval_with(self._f6_lease_long_frame(125.0, 3000.0, 132.0, extra_age=3200.0))
         self.assertNonPass(v, "TOM-06", "expired_lease")
+
+    # ------------------------------------------------------------------ r7
+
+    def test_f7_n20a_tom07_es_diagnostico_fuera_de_checks(self):
+        # N20: TOM-07 se publica en metrics y no entre los checks del agregado.
+        v = _healthy_verdict()
+        self.assertEqual(v["exit_code"], 0, v)
+        self.assertNotIn("TOM-07", {c["id"] for c in v["checks"]}, v)
+        self.assertEqual(len(v["checks"]), 6, v)
+        self.assertEqual(v["metrics"]["tom07"]["status"], "pass", v)
+
+    def test_f7_n20b_agregado_con_run_sin_tom07_pasa(self):
+        # N20: con la traza aligerada (sin las negativas trasladadas), el
+        # agregado ya no devuelve run_inconclusive por TOM-07.
+        def light(_m, bridge, _s):
+            _jobs = sorted({unp["str"]["job"] for _ev, unp in _job_pages(bridge, "job-take_cli_watch_start-")})
+            for _jid in _jobs:
+                edit_job(bridge, _jid,
+                         lambda rows: [r for r in rows if not (
+                             r.get("row_kind") == "key_edge"
+                             and str(r.get("detail", "")).startswith("ignored_"))])
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            p_run = build_healthy_part(base / "run", post_mutate=light, op_nonce="0000000000000001")
+            v_run = _evaluate(p_run)
+            self.assertEqual(v_run["metrics"]["tom07"]["status"], "missing", v_run)
+            self.assertEqual(v_run["exit_code"], 0, v_run)
+            gate_core.write_json(p_run / "verdict.json", v_run)
+            for idx, mname in enumerate(s_toma_mutants.EXPECTED_MUTANTS, start=2):
+                p_mut = build_healthy_part(base / f"mut-{mname}", mutant=mname, op_nonce=f"{idx:016x}")
+                gate_core.write_json(p_mut / "verdict.json", _evaluate(p_mut))
+            agg = f03_common.aggregate_spike(base, "S-toma")
+            self.assertEqual(agg["exit_code"], 0, agg)
+            self.assertEqual(agg["verdict"], "PASA", agg)
+
+    def test_f7_n21a_camara_de_jugador_en_t0_es_falla_no_missing(self):
+        # N21: la camara salio a la del jugador a los 2750 ms; en t0 (3000 ms)
+        # ya no hay camara de Sandbox activa, asi que no hay tecla muerta.
+        def mut(_m, bridge, _s):
+            self._f6_dead_key("s2-r1")(_m, bridge, _s)
+            def fc(rows):
+                out = []
+                for r in rows:
+                    if r.get("row_kind") == "frame_sample" and float(r.get("take_dtsum_ms", 0.0)) >= 2750.0:
+                        r = dict(r, sandbox_cam_active_b=0, hud_hidden_b=0,
+                                 quickbar_hide_flag_b=0, quickbar_widget_visible_b=1)
+                    out.append(r)
+                return out
+            edit_job(bridge, f"job-take_cli_watch_start-{_tid('s2-r1')}", fc)
+        v = _eval_with(mut)
+        self.assertEqual(_verdict_checks(v)["TOM-02"]["status"], "fail", v)
+        self.assertIn("unexpected_terminal", _verdict_checks(v)["TOM-02"]["reason"], v)
+
+    def test_f7_n21b_bit_crudo_registrado_sin_borde_es_falla(self):
+        # N21: el bit crudo de los frames registra la pulsacion y la camara
+        # sigue activa, pero el manejador no emite key_edge: no es tecla muerta.
+        def mut(_m, bridge, _s):
+            def fc(rows):
+                return [r for r in rows if r.get("row_kind") not in ("key_edge", "rpc_stop_sent", "ack_recv")]
+            edit_job(bridge, f"job-take_cli_watch_start-{_tid('s2-r1')}", fc)
+            def fs(rows):
+                out = []
+                for r in rows:
+                    if r.get("row_kind") == "key_rpc":
+                        continue
+                    if r.get("row_kind") == "take_terminal":
+                        r = dict(r, state_or_origin="terminada:fin", v3=4500.0)
+                    out.append(r)
+                return out
+            edit_job(bridge, f"job-take_srv_observe_start-{_tid('s2-r1')}", fs)
+        v = _eval_with(mut)
+        self.assertEqual(_verdict_checks(v)["TOM-02"]["status"], "fail", v)
+        self.assertIn("unexpected_terminal", _verdict_checks(v)["TOM-02"]["reason"], v)
+
+    def test_f7_n22a_avance_006_entre_1020_y_1220_pasa(self):
+        # N22: 0,06 m/s (3 mm cada 50 ms, 9 mm en la ventana) no es inmovilidad.
+        v = _eval_with(self._f6_slow_actor1("s1-r1", 1020.0, 1220.0, 0.06))
+        self.assertEqual(_verdict_checks(v)["TOM-02"]["status"], "pass", v)
+        self.assertEqual(v["exit_code"], 0, v)
+
+    def test_f7_n22b_avance_020_a_80fps_no_es_inmovil_y_congelado_si(self):
+        # N22: en el predicado aislado, 0,20 m/s a 80 fps (2,5 mm por
+        # intervalo, unos 7,5 mm por ventana) avanza; congelado, no.
+        def samples(step_ms, speed, tramo_n=8):
+            out = [{"take_dtsum_ms": 900.0 + i * step_ms, "v1": 102.0, "v2": 10.0, "v3": 104.0, "v4": 0.0}
+                   for i in range(3)]
+            t0 = 900.0 + 3 * step_ms
+            for i in range(4):
+                out.append({"take_dtsum_ms": t0 + i * step_ms, "v1": 102.0 + 1.5 * (i * step_ms) / 1000.0,
+                            "v2": 10.0, "v3": 104.0, "v4": 1.5})
+            x0 = out[-1]["v1"]
+            t1 = out[-1]["take_dtsum_ms"] + step_ms
+            for i in range(tramo_n):
+                out.append({"take_dtsum_ms": t1 + i * step_ms, "v1": x0 + speed * (i * step_ms) / 1000.0,
+                            "v2": 10.0, "v3": 104.0, "v4": speed})
+            return out
+        dest = [108.0, 10.0, 104.0]
+        self.assertFalse(s_toma_eval._actor1_stalled(samples(12.5, 0.2), dest))
+        self.assertTrue(s_toma_eval._actor1_stalled(samples(50.0, 0.0), dest))
+
+    @staticmethod
+    def _f7_lease_callback(with_prev):
+        L = 220000.0
+        def mut(_m, bridge, _s):
+            mk = _Mk(L - 1000.0, _tid("cdrop2"))
+            def srv(rows):
+                out = []
+                for r in rows:
+                    if r.get("row_kind") in ("take_terminal", "cleanup_done"):
+                        r = dict(r)
+                        for k in ("srv_tick_ms", "dtsum_ms", "take_dtsum_ms", "v2"):
+                            r[k] = float(r[k]) + 180.0
+                        r["srv_frame"] = _sf(float(r["srv_tick_ms"]))
+                        r["v1"] = r["srv_frame"]
+                        if r.get("row_kind") == "take_terminal":
+                            r["v5"] = r["srv_frame"]
+                            r["v3"] = float(r["v3"]) + 180.0
+                    out.append(r)
+                ticks = (L - 20.0, L + 20.0, L + 180.0) if with_prev else (L + 20.0, L + 180.0)
+                f0 = _sf(ticks[0])
+                for i, t in enumerate(ticks):
+                    row = mk.S(t, "act_sample", "actor_1", "rodando", v1=102.0, v2=10.0, v3=104.0, v4=0.0)
+                    row["srv_frame"] = f0 + i
+                    out.append(row)
+                for t in (L + 1508.0, L + 2008.0, L + 2508.0, L + 3175.0):
+                    out.append(mk.S(t, "rpc_emit", "TAKE_STATE", "sent", v1=t - (L + 180.0), v2=1))
+                return out
+            edit_job(bridge, f"job-take_srv_observe_start-{_tid('cdrop2')}", srv)
+            for ev, unp in _job_pages(bridge, f"job-take_arm-{_tid('cdrop2')}"):
+                for k in ("end_tick_ms", "onjobend_tick_ms", "released_tick_ms"):
+                    if float(unp["num"].get(k, 0.0)) > 0.0:
+                        unp["num"][k] = float(unp["num"][k]) + 180.0
+                _repack(ev, unp)
+        return mut
+
+    def test_f7_n24a_callback_en_el_frame_siguiente_pasa(self):
+        # N24: frames en L-20, L+20 y L+180; el callback renueva en L+180 y
+        # el RPC sale en L+3175 con edad cruda 2995 para un lease de 3000.
+        v = _eval_with(self._f7_lease_callback(True))
+        self.assertEqual(_verdict_checks(v)["TOM-06"]["status"], "pass", v)
+        self.assertEqual(v["exit_code"], 0, v)
+
+    def test_f7_n24b_sin_frame_previo_al_envio_tambien_pasa(self):
+        # N24, variante sin frame anterior a L.
+        v = _eval_with(self._f7_lease_callback(False))
+        self.assertEqual(_verdict_checks(v)["TOM-06"]["status"], "pass", v)
+
+    @staticmethod
+    def _f7_q4_mut(kind):
+        def mut(_m, bridge, _s):
+            def fn(rows):
+                out = []
+                for r in rows:
+                    if r.get("row_kind") == "actor_state":
+                        r = dict(r)
+                        if kind == "dormido" and r.get("subject_id") == "actor_1" and float(r.get("v2", 0.0)) == 2.0:
+                            r["v1"] = 1
+                        elif kind == "fto":
+                            r["v2"] = 2
+                        elif kind == "go_carga" and int(r.get("v3", 0)) == 3:
+                            r["v4"] = 3
+                    out.append(r)
+                return out
+            edit_job(bridge, f"job-take_srv_observe_start-{_tid('s1-r1')}", fn)
+        return mut
+
+    def test_f7_q4_actor_dormido_al_bajar_fto_es_missing(self):
+        v = _eval_with(self._f7_q4_mut("dormido"))
+        self.assertEqual(_verdict_checks(v)["TOM-01"]["status"], "missing", v)
+        self.assertIn("q4_actor_no_despierto_antes_de_fto0", _verdict_checks(v)["TOM-01"]["reason"], v)
+        self.assertEqual(v["exit_code"], 2, v)
+
+    def test_f7_q4_fto_sin_bajar_a_cero_es_missing(self):
+        v = _eval_with(self._f7_q4_mut("fto"))
+        self.assertEqual(_verdict_checks(v)["TOM-01"]["status"], "missing", v)
+        self.assertIn("q4_fto_no_quedo_en_0", _verdict_checks(v)["TOM-01"]["reason"], v)
+
+    def test_f7_q4_go_que_carga_waypoints_es_missing(self):
+        v = _eval_with(self._f7_q4_mut("go_carga"))
+        self.assertEqual(_verdict_checks(v)["TOM-01"]["status"], "missing", v)
+        self.assertIn("q4_go_cargo_waypoints", _verdict_checks(v)["TOM-01"]["reason"], v)
+
+    def test_f7_q4_corrida_sana_sigue_en_pasa_con_diagnostico(self):
+        # La sana acredita el mecanismo y publica el desfase en tres partes.
+        v = _healthy_verdict()
+        self.assertEqual(v["exit_code"], 0, v)
+        self.assertEqual(_verdict_checks(v)["TOM-01"]["status"], "pass", v)
+        self.assertTrue(v["metrics"]["q4_precarga"], v)
+        self.assertTrue(all(e["acreditada"] for e in v["metrics"]["q4_precarga"]), v)
+        self.assertEqual(len([e for e in v["metrics"]["desfase"] if e["stage"] == "S1"]), 3, v)
+        for e in v["metrics"]["desfase"]:
+            for parte in ("entrega", "aplicacion", "reaccion_actor_1", "reaccion_actor_2"):
+                self.assertIn(parte, e, v)
+                self.assertIn(parte + "_error_ms", e, v)
+
+    # ------------------------------------------------------------------ r8
+
+    def test_r8_n21_solo_camara_fuera_en_t0_es_falla(self):
+        # N21 (mata M7_N21_camara): solo sandbox_cam_active_b=0 en la ventana
+        # de t0, con HUD y barra aun ocultos; sin camara de Sandbox activa en
+        # t0 no aplica la excepcion de tecla muerta.
+        def mut(_m, bridge, _s):
+            self._f6_dead_key("s2-r1")(_m, bridge, _s)
+            def fc(rows):
+                out = []
+                for r in rows:
+                    if r.get("row_kind") == "frame_sample" and float(r.get("take_dtsum_ms", 0.0)) >= 2750.0:
+                        r = dict(r, sandbox_cam_active_b=0)
+                    out.append(r)
+                return out
+            edit_job(bridge, f"job-take_cli_watch_start-{_tid('s2-r1')}", fc)
+        v = _eval_with(mut)
+        self.assertEqual(_verdict_checks(v)["TOM-02"]["status"], "fail", v)
+        self.assertIn("unexpected_terminal", _verdict_checks(v)["TOM-02"]["reason"], v)
+
+    def test_r8_n22_avance_sub2mm_corroborado_por_velocidad(self):
+        # N22 (mata M7_N22_avance): a 80 fps y 0,10 m/s cada intervalo avanza
+        # 1,25 mm (< 2 mm por paso), pero la ventana de 3 pasos suma 3,75 mm
+        # corroborados por v4 = 0,10 m/s; congelado con v4 = 0,10 sigue cayendo.
+        step_ms = 12.5
+        def build(speed, freeze_pos=False):
+            out = [{"take_dtsum_ms": 900.0 + i * step_ms, "v1": 102.0, "v2": 10.0, "v3": 104.0, "v4": 0.0}
+                   for i in range(3)]
+            t0 = 900.0 + 2 * step_ms
+            for k in range(1, 5):
+                out.append({"take_dtsum_ms": t0 + k * step_ms, "v1": 102.0 + 1.5 * (k * step_ms) / 1000.0,
+                            "v2": 10.0, "v3": 104.0, "v4": 1.5})
+            x0 = out[-1]["v1"]
+            t1 = out[-1]["take_dtsum_ms"]
+            for k in range(1, 9):
+                dx = 0.0 if freeze_pos else speed * (k * step_ms) / 1000.0
+                out.append({"take_dtsum_ms": t1 + k * step_ms, "v1": x0 + dx,
+                            "v2": 10.0, "v3": 104.0, "v4": speed})
+            return out
+        dest = [108.0, 10.0, 104.0]
+        self.assertFalse(s_toma_eval._actor1_stalled(build(0.10, freeze_pos=False), dest))
+        self.assertTrue(s_toma_eval._actor1_stalled(build(0.10, freeze_pos=True), dest))
+
+    def test_r8_q4_fto_sin_bajar_ni_filas_post_go_es_fto_no_cero(self):
+        # Q4 (mata M7_Q4_fto): todas las filas actor_state son anteriores al GO
+        # con actores despiertos y FTO=2; debe salir q4_fto_no_quedo_en_0 y no
+        # confundirse con q4_sin_precarga_en_halt.
+        def mut(_m, bridge, _s):
+            def fn(rows):
+                out = []
+                for r in rows:
+                    if r.get("row_kind") == "actor_state":
+                        if int(r.get("v3", 0)) == 3:
+                            continue
+                        r = dict(r, v2=2)
+                    out.append(r)
+                return out
+            edit_job(bridge, f"job-take_srv_observe_start-{_tid('s1-r1')}", fn)
+        v = _eval_with(mut)
+        self.assertEqual(_verdict_checks(v)["TOM-01"]["status"], "missing", v)
+        self.assertIn("q4_fto_no_quedo_en_0", _verdict_checks(v)["TOM-01"]["reason"], v)
+        self.assertEqual(v["exit_code"], 2, v)
+
+    def test_r8_n24_callback_tardio_fuera_de_dos_frames_falla(self):
+        # N24 (mata M8_N24_callback_fuera_de_ventana): frames consecutivos muy
+        # posteriores al envio (L+480 y L+520) no acreditan un callback en
+        # L+500 para una emision en L+3400 con v1=2900.
+        L = 220000.0
+        def mut(_m, bridge, _s):
+            mk = _Mk(L - 1000.0, _tid("cdrop2"))
+            def srv(rows):
+                out = list(rows)
+                f0 = _sf(L + 480.0)
+                r1 = mk.S(L + 480.0, "act_sample", "actor_1", "rodando", v1=102.0, v2=10.0, v3=104.0, v4=0.0)
+                r1["srv_frame"] = f0
+                r2 = mk.S(L + 520.0, "act_sample", "actor_1", "rodando", v1=102.0, v2=10.0, v3=104.0, v4=0.0)
+                r2["srv_frame"] = f0 + 1
+                out.extend([r1, r2])
+                out.append(mk.S(L + 3400.0, "rpc_emit", "TAKE_STATE", "sent", v1=2900.0, v2=1))
+                return out
+            edit_job(bridge, f"job-take_srv_observe_start-{_tid('cdrop2')}", srv)
+        v = _eval_with(mut)
+        self.assertEqual(_verdict_checks(v)["TOM-06"]["status"], "fail", v)
+        self.assertNonPass(v, "TOM-06", "server_emitted_rpc_with_expired_lease")
 
 _PATCHED: dict = {}
 
