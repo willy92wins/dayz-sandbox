@@ -8962,5 +8962,108 @@ class TestSTiempoEndToEndOffline(unittest.TestCase):
             self.assertEqual(witness.verify(out_dir, min_resolved_ops=3), [], "testigo comun sobre trafico honesto")
 
 
+
+def _r14_rewrite_watch_rows(pdir, mutate):
+    """Reescribe las filas de env_watch_start en todas las respuestas job_read de bridge.jsonl.
+
+    `mutate(rows_by_seq)` recibe {seq_n: fila} (la primera aparicion de cada seq) y devuelve {seq_n: {col: valor}}
+    con los cambios; se aplican a toda fila con ese seq_n en todas las paginas, y se re-empaqueta cada pagina."""
+    bpath = pdir / "samples" / "bridge.jsonl"
+    bridge_rows = f03_common.read_jsonl(bpath)
+    job_read_op_ids = {r.get("op_id") for r in bridge_rows if r.get("ev") == "enq" and r.get("verb") == "job_read"}
+    by_seq = {}
+    for r in bridge_rows:
+        if r.get("ev") == "result" and r.get("op_id") in job_read_op_ids:
+            read = r.get("result", {}).get("read", {})
+            if read.get("has") == ["payload"]:
+                try:
+                    unp = wire.unpack_payload(read)
+                except ValueError:
+                    continue
+                for row in unp["rows"]:
+                    if "seq_n" in row and "worst_date_tick_ms" in row:
+                        by_seq.setdefault(int(float(row["seq_n"])), dict(row))
+    cambios = mutate(by_seq)
+    n = 0
+    for r in bridge_rows:
+        if r.get("ev") == "result" and r.get("op_id") in job_read_op_ids:
+            res = r.get("result", {})
+            read = res.get("read", {})
+            if read.get("has") != ["payload"]:
+                continue
+            try:
+                unp = wire.unpack_payload(read)
+            except ValueError:
+                continue
+            tocada = False
+            for row in unp["rows"]:
+                if "seq_n" in row and int(float(row["seq_n"])) in cambios:
+                    row.update(cambios[int(float(row["seq_n"]))])
+                    tocada = True
+                    n += 1
+            if not tocada:
+                continue
+            new_read = _pack(
+                num={k: unp["num"][k] for k in ("page_n", "page_size_n", "pages_n", "rows_total_n", "truncated_b")},
+                str_map=unp["str"], rows=unp["rows"], ncol=unp["ncol"], scol=unp["scol"],
+            )
+            new_read["has"] = ["payload"]
+            res["read"] = new_read
+            res_obj = dict(res)
+            r["body_len"] = len(json.dumps(res_obj, separators=(",", ":"), ensure_ascii=True).encode("utf-8"))
+            r["result"] = res_obj
+    bpath.write_text("\n".join(json.dumps(r, sort_keys=True) for r in bridge_rows) + "\n", encoding="utf-8")
+    return n
+
+
+class TestSTiempoR14WitnessSameMsAsCut(unittest.TestCase):
+    """Enmienda del orquestador (26-nov, partida diag del portatil, zip 2e1b8398...9b485): el testigo worst_* de una
+    rodaja PERIODIC puede caer en el mismo ms que el corte anterior, porque tick_ms tiene resolucion de 1 ms y el
+    servidor da ~4,8 frames/ms. La cota izquierda de ENV-01 deja de ser estricta (>= slice_start_tick)."""
+
+    _DATE = ("year_n", "month_n", "day_n", "hour_n", "minute_n")
+
+    def _target(self, by_seq):
+        # La primera fila PERIODIC cuya fila anterior es otra PERIODIC (como seq 2 en la partida real).
+        for seq in sorted(by_seq):
+            if seq >= 1 and float(by_seq[seq]["row_kind_n"]) == s_tiempo_eval.ROW_KIND_PERIODIC and \
+                    float(by_seq.get(seq - 1, {}).get("row_kind_n", -1)) == s_tiempo_eval.ROW_KIND_PERIODIC:
+                return seq
+        self.fail("la parte sintetica no trae dos filas PERIODIC seguidas")
+
+    def _run(self, delta_ms):
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "run_r14"
+            _build_synthetic_part(pdir)
+            sel = {}
+
+            def mutate(by_seq):
+                seq = self._target(by_seq)
+                prev = by_seq[seq - 1]
+                sel["seq"] = seq
+                cambio = {"worst_date_tick_ms": float(prev["tick_ms"]) + delta_ms}
+                for k in self._DATE:
+                    cambio[f"worst_{k}"] = prev[k]
+                return {seq: cambio}
+
+            n = _r14_rewrite_watch_rows(pdir, mutate)
+            self.assertGreater(n, 0, "no se reescribio ninguna fila")
+            return sel["seq"], s_tiempo_eval.evaluate(pdir, repo_root=REPO_ROOT)
+
+    def test_r14_testigo_en_el_mismo_ms_que_el_corte_pasa(self) -> None:
+        """Repro de la partida real (filas 2 y 3): worst_date_tick_ms == tick del corte anterior -> PASA."""
+        _seq, v = self._run(0.0)
+        by_id = {c["id"]: (c["status"], c["detail"]) for c in v["checks"]}
+        self.assertEqual(by_id["ENV-01"][0], "pass", by_id["ENV-01"])
+        self.assertEqual(v["exit_code"], 0, by_id)
+
+    def test_r14_testigo_anterior_al_corte_sigue_fallando(self) -> None:
+        """Negativa: un testigo 1 ms antes del corte anterior es de otra rodaja -> FALLA en ENV-01."""
+        seq, v = self._run(-1.0)
+        by_id = {c["id"]: (c["status"], c["detail"]) for c in v["checks"]}
+        self.assertEqual(by_id["ENV-01"], ("fail", f"worst_witness_out_of_slice_at_seq_{seq}"))
+        self.assertEqual(v["exit_code"], 1, by_id)
+
+
 if __name__ == "__main__":
     unittest.main()
