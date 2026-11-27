@@ -762,11 +762,70 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 		return true;
 	}
 
+	bool SlotNamesEqual(string a, string b)
+	{
+		if (a == b)
+		{
+			return true;
+		}
+		string la = a;
+		string lb = b;
+		la.ToLower();
+		lb.ToLower();
+		return la == lb;
+	}
+
+	bool ItemSlotsContain(TStringArray slotsOfItem, string slotName)
+	{
+		int s = 0;
+		while (s < slotsOfItem.Count())
+		{
+			if (SlotNamesEqual(slotsOfItem.Get(s), slotName))
+			{
+				return true;
+			}
+			s = s + 1;
+		}
+		return false;
+	}
+
 	bool ItemFitsSlot(string itemClass, string slotName)
 	{
-		TStringArray slotsOfItem = new TStringArray();
-		g_Game.ConfigGetTextArray("CfgVehicles " + itemClass + " inventorySlot", slotsOfItem);
-		return slotsOfItem.Find(slotName) >= 0;
+		// inventorySlot vive en la ColorBase (AthleticShoes_ColorBase, etc.); la variante
+		// solo pisa texturas. ConfigGetTextArray sobre la hoja no hereda; hay que subir.
+		// Si el campo es texto suelto (no array), ConfigGetTextArray deja el array vacío.
+		string cls = itemClass;
+		int hops = 0;
+		while (cls != "" && hops < 32)
+		{
+			string path = "CfgVehicles " + cls + " inventorySlot";
+			if (g_Game.ConfigIsExisting(path))
+			{
+				TStringArray slotsOfItem = new TStringArray();
+				g_Game.ConfigGetTextArray(path, slotsOfItem);
+				if (ItemSlotsContain(slotsOfItem, slotName))
+				{
+					return true;
+				}
+				string one = "";
+				if (g_Game.ConfigGetText(path, one) && one != "" && SlotNamesEqual(one, slotName))
+				{
+					return true;
+				}
+				if (slotsOfItem.Count() > 0 || one != "")
+				{
+					return false;
+				}
+			}
+			string parent = "";
+			if (!g_Game.ConfigGetBaseName("CfgVehicles " + cls, parent) || parent == "" || parent == cls)
+			{
+				return false;
+			}
+			cls = parent;
+			hops = hops + 1;
+		}
+		return false;
 	}
 
 	void BeginOp(string opId)
@@ -959,7 +1018,7 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 			int w2 = 0;
 			while (w2 < slotsOfA.Count())
 			{
-				if (InventorySlots.GetSlotIdFromString(slotsOfA.Get(w2)) < 0 || !ItemFitsSlot(itemsOfA2.Get(w2), slotsOfA.Get(w2)))
+				if (InventorySlots.GetSlotIdFromString(slotsOfA.Get(w2)) == InventorySlots.INVALID || !ItemFitsSlot(itemsOfA2.Get(w2), slotsOfA.Get(w2)))
 				{
 					Reject(res, "incompatible_slot");
 					return;
