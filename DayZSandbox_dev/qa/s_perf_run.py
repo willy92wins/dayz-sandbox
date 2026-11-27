@@ -1,20 +1,805 @@
-"""Runner esqueleto de S-perf (brief F0.3-0 §5.1)."""
+"""Runner de S-perf (F0.3, brief §4.2): secuencia S0, escalones, S4 y cierre del banco.
 
+Tanda 1: sin S3 no se conducen actores con ``act_*``; los escalones con actores
+quedan INCONCLUSO por ``actor_driver_unavailable`` en el evaluador, como manda el
+encargo. Toda la evidencia sale del bridge comun (``PartContext``/``issue_one``).
+"""
+
+import json
+import time
 from pathlib import Path
+
+import f03_common
 import gate_core
+import s_perf_eval
+import s_perf_mutants
+import wire
 
 SPIKE_ID = "S-perf"
+STEP_ORDER = ("base", "fixture", "inc1", "inc2")
+
+WARMUP_MS = 30000.0
+DURATION_MS = 60000.0
+SAMPLE_STEP_MS = 1000.0
+EXPECTED_ROWS = 61
+SNAP_EVERY_MS = 5000.0
+CP_COUNT = 13
+POLL_EVERY_MS = 2000.0
+WINDOW_DEADLINE_MS = 135000.0
+SNAP_PAGE_SIZE = 15
+
+CENTER_X = 7500.0
+CENTER_Z = 7500.0
+CLEAR_RADIUS_M = 65.0
+ROAM_RADIUS_M = 6.0
+DIRECTOR_X = 7500.0
+DIRECTOR_Z = 7495.0
+
+TERMINAL_STATES = ("done", "stopped", "failed", "expired")
+
+DEFAULT_STEPS = {
+    "base": {"k": 0, "objects_n": 0, "infected_n": 0, "animals_n": 0, "actors_n": 0,
+             "wardrobe_per_actor_n": 0, "roots_n": 0, "children_n": 0, "entities_n": 0},
+    "fixture": {"k": 1, "objects_n": 20, "infected_n": 10, "animals_n": 3, "actors_n": 2,
+                "wardrobe_per_actor_n": 5, "roots_n": 35, "children_n": 10, "entities_n": 45},
+    "inc1": {"k": 2, "objects_n": 30, "infected_n": 15, "animals_n": 5, "actors_n": 3,
+             "wardrobe_per_actor_n": 5, "roots_n": 53, "children_n": 15, "entities_n": 68},
+    "inc2": {"k": 3, "objects_n": 40, "infected_n": 20, "animals_n": 6, "actors_n": 4,
+             "wardrobe_per_actor_n": 5, "roots_n": 70, "children_n": 20, "entities_n": 90},
+}
+
+DEFAULT_ADDONS_CSV = (
+    "Animal_Canis_Familiaris_Dobermann_ColorBase,"
+    "Animal_Canis_Familiaris_German_Shepherd_ColorBase,"
+    "DayZExpansion_AI_Scripts,DayZExpansion_Core_Scripts,"
+    "DayZSandbox_QA,DayZSandbox_QA_Expansion,access"
+)
+DEFAULT_CLASSES_CSV = (
+    "SeaChest,ZmbM_CitizenASkinny_Base,Animal_CapraHircus_Brown,"
+    "eAI_SurvivorM_Mirek,eAI_SurvivorF_Eva,Jeans_Blue,TShirt_Beige,"
+    "AthleticShoes_Blue,BaseballCap_Blue,Fingerless_Gloves_Brown"
+)
+DEFAULT_SIG = "world=chernarusplus;addons_n=52;patches_n=319"
+
+
+def _fixture():
+    path = Path(__file__).resolve().parent / "fixtures" / "s_perf_modset.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _steps(fixture):
+    steps = fixture.get("steps")
+    if isinstance(steps, dict) and all(isinstance(steps.get(s), dict) for s in STEP_ORDER):
+        return steps
+    return DEFAULT_STEPS
+
+
+def _canon(fixture):
+    world = str(fixture.get("world") or "chernarusplus")
+    addons_csv = str(fixture.get("loaded_addons_csv") or DEFAULT_ADDONS_CSV)
+    sig = str(fixture.get("modset_sig") or DEFAULT_SIG)
+    classes_csv = str(fixture.get("required_classes_csv") or DEFAULT_CLASSES_CSV)
+    patches_n = int(fixture.get("patches_n") or 319)
+    return world, addons_csv, sig, classes_csv, patches_n
+
+
+def _preflight_args(fixture):
+    world, _addons_csv, sig, classes_csv, _patches_n = _canon(fixture)
+    # E8: expected_addons_csv is the only list over 1000 chars in this order
+    # (1489); it is optional and the evaluator compares the peer's observed
+    # loaded_addons_csv against the fixture, so it is not sent here.
+    return {
+        "str": {
+            "expected_world": world,
+            "required_classes_csv": classes_csv,
+            "expected_modset_sig": sig,
+        },
+        "num": {
+            "center_x_m": CENTER_X,
+            "center_z_m": CENTER_Z,
+            "clear_radius_m": CLEAR_RADIUS_M,
+            "fix_weather_b": 1,
+        },
+    }
+
+
+def _apply_args(fixture, step_id, *, cleanup=False):
+    if cleanup:
+        return {
+            "str": {"step_id": "cleanup"},
+            "num": {
+                "objects_n": 0,
+                "infected_n": 0,
+                "animals_n": 0,
+                "actors_n": 0,
+                "wardrobe_per_actor_n": 0,
+                "center_x_m": CENTER_X,
+                "center_z_m": CENTER_Z,
+                "roam_radius_m": ROAM_RADIUS_M,
+            },
+        }
+    spec = _steps(fixture)[step_id]
+    return {
+        "str": {"step_id": step_id},
+        "num": {
+            "objects_n": int(spec["objects_n"]),
+            "infected_n": int(spec["infected_n"]),
+            "animals_n": int(spec["animals_n"]),
+            "actors_n": int(spec["actors_n"]),
+            "wardrobe_per_actor_n": int(spec["wardrobe_per_actor_n"]),
+            "center_x_m": CENTER_X,
+            "center_z_m": CENTER_Z,
+            "roam_radius_m": ROAM_RADIUS_M,
+        },
+    }
+
+
+def _window_args(fixture, step_id, *, expected_sig=None, warmup_ms=WARMUP_MS,
+                 duration_ms=DURATION_MS, sample_step_ms=SAMPLE_STEP_MS):
+    _world, _addons, sig, _classes, _patches = _canon(fixture)
+    return {
+        "str": {
+            "step_id": step_id,
+            "expected_modset_sig": sig if expected_sig is None else str(expected_sig),
+        },
+        "num": {
+            "warmup_ms": float(warmup_ms),
+            "duration_ms": float(duration_ms),
+            "sample_step_ms": float(sample_step_ms),
+        },
+    }
+
+
+def _snap_args(step_id, page_n=0, inject_foreign_cargo_b=0):
+    return {
+        "str": {"step_id": str(step_id)},
+        "num": {
+            "page_n": int(page_n),
+            "inject_foreign_cargo_b": int(inject_foreign_cargo_b),
+        },
+    }
+
+
+def _budget_args(fixture, maxes, cand, *, expected_sig=None):
+    _world, _addons, sig, _classes, _patches = _canon(fixture)
+    num = {
+        "max_objects_n": int(maxes["max_objects_n"]),
+        "max_infected_n": int(maxes["max_infected_n"]),
+        "max_animals_n": int(maxes["max_animals_n"]),
+        "max_actors_n": int(maxes["max_actors_n"]),
+        "max_wardrobe_per_actor_n": int(maxes["max_wardrobe_per_actor_n"]),
+        "max_children_n": int(maxes["max_children_n"]),
+        "max_combined_roots_n": int(maxes["max_combined_roots_n"]),
+        "max_combined_entities_n": int(maxes["max_combined_entities_n"]),
+    }
+    num.update({k: int(v) for k, v in cand.items()})
+    return {
+        "str": {"expected_modset_sig": sig if expected_sig is None else str(expected_sig)},
+        "num": num,
+    }
+
+
+def _append_jsonl(path, row):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8", newline="\n") as fh:
+        fh.write(json.dumps(row, sort_keys=True, ensure_ascii=False) + "\n")
+
+
+def _poll_record(outcome, step_id):
+    return {
+        "ev": "poll",
+        "h_ms": float(outcome.issued_ms),
+        "reason": outcome.reason,
+        "rows_n": len(outcome.payload.get("rows") or []),
+        "rows_total_n": outcome.payload.get("num", {}).get("rows_total_n"),
+        "state": outcome.payload.get("str", {}).get("state", ""),
+        "status": outcome.status,
+        "step_id": step_id,
+    }
+
+
+def _write_technical(ctx, reason, step_id="", detail=None):
+    path = ctx.samples_dir / "technical.json"
+    data = {}
+    if path.is_file():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = {}
+    if not isinstance(data, dict):
+        data = {}
+    data.setdefault("reason", str(reason))
+    events = data.setdefault("events", [])
+    events.append({"detail": detail or "", "reason": str(reason), "step_id": str(step_id),
+                   "t_ms": ctx.now_h_ms()})
+    data["step_id"] = str(step_id)
+    gate_core.write_json(path, data)
+
+
+def _preflight(ctx, fixture, *, fault=None):
+    out = f03_common.issue_one(ctx, "server", "perf_preflight", _preflight_args(fixture), qa_fault=fault)
+    ctx.record_scenario({
+        "check": "S0",
+        "op_id": out.op_id,
+        "reason": out.reason,
+        "status": out.status,
+    })
+    return out
+
+
+def _apply(ctx, fixture, step_id, *, fault=None, cleanup=False):
+    out = f03_common.issue_one(
+        ctx,
+        "server",
+        "perf_step_apply",
+        _apply_args(fixture, step_id, cleanup=cleanup),
+        qa_fault=fault,
+    )
+    ctx.record_scenario({
+        "check": "S_clean" if cleanup else "S_step",
+        "op_id": out.op_id,
+        "reason": out.reason,
+        "status": out.status,
+        "step_id": "cleanup" if cleanup else step_id,
+    })
+    return out
+
+
+def _poll_job(ctx, job, step_id, poll_path):
+    out = f03_common.issue_one(ctx, "server", "job_read", wire.pack_payload({"job": job}, {"page_n": 0}))
+    _append_jsonl(poll_path, _poll_record(out, step_id))
+    return out
+
+
+def _snap_page(ctx, step_id, page_n, inject=0, *, fault=None):
+    return f03_common.issue_one(
+        ctx,
+        "server",
+        "perf_snap",
+        _snap_args(step_id, page_n, inject),
+        qa_fault=fault,
+    )
+
+
+def _snap_all(ctx, step_id, *, inject=0, fault=None, poll_cb=None):
+    outcomes = []
+    rows = []
+    first = _snap_page(ctx, step_id, 0, inject, fault=fault)
+    outcomes.append(first)
+    if first.status != "done":
+        return {"outcomes": outcomes, "rows": rows, "last": first, "pages_n": 0}
+    rows.extend(first.payload.get("rows") or [])
+    pages_n = int(first.payload.get("num", {}).get("pages_n", 1) or 1)
+    for page_idx in range(1, pages_n):
+        if poll_cb is not None:
+            poll_cb()
+        page = _snap_page(ctx, step_id, page_idx, inject, fault=fault)
+        outcomes.append(page)
+        if page.status != "done":
+            break
+        rows.extend(page.payload.get("rows") or [])
+    return {"outcomes": outcomes, "rows": rows, "last": outcomes[-1], "pages_n": pages_n}
+
+
+def _free_job(ctx, job):
+    out = f03_common.issue_one(ctx, "server", "job_free", wire.pack_payload({"job": job}))
+    ctx.record_scenario({"check": "job_free", "job": job, "op_id": out.op_id,
+                         "reason": out.reason, "status": out.status})
+    return out
+
+
+def _stop_job(ctx, job):
+    out = f03_common.issue_one(ctx, "server", "job_stop", wire.pack_payload({"job": job}))
+    ctx.record_scenario({"check": "job_stop", "job": job, "op_id": out.op_id,
+                         "reason": out.reason, "status": out.status})
+    return out
+
+
+def _drain_job(ctx, job, step_id, poll_path):
+    try:
+        paged = f03_common.read_job_pages(ctx, "server", job)
+    except Exception as exc:  # noqa: BLE001 - se registra como tecnico, nunca se silencia
+        _write_technical(ctx, "job_drain_failed", step_id, f"{type(exc).__name__}: {exc}")
+        return {"outcomes": [], "rows": [], "num": {}, "str": {}}
+    for outcome in paged["outcomes"]:
+        _append_jsonl(poll_path, _poll_record(outcome, step_id))
+    return paged
+
+
+def _run_window(ctx, fixture, step_id, *, fault=None, expected_sig=None,
+                warmup_ms=WARMUP_MS, duration_ms=DURATION_MS, sample_step_ms=SAMPLE_STEP_MS,
+                snapshots=True, single=False):
+    start = f03_common.issue_one(
+        ctx,
+        "server",
+        "perf_window_start",
+        _window_args(fixture, step_id, expected_sig=expected_sig, warmup_ms=warmup_ms,
+                     duration_ms=duration_ms, sample_step_ms=sample_step_ms),
+        qa_fault=fault,
+    )
+    ctx.record_scenario({"check": "window_start", "op_id": start.op_id, "reason": start.reason,
+                         "status": start.status, "step_id": step_id})
+    if start.status != "done":
+        if not single:
+            _write_technical(ctx, f"window_start_{start.status}_{start.reason}", step_id)
+        return {"start": start, "job": "", "rows": [], "terminal": None, "fatal": not single}
+
+    job = str(start.payload.get("str", {}).get("job") or "")
+    poll_path = ctx.samples_dir / f"step_{step_id}_polls.jsonl"
+    t0 = time.monotonic()
+    deadline = t0 + WINDOW_DEADLINE_MS / 1000.0
+    next_poll = t0 + POLL_EVERY_MS / 1000.0
+    cp_times = []
+    if snapshots:
+        cp_times = [t0 + float(warmup_ms) / 1000.0 + cp * SNAP_EVERY_MS / 1000.0 for cp in range(CP_COUNT)]
+    cp_idx = 0
+    terminal = None
+    fatal = False
+    deadline_stop = False
+
+    def _poll_if_due():
+        nonlocal next_poll
+        now = time.monotonic()
+        if now >= next_poll:
+            _poll_job(ctx, job, step_id, poll_path)
+            next_poll = now + POLL_EVERY_MS / 1000.0
+
+    while True:
+        now = time.monotonic()
+        if now > deadline:
+            _stop_job(ctx, job)
+            stop_deadline = now + 6.0
+            while time.monotonic() < stop_deadline:
+                probe = _poll_job(ctx, job, step_id, poll_path)
+                if probe.status == "done" and probe.payload.get("str", {}).get("state") in TERMINAL_STATES:
+                    terminal = probe
+                    break
+                time.sleep(0.05)
+            _write_technical(ctx, "wall_deadline_stop", step_id)
+            fatal = True
+            deadline_stop = True
+            break
+
+        if now >= next_poll:
+            probe = _poll_job(ctx, job, step_id, poll_path)
+            next_poll = now + POLL_EVERY_MS / 1000.0
+            if probe.status in ("timeout", "lost"):
+                _write_technical(ctx, f"job_read_{probe.status}", step_id)
+                fatal = True
+                break
+            if probe.status == "done" and probe.payload.get("str", {}).get("state") in TERMINAL_STATES:
+                terminal = probe
+                break
+
+        if cp_idx < len(cp_times) and now >= cp_times[cp_idx]:
+            _snap_all(ctx, step_id, poll_cb=_poll_if_due)
+            cp_idx += 1
+            continue
+
+        time.sleep(0.03)
+
+    rows = []
+    rows_total = 0
+    paged = {}
+    if terminal is not None:
+        state = terminal.payload.get("str", {}).get("state", "")
+        paged = _drain_job(ctx, job, step_id, poll_path)
+        rows = paged.get("rows") or []
+        rows_total = int(paged.get("num", {}).get("rows_total_n", len(rows)) or len(rows))
+        if state != "done":
+            _write_technical(ctx, f"job_{state}_{terminal.reason}", step_id)
+            fatal = True
+        elif rows_total < EXPECTED_ROWS or len(rows) < EXPECTED_ROWS:
+            _write_technical(ctx, "insufficient_samples", step_id,
+                             f"rows_total_n={rows_total}, rows={len(rows)}")
+            fatal = True
+    else:
+        if not fatal:
+            _write_technical(ctx, "job_no_terminal", step_id)
+            fatal = True
+
+    if job:
+        _free_job(ctx, job)
+    return {
+        "start": start,
+        "job": job,
+        "rows": rows,
+        "terminal": terminal,
+        "fatal": fatal and not single,
+        "deadline_stop": deadline_stop,
+    }
+
+
+def _cleanup(ctx, fixture, *, fault=None):
+    out = _apply(ctx, fixture, "cleanup", fault=fault, cleanup=True)
+    if out.status != "done":
+        _write_technical(ctx, f"cleanup_{out.status}_{out.reason}", "cleanup")
+    return out
+
+
+def _final_snap(ctx, fixture, *, fault=None):
+    snap = _snap_all(ctx, "cleanup", fault=fault)
+    last = snap.get("last")
+    if last is not None and last.status == "done":
+        payload = {
+            "num": dict(last.payload.get("num") or {}),
+            "rows": list(last.payload.get("rows") or []),
+            "str": dict(last.payload.get("str") or {}),
+        }
+        gate_core.write_json(ctx.samples_dir / "final_snap.json", payload)
+    return snap
+
+
+def _budget_cap(fixture):
+    steps = _steps(fixture)
+    cap = steps.get("inc2") or DEFAULT_STEPS["inc2"]
+    return {
+        "objects_n": int(cap["objects_n"]),
+        "infected_n": int(cap["infected_n"]),
+        "animals_n": int(cap["animals_n"]),
+        "actors_n": int(cap["actors_n"]),
+        "wardrobe_per_actor_n": int(cap["wardrobe_per_actor_n"]),
+        "children_n": int(cap["children_n"]),
+        "roots_n": int(cap["roots_n"]),
+        "entities_n": int(cap["entities_n"]),
+    }
+
+
+def _cap_maxes(cap):
+    return {
+        "max_objects_n": cap["objects_n"],
+        "max_infected_n": cap["infected_n"],
+        "max_animals_n": cap["animals_n"],
+        "max_actors_n": cap["actors_n"],
+        "max_wardrobe_per_actor_n": cap["wardrobe_per_actor_n"],
+        "max_children_n": cap["children_n"],
+        "max_combined_roots_n": cap["roots_n"],
+        "max_combined_entities_n": cap["entities_n"],
+    }
+
+
+def _n5_stimuli(cap):
+    maxes = _cap_maxes(cap)
+    zero = {
+        "cand_objects_n": 0,
+        "cand_infected_n": 0,
+        "cand_animals_n": 0,
+        "cand_actors_n": 0,
+        "cand_wardrobe_total_n": 0,
+        "cand_wardrobe_max_per_actor_n": 0,
+        "cand_extra_children_n": 0,
+    }
+    full = {
+        "cand_objects_n": cap["objects_n"],
+        "cand_infected_n": cap["infected_n"],
+        "cand_animals_n": cap["animals_n"],
+        "cand_actors_n": cap["actors_n"],
+        "cand_wardrobe_total_n": cap["children_n"],
+        "cand_wardrobe_max_per_actor_n": cap["wardrobe_per_actor_n"],
+        "cand_extra_children_n": 0,
+    }
+    out = []
+
+    def _add(reason, cand, overrides=None):
+        m = dict(maxes)
+        if overrides:
+            m.update(overrides)
+        out.append((reason, m, dict(cand)))
+
+    cand = dict(zero)
+    cand["cand_objects_n"] = cap["objects_n"] + 1
+    _add("budget_exceeded:objects", cand)
+    cand = dict(zero)
+    cand["cand_infected_n"] = cap["infected_n"] + 1
+    _add("budget_exceeded:infected", cand)
+    cand = dict(zero)
+    cand["cand_animals_n"] = cap["animals_n"] + 1
+    _add("budget_exceeded:animals", cand)
+    cand = dict(zero)
+    cand["cand_actors_n"] = cap["actors_n"] + 1
+    _add("budget_exceeded:actors", cand)
+    cand = dict(zero)
+    cand["cand_actors_n"] = 1
+    cand["cand_wardrobe_total_n"] = cap["wardrobe_per_actor_n"] + 1
+    cand["cand_wardrobe_max_per_actor_n"] = cap["wardrobe_per_actor_n"] + 1
+    _add("budget_exceeded:wardrobe_per_actor", cand)
+    cand = dict(zero)
+    cand["cand_extra_children_n"] = cap["children_n"] + 1
+    _add("budget_exceeded:children_total", cand)
+    _add("budget_exceeded:combined_roots", full,
+         {"max_combined_roots_n": cap["roots_n"] - 1})
+    _add("budget_exceeded:combined_entities", full,
+         {"max_combined_entities_n": cap["entities_n"] - 1})
+    return out
+
+
+def _budget_at_cap(ctx, fixture, *, fault=None):
+    cap = _budget_cap(fixture)
+    maxes = _cap_maxes(cap)
+    cand = {
+        "cand_objects_n": cap["objects_n"],
+        "cand_infected_n": cap["infected_n"],
+        "cand_animals_n": cap["animals_n"],
+        "cand_actors_n": cap["actors_n"],
+        "cand_wardrobe_total_n": cap["children_n"],
+        "cand_wardrobe_max_per_actor_n": cap["wardrobe_per_actor_n"],
+        "cand_extra_children_n": 0,
+    }
+    out = f03_common.issue_one(
+        ctx, "server", "perf_budget_check", _budget_args(fixture, maxes, cand), qa_fault=fault)
+    ctx.record_scenario({"check": "budget_at_cap", "op_id": out.op_id,
+                         "reason": out.reason, "status": out.status})
+    return out
+
+
+def _n5_battery(ctx, fixture, *, fault=None):
+    outs = []
+    for reason, maxes, cand in _n5_stimuli(_budget_cap(fixture)):
+        out = f03_common.issue_one(
+            ctx, "server", "perf_budget_check", _budget_args(fixture, maxes, cand), qa_fault=fault)
+        outs.append((reason, out))
+        ctx.record_scenario({"check": "N5", "expected": reason, "op_id": out.op_id,
+                             "reason": out.reason, "status": out.status})
+    return outs
+
+
+def _n1a_probe(ctx, fixture):
+    start = f03_common.issue_one(
+        ctx, "server", "perf_window_start",
+        _window_args(fixture, "fixture", warmup_ms=0.0, duration_ms=1000.0, sample_step_ms=1000.0),
+        qa_fault="single_sample")
+    ctx.record_scenario({"check": "N1a", "op_id": start.op_id, "reason": start.reason,
+                         "status": start.status})
+    job = str(start.payload.get("str", {}).get("job") or "")
+    if start.status != "done" or not job:
+        return start
+    poll_path = ctx.samples_dir / "step_fixture_polls.jsonl"
+    deadline = time.monotonic() + 15.0
+    terminal = None
+    while time.monotonic() < deadline:
+        probe = _poll_job(ctx, job, "fixture", poll_path)
+        if probe.status == "done" and probe.payload.get("str", {}).get("state") in TERMINAL_STATES:
+            terminal = probe
+            break
+        time.sleep(0.1)
+    if terminal is not None:
+        _drain_job(ctx, job, "fixture", poll_path)
+    _free_job(ctx, job)
+    return start
+
+
+def _n1b_probe(ctx, fixture):
+    wrong_sig = "world=chernarusplus;addons_n=51;patches_n=319"
+    pre = f03_common.issue_one(
+        ctx, "server", "perf_preflight",
+        _preflight_args(fixture) | {"str": dict(_preflight_args(fixture)["str"], expected_modset_sig=wrong_sig)})
+    ctx.record_scenario({"check": "N1b_preflight", "op_id": pre.op_id, "reason": pre.reason,
+                         "status": pre.status})
+    win = f03_common.issue_one(
+        ctx, "server", "perf_window_start",
+        _window_args(fixture, "fixture", expected_sig=wrong_sig))
+    ctx.record_scenario({"check": "N1b_window", "op_id": win.op_id, "reason": win.reason,
+                         "status": win.status})
+    return pre, win
+
+
+def _n2_client(ctx, fixture):
+    out = f03_common.issue_one(
+        ctx, "client", "perf_snap", _snap_args("inc2", 0, 0))
+    ctx.record_scenario({"check": "N2", "op_id": out.op_id, "reason": out.reason,
+                         "status": out.status})
+    return out
+
+
+def _n4_area(ctx, fixture):
+    pre_snap = _snap_all(ctx, "inc2", fault="foreign_present")
+    rej = f03_common.issue_one(
+        ctx, "server", "perf_preflight", _preflight_args(fixture), qa_fault="area_not_clear")
+    post_snap = _snap_all(ctx, "inc2", fault="foreign_present")
+    clean_snap = _snap_all(ctx, "inc2")
+    ctx.record_scenario({"check": "N4", "op_id": rej.op_id, "reason": rej.reason,
+                         "status": rej.status,
+                         "pre_snap": pre_snap["last"].op_id if pre_snap.get("last") else "",
+                         "post_snap": post_snap["last"].op_id if post_snap.get("last") else "",
+                         "clean_snap": clean_snap["last"].op_id if clean_snap.get("last") else ""})
+    return rej
+
+
+def _n6_foreign(ctx, fixture):
+    before = _snap_all(ctx, "inc2")
+    inj = _snap_all(ctx, "inc2", inject=1)
+    c1 = _cleanup(ctx, fixture)
+    after_partial = _snap_all(ctx, "inc2")
+    op = f03_common.await_operator(
+        ctx,
+        step="bench_reset_foreign",
+        action="bench_reset_foreign",
+        instructions="Retira el contenido ajeno de los dos Rag preservados y confirma.",
+        predicate=None,
+        timeout_s=120.0,
+    )
+    ctx.record_scenario({"check": "bench_reset_foreign", "ok": bool(op.get("ok")),
+                         "reason": str(op.get("reason") or "")})
+    retirement = _snap_all(ctx, "inc2")
+    c2 = _cleanup(ctx, fixture)
+    final = _final_snap(ctx, fixture)
+    ctx.record_scenario({"check": "N6", "before": before["last"].op_id if before.get("last") else "",
+                         "inj": inj["last"].op_id if inj.get("last") else "",
+                         "c1": c1.op_id, "after_partial": after_partial["last"].op_id if after_partial.get("last") else "",
+                         "retirement": retirement["last"].op_id if retirement.get("last") else "",
+                         "c2": c2.op_id, "final": final["last"].op_id if final.get("last") else ""})
+    return inj
+
+
+def _run_negative_battery(ctx, fixture):
+    _snap_all(ctx, "inc2")
+    _n1a_probe(ctx, fixture)
+    _n1b_probe(ctx, fixture)
+    _n2_client(ctx, fixture)
+    _budget_at_cap(ctx, fixture)
+    _n5_battery(ctx, fixture)
+    _n4_area(ctx, fixture)
+    _snap_all(ctx, "inc2")
+    _n6_foreign(ctx, fixture)
+
+
+def _run_run_part(ctx):
+    fixture = _fixture()
+    fatal = False
+    run_battery = False
+    pf = _preflight(ctx, fixture)
+    if pf.status != "done":
+        _write_technical(ctx, f"preflight_{pf.status}_{pf.reason}", "S0")
+        fatal = True
+        if pf.reason == "lease_expired":
+            # E1: a load order must be present to show the effect was blocked.
+            _apply(ctx, fixture, "base")
+            run_battery = True
+    else:
+        for step_id in STEP_ORDER:
+            apply = _apply(ctx, fixture, step_id)
+            if apply.status != "done":
+                _write_technical(ctx, f"apply_{apply.status}_{apply.reason}", step_id)
+                fatal = True
+                break
+            window = _run_window(ctx, fixture, step_id)
+            if window.get("fatal"):
+                fatal = True
+                break
+        run_battery = not fatal
+    if run_battery:
+        _run_negative_battery(ctx, fixture)
+    if not fatal:
+        pf2 = _preflight(ctx, fixture)
+        if pf2.status != "done":
+            _write_technical(ctx, f"preflight_cycle2_{pf2.status}_{pf2.reason}", "S0")
+        _cleanup(ctx, fixture)
+        _final_snap(ctx, fixture)
+    else:
+        _cleanup(ctx, fixture)
+        _final_snap(ctx, fixture)
+
+
+def _mutant_fault(name):
+    return s_perf_mutants.MUTANT_QA_FAULTS.get(name)
+
+
+def _run_mutant_part(ctx, mutant_id):
+    fixture = _fixture()
+    fault = _mutant_fault(mutant_id)
+    target = ""
+    effect = {"mutant": mutant_id, "qa_fault": fault or ""}
+    pf = _preflight(ctx, fixture)
+    if pf.status != "done":
+        _write_technical(ctx, f"preflight_{pf.status}_{pf.reason}", "S0")
+    if mutant_id == "client_fps":
+        apply = _apply(ctx, fixture, "base")
+        target = apply.op_id
+        out = f03_common.issue_one(
+            ctx, "client", "perf_snap", _snap_args("base", 0, 0), qa_fault="allow_client_perf")
+        effect.update({"client_status": out.status, "client_reason": out.reason})
+    elif mutant_id == "overload_floor":
+        apply = _apply(ctx, fixture, "base")
+        _run_window(ctx, fixture, "base")
+        target = apply.op_id
+        w = _run_window(ctx, fixture, "fixture", fault=fault)
+        effect.update({"fixture_fatal": bool(w.get("fatal"))})
+    elif mutant_id == "accept_budget_exceeded":
+        apply = _apply(ctx, fixture, "fixture")
+        target = apply.op_id
+        cap = _budget_cap(fixture)
+        maxes = _cap_maxes(cap)
+        cand = {
+            "cand_objects_n": cap["objects_n"] + 1,
+            "cand_infected_n": 0,
+            "cand_animals_n": 0,
+            "cand_actors_n": 0,
+            "cand_wardrobe_total_n": 0,
+            "cand_wardrobe_max_per_actor_n": 0,
+            "cand_extra_children_n": 0,
+        }
+        out = f03_common.issue_one(
+            ctx, "server", "perf_budget_check", _budget_args(fixture, maxes, cand), qa_fault=fault)
+        target = out.op_id
+        effect.update({"budget_status": out.status, "budget_reason": out.reason})
+    else:
+        apply = _apply(ctx, fixture, "fixture")
+        target = apply.op_id
+        warmup, duration = WARMUP_MS, DURATION_MS
+        if mutant_id == "short_window":
+            warmup, duration = 5000.0, 15000.0
+        w = _run_window(ctx, fixture, "fixture", fault=fault, warmup_ms=warmup, duration_ms=duration)
+        effect.update({"window_fatal": bool(w.get("fatal")), "rows": len(w.get("rows") or [])})
+    ctx.write_injection(
+        mutant=mutant_id,
+        kind="qa_fault",
+        target=target or pf.op_id,
+        observable_effect=effect,
+    )
+    _cleanup(ctx, fixture)
+    _final_snap(ctx, fixture)
+
+
+def _planned_parts(part_arg):
+    all_parts = ["run"] + [f"mut-{name}" for name in s_perf_mutants.EXPECTED_MUTANTS]
+    if part_arg == "all":
+        return all_parts
+    if part_arg not in all_parts:
+        raise ValueError(f"unknown part {part_arg!r} for {SPIKE_ID}")
+    return [part_arg]
+
+
+def run_part(args, base_dir, argv, part_name, *, mutant_id=None):
+    base_dir = Path(base_dir)
+    verdict = None
+    with f03_common.PartContext(
+        base_dir=base_dir,
+        part_name=part_name,
+        spike_id=SPIKE_ID,
+        args=args,
+        argv=argv,
+    ) as ctx:
+        try:
+            if ctx.startup_reason is None:
+                if part_name == "run":
+                    _run_run_part(ctx)
+                else:
+                    _run_mutant_part(ctx, mutant_id or part_name[4:])
+        finally:
+            if ctx.startup_reason is None:
+                try:
+                    _cleanup(ctx, _fixture())
+                except Exception:  # noqa: BLE001 - el cierre no puede enmascarar el fallo original
+                    pass
+                try:
+                    _final_snap(ctx, _fixture())
+                except Exception:  # noqa: BLE001
+                    pass
+        ctx.finalize_manifest()
+
+    verdict = s_perf_eval.evaluate(base_dir / part_name)
+    gate_core.write_json(base_dir / part_name / "verdict.json", verdict)
+    return verdict
 
 
 def run(args, evidence, argv):
-    started = gate_core.utc_now()
-    ev_dir = Path(evidence)
-    gate_core.write_json(
-        ev_dir / "manifest.json",
-        gate_core.make_manifest("spike", SPIKE_ID, args, argv, started, gate_core.utc_now()),
-    )
-    gate_core.write_json(
-        ev_dir / "verdict.json",
-        gate_core.make_verdict(SPIKE_ID, 2, reasons=["not_implemented"]),
-    )
-    return 2
+    base_dir = Path(evidence)
+    part_arg = getattr(args, "part", "all") or "all"
+    parts = _planned_parts(part_arg)
+    started_utc = gate_core.utc_now()
+    last_verdict = None
+    for part_name in parts:
+        last_verdict = run_part(args, base_dir, argv, part_name)
+    if not (base_dir / "manifest.json").is_file():
+        gate_core.write_json(
+            base_dir / "manifest.json",
+            gate_core.make_manifest("spike", SPIKE_ID, args, argv, started_utc, gate_core.utc_now()),
+        )
+    if part_arg != "all":
+        return int(last_verdict.get("exit_code", 2)) if last_verdict else 2
+    agg = f03_common.aggregate_spike(base_dir, SPIKE_ID)
+    return int(agg["exit_code"])
