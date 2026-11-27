@@ -24,8 +24,8 @@ SAMPLE_STEP_MS = 1000.0
 EXPECTED_ROWS = 61
 SNAP_EVERY_MS = 5000.0
 CP_COUNT = 13
-POLL_EVERY_MS = 2000.0
-WINDOW_DEADLINE_MS = 135000.0
+POLL_EVERY_MS = 1000.0
+WINDOW_DEADLINE_MS = 180000.0
 SNAP_PAGE_SIZE = 15
 
 CENTER_X = 7500.0
@@ -36,6 +36,26 @@ DIRECTOR_X = 7500.0
 DIRECTOR_Z = 7495.0
 
 TERMINAL_STATES = ("done", "stopped", "failed", "expired")
+
+# S3 actor driving (tanda 2, brief S3 :97-118; enmienda S-perf :351).
+# Los actores de cada escalon se conducen con los verbos act_* de S3: un
+# act_observe certificado por actor, act_behaviour_run(ROAM) para los pares y
+# una cadena de act_emote_run(clap, normal) para los impares. El trabajo de
+# ROAM usa un reloj virtual enorme para seguir en marcha durante toda la
+# ventana real (el evaluador exige una lectura posterior aun en running).
+# duration_ms del fake S3 es tiempo VIRTUAL (SPEED=400). 50e6 ms virtuales
+# cubren >90 s reales. sample_step grande: 50e6/20000 = 2500 filas < 4096.
+ACTOR_ROAM_VIRTUAL_MS = 50000000.0
+ACTOR_ROAM_SAMPLE_MS = 20000.0
+ACTOR_ROAM_RADIUS_M = 6.0
+ACTOR_EMOTE_POLL_S = 0.30
+ACTOR_EMOTE_NUMS = {
+    "start_timeout_ms": 5000.0,
+    "finish_timeout_ms": 15000.0,
+    "sample_step_ms": 250.0,
+}
+ACTOR_CLASS_EVEN = "SurvivorM_Mirek"
+ACTOR_CLASS_ODD = "SurvivorF_Eva"
 
 DEFAULT_STEPS = {
     "base": {"k": 0, "objects_n": 0, "infected_n": 0, "animals_n": 0, "actors_n": 0,
@@ -274,6 +294,10 @@ def _snap_all(ctx, step_id, *, inject=0, fault=None, poll_cb=None):
         return {"outcomes": outcomes, "rows": rows, "last": first, "pages_n": 0}
     rows.extend(first.payload.get("rows") or [])
     pages_n = int(first.payload.get("num", {}).get("pages_n", 1) or 1)
+    if pages_n < 1:
+        pages_n = 1
+    if poll_cb is not None:
+        poll_cb()
     for page_idx in range(1, pages_n):
         if poll_cb is not None:
             poll_cb()
@@ -310,9 +334,196 @@ def _drain_job(ctx, job, step_id, poll_path):
     return paged
 
 
+def _actor_call(ctx, verb, *, strs=None, nums=None, ncols=None, scols=None, rows=None, fault=None):
+    return f03_common.issue_one(
+        ctx,
+        "server",
+        verb,
+        wire.pack_payload(strs or {}, nums or {}, ncols or [], scols or [], rows or []),
+        qa_fault=fault,
+    )
+
+
+def _actor_id(a):
+    return f"a{int(a)}"
+
+
+def _actor_rows(actors_n):
+    rows = []
+    for a in range(int(actors_n)):
+        x, _y, z = s_perf_eval.spawn_pos_actor(a)
+        char = ACTOR_CLASS_EVEN if a % 2 == 0 else ACTOR_CLASS_ODD
+        rows.append({
+            "actor_id": _actor_id(a),
+            "character": char,
+            "wardrobe_spec": "",
+            "x_m": float(x),
+            "z_m": float(z),
+        })
+    return rows
+
+
+def _read_job(ctx, job):
+    return f03_common.issue_one(ctx, "server", "job_read", wire.pack_payload({"job": job}, {"page_n": 0}))
+
+
+def _job_state(out):
+    if out is None or out.status != "done":
+        return ""
+    return str(out.payload.get("str", {}).get("state", ""))
+
+
+def _start_roam(ctx, aid):
+    return _actor_call(
+        ctx,
+        "act_behaviour_run",
+        strs={"actor_id": aid, "mode": "ROAM"},
+        nums={
+            "duration_ms": float(ACTOR_ROAM_VIRTUAL_MS),
+            "sample_step_ms": float(ACTOR_ROAM_SAMPLE_MS),
+            "radius_m": float(ACTOR_ROAM_RADIUS_M),
+        },
+    )
+
+
+def _start_emote(ctx, aid):
+    return _actor_call(
+        ctx,
+        "act_emote_run",
+        strs={"actor_id": aid, "emote_key": "clap", "test_case": "normal"},
+        nums=dict(ACTOR_EMOTE_NUMS),
+    )
+
+
+class _ActorDriver:
+    """Conduce y observa los actores de un escalon con los verbos de S3.
+
+    ``start`` corre antes de abrir la ventana (el evaluador exige las ordenes
+    antes del primer checkpoint y un act_observe certificado por actor).
+    ``maintain`` mantiene la cadena de gestos finitos de los actores impares
+    mientras la ventana esta abierta. ``finish`` hace la lectura posterior a
+    la ventana de cada trabajo de ROAM (aun en running) y libera todo.
+    """
+
+    def __init__(self, ctx, step_id, actors_n):
+        self.ctx = ctx
+        self.step_id = step_id
+        self.actors_n = int(actors_n)
+        self.roams = []
+        self.emotes = []
+        self.setup_ok = False
+        self.failed = []
+
+    def start(self):
+        if self.actors_n <= 0:
+            return
+        reset = _actor_call(self.ctx, "act_reset")
+        scene = _actor_call(
+            self.ctx,
+            "act_scene_apply",
+            strs={"cap_mode": "normal"},
+            nums={"props_n": 0.0},
+            ncols=["x_m", "z_m"],
+            scols=["actor_id", "character", "wardrobe_spec"],
+            rows=_actor_rows(self.actors_n),
+        )
+        observe = _actor_call(
+            self.ctx,
+            "act_observe",
+            nums={"center_x_m": CENTER_X, "center_z_m": CENTER_Z, "radius_m": CLEAR_RADIUS_M},
+        )
+        self.ctx.record_scenario({
+            "check": "actor_setup",
+            "observe_op_id": observe.op_id,
+            "reset_op_id": reset.op_id,
+            "scene_op_id": scene.op_id,
+            "step_id": self.step_id,
+            "scene_status": scene.status,
+            "observe_status": observe.status,
+        })
+        if scene.status != "done" or observe.status != "done":
+            self.failed.append(f"setup:{scene.status}/{scene.reason}:{observe.status}/{observe.reason}")
+            return
+        self.setup_ok = True
+        for a in range(self.actors_n):
+            aid = _actor_id(a)
+            if a % 2 == 0:
+                out = _start_roam(self.ctx, aid)
+                job = str(out.payload.get("str", {}).get("job") or "") if out.status == "done" else ""
+                if not job:
+                    self.failed.append(f"roam:{aid}:{out.status}/{out.reason}")
+                self.roams.append({"actor_id": aid, "job": job})
+            else:
+                out = _start_emote(self.ctx, aid)
+                job = str(out.payload.get("str", {}).get("job") or "") if out.status == "done" else ""
+                if not job:
+                    self.failed.append(f"emote:{aid}:{out.status}/{out.reason}")
+                self.emotes.append({
+                    "actor_id": aid,
+                    "job": job,
+                    "next_poll": time.monotonic() + ACTOR_EMOTE_POLL_S,
+                    "next_start": time.monotonic(),
+                })
+
+    def maintain(self, allow_new):
+        now = time.monotonic()
+        for st in self.emotes:
+            if st["job"]:
+                if now >= st["next_poll"]:
+                    out = _read_job(self.ctx, st["job"])
+                    st["next_poll"] = now + ACTOR_EMOTE_POLL_S
+                    state = _job_state(out)
+                    if out.status in ("timeout", "lost"):
+                        _free_job(self.ctx, st["job"])
+                        st["job"] = ""
+                        st["next_start"] = now + 0.1
+                    elif state in TERMINAL_STATES:
+                        _free_job(self.ctx, st["job"])
+                        st["job"] = ""
+                        st["next_start"] = now
+            if not st["job"] and allow_new and now >= st["next_start"]:
+                out = _start_emote(self.ctx, st["actor_id"])
+                job = str(out.payload.get("str", {}).get("job") or "") if out.status == "done" else ""
+                if job:
+                    st["job"] = job
+                    st["next_poll"] = now + ACTOR_EMOTE_POLL_S
+                else:
+                    st["next_start"] = now + 0.1
+
+    def finish(self):
+        for r in self.roams:
+            job = r.get("job") or ""
+            if job:
+                # lectura posterior a la ventana (aun running): es la que
+                # acredita la cobertura del trabajo ROAM; despues se para y
+                # se libera, ya terminal, para que job_free sea aceptado.
+                _read_job(self.ctx, job)
+                _stop_job(self.ctx, job)
+                _free_job(self.ctx, job)
+                r["job"] = ""
+        for st in self.emotes:
+            job = st.get("job") or ""
+            if job:
+                deadline = time.monotonic() + 5.0
+                out = None
+                while time.monotonic() < deadline:
+                    out = _read_job(self.ctx, job)
+                    if _job_state(out) in TERMINAL_STATES or out.status in ("timeout", "lost"):
+                        break
+                    time.sleep(0.1)
+                _free_job(self.ctx, job)
+                st["job"] = ""
+        if self.actors_n > 0:
+            _actor_call(self.ctx, "act_reset")
+
+
 def _run_window(ctx, fixture, step_id, *, fault=None, expected_sig=None,
                 warmup_ms=WARMUP_MS, duration_ms=DURATION_MS, sample_step_ms=SAMPLE_STEP_MS,
                 snapshots=True, single=False):
+    steps = _steps(fixture)
+    actors_n = int(steps[step_id]["actors_n"]) if step_id in steps else 0
+    driver = _ActorDriver(ctx, step_id, actors_n)
+    driver.start()
     start = f03_common.issue_one(
         ctx,
         "server",
@@ -324,6 +535,7 @@ def _run_window(ctx, fixture, step_id, *, fault=None, expected_sig=None,
     ctx.record_scenario({"check": "window_start", "op_id": start.op_id, "reason": start.reason,
                          "status": start.status, "step_id": step_id})
     if start.status != "done":
+        driver.finish()
         if not single:
             _write_technical(ctx, f"window_start_{start.status}_{start.reason}", step_id)
         return {"start": start, "job": "", "rows": [], "terminal": None, "fatal": not single}
@@ -332,24 +544,36 @@ def _run_window(ctx, fixture, step_id, *, fault=None, expected_sig=None,
     poll_path = ctx.samples_dir / f"step_{step_id}_polls.jsonl"
     t0 = time.monotonic()
     deadline = t0 + WINDOW_DEADLINE_MS / 1000.0
-    next_poll = t0 + POLL_EVERY_MS / 1000.0
+    next_poll = t0
     cp_times = []
     if snapshots:
         cp_times = [t0 + float(warmup_ms) / 1000.0 + cp * SNAP_EVERY_MS / 1000.0 for cp in range(CP_COUNT)]
     cp_idx = 0
+    last_snap_start = None
     terminal = None
     fatal = False
     deadline_stop = False
 
     def _poll_if_due():
-        nonlocal next_poll
+        nonlocal next_poll, terminal, fatal
         now = time.monotonic()
-        if now >= next_poll:
-            _poll_job(ctx, job, step_id, poll_path)
-            next_poll = now + POLL_EVERY_MS / 1000.0
+        if now < next_poll:
+            return None
+        probe = _poll_job(ctx, job, step_id, poll_path)
+        next_poll = now + POLL_EVERY_MS / 1000.0
+        if probe.status in ("timeout", "lost", "error"):
+            _write_technical(ctx, f"job_read_{probe.status}_{probe.reason}", step_id)
+            fatal = True
+            return probe
+        if probe.status == "done" and probe.payload.get("str", {}).get("state") in TERMINAL_STATES:
+            terminal = probe
+        return probe
 
     while True:
         now = time.monotonic()
+        _poll_if_due()
+        if (terminal is not None or fatal) and (cp_idx >= len(cp_times) or not snapshots):
+            break
         if now > deadline:
             _stop_job(ctx, job)
             stop_deadline = now + 6.0
@@ -364,24 +588,20 @@ def _run_window(ctx, fixture, step_id, *, fault=None, expected_sig=None,
             deadline_stop = True
             break
 
-        if now >= next_poll:
-            probe = _poll_job(ctx, job, step_id, poll_path)
-            next_poll = now + POLL_EVERY_MS / 1000.0
-            if probe.status in ("timeout", "lost"):
-                _write_technical(ctx, f"job_read_{probe.status}", step_id)
-                fatal = True
-                break
-            if probe.status == "done" and probe.payload.get("str", {}).get("state") in TERMINAL_STATES:
-                terminal = probe
-                break
-
         if cp_idx < len(cp_times) and now >= cp_times[cp_idx]:
+            if last_snap_start is not None and now < last_snap_start + 4.2:
+                driver.maintain(allow_new=terminal is None)
+                time.sleep(0.03)
+                continue
+            last_snap_start = now
             _snap_all(ctx, step_id, poll_cb=_poll_if_due)
             cp_idx += 1
             continue
 
+        driver.maintain(allow_new=terminal is None)
         time.sleep(0.03)
 
+    driver.finish()
     rows = []
     rows_total = 0
     paged = {}
@@ -625,7 +845,11 @@ def _n6_foreign(ctx, fixture):
     ctx.record_scenario({"check": "bench_reset_foreign", "ok": bool(op.get("ok")),
                          "reason": str(op.get("reason") or "")})
     retirement = _snap_all(ctx, "inc2")
-    c2 = _cleanup(ctx, fixture)
+    c1_status = str(c1.payload.get("str", {}).get("cleanup_status") or "")
+    if c1_status == "clean":
+        c2 = c1
+    else:
+        c2 = _cleanup(ctx, fixture)
     final = _final_snap(ctx, fixture)
     ctx.record_scenario({"check": "N6", "before": before["last"].op_id if before.get("last") else "",
                          "inj": inj["last"].op_id if inj.get("last") else "",
@@ -677,7 +901,6 @@ def _run_run_part(ctx):
         pf2 = _preflight(ctx, fixture)
         if pf2.status != "done":
             _write_technical(ctx, f"preflight_cycle2_{pf2.status}_{pf2.reason}", "S0")
-        _cleanup(ctx, fixture)
         _final_snap(ctx, fixture)
     else:
         _cleanup(ctx, fixture)

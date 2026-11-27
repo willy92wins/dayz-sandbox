@@ -65,6 +65,9 @@ SNAP_NCOL = [
 ]
 
 SNAP_PAGE_SIZE = 15
+# El evaluador exige una pagina 0 con seq_n >= 19 (PRF-03, ancla de warmup),
+# asi que el trabajo debe paginar de 20 en 20; los valores de la fila se
+# redondean para que la pagina quepa en WIRE_CAP tambien en terminal.
 JOB_PAGE_SIZE = 20
 JOB_MAX_ROWS = 4096
 JOB_MAX_MS = 900000.0
@@ -82,6 +85,7 @@ CLEAR_RADIUS_M = 65.0
 SPAWN_FLAGS_OBJ = 12583972
 SPAWN_FLAGS_AI = 12586020
 EMOTE_CB_CMD_CLAP = 1101
+CREATURE_MIN_STEP = 0.01
 
 STEP_FPS = {"base": 58.0, "fixture": 51.0, "inc1": 44.0, "inc2": 38.5}
 OVERLOAD_FPS = 28.0
@@ -299,6 +303,7 @@ class PerfFakeExt(FakeExt):
         self.partial_snaps = 0
         self.env_job_end = ""
         self.env_lease_expired = False
+        self.positive_windows = 0
         self.sim_frame = 0
         self.fps_now = 60.0
         self.director_allow = 1
@@ -575,7 +580,11 @@ class PerfFakeExt(FakeExt):
         if self.window is not None:
             return ("rejected", "busy", wire.empty_payload())
         job = str(op["op_id"])
+        env_mode = self.env_job_end if self.positive_windows == 0 else ""
+        self.positive_windows += 1
         if fault == "single_sample":
+            expected_rows = 1
+        elif env_mode == "done_1row":
             expected_rows = 1
         else:
             expected_rows = int(duration / sample) + 1
@@ -609,6 +618,8 @@ class PerfFakeExt(FakeExt):
             "start_ms": start_ms,
             "next_sample_ms": 0.0,
             "dtsum_ms": 0.0,
+            "env_mode": env_mode,
+            "expired_done": False,
         }
         self.fps_now = fps
         payload = wire.pack_payload(
@@ -650,11 +661,8 @@ class PerfFakeExt(FakeExt):
         rows = self._snap_rows()
         counts = self._scene_counts()
         roots = len(rows)
-        pages_n = 0 if roots == 0 else (roots + SNAP_PAGE_SIZE - 1) // SNAP_PAGE_SIZE
-        if roots == 0:
-            if page_n != 0:
-                return ("rejected", "bad_args", wire.empty_payload())
-        elif page_n >= pages_n:
+        pages_n = 1 if roots == 0 else (roots + SNAP_PAGE_SIZE - 1) // SNAP_PAGE_SIZE
+        if page_n >= pages_n:
             return ("rejected", "bad_args", wire.empty_payload())
         start = page_n * SNAP_PAGE_SIZE
         end = min(start + SNAP_PAGE_SIZE, roots)
@@ -1011,7 +1019,7 @@ class PerfFakeExt(FakeExt):
         if w is None:
             return
         job = w["job"]
-        tick_ms = float(self.peer.local_ms())
+        tick_ms = round(float(self.peer.local_ms()), 3)
         frame = int(self.peer.frame)
         if w["fault"] == "desync_fps":
             avg = float(w["fps"]) * 1.3
@@ -1022,7 +1030,7 @@ class PerfFakeExt(FakeExt):
             float(w["rows"]),
             float(frame),
             tick_ms,
-            float(w["dtsum_ms"]),
+            round(float(w["dtsum_ms"]), 3),
             avg,
         ] + [float(v) for v in activity]
         if not self.jobs.append_row(job, nvals, []):
@@ -1031,7 +1039,8 @@ class PerfFakeExt(FakeExt):
         for e in self.entities:
             e["step"] = 0.0
         if w["rows"] >= w["expected_rows"]:
-            self.jobs.end_job(job, "done", "")
+            if w.get("env_mode") != "stuck":
+                self.jobs.end_job(job, "done", "")
             return
         step_ms = w["step_ms"]
         if w["fault"] == "clustered_samples":
@@ -1055,6 +1064,11 @@ class PerfFakeExt(FakeExt):
         except Exception:
             pass
         w = self.window
+        if w is not None and w.get("env_mode") == "expired" and not w.get("expired_done"):
+            w["expired_done"] = True
+            self.jobs.end_job(w["job"], "expired", "")
+            self.window = None
+            w = None
         fault = "" if w is None else w["fault"]
         if w is not None and self.jobs.get_state(w["job"]) != "running":
             self.window = None

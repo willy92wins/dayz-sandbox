@@ -1624,22 +1624,420 @@ class DSBX_QA_X_Perf : DSBX_QA_Ext
 
 	protected void DoWindowStart(DSBX_QA_Op op, DSBX_QA_Args args, DSBX_QA_Result res)
 	{
+		string stepId = GetStrArg(args, "step_id", "");
+		if (stepId != "base" && stepId != "fixture" && stepId != "inc1" && stepId != "inc2")
+		{
+			Reject(res, "bad_args:step_id");
+			return;
+		}
+		string expectedSig = GetStrArg(args, "expected_modset_sig", "");
+		if (expectedSig != "" && expectedSig != m_ModsetSig)
+		{
+			Reject(res, "modset_mismatch");
+			return;
+		}
+		if (!m_PreflightDone)
+		{
+			Reject(res, "preflight_not_done");
+			return;
+		}
+		if (m_SamplerActive)
+		{
+			Reject(res, "busy");
+			return;
+		}
+		float warmup = GetNumArg(args, "warmup_ms", 30000.0);
+		float duration = GetNumArg(args, "duration_ms", 60000.0);
+		float sample = GetNumArg(args, "sample_step_ms", 1000.0);
+		if (warmup < 0.0 || duration <= 0.0 || sample <= 0.0)
+		{
+			Reject(res, "bad_args");
+			return;
+		}
+		if (!m_Probe.LeaseOk())
+		{
+			Fail(res, "lease_expired");
+			return;
+		}
+		string err = m_Jobs.StartJob(this, op.op_id, "perf_sampler", m_WindowNcol, m_NoScol, 8, 4096, 900000.0, "stop");
+		if (err != "")
+		{
+			Reject(res, err);
+			return;
+		}
+		DSBX_QA_Job job = m_Jobs.GetJob(op.op_id);
+		if (job)
+		{
+			job.m_ExtHandlesDeadman = true;
+		}
+		m_SamplerActive = true;
+		m_SamplerJobId = op.op_id;
+		m_SamplerFault = m_Probe.GetOpFault();
+		m_SamplerStepId = stepId;
+		m_SamplerSig = m_ModsetSig;
+		m_StartTickMs = m_Probe.NowMs();
+		m_StartFrame = m_Probe.m_Frame;
+		m_WarmupMs = warmup;
+		m_DurationMs = duration;
+		m_SampleStepMs = sample;
+		m_RowsEmitted = 0;
+		m_SampleStartedB = false;
+		m_NextSampleMs = 0.0;
+		m_DtsumMs = 0.0;
+		m_PrevFrame = (float)m_StartFrame;
+		m_PrevTickMs = m_StartTickMs;
+		m_LastRowFrame = (float)m_StartFrame;
+		m_LastRowTickMs = m_StartTickMs;
+		m_LastRowDtsumMs = 0.0;
+		int expectedRows = (int)(duration / sample) + 1;
+		if (m_SamplerFault == "single_sample")
+		{
+			expectedRows = 1;
+		}
+		res.status = "done";
+		EnsurePayloadHas(res.read);
+		m_Jobs.FillStartRead(res.read, op.op_id, "perf_sampler");
+		PutStr(res.read, "step_id", stepId);
+		PutStr(res.read, "modset_sig", m_ModsetSig);
+		PutNum(res.read, "start_tick_ms", m_StartTickMs);
+		PutNum(res.read, "start_frame", (float)m_StartFrame);
+		PutNum(res.read, "warmup_ms", warmup);
+		PutNum(res.read, "duration_ms", duration);
+		PutNum(res.read, "sample_step_ms", sample);
+		PutNum(res.read, "expected_rows_n", (float)expectedRows);
+	}
+
+	protected void InjectForeign()
+	{
+		if (m_ForeignInjectedB)
+		{
+			return;
+		}
+		DSBX_QA_PerfEntity chest = null;
+		DSBX_QA_PerfEntity actor = null;
+		int i = 0;
+		while (i < m_Entities.Count())
+		{
+			DSBX_QA_PerfEntity rec = m_Entities.Get(i);
+			if (rec && IsEntityAlive(rec.m_Ref))
+			{
+				if (!chest && rec.m_Kind == 1)
+				{
+					chest = rec;
+				}
+				if (!actor && rec.m_Kind == 4 && rec.m_Role == 2)
+				{
+					actor = rec;
+				}
+				if (!actor && rec.m_Kind == 4)
+				{
+					actor = rec;
+				}
+			}
+			i = i + 1;
+		}
+		if (!chest || !actor)
+		{
+			return;
+		}
+		m_ForeignChestContainerN = chest.m_SceneIdx;
+		m_ForeignGarmentContainerN = actor.m_SceneIdx;
+		EntityAI chestEnt = EntityAI.Cast(chest.m_Ref);
+		EntityAI actorEnt = EntityAI.Cast(actor.m_Ref);
+		if (chestEnt && chestEnt.GetInventory())
+		{
+			EntityAI chestRag = chestEnt.GetInventory().CreateInInventory("Rag");
+			if (chestRag)
+			{
+				m_ForeignChest = chestRag;
+				m_ForeignChestId = NetLow(chestRag);
+			}
+		}
+		if (actorEnt && actorEnt.GetInventory())
+		{
+			EntityAI garmentRag = actorEnt.GetInventory().CreateInInventory("Rag");
+			if (garmentRag)
+			{
+				m_ForeignGarment = garmentRag;
+				m_ForeignGarmentId = NetLow(garmentRag);
+			}
+		}
+		m_ForeignInjectedB = (m_ForeignChest != null || m_ForeignGarment != null);
 	}
 
 	protected void DoSnap(DSBX_QA_Op op, DSBX_QA_Args args, DSBX_QA_Result res)
 	{
+		string stepId = GetStrArg(args, "step_id", "");
+		int pageN = (int)GetNumArg(args, "page_n", 0.0);
+		int inject = (int)GetNumArg(args, "inject_foreign_cargo_b", 0.0);
+		if (pageN < 0)
+		{
+			Reject(res, "bad_args");
+			return;
+		}
+		if (inject != 0 && inject != 1)
+		{
+			Reject(res, "bad_args");
+			return;
+		}
+		if (inject == 1)
+		{
+			InjectForeign();
+		}
+		int total = 0;
+		int i = 0;
+		DSBX_QA_PerfEntity rec;
+		while (i < m_Entities.Count())
+		{
+			rec = m_Entities.Get(i);
+			if (rec && rec.m_Kind >= 1 && rec.m_Kind <= 4 && IsEntityAlive(rec.m_Ref))
+			{
+				total = total + 1;
+			}
+			i = i + 1;
+		}
+		int pagesN;
+		int startRow;
+		int endRow;
+		if (!PageRange(total, SNAP_PAGE_ROWS, pageN, pagesN, startRow, endRow))
+		{
+			Reject(res, "bad_args");
+			return;
+		}
+		int dynN;
+		int forN;
+		Object firstForeign = null;
+		CountCensus(dynN, forN, firstForeign);
+		array<float> ncell = new array<float>();
+		array<string> scell = new array<string>();
+		int rowIdx = 0;
+		i = 0;
+		while (i < m_Entities.Count())
+		{
+			rec = m_Entities.Get(i);
+			if (!rec || rec.m_Kind < 1 || rec.m_Kind > 4 || !IsEntityAlive(rec.m_Ref))
+			{
+				i = i + 1;
+				continue;
+			}
+			if (rowIdx >= startRow && rowIdx < endRow)
+			{
+				vector p = rec.m_Ref.GetPosition();
+				int wardrobe = 0;
+				if (rec.m_Kind == 4)
+				{
+					wardrobe = WardrobeForActor(rec.m_Ref);
+				}
+				int aiB = 0;
+				if (rec.m_Kind >= 2)
+				{
+					aiB = 1;
+				}
+				int foreignB = 0;
+				if (ForeignDescendantsN(rec.m_Ref) > 0)
+				{
+					foreignB = 1;
+				}
+				ncell.Insert(rec.m_SceneIdx);
+				ncell.Insert(rec.m_Kind);
+				ncell.Insert(rec.m_Role);
+				ncell.Insert(1);
+				ncell.Insert(wardrobe);
+				ncell.Insert(aiB);
+				ncell.Insert(p[0]);
+				ncell.Insert(p[1]);
+				ncell.Insert(p[2]);
+				ncell.Insert(rec.m_CumDispM);
+				ncell.Insert(rec.m_WpLegs);
+				ncell.Insert(rec.m_EmotePlayingB);
+				ncell.Insert(rec.m_EmotePendingB);
+				ncell.Insert(rec.m_EmoteCbIdN);
+				ncell.Insert(rec.m_EmoteCbStateN);
+				ncell.Insert(rec.m_EmoteActiveTicksN);
+				ncell.Insert(rec.m_EmoteCompletionsN);
+				ncell.Insert(foreignB);
+			}
+			rowIdx = rowIdx + 1;
+			i = i + 1;
+		}
+		res.status = "done";
+		EnsurePayloadHas(res.read);
+		PutStr(res.read, "step_id", stepId);
+		PutStr(res.read, "modset_sig", m_ModsetSig);
+		PutNum(res.read, "page_n", (float)pageN);
+		PutNum(res.read, "pages_n", (float)pagesN);
+		PutNum(res.read, "objects_alive_n", (float)CountAliveKind(1));
+		PutNum(res.read, "infected_alive_n", (float)CountAliveKind(2));
+		PutNum(res.read, "animals_alive_n", (float)CountAliveKind(3));
+		PutNum(res.read, "actors_alive_n", (float)CountAliveKind(4));
+		PutNum(res.read, "roots_alive_n", (float)total);
+		PutNum(res.read, "children_alive_n", (float)CountAliveWardrobe());
+		PutNum(res.read, "entities_alive_n", (float)(total + CountAliveWardrobe()));
+		PutNum(res.read, "census_dynamic_n", (float)dynN);
+		PutNum(res.read, "census_foreign_n", (float)forN);
+		int foreignLo = 0;
+		int foreignHi = 0;
+		int chestLo = 0;
+		int chestHi = 0;
+		int garmentLo = 0;
+		int garmentHi = 0;
+		if (firstForeign)
+		{
+			firstForeign.GetNetworkID(foreignLo, foreignHi);
+		}
+		if (m_ForeignChest)
+		{
+			m_ForeignChest.GetNetworkID(chestLo, chestHi);
+		}
+		if (m_ForeignGarment)
+		{
+			m_ForeignGarment.GetNetworkID(garmentLo, garmentHi);
+		}
+		m_CensusForeignId = foreignLo;
+		m_ForeignChestId = chestLo;
+		m_ForeignGarmentId = garmentLo;
+		PutNum(res.read, "census_foreign_id_n", foreignLo);
+		PutNum(res.read, "foreign_chest_id_n", chestLo);
+		PutNum(res.read, "foreign_garment_id_n", garmentLo);
+		PutNum(res.read, "foreign_chest_container_n", (float)m_ForeignChestContainerN);
+		PutNum(res.read, "foreign_garment_container_n", (float)m_ForeignGarmentContainerN);
+		PutNum(res.read, "foreign_injected_b", (float)inject);
+		PutNum(res.read, "director_orig_allow_damage_b", (float)m_DirectorOrigAllowB);
+		PutNum(res.read, "director_allow_damage_b", (float)m_DirectorAllowB);
+		PutNum(res.read, "tick_ms", m_Probe.NowMs());
+		PutNum(res.read, "frame", (float)m_Probe.m_Frame);
+		PutNum(res.read, "avg_fps_now", g_Game.GetAvgFPS(64));
+		int c = 0;
+		while (c < m_SnapNcol.Count())
+		{
+			res.read.ncol.Insert(m_SnapNcol.Get(c));
+			c = c + 1;
+		}
+		res.read.ncell = ncell;
+		res.read.scol = m_NoScol;
+		res.read.scell = scell;
+		res.read.rows = endRow - startRow;
 	}
 
 	protected void DoSnapClient(DSBX_QA_Op op, DSBX_QA_Args args, DSBX_QA_Result res)
 	{
+		DoSnap(op, args, res);
 	}
 
 	protected void DoBudget(DSBX_QA_Op op, DSBX_QA_Args args, DSBX_QA_Result res)
 	{
+		string expectedSig = GetStrArg(args, "expected_modset_sig", "");
+		if (expectedSig != "" && expectedSig != m_ModsetSig)
+		{
+			Reject(res, "modset_mismatch");
+			return;
+		}
+		int maxObj = (int)GetNumArg(args, "max_objects_n", 0.0);
+		int maxInf = (int)GetNumArg(args, "max_infected_n", 0.0);
+		int maxAni = (int)GetNumArg(args, "max_animals_n", 0.0);
+		int maxAct = (int)GetNumArg(args, "max_actors_n", 0.0);
+		int maxWard = (int)GetNumArg(args, "max_wardrobe_per_actor_n", 5.0);
+		int maxChildren = (int)GetNumArg(args, "max_children_n", 0.0);
+		int maxRoots = (int)GetNumArg(args, "max_combined_roots_n", 0.0);
+		int maxEntities = (int)GetNumArg(args, "max_combined_entities_n", 0.0);
+		int candObj = (int)GetNumArg(args, "cand_objects_n", 0.0);
+		int candInf = (int)GetNumArg(args, "cand_infected_n", 0.0);
+		int candAni = (int)GetNumArg(args, "cand_animals_n", 0.0);
+		int candAct = (int)GetNumArg(args, "cand_actors_n", 0.0);
+		int candWTot = (int)GetNumArg(args, "cand_wardrobe_total_n", 0.0);
+		int candWMax = (int)GetNumArg(args, "cand_wardrobe_max_per_actor_n", 0.0);
+		int candExtra = (int)GetNumArg(args, "cand_extra_children_n", 0.0);
+		int candRoots = candObj + candInf + candAni + candAct;
+		int candChildren = candWTot + candExtra;
+		int candEntities = candRoots + candChildren;
+		string violation = "";
+		if (m_Probe.GetOpFault() != "accept_budget_exceeded")
+		{
+			if (candObj > maxObj)
+			{
+				violation = "budget_exceeded:objects";
+			}
+			else if (candInf > maxInf)
+			{
+				violation = "budget_exceeded:infected";
+			}
+			else if (candAni > maxAni)
+			{
+				violation = "budget_exceeded:animals";
+			}
+			else if (candAct > maxAct)
+			{
+				violation = "budget_exceeded:actors";
+			}
+			else if (candWMax > maxWard)
+			{
+				violation = "budget_exceeded:wardrobe_per_actor";
+			}
+			else if (candChildren > maxChildren)
+			{
+				violation = "budget_exceeded:children_total";
+			}
+			else if (candRoots > maxRoots)
+			{
+				violation = "budget_exceeded:combined_roots";
+			}
+			else if (candEntities > maxEntities)
+			{
+				violation = "budget_exceeded:combined_entities";
+			}
+		}
+		if (violation != "")
+		{
+			Reject(res, violation);
+			return;
+		}
+		int headRoots = maxRoots - candRoots;
+		if (headRoots < 0)
+		{
+			headRoots = 0;
+		}
+		int headEntities = maxEntities - candEntities;
+		if (headEntities < 0)
+		{
+			headEntities = 0;
+		}
+		res.status = "done";
+		EnsurePayloadHas(res.read);
+		PutStr(res.read, "budget_status", "accepted");
+		PutStr(res.read, "violation_path", "");
+		PutNum(res.read, "cand_roots_n", (float)candRoots);
+		PutNum(res.read, "cand_children_n", (float)candChildren);
+		PutNum(res.read, "cand_entities_n", (float)candEntities);
+		PutNum(res.read, "headroom_roots_n", (float)headRoots);
+		PutNum(res.read, "headroom_entities_n", (float)headEntities);
+		PutNum(res.read, "spawned_orders_n", 0.0);
 	}
 
 	protected bool PageRange(int total, int pageSize, int pageN, out int pagesN, out int startRow, out int endRow)
 	{
-		return false;
+		pagesN = 0;
+		startRow = 0;
+		endRow = 0;
+		if (total <= 0)
+		{
+			pagesN = 1;
+			if (pageN != 0)
+			{
+				return false;
+			}
+			return true;
+		}
+		pagesN = (total + pageSize - 1) / pageSize;
+		if (pageN < 0 || pageN >= pagesN)
+		{
+			return false;
+		}
+		startRow = pageN * pageSize;
+		endRow = startRow + pageSize;
+		if (endRow > total)
+		{
+			endRow = total;
+		}
+		return true;
 	}
 }
