@@ -5777,6 +5777,35 @@ class SMapaOracleOfflineTests(unittest.TestCase):
             self.assertEqual(c3["status"], "fail")
             self.assertEqual(c3["detail"], "invalid_census_identity:V1")
 
+    def test_r12_01_limpieza_menos(self) -> None:
+        """M07: un censo post con menos objetos que el pre da su motivo propio."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "r12_01_limpieza_menos"
+            _build_synthetic_part(pdir, git_head=self.real_git_head, probe_stamp=self.real_probe_stamp)
+
+            def fn(u):
+                u["num"]["seq_pre_n"] = 0.0
+                u["num"]["seq_post_n"] = 1.0
+                u["num"]["own_ref_n"] = 3.0
+                u["num"]["delete_frame_n"] = 100.0
+                u["num"]["post_frame_n"] = 101.0
+                u["num"]["pre_count_n"] = 2.0
+                u["num"]["post_count_n"] = 1.0
+                u["num"]["ent_id_n"] = 654356928.0
+                u["num"]["census_ids_b"] = 1.0
+                u["rows"] = [
+                    {"id_n": 101.0, "ref_n": 1.0, "phase_s": "pre"},
+                    {"id_n": 102.0, "ref_n": 2.0, "phase_s": "pre"},
+                    {"id_n": 101.0, "ref_n": 1.0, "phase_s": "post"},
+                ]
+
+            self._edit_place_read(pdir, "V1", fn)
+            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(v["exit_code"], 1, v)
+            c3 = next(c for c in v["checks"] if c["id"] == "MAP-03")
+            self.assertEqual(c3["status"], "fail")
+            self.assertEqual(c3["detail"], "cleanup_count_mismatch:V1:2->1")
+
 
 if __name__ == "__main__":
     unittest.main()

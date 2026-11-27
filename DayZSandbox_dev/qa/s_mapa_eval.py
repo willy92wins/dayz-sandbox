@@ -2696,13 +2696,15 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
         use_refs = bool(census_rows) and rows_all_ref
         pre_c = Counter(pre_refs if use_refs else pre_ids)
         post_c = Counter(post_refs if use_refs else post_ids)
-        if pre_c - post_c:
-            counters_ok = False
-            counters_detail = f"cleanup_identity_lost:{cpid}"
-            break
+        # r12: el recuento menor en el post tiene motivo propio y se comprueba
+        # antes de la identidad para que no quede tapado por identity_lost.
         if exact_vals["post_count_n"] < exact_vals["pre_count_n"]:
             counters_ok = False
             counters_detail = f"cleanup_count_mismatch:{cpid}:{exact_vals['pre_count_n']}->{exact_vals['post_count_n']}"
+            break
+        if pre_c - post_c:
+            counters_ok = False
+            counters_detail = f"cleanup_identity_lost:{cpid}"
             break
 
         has_creation = exact_vals["seq_post_n"] == exact_vals["seq_pre_n"] + 1
