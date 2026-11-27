@@ -6,6 +6,7 @@ encargo. Toda la evidencia sale del bridge comun (``PartContext``/``issue_one``)
 """
 
 import json
+import os
 import time
 from pathlib import Path
 
@@ -25,7 +26,9 @@ EXPECTED_ROWS = 61
 SNAP_EVERY_MS = 5000.0
 CP_COUNT = 13
 POLL_EVERY_MS = 1000.0
-WINDOW_DEADLINE_MS = 180000.0
+# N12: warmup 30000 + duration 60000 + 30000 margen + 15000 harness = 135000.
+WINDOW_DEADLINE_MS = 135000.0
+SNAP_MIN_GAP_S = 4.2
 SNAP_PAGE_SIZE = 15
 
 CENTER_X = 7500.0
@@ -48,7 +51,7 @@ TERMINAL_STATES = ("done", "stopped", "failed", "expired")
 ACTOR_ROAM_VIRTUAL_MS = 50000000.0
 ACTOR_ROAM_SAMPLE_MS = 20000.0
 ACTOR_ROAM_RADIUS_M = 6.0
-ACTOR_EMOTE_POLL_S = 0.30
+ACTOR_EMOTE_POLL_S = 1.50
 ACTOR_EMOTE_NUMS = {
     "start_timeout_ms": 5000.0,
     "finish_timeout_ms": 15000.0,
@@ -299,13 +302,13 @@ def _snap_all(ctx, step_id, *, inject=0, fault=None, poll_cb=None):
     if poll_cb is not None:
         poll_cb()
     for page_idx in range(1, pages_n):
-        if poll_cb is not None:
-            poll_cb()
         page = _snap_page(ctx, step_id, page_idx, inject, fault=fault)
         outcomes.append(page)
         if page.status != "done":
             break
         rows.extend(page.payload.get("rows") or [])
+        if poll_cb is not None:
+            poll_cb()
     return {"outcomes": outcomes, "rows": rows, "last": outcomes[-1], "pages_n": pages_n}
 
 
@@ -544,6 +547,7 @@ def _run_window(ctx, fixture, step_id, *, fault=None, expected_sig=None,
     poll_path = ctx.samples_dir / f"step_{step_id}_polls.jsonl"
     t0 = time.monotonic()
     deadline = t0 + WINDOW_DEADLINE_MS / 1000.0
+    poll_period_s = POLL_EVERY_MS / 1000.0
     next_poll = t0
     cp_times = []
     if snapshots:
@@ -554,13 +558,13 @@ def _run_window(ctx, fixture, step_id, *, fault=None, expected_sig=None,
     fatal = False
     deadline_stop = False
 
-    def _poll_if_due():
+    def _poll_if_due(force=False):
         nonlocal next_poll, terminal, fatal
         now = time.monotonic()
-        if now < next_poll:
+        if not force and now < next_poll:
             return None
         probe = _poll_job(ctx, job, step_id, poll_path)
-        next_poll = now + POLL_EVERY_MS / 1000.0
+        next_poll = now + poll_period_s
         if probe.status in ("timeout", "lost", "error"):
             _write_technical(ctx, f"job_read_{probe.status}_{probe.reason}", step_id)
             fatal = True
@@ -572,8 +576,12 @@ def _run_window(ctx, fixture, step_id, *, fault=None, expected_sig=None,
     while True:
         now = time.monotonic()
         _poll_if_due()
-        if (terminal is not None or fatal) and (cp_idx >= len(cp_times) or not snapshots):
+        if fatal:
             break
+        if terminal is not None:
+            tstate = str(terminal.payload.get("str", {}).get("state") or "")
+            if tstate != "done" or cp_idx >= len(cp_times) or not snapshots:
+                break
         if now > deadline:
             _stop_job(ctx, job)
             stop_deadline = now + 6.0
@@ -589,8 +597,8 @@ def _run_window(ctx, fixture, step_id, *, fault=None, expected_sig=None,
             break
 
         if cp_idx < len(cp_times) and now >= cp_times[cp_idx]:
-            if last_snap_start is not None and now < last_snap_start + 4.2:
-                driver.maintain(allow_new=terminal is None)
+            if last_snap_start is not None and now < last_snap_start + SNAP_MIN_GAP_S:
+                driver.maintain(allow_new=terminal is None or str(terminal.payload.get("str", {}).get("state") or "") == "done")
                 time.sleep(0.03)
                 continue
             last_snap_start = now
@@ -598,7 +606,7 @@ def _run_window(ctx, fixture, step_id, *, fault=None, expected_sig=None,
             cp_idx += 1
             continue
 
-        driver.maintain(allow_new=terminal is None)
+        driver.maintain(allow_new=terminal is None or str(terminal.payload.get("str", {}).get("state") or "") == "done")
         time.sleep(0.03)
 
     driver.finish()
@@ -873,18 +881,25 @@ def _run_negative_battery(ctx, fixture):
 
 def _run_run_part(ctx):
     fixture = _fixture()
+    fases = _fases()
     fatal = False
     run_battery = False
-    pf = _preflight(ctx, fixture)
-    if pf.status != "done":
-        _write_technical(ctx, f"preflight_{pf.status}_{pf.reason}", "S0")
-        fatal = True
-        if pf.reason == "lease_expired":
-            # E1: a load order must be present to show the effect was blocked.
-            _apply(ctx, fixture, "base")
-            run_battery = True
+    if _fase_on(fases, "S0"):
+        pf = _preflight(ctx, fixture)
+        if pf.status != "done":
+            _write_technical(ctx, f"preflight_{pf.status}_{pf.reason}", "S0")
+            fatal = True
+            if pf.reason == "lease_expired":
+                # E1: a load order must be present to show the effect was blocked.
+                _apply(ctx, fixture, "base")
+                run_battery = True
     else:
+        pf = None
+    if not fatal and pf is not None and pf.status == "done":
         for step_id in STEP_ORDER:
+            tag = {"base": "S1", "fixture": "S2", "inc1": "S3", "inc2": "S4"}.get(step_id, step_id)
+            if not _fase_on(fases, tag) and not _fase_on(fases, step_id):
+                continue
             apply = _apply(ctx, fixture, step_id)
             if apply.status != "done":
                 _write_technical(ctx, f"apply_{apply.status}_{apply.reason}", step_id)
@@ -894,16 +909,16 @@ def _run_run_part(ctx):
             if window.get("fatal"):
                 fatal = True
                 break
-        run_battery = not fatal
+        run_battery = not fatal and fases is None
     if run_battery:
         _run_negative_battery(ctx, fixture)
     if not fatal:
-        pf2 = _preflight(ctx, fixture)
-        if pf2.status != "done":
-            _write_technical(ctx, f"preflight_cycle2_{pf2.status}_{pf2.reason}", "S0")
+        if fases is None:
+            pf2 = _preflight(ctx, fixture)
+            if pf2.status != "done":
+                _write_technical(ctx, f"preflight_cycle2_{pf2.status}_{pf2.reason}", "S0")
         _final_snap(ctx, fixture)
     else:
-        _cleanup(ctx, fixture)
         _final_snap(ctx, fixture)
 
 
@@ -963,8 +978,19 @@ def _run_mutant_part(ctx, mutant_id):
         target=target or pf.op_id,
         observable_effect=effect,
     )
-    _cleanup(ctx, fixture)
-    _final_snap(ctx, fixture)
+
+
+def _fases():
+    """Relanzar por fases con DSBX_QA_FASES (p.ej. ``S0,S2``). Vacio = secuencia completa."""
+    raw = os.environ.get("DSBX_QA_FASES", "").strip()
+    if not raw:
+        return None
+    wanted = {p.strip() for p in raw.split(",") if p.strip()}
+    return wanted or None
+
+
+def _fase_on(wanted, name):
+    return wanted is None or name in wanted
 
 
 def _planned_parts(part_arg):

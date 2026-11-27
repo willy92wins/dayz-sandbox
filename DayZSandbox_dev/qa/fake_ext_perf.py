@@ -413,7 +413,7 @@ class PerfFakeExt(FakeExt):
         counts = self._scene_counts()
         if counts["roots_alive_n"] + counts["children_alive_n"] > 0:
             return ("rejected", "area_not_clear", wire.empty_payload())
-        orig = int(self.director_allow)
+        orig = int(self._next_original())
         self.cycle_orig = orig
         self.director_allow = 0
         self.preflight_done = True
@@ -453,6 +453,7 @@ class PerfFakeExt(FakeExt):
             orig = self._restore_director()
             if status == "clean":
                 self.cycle_orig = None
+                self.cycle_idx += 1
             self.current_step = "cleanup"
             self.preflight_done = False
             counts = self._scene_counts()
@@ -864,8 +865,6 @@ class PerfFakeExt(FakeExt):
                 e["z"] = e["bz"]
                 active = (elapsed % 3.0) < 2.7
                 pending = False
-                if idle:
-                    active = False
                 if fault == "pending_emote":
                     active = False
                     pending = True
@@ -1017,6 +1016,9 @@ class PerfFakeExt(FakeExt):
     def _emit_window_row(self):
         w = self.window
         if w is None:
+            return
+        if w["rows"] >= w["expected_rows"] and w.get("env_mode") == "stuck":
+            w["next_sample_ms"] = float(self.peer.local_ms()) + 1.0e12
             return
         job = w["job"]
         tick_ms = round(float(self.peer.local_ms()), 3)
