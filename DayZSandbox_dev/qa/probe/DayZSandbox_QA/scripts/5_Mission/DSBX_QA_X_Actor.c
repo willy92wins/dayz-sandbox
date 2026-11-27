@@ -396,11 +396,19 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 	bool GetStr(DSBX_QA_Args args, string key, out string value)
 	{
 		value = "";
+		if (!args || !args.sk || !args.sv)
+		{
+			return false;
+		}
 		int i = 0;
 		while (i < args.sk.Count())
 		{
 			if (args.sk.Get(i) == key)
 			{
+				if (i >= args.sv.Count())
+				{
+					return false;
+				}
 				value = args.sv.Get(i);
 				return true;
 			}
@@ -412,11 +420,19 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 	bool GetNum(DSBX_QA_Args args, string key, out float value)
 	{
 		value = 0.0;
+		if (!args || !args.nk || !args.nv)
+		{
+			return false;
+		}
 		int i = 0;
 		while (i < args.nk.Count())
 		{
 			if (args.nk.Get(i) == key)
 			{
+				if (i >= args.nv.Count())
+				{
+					return false;
+				}
 				value = args.nv.Get(i);
 				return true;
 			}
@@ -427,6 +443,10 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 
 	int ColIndex(array<string> cols, string name)
 	{
+		if (!cols)
+		{
+			return -1;
+		}
 		int i = 0;
 		while (i < cols.Count())
 		{
@@ -1639,17 +1659,61 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 
 	void DoBehaviourRun(DSBX_QA_Op op, DSBX_QA_Args args, DSBX_QA_Result res)
 	{
+		if (!args)
+		{
+			m_Probe.Log("DoBehaviourRun args=null");
+			Reject(res, "bad_args:core");
+			return;
+		}
 		string actorId;
 		string mode;
 		float stepF;
-		if (!GetStr(args, "actor_id", actorId) || !GetStr(args, "mode", mode) || !GetNum(args, "sample_step_ms", stepF))
+		bool hasActor = GetStr(args, "actor_id", actorId);
+		bool hasMode = GetStr(args, "mode", mode);
+		bool hasStep = GetNum(args, "sample_step_ms", stepF);
+		int ncolN = 0;
+		int nkN = 0;
+		if (args && args.ncol)
 		{
-			Reject(res, "bad_args");
+			ncolN = args.ncol.Count();
+		}
+		if (args && args.nk)
+		{
+			nkN = args.nk.Count();
+		}
+		string flagA = "0";
+		string flagM = "0";
+		string flagS = "0";
+		if (hasActor)
+		{
+			flagA = "1";
+		}
+		if (hasMode)
+		{
+			flagM = "1";
+		}
+		if (hasStep)
+		{
+			flagS = "1";
+		}
+		string diag = "DoBehaviourRun rows=" + args.rows.ToString();
+		diag = diag + " ncol=" + ncolN.ToString();
+		diag = diag + " nk=" + nkN.ToString();
+		diag = diag + " hasActor=" + flagA;
+		diag = diag + " hasMode=" + flagM;
+		diag = diag + " hasStep=" + flagS;
+		diag = diag + " step=" + stepF.ToString();
+		diag = diag + " mode=" + mode;
+		diag = diag + " actor=" + actorId;
+		m_Probe.Log(diag);
+		if (!hasActor || !hasMode || !hasStep)
+		{
+			Reject(res, "bad_args:core");
 			return;
 		}
 		if (actorId == "" || !m_Probe.IsFiniteF(stepF) || stepF <= 0.0)
 		{
-			Reject(res, "bad_args");
+			Reject(res, "bad_args:step");
 			return;
 		}
 		if (mode != "ONCE" && mode != "HOLD" && mode != "LOOP" && mode != "ROAM")
@@ -1661,11 +1725,11 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 		GetStr(args, "threat_case", threat);
 		if (threat != "none" && threat != "require_threat")
 		{
-			Reject(res, "bad_args");
+			Reject(res, "bad_args:threat");
 			return;
 		}
 		float durationF = 0.0;
-		float reachF = 0.0;
+		float reachF = 30000.0;
 		float settleF = 10000.0;
 		float radiusF = 15.0;
 		float seedF = 1.0;
@@ -1676,30 +1740,35 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 		GetNum(args, "seed_n", seedF);
 		if (!m_Probe.IsFiniteF(durationF) || !m_Probe.IsFiniteF(reachF) || !m_Probe.IsFiniteF(settleF) || !m_Probe.IsFiniteF(radiusF) || !m_Probe.IsFiniteF(seedF) || radiusF <= 0.0 || settleF <= 0.0 || seedF < 0.0)
 		{
-			Reject(res, "bad_args");
-			return;
-		}
-		if (mode == "ONCE" && (reachF <= 0.0 || args.rows != 1))
-		{
-			Reject(res, "bad_args");
-			return;
-		}
-		if (mode == "LOOP" && (durationF <= 0.0 || args.rows < 2))
-		{
-			Reject(res, "bad_args");
-			return;
-		}
-		if ((mode == "HOLD" || mode == "ROAM") && durationF <= 0.0)
-		{
-			Reject(res, "bad_args");
+			Reject(res, "bad_args:nums");
 			return;
 		}
 		int cX = ColIndex(args.ncol, "wp_x_m");
 		int cY = ColIndex(args.ncol, "wp_y_m");
 		int cZ = ColIndex(args.ncol, "wp_z_m");
+		int wpN = 0;
+		if (args && args.ncell && cX >= 0 && cZ >= 0 && ncolN > 0)
+		{
+			wpN = args.ncell.Count() / ncolN;
+		}
+		if (mode == "ONCE" && (reachF <= 0.0 || wpN < 1))
+		{
+			Reject(res, "bad_args:once_shape");
+			return;
+		}
+		if (mode == "LOOP" && (durationF <= 0.0 || wpN < 2))
+		{
+			Reject(res, "bad_args:loop_shape");
+			return;
+		}
+		if ((mode == "HOLD" || mode == "ROAM") && durationF <= 0.0)
+		{
+			Reject(res, "bad_args:hold_duration");
+			return;
+		}
 		if (args.rows > 0 && (cX < 0 || cZ < 0))
 		{
-			Reject(res, "bad_args");
+			Reject(res, "bad_args:wp_cols");
 			return;
 		}
 		DSBX_QA_ActorRec rec = FindActor(actorId);
@@ -1726,7 +1795,15 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 		string err = m_Jobs.StartJob(this, op.op_id, "actor:" + actorId, m_BehNcol, m_BehScol, 4, 4096, maxDur, "stop");
 		if (err != "")
 		{
-			Reject(res, err);
+			m_Probe.Log("DoBehaviourRun StartJob err=" + err);
+			if (err == "bad_args")
+			{
+				Reject(res, "bad_args:job");
+			}
+			else
+			{
+				Reject(res, err);
+			}
 			return;
 		}
 		DSBX_QA_BehRun run = new DSBX_QA_BehRun();
@@ -1742,15 +1819,20 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 		run.m_Prng = ((int)seedF * 7919 + 13) % 65537;
 		run.m_RequireThreat = threat == "require_threat";
 		int r = 0;
-		while (r < args.rows)
+		int markN = args.rows;
+		if (wpN > markN)
 		{
-			float wx = args.ncell.Get(r * args.ncol.Count() + cX);
+			markN = wpN;
+		}
+		while (r < markN)
+		{
+			float wx = args.ncell.Get(r * ncolN + cX);
 			float wy = 0.0;
 			if (cY >= 0)
 			{
-				wy = args.ncell.Get(r * args.ncol.Count() + cY);
+				wy = args.ncell.Get(r * ncolN + cY);
 			}
-			float wz = args.ncell.Get(r * args.ncol.Count() + cZ);
+			float wz = args.ncell.Get(r * ncolN + cZ);
 			run.m_Marks.Insert(Vector(wx, wy, wz));
 			r = r + 1;
 		}

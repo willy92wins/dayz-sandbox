@@ -697,8 +697,9 @@ class ActorFakeExt(FakeExt):
             return self._emote_run(op, args_unpacked)
         return ("rejected", "unknown_verb", wire.empty_payload())
 
-    def _bad(self):
-        return ("rejected", "bad_args", wire.empty_payload())
+    def _bad(self, suffix=""):
+        reason = "bad_args:" + suffix if suffix else "bad_args"
+        return ("rejected", reason, wire.empty_payload())
 
     def _env_freeze(self, au):
         nums = au["num"]
@@ -922,28 +923,44 @@ class ActorFakeExt(FakeExt):
     def _behaviour_run(self, op, au):
         strs, nums, rows = au["str"], au["num"], au["rows"]
         aid, mode = strs.get("actor_id"), strs.get("mode")
-        if not aid or not mode or "sample_step_ms" not in nums or float(nums["sample_step_ms"]) <= 0.0:
-            return self._bad()
+        if not aid or not mode or "sample_step_ms" not in nums:
+            return self._bad("core")
+        step = float(nums["sample_step_ms"])
+        if step <= 0.0:
+            return self._bad("step")
         threat = strs.get("threat_case", "none")
         if threat not in ("none", "require_threat"):
-            return self._bad()
+            return self._bad("threat")
         if mode not in ("ONCE", "HOLD", "LOOP", "ROAM"):
             return ("rejected", "unknown_mode", wire.empty_payload())
         if aid not in self.actors:
             return ("rejected", "unknown_actor", wire.empty_payload())
         if not self._available():
             return ("rejected", "expansion_unavailable", wire.empty_payload())
+        duration_f = float(nums.get("duration_ms", 0.0))
+        reach_f = float(nums.get("reach_timeout_ms", 30000.0))
+        settle_f = float(nums.get("settle_window_ms", 10000.0))
+        radius_f = float(nums.get("radius_m", 15.0))
+        seed_f = float(nums.get("seed_n", 1.0))
+        if radius_f <= 0.0 or settle_f <= 0.0 or seed_f < 0.0:
+            return self._bad("nums")
         wps = [(float(r["wp_x_m"]), float(r["wp_z_m"])) for r in rows if "wp_x_m" in r and "wp_z_m" in r]
-        if mode == "ONCE" and not wps:
-            return self._bad()
-        if mode == "LOOP" and len(wps) < 2:
-            return self._bad()
-        if mode in ("HOLD", "LOOP", "ROAM") and float(nums.get("duration_ms", 0.0)) <= 0.0:
-            return self._bad()
+        # Entrada vieja de la partida: ONCE con rows=0 / sin wp_* se rechaza (el C lo hacia con rows != 1).
+        if mode == "ONCE" and (reach_f <= 0.0 or len(wps) < 1):
+            return self._bad("once_shape")
+        if mode == "LOOP" and (duration_f <= 0.0 or len(wps) < 2):
+            return self._bad("loop_shape")
+        if mode in ("HOLD", "ROAM") and duration_f <= 0.0:
+            return self._bad("hold_duration")
+        ncol = list(au.get("ncol") or [])
+        if rows and ("wp_x_m" not in ncol or "wp_z_m" not in ncol):
+            return self._bad("wp_cols")
         jid = op["op_id"]
         err = self.jobs.start_job(self, jid, "actor:" + aid, list(B_NCOLS), list(B_SCOLS), 4, 4096,
                                   900000.0, "stop")
         if err:
+            if err == "bad_args":
+                return ("rejected", "bad_args:job", wire.empty_payload())
             return ("rejected", err, wire.empty_payload())
         self.behs[jid] = Beh(self, jid, aid, mode, threat, nums, wps, op.get("qa_fault", ""))
         return ("done", "", self.jobs.fill_start_read(jid, "actor:" + aid))

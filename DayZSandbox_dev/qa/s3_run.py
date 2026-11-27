@@ -684,19 +684,36 @@ def step_s8(ctx, fx, with_s3_11=True):
 
 
 # ------------------------------------------------------------------ partes
+def _fases_wanted():
+    raw = os.environ.get("DSBX_QA_FASES", "").strip()
+    if not raw:
+        return None
+    return [p.strip() for p in raw.split(",") if p.strip()]
+
+
 def _run_main(ctx, fx):
-    step_s0(ctx)
-    step_s1(ctx, fx)
-    step_s2_positive(ctx, fx)
-    step_s2_negatives(ctx, fx)
-    step_s3(ctx, fx)
-    step_s4_positive(ctx, fx)
-    step_s4_negatives(ctx, fx, ALL_CHECK_TAGS, {})
-    step_s5(ctx, fx)
-    step_s6(ctx, fx)
-    step_s7(ctx, fx)
-    step_s8(ctx, fx)
-    step_s9(ctx)
+    wanted = _fases_wanted()
+    steps = (
+        ("S0", lambda: step_s0(ctx)),
+        ("S1", lambda: step_s1(ctx, fx)),
+        ("S2", lambda: (step_s2_positive(ctx, fx), step_s2_negatives(ctx, fx))),
+        ("S3", lambda: step_s3(ctx, fx)),
+        ("S4", lambda: (step_s4_positive(ctx, fx), step_s4_negatives(ctx, fx, ALL_CHECK_TAGS, {}))),
+        ("S5", lambda: step_s5(ctx, fx)),
+        ("S6", lambda: step_s6(ctx, fx)),
+        ("S7", lambda: step_s7(ctx, fx)),
+        ("S8", lambda: step_s8(ctx, fx)),
+        ("S9", lambda: step_s9(ctx)),
+    )
+    names = {name for name, _fn in steps}
+    if wanted is not None:
+        unknown = [name for name in wanted if name not in names]
+        if unknown:
+            raise ValueError("DSBX_QA_FASES desconocidas: " + ",".join(unknown))
+    for name, fn in steps:
+        if wanted is not None and name not in wanted:
+            continue
+        fn()
 
 
 def _setup_scene(ctx, fx):
@@ -813,5 +830,11 @@ def run(args, evidence, argv):
         root["detail"] = "missing_exp_pbo"
         gate_core.write_json(base_dir / "verdict.json", root)
         return 2
+    part_arg = getattr(args, "part", "all") or "all"
+    if part_arg != "all":
+        # --part run (o un mutante): no agregar las doce partes; aggregate_spike daria missing_part.
+        root = verdicts[0]
+        gate_core.write_json(base_dir / "verdict.json", root)
+        return int(root.get("exit_code", 2))
     agg = f03_common.aggregate_spike(base_dir, SPIKE_ID)
     return int(agg["exit_code"])
