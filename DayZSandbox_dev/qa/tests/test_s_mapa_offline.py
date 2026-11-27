@@ -5389,7 +5389,7 @@ class SMapaOracleOfflineTests(unittest.TestCase):
         """Datos r9: P_BRIDGE es el puente medido por la sonda v10, leido del ref."""
         fx = gate_core.read_json(FIXTURE_PATH)
         ref = json.loads(
-            (REPO_ROOT / "_encargo" / "r9" / "ref" / "valores_medidos_r9.json").read_text(encoding="utf-8")
+            (QA_DIR / "fixtures" / "s_mapa_valores_medidos_r9.json").read_text(encoding="utf-8")
         )
         p = ref["puente"][0]
         x_m = float(p["num"]["x"])
@@ -5558,12 +5558,12 @@ class SMapaOracleOfflineTests(unittest.TestCase):
 
     def _measured_tides(self) -> list[float]:
         r8 = json.loads(
-            (REPO_ROOT / "_encargo" / "r8" / "ref" / "valores_medidos_r8.json").read_text(
+            (QA_DIR / "fixtures" / "s_mapa_valores_medidos_r8.json").read_text(
                 encoding="utf-8"
             )
         )
         r9 = json.loads(
-            (REPO_ROOT / "_encargo" / "r9" / "ref" / "valores_medidos_r9.json").read_text(
+            (QA_DIR / "fixtures" / "s_mapa_valores_medidos_r9.json").read_text(
                 encoding="utf-8"
             )
         )
@@ -5675,6 +5675,107 @@ class SMapaOracleOfflineTests(unittest.TestCase):
                 v05 = s_mapa_eval.evaluate(p05, repo_root=REPO_ROOT)
             self.assertEqual(v05["exit_code"], 2, v05)
             self.assertEqual(v05["reasons"], ["unaccredited_fixture"], v05)
+
+
+    def test_r11_01_mar_sin_y(self) -> None:
+        """M02: un sea_b=1 con y > L no puede pasar como mar."""
+        fx = self._sea_level_1_fixture()
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+            s_mapa_eval, "_load_frozen_fixture", return_value=copy.deepcopy(fx)
+        ):
+            pdir = Path(tmp) / "r11_01_mar_sin_y"
+            _build_synthetic_part(
+                pdir,
+                git_head=self.real_git_head,
+                probe_stamp=self.real_probe_stamp,
+                custom_fixture=fx,
+                read_sea_level_m=self._measured_tides()[-1],
+                fixture_sea_level_m=1.0,
+            )
+
+            def fn(u):
+                u["rows"][0]["y_m"] = 2.0
+                u["rows"][0]["sea_b"] = 1.0
+
+            self._edit_grid_read(pdir, fn)
+            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(v["exit_code"], 2, v)
+            self.assertEqual(v["reasons"], ["invalid_sea_classification"], v)
+
+    def test_r11_02_tejado_sin_corte(self) -> None:
+        """M06: el tejado sin lectura elevada sigue cortando la parte con su motivo."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "r11_02_tejado_sin_corte"
+            _build_synthetic_part(pdir, git_head=self.real_git_head, probe_stamp=self.real_probe_stamp)
+
+            def fn(u):
+                t = float(u["num"]["terrain_y_m"])
+                u["num"]["road_y_m"] = t
+                u["num"]["ray_hit_b"] = 0.0
+                u["num"]["hit_y_m"] = 0.0
+                u["str"]["hit_class_id"] = ""
+
+            self._edit_place_read(pdir, "P_ROOF", fn)
+            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(v["exit_code"], 2, v)
+            self.assertEqual(v["reasons"], ["fixture_surface_mismatch:P_ROOF"], v)
+
+    def test_r11_03_sin_fugas(self) -> None:
+        """M09: una referencia ajena en el censo post tiene que dar cleanup_leaked_object."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "r11_03_sin_fugas"
+            _build_synthetic_part(pdir, git_head=self.real_git_head, probe_stamp=self.real_probe_stamp)
+
+            def fn(u):
+                u["num"]["seq_pre_n"] = 0.0
+                u["num"]["seq_post_n"] = 1.0
+                u["num"]["own_ref_n"] = 3.0
+                u["num"]["delete_frame_n"] = 100.0
+                u["num"]["post_frame_n"] = 101.0
+                u["num"]["pre_count_n"] = 1.0
+                u["num"]["post_count_n"] = 2.0
+                u["num"]["ent_id_n"] = 654356928.0
+                u["num"]["census_ids_b"] = 1.0
+                u["rows"] = [
+                    {"id_n": 101.0, "ref_n": 1.0, "phase_s": "pre"},
+                    {"id_n": 101.0, "ref_n": 1.0, "phase_s": "post"},
+                    {"id_n": 102.0, "ref_n": 2.0, "phase_s": "post"},
+                ]
+
+            self._edit_place_read(pdir, "V1", fn)
+            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(v["exit_code"], 1, v)
+            c3 = next(c for c in v["checks"] if c["id"] == "MAP-03")
+            self.assertEqual(c3["status"], "fail")
+            self.assertEqual(c3["detail"], "cleanup_leaked_object:V1:[2]")
+
+    def test_r11_04_censo_malformado(self) -> None:
+        """M11: un id_n negativo en el censo tiene que dar invalid_census_identity."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "r11_04_censo_malformado"
+            _build_synthetic_part(pdir, git_head=self.real_git_head, probe_stamp=self.real_probe_stamp)
+
+            def fn(u):
+                u["num"]["seq_pre_n"] = 0.0
+                u["num"]["seq_post_n"] = 1.0
+                u["num"]["own_ref_n"] = 2.0
+                u["num"]["delete_frame_n"] = 100.0
+                u["num"]["post_frame_n"] = 101.0
+                u["num"]["pre_count_n"] = 1.0
+                u["num"]["post_count_n"] = 1.0
+                u["num"]["ent_id_n"] = 101.0
+                u["num"]["census_ids_b"] = 1.0
+                u["rows"] = [
+                    {"id_n": -1.0, "ref_n": 1.0, "phase_s": "pre"},
+                    {"id_n": 101.0, "ref_n": 1.0, "phase_s": "post"},
+                ]
+
+            self._edit_place_read(pdir, "V1", fn)
+            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(v["exit_code"], 1, v)
+            c3 = next(c for c in v["checks"] if c["id"] == "MAP-03")
+            self.assertEqual(c3["status"], "fail")
+            self.assertEqual(c3["detail"], "invalid_census_identity:V1")
 
 
 if __name__ == "__main__":
