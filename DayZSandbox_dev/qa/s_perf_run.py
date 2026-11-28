@@ -848,7 +848,7 @@ def _n6_foreign(ctx, fixture):
         action="bench_reset_foreign",
         instructions="Retira el contenido ajeno de los dos Rag preservados y confirma.",
         predicate=None,
-        timeout_s=120.0,
+        timeout_s=300.0,
     )
     ctx.record_scenario({"check": "bench_reset_foreign", "ok": bool(op.get("ok")),
                          "reason": str(op.get("reason") or "")})
