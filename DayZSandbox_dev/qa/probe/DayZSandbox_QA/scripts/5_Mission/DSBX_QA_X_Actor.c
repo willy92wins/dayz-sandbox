@@ -2313,17 +2313,35 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 			}
 			i = i + 1;
 		}
+		// El caso anterior puede haber dejado el pesado en las manos con m_Holding ya en false.
+		DSBX_QA_ActorRec rec = FindActor(actorId);
+		if (rec && rec.m_Ent)
+		{
+			ClearHands(rec.m_Ent);
+		}
+	}
+
+	void ClearHands(PlayerBase ent)
+	{
+		if (!ent)
+		{
+			return;
+		}
+		EntityAI held = ent.GetItemInHands();
+		if (held)
+		{
+			if (!ent.GetHumanInventory().LocalDestroyEntity(held))
+			{
+				g_Game.ObjectDelete(held);
+			}
+		}
 	}
 
 	void DropHeavy(DSBX_QA_EmoReq req)
 	{
-		if (req.m_Heavy && req.m_Actor)
+		if (req.m_Actor)
 		{
-			// LocalDestroyEntity maneja la ubicación de manos y vacía las manos al momento.
-			if (!req.m_Actor.GetHumanInventory().LocalDestroyEntity(req.m_Heavy))
-			{
-				g_Game.ObjectDelete(req.m_Heavy);
-			}
+			ClearHands(req.m_Actor);
 		}
 		req.m_Heavy = null;
 		req.m_Holding = false;
@@ -2464,6 +2482,14 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 		bool hold = testCase == "cancel_before_start" || testCase == "never_starts" || testCase == "interrupt_between_samples";
 		if (hold)
 		{
+			ClearHands(ent);
+			if (ent.GetItemInHands() != null)
+			{
+				req.m_Phase = "done";
+				m_Jobs.EndJob(op.op_id, "failed", "hold_failed");
+				Fail(res, "spawn_failed");
+				return;
+			}
 			EntityAI heavy = ent.GetHumanInventory().CreateInHands(DSBX_QA_ACT_HEAVY_CLASS);
 			NoteEffect();
 			if (!heavy)

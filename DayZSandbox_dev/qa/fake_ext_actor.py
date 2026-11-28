@@ -85,6 +85,7 @@ RETAIN_CAP = 256
 # r4: casos que no reciben job_stop: la sonda los cierra sola en "done" tras post_watch_ms de quietud
 # (brief §2.3 y §4 S4; s3_eval.py:2603-2631). Igual que TickEmote / SettleAfterCleanup en DSBX_QA_X_Actor.c.
 SELF_CLOSE_CASES = frozenset({"never_starts", "interrupt_between_samples", "stale_callback_isolation"})
+HOLD_CASES = frozenset({"never_starts", "cancel_before_start", "interrupt_between_samples"})
 
 CHARACTERS = frozenset(
     ["SurvivorM_" + n for n in (
@@ -488,7 +489,8 @@ class Req:
         if not no_clear:
             self.pending = 0
         if self.blocked:
-            self.blocked = False  # retira el objeto pesado de las manos
+            self.blocked = False
+            self.ext.clear_hands(self.actor_id)
         self.canceled_label = "agotado" if cause == "timeout" else "cancelado"
         if self.cb_present:
             self.drain_due = now + self.drain_ms
@@ -657,6 +659,25 @@ class ActorFakeExt(FakeExt):
 
     def _now(self):
         return self.peer.local_ms()
+
+    def hands_item(self, aid):
+        a = self.actors.get(aid)
+        if a is None:
+            return None
+        return a.get("hands")
+
+    def clear_hands(self, aid):
+        a = self.actors.get(aid)
+        if a is not None:
+            a["hands"] = None
+
+    def create_in_hands(self, aid):
+        """Replica CreateInHands: null si el slot sigue ocupado (C viejo sin ClearHands)."""
+        a = self.actors.get(aid)
+        if a is None or a.get("hands"):
+            return None
+        a["hands"] = "WoodenLog"
+        return a["hands"]
 
     # ------------------------------------------------------------------ combate (lecturas)
     def combat_cols(self, actor_id, elapsed_s, tick):
@@ -845,7 +866,7 @@ class ActorFakeExt(FakeExt):
         seed = float(nums.get("seed_pre_gear_b", 0.0)) == 1.0
         for aid, char, row, items in parsed:
             a = {"x": float(row.get("x_m", 0.0)), "z": float(row.get("z_m", 0.0)), "real_class": "eAI_" + char,
-                 "items": list(DEFAULT_GEAR)}
+                 "items": list(DEFAULT_GEAR), "hands": None}
             if seed:
                 a["items"].append(("Armband", "Armband_Red"))
                 seeded += 1
@@ -1008,6 +1029,13 @@ class ActorFakeExt(FakeExt):
         err = self.jobs.start_job(self, jid, resource, list(E_NCOLS), list(E_SCOLS), 4, 4096, 900000.0, "stop")
         if err:
             return ("rejected", err, wire.empty_payload())
+        if case in HOLD_CASES:
+            # C arreglo: vacia GetItemInHands y exige manos vacias antes de CreateInHands.
+            # C viejo: CreateInHands con el slot ocupado -> null -> error/spawn_failed.
+            self.clear_hands(aid)
+            if self.hands_item(aid) is not None or self.create_in_hands(aid) is None:
+                self.jobs.end_job(jid, "failed", "hold_failed")
+                return ("error", "spawn_failed", wire.empty_payload())
         self.req_counter += 1
         req = Req(self, self.req_counter, aid, key, case, op.get("qa_fault", ""), now, nums)
         req.job = jid
