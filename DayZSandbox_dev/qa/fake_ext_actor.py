@@ -161,6 +161,7 @@ class Beh:
         self.mode = mode
         self.threat = threat
         self.fault = fault
+        # Clave ausente: mismo contrato que GetNum/GetStr nuevos (conservan el default).
         self.step = float(args.get("sample_step_ms", 500.0))
         self.duration = float(args.get("duration_ms", 0.0))
         self.reach_timeout = float(args.get("reach_timeout_ms", 30000.0))
@@ -937,6 +938,7 @@ class ActorFakeExt(FakeExt):
             return ("rejected", "unknown_actor", wire.empty_payload())
         if not self._available():
             return ("rejected", "expansion_unavailable", wire.empty_payload())
+        # Clave ausente: default (GetNum nuevo no machaca; el C viejo ponía 0).
         duration_f = float(nums.get("duration_ms", 0.0))
         reach_f = float(nums.get("reach_timeout_ms", 30000.0))
         settle_f = float(nums.get("settle_window_ms", 10000.0))

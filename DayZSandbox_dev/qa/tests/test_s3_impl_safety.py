@@ -123,6 +123,58 @@ class TestS3ImplSafety(unittest.TestCase):
             if old is not None:
                 os.environ["DSBX_QA_FASES"] = old
 
+    def _get_fn_body(self, src, sig, next_sig):
+        start = src.find(sig)
+        self.assertGreater(start, 0, sig)
+        end = src.find(next_sig, start)
+        self.assertGreater(end, start, next_sig)
+        return src[start:end]
+
+    def _old_get_num(self, keys, key, default):
+        value = default
+        value = 0.0
+        if key in keys:
+            value = keys[key]
+            return True, value
+        return False, value
+
+    def _new_get_num(self, keys, key, default):
+        value = default
+        if key in keys:
+            value = keys[key]
+            return True, value
+        return False, value
+
+    def test_get_num_absent_key_old_smashes_default_new_keeps_it(self):
+        _, old_v = self._old_get_num({}, "radius_m", 15.0)
+        self.assertEqual(old_v, 0.0)
+        _, new_v = self._new_get_num({}, "radius_m", 15.0)
+        self.assertEqual(new_v, 15.0)
+        _, hit = self._new_get_num({"radius_m": 7.0}, "radius_m", 15.0)
+        self.assertEqual(hit, 7.0)
+
+    def test_c_get_num_does_not_zero_out_before_lookup(self):
+        src = X_ACTOR.read_text(encoding="utf-8")
+        body = self._get_fn_body(src, "bool GetNum(", "int ColIndex(")
+        head = body.split("while", 1)[0]
+        self.assertNotIn("value = 0.0;", head)
+        self.assertIn("value = args.nv.Get(i);", body)
+
+    def test_c_get_str_does_not_blank_out_before_lookup(self):
+        src = X_ACTOR.read_text(encoding="utf-8")
+        body = self._get_fn_body(src, "bool GetStr(", "bool GetNum(")
+        head = body.split("while", 1)[0]
+        self.assertNotIn('value = "";', head)
+        self.assertIn("value = args.sv.Get(i);", body)
+
+    def test_dobehaviour_optional_nums_assign_only_on_hit(self):
+        src = X_ACTOR.read_text(encoding="utf-8")
+        body = src[src.find("void DoBehaviourRun("):src.find("float NextRnd(")]
+        self.assertIn("float radiusF = 15.0;", body)
+        self.assertIn('if (GetNum(args, "radius_m", radiusTmp))', body)
+        self.assertIn("radiusF = radiusTmp;", body)
+        self.assertNotIn('GetNum(args, "radius_m", radiusF);', body)
+
     def test_dsbx_qa_fases_parses_s2_s3(self):
         old = os.environ.get("DSBX_QA_FASES")
         os.environ["DSBX_QA_FASES"] = "S2,S3"

@@ -395,7 +395,6 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 
 	bool GetStr(DSBX_QA_Args args, string key, out string value)
 	{
-		value = "";
 		if (!args || !args.sk || !args.sv)
 		{
 			return false;
@@ -419,7 +418,6 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 
 	bool GetNum(DSBX_QA_Args args, string key, out float value)
 	{
-		value = 0.0;
 		if (!args || !args.nk || !args.nv)
 		{
 			return false;
@@ -936,9 +934,17 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 		}
 		int propsN = (int)propsF;
 		string failSlot = "";
-		GetStr(args, "fail_slot", failSlot);
+		string failSlotTmp;
+		if (GetStr(args, "fail_slot", failSlotTmp))
+		{
+			failSlot = failSlotTmp;
+		}
 		float seedF = 0.0;
-		GetNum(args, "seed_pre_gear_b", seedF);
+		float seedTmp;
+		if (GetNum(args, "seed_pre_gear_b", seedTmp))
+		{
+			seedF = seedTmp;
+		}
 		bool seedPre = seedF == 1.0;
 		float hourF;
 		float minuteF;
@@ -1722,7 +1728,11 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 			return;
 		}
 		string threat = "none";
-		GetStr(args, "threat_case", threat);
+		string threatTmp;
+		if (GetStr(args, "threat_case", threatTmp))
+		{
+			threat = threatTmp;
+		}
 		if (threat != "none" && threat != "require_threat")
 		{
 			Reject(res, "bad_args:threat");
@@ -1733,11 +1743,31 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 		float settleF = 10000.0;
 		float radiusF = 15.0;
 		float seedF = 1.0;
-		GetNum(args, "duration_ms", durationF);
-		GetNum(args, "reach_timeout_ms", reachF);
-		GetNum(args, "settle_window_ms", settleF);
-		GetNum(args, "radius_m", radiusF);
-		GetNum(args, "seed_n", seedF);
+		float durationTmp;
+		float reachTmp;
+		float settleTmp;
+		float radiusTmp;
+		float seedTmp;
+		if (GetNum(args, "duration_ms", durationTmp))
+		{
+			durationF = durationTmp;
+		}
+		if (GetNum(args, "reach_timeout_ms", reachTmp))
+		{
+			reachF = reachTmp;
+		}
+		if (GetNum(args, "settle_window_ms", settleTmp))
+		{
+			settleF = settleTmp;
+		}
+		if (GetNum(args, "radius_m", radiusTmp))
+		{
+			radiusF = radiusTmp;
+		}
+		if (GetNum(args, "seed_n", seedTmp))
+		{
+			seedF = seedTmp;
+		}
 		if (!m_Probe.IsFiniteF(durationF) || !m_Probe.IsFiniteF(reachF) || !m_Probe.IsFiniteF(settleF) || !m_Probe.IsFiniteF(radiusF) || !m_Probe.IsFiniteF(seedF) || radiusF <= 0.0 || settleF <= 0.0 || seedF < 0.0)
 		{
 			Reject(res, "bad_args:nums");
@@ -2319,11 +2349,31 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 		float stepF = 250.0;
 		float postWatchF = -1.0;
 		float combatWaitF = 5000.0;
-		GetNum(args, "start_timeout_ms", startTimeoutF);
-		GetNum(args, "finish_timeout_ms", finishTimeoutF);
-		GetNum(args, "sample_step_ms", stepF);
-		GetNum(args, "post_watch_ms", postWatchF);
-		GetNum(args, "combat_wait_ms", combatWaitF);
+		float startTmp;
+		float finishTmp;
+		float stepTmp;
+		float postTmp;
+		float combatTmp;
+		if (GetNum(args, "start_timeout_ms", startTmp))
+		{
+			startTimeoutF = startTmp;
+		}
+		if (GetNum(args, "finish_timeout_ms", finishTmp))
+		{
+			finishTimeoutF = finishTmp;
+		}
+		if (GetNum(args, "sample_step_ms", stepTmp))
+		{
+			stepF = stepTmp;
+		}
+		if (GetNum(args, "post_watch_ms", postTmp))
+		{
+			postWatchF = postTmp;
+		}
+		if (GetNum(args, "combat_wait_ms", combatTmp))
+		{
+			combatWaitF = combatTmp;
+		}
 		if (!m_Probe.IsFiniteF(startTimeoutF) || !m_Probe.IsFiniteF(finishTimeoutF) || !m_Probe.IsFiniteF(stepF) || !m_Probe.IsFiniteF(postWatchF) || !m_Probe.IsFiniteF(combatWaitF))
 		{
 			Reject(res, "bad_args");
