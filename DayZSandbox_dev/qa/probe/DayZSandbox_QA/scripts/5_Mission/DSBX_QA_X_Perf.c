@@ -1042,12 +1042,12 @@ class DSBX_QA_X_Perf : DSBX_QA_Ext
 		rec.m_EmotePendingB = 0;
 		rec.m_EmoteCbIdN = 0;
 		rec.m_EmoteCbStateN = 0;
-		DayZPlayerImplement dpi = DayZPlayerImplement.Cast(rec.m_Ref);
-		if (!dpi)
+		PlayerBase pb = PlayerBase.Cast(rec.m_Ref);
+		if (!pb)
 		{
 			return;
 		}
-		EmoteManager em = dpi.GetEmoteManager();
+		EmoteManager em = pb.GetEmoteManager();
 		if (!em)
 		{
 			return;
