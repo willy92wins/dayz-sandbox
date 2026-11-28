@@ -895,11 +895,13 @@ def _run_run_part(ctx):
                 run_battery = True
     else:
         pf = None
-    if not fatal and pf is not None and pf.status == "done":
+    if not fatal:
         for step_id in STEP_ORDER:
             tag = {"base": "S1", "fixture": "S2", "inc1": "S3", "inc2": "S4"}.get(step_id, step_id)
             if not _fase_on(fases, tag) and not _fase_on(fases, step_id):
                 continue
+            if pf is not None and pf.status != "done":
+                break
             apply = _apply(ctx, fixture, step_id)
             if apply.status != "done":
                 _write_technical(ctx, f"apply_{apply.status}_{apply.reason}", step_id)
@@ -943,9 +945,10 @@ def _run_mutant_part(ctx, mutant_id):
     elif mutant_id == "overload_floor":
         apply = _apply(ctx, fixture, "base")
         _run_window(ctx, fixture, "base")
-        target = apply.op_id
+        apply_f = _apply(ctx, fixture, "fixture")
+        target = apply_f.op_id if apply_f.status == "done" else apply.op_id
         w = _run_window(ctx, fixture, "fixture", fault=fault)
-        effect.update({"fixture_fatal": bool(w.get("fatal"))})
+        effect.update({"fixture_fatal": bool(w.get("fatal")), "fixture_apply": apply_f.status})
     elif mutant_id == "accept_budget_exceeded":
         apply = _apply(ctx, fixture, "fixture")
         target = apply.op_id

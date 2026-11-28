@@ -304,7 +304,19 @@ class DSBX_QA_X_Perf : DSBX_QA_Ext
 		if (tickMs >= m_NextSampleMs)
 		{
 			EmitRow();
-			m_NextSampleMs = tickMs + m_SampleStepMs;
+			float stepMs = m_SampleStepMs;
+			if (m_SamplerFault == "clustered_samples")
+			{
+				if ((m_RowsEmitted % 2) == 1)
+				{
+					stepMs = 100.0;
+				}
+				else
+				{
+					stepMs = 1900.0;
+				}
+			}
+			m_NextSampleMs = tickMs + stepMs;
 		}
 	}
 

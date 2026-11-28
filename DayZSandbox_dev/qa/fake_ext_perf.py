@@ -1046,7 +1046,8 @@ class PerfFakeExt(FakeExt):
             return
         step_ms = w["step_ms"]
         if w["fault"] == "clustered_samples":
-            step_ms = 100.0
+            # 61 filas en 60 s reales; huecos 100 / 1900 (oraculo :2609-2617).
+            step_ms = 100.0 if (int(w["rows"]) % 2 == 1) else 1900.0
         w["next_sample_ms"] = tick_ms + step_ms
 
     def on_tick(self, timeslice_s):
