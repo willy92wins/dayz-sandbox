@@ -523,7 +523,10 @@ def _run_take(ctx, fx, stage, rep, case_id, label, mode="rpc", allow_dmg_pre_b=1
         cut_end_h = cut_start_h + float(cut_ms)
         ctx.bridge.wait_event(lambda ev: ev.get("ev") == "cut_end" and ev.get("peer") == "client",
                               int(cut_ms) + 8000)
+        # Pulso de mirada tras el vencimiento (safety exit) y antes del cut_end:
+        # TOM-06 conn_drop_after_effects exige respuesta de yaw posterior al pulso.
         _sleep_until(ctx, cut_end_h)
+        _look_pulses(ctx, stage, rep, case_id, take_id, ctx.now_h_ms())
     if stop_ms is not None:
         if float(stop_ms) < float(sched_ahead_ms):
             _ahead = 0.0
@@ -547,7 +550,10 @@ def _run_take(ctx, fx, stage, rep, case_id, label, mode="rpc", allow_dmg_pre_b=1
     if stop_ms is not None:
         watch_end = max(go_h + _ahead + WATCH_TO_MS, stop_at + float(post_stop_watch_ms))
     elif cut_end_h is not None:
-        watch_end = cut_end_h + 900.0
+        # Observadores vivos tras el terminal (lease ~3000 ms dentro del corte)
+        # hasta despues del cut_end: el oraculo exige act_sample y frame_sample
+        # con tick/h_ms estrictamente posteriores al terminal y sin huecos.
+        watch_end = cut_end_h + float(post_stop_watch_ms)
     else:
         watch_end = ctx.now_h_ms()
     _sleep_until(ctx, watch_end)

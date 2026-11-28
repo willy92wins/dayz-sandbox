@@ -658,32 +658,18 @@ class TakeFakeExt(FakeExt):
                              v9=0.0, v10=0.0, v11=0.0, frame=stop_frame)
             self._append_srv(srv_jid, t, stop + 16.0, "cleanup_done", subj=t["take_id"], so=so,
                              v1=float(stop_frame), v2=stop + 16.0, v3=allow_post, v4=1.0)
-            self._append_srv(srv_jid, t, stop + 4.0, "rpc_emit", subj="TAKE_STATE", so="sent",
-                             v1=120.0, v2=1.0)
-            # Muestras posteriores al terminal (cobertura y restauracion).
-            self._append_srv(srv_jid, t, stop + 60.0, "act_sample", subj="actor_1", so=so,
-                             v1=t.get("last_actor1", [0, 0, 0])[0], v2=t.get("last_actor1", [0, 0, 0])[1],
-                             v3=t.get("last_actor1", [0, 0, 0])[2], v4=0.0)
-            self._append_srv(srv_jid, t, stop + 110.0, "act_sample", subj="actor_1", so=so,
-                             v1=t.get("last_actor1", [0, 0, 0])[0], v2=t.get("last_actor1", [0, 0, 0])[1],
-                             v3=t.get("last_actor1", [0, 0, 0])[2], v4=0.0)
-            started = bool(t.get("disp_emitted"))
-            for step in range(38):
-                tick = stop + step * 50.0
-                pending = started and t["pending_not_cancelled"] and (tick - stop) < 3200.0
-                late = started and t["pending_not_cancelled"] and not pending
-                self._append_srv(srv_jid, t, tick, "act_sample", subj="actor_2", so=so,
-                                 v1=t.get("last_actor2", [0, 0, 0])[0], v2=t.get("last_actor2", [0, 0, 0])[1],
-                                 v3=t.get("last_actor2", [0, 0, 0])[2], v5=1.0 if started else 0.0,
-                                 v6=1000.0 if late else (1051.0 if started else 0.0),
-                                 v7=1.0 if late else (13.0 if started else 0.0),
-                                 v8=11.0 if started else 10.0, v9=1.0 if pending else 0.0,
-                                 v10=1.0 if pending else 0.0, v11=0.0)
-            self._append_srv(srv_jid, t, stop + 100.0, "director_sample", subj="director", so=so,
-                             v1=1.0, v2=1.0, v3=allow_post, v4=0.0, frame=stop_frame + 1)
-            self._append_srv(srv_jid, t, stop + 200.0, "director_sample", subj="director", so=so,
-                             v1=1.0, v2=1.0, v3=allow_post, v4=0.0, frame=stop_frame + 2)
-            t["last_srv_frame"] = max(int(t.get("last_srv_frame") or 0), stop_frame + 2)
+            if t.get("lease_term") or origin == "hombre_muerto":
+                # Tras el vencimiento no hay emision (v2=0); v2=1 + v1>lease es FALLA
+                # server_emitted_rpc_with_expired_lease (s_toma_eval.py:3926-3931).
+                age = max(float(self._lease_ms()) + 1.0, stop - float(t.get("arm_tick") or stop))
+                self._append_srv(srv_jid, t, stop + 4.0, "rpc_emit", subj="TAKE_STATE",
+                                 so="blocked_lease", v1=age, v2=0.0)
+            else:
+                self._append_srv(srv_jid, t, stop + 4.0, "rpc_emit", subj="TAKE_STATE", so="sent",
+                                 v1=120.0, v2=1.0)
+            # La cobertura post-terminal la dan los observadores a su cadencia de
+            # frame. Un barrido ralo (50 ms) mete huecos > 2*mediana en act_sample
+            # y el oraculo mira toda la serie (_post_terminal_coverage_insufficient).
             if key_stop:
                 self._append_srv(srv_jid, t, stop + 5.0, "key_rpc", subj=t["take_id"], so="accepted",
                                  v1=float(t["epoch"]), v2=0.0, v3=float(t["epoch"]))
@@ -709,7 +695,7 @@ class TakeFakeExt(FakeExt):
             for k in range(3):
                 self._append_cli(jid, t, stop + 80.0 * (k + 1), "frame_sample", detail="released",
                                  sandbox=0.0, hud=0.0, quick=0.0, widget=1.0,
-                                 yaw=LOOK_YAW, frame=last_f + 1 + k)
+                                 yaw=PLAYER_YAW, frame=last_f + 1 + k)
             t["last_cli_frame"] = last_f + 3
         if origin == "abort_test":
             self._append_cli(jid, t, stop + 30.0, "cli_safety_exit", detail="lease_expired", aux=0)
@@ -861,7 +847,17 @@ class TakeFakeExt(FakeExt):
         pos, yaw, pitch, fov = _path_at(take_dt)
         if dev and take_dt >= dev[1]:
             pos = [pos[0] + dev[0], pos[1], pos[2]]
-        yaw_out = LOOK_YAW if (stop and tick >= stop + 80.0) else PLAYER_YAW
+        yaw_out = PLAYER_YAW
+        if stop and tick >= stop + 80.0:
+            # Durante el corte el yaw no se mueve: un cambio antes del pulso
+            # (que el runner marca al reconectar) tumba TOM-06 after_effects.
+            connected = True
+            try:
+                connected = bool(self.peer.is_transport_connected())
+            except Exception:
+                connected = True
+            if connected:
+                yaw_out = LOOK_YAW
         self._append_cli(jid, t, tick, "frame_sample", detail="active" if active else "released",
                          sandbox=1.0 if active else 0.0, hud=1.0 if active else 0.0,
                          quick=1.0 if active else 0.0, widget=0.0 if active else 1.0,
