@@ -563,7 +563,9 @@ class Req:
         if self.start_due is not None and now >= self.start_due and not self.cancel_requested:
             self.start_due = None
             self.bind_callback(now)
-            if self.case == "normal":
+            # Igual que el motor: un gesto one-shot (p.ej. nod) termina solo; cancel_after_start
+            # tambien puede acabar antes del job_stop del runner.
+            if self.case in ("normal", "cancel_after_start"):
                 self.finish_due = now + EMOTE_PLAY_MS
         if self.late_due is not None and now >= self.late_due:
             self.late_due = None
@@ -1038,8 +1040,14 @@ class ActorFakeExt(FakeExt):
         resource = "actor:" + aid
         if case == "post_stop_watch":
             prev = self.actor_reqs.get(aid)
-            if prev is None or prev.post_claimed or not prev.cancel_requested:
-                return self._bad()
+            if prev is None:
+                return self._bad("no_req")
+            if not prev.cancel_requested:
+                return self._bad("no_cancel")
+            if prev.job is not None and self.jobs.get_state(prev.job) == "running":
+                return self._bad("job_attached")
+            if prev.post_claimed:
+                return self._bad("no_req")
             err = self.jobs.start_job(self, jid, resource, list(E_NCOLS), list(E_SCOLS), 4, 4096, 900000.0, "stop")
             if err:
                 return ("rejected", err, wire.empty_payload())

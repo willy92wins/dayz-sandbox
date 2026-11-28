@@ -264,6 +264,43 @@ class TestS3ImplSafety(unittest.TestCase):
         self.assertIn("radiusF = radiusTmp;", body)
         self.assertNotIn('GetNum(args, "radius_m", radiusF);', body)
 
+    def test_startpoststopwatch_reject_reasons_are_distinct(self):
+        src = X_ACTOR.read_text(encoding="utf-8")
+        body = self._get_fn_body(src, "void StartPostStopWatch(", "void EmoOnBound(")
+        for reason in ("bad_args:no_req", "bad_args:no_cancel", "bad_args:job_attached"):
+            self.assertIn('Reject(res, "' + reason + '")', body, reason)
+        self.assertNotIn('Reject(res, "bad_args");', body)
+
+    def test_fake_cancel_after_start_can_finish_before_stop(self):
+        """e1ff079: finish_due solo en case==normal; nod nunca termina antes del stop."""
+        ext = _ext_with_actors()
+        packed = _pack(
+            {"actor_id": "actor_1", "emote_key": "nod", "test_case": "cancel_after_start"},
+            {"start_timeout_ms": 5000.0, "finish_timeout_ms": 15000.0, "sample_step_ms": 250.0},
+        )
+        st, rs, _pl = ext.on_start_op(
+            {"verb": "act_emote_run", "op_id": "cas-1", "qa_fault": None},
+            wire.unpack_payload(packed), packed)
+        self.assertEqual((st, rs), ("done", ""))
+        req = ext.actor_reqs["actor_1"]
+        ext.peer.now = req.t_req + fake_ext_actor.EMOTE_START_DELAY_MS + 1.0
+        ext.on_tick(0.05)
+        self.assertEqual(req.state, "en_curso")
+        self.assertGreater(req.cb, req.cb_max)
+        ext.peer.now = req.start_tick + fake_ext_actor.EMOTE_PLAY_MS + 1.0
+        ext.on_tick(0.05)
+        self.assertEqual(req.state, "terminado")
+        self.assertEqual(req.on_finish, 1)
+        self.assertEqual(req.cancel_requested, 0)
+        post = _pack(
+            {"actor_id": "actor_1", "emote_key": "nod", "test_case": "post_stop_watch"},
+            {"post_watch_ms": 3000.0, "sample_step_ms": 250.0},
+        )
+        pst, prs, _ppl = ext.on_start_op(
+            {"verb": "act_emote_run", "op_id": "cas-post", "qa_fault": None},
+            wire.unpack_payload(post), post)
+        self.assertEqual((pst, prs), ("rejected", "bad_args:no_cancel"))
+
     def test_dsbx_qa_fases_parses_s2_s3(self):
         old = os.environ.get("DSBX_QA_FASES")
         os.environ["DSBX_QA_FASES"] = "S2,S3"

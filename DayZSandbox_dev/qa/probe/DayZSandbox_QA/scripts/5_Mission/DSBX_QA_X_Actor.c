@@ -2550,9 +2550,19 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 	void StartPostStopWatch(DSBX_QA_Op op, DSBX_QA_ActorRec rec, float stepF, float postWatchF, DSBX_QA_Result res)
 	{
 		DSBX_QA_EmoReq req = FindReqByActorId(rec.m_Id);
-		if (!req || req.m_CancelRequested == 0 || req.m_JobId != "")
+		if (!req)
 		{
-			Reject(res, "bad_args");
+			Reject(res, "bad_args:no_req");
+			return;
+		}
+		if (req.m_CancelRequested == 0)
+		{
+			Reject(res, "bad_args:no_cancel");
+			return;
+		}
+		if (req.m_JobId != "")
+		{
+			Reject(res, "bad_args:job_attached");
 			return;
 		}
 		string err = m_Jobs.StartJob(this, op.op_id, "actor:" + rec.m_Id, m_EmoNcol, m_EmoScol, 4, 4096, 120000.0, "stop");

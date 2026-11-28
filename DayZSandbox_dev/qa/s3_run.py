@@ -255,6 +255,13 @@ def _started(row):
             and (row["anim_state_n"] != 0 or row["emote_state"] == "en_curso" or row["on_finish_called_b"] == 1))
 
 
+def _playing(row):
+    """Gesto ya ligado y aun en curso (sin OnFinish): el stop de cancel_after_start tiene que llegar aqui."""
+    return (_started(row) and row.get("emote_state") == "en_curso"
+            and float(row.get("end_tick_ms") or 0.0) == 0.0
+            and float(row.get("on_finish_called_b") or 0.0) != 1.0)
+
+
 def _rec(ctx, tags, row):
     for tag in tags:
         payload = dict(row)
@@ -521,6 +528,17 @@ def _post_watch(ctx, key, actor="actor_1"):
     return out, pages, rows
 
 
+def _try_post_watch(ctx, key, actor="actor_1"):
+    """post_stop_watch; si el gesto ya cerro sin cancel, el oraculo juzga (missing/fail), no aborta el runner."""
+    out = _emote(ctx, key, "post_stop_watch",
+                 {"post_watch_ms": 3000.0, "sample_step_ms": 250.0}, actor=actor)
+    if out.status != "done":
+        return None
+    _wait_terminal(ctx, out.op_id, 30.0)
+    pages, rows, _ = _finish_job(ctx, out)
+    return out, pages, rows
+
+
 def _case_row(kind, actor, out, pages, stop=None, post=None):
     row = {"kind": kind, "actor_id": actor, "start_op_id": out.op_id, "page_op_ids": pages}
     if stop is not None:
@@ -570,14 +588,30 @@ def step_s4_negatives(ctx, fx, tags, faults, full=True):
     post = _post_watch(ctx, key)
     _rec(ctx, tags, _case_row("cancel_before_start", "actor_1", out, pages, stop, post))
 
-    # cancel_after_start: el gesto empieza (callback ligado) y el stop llega despues
+    # cancel_after_start: stop en cuanto hay fila en curso (no esperar a OnFinish ni a un plazo fijo).
+    # Si el gesto one-shot ya termino, no se aborta con bad_args: se registra y el oraculo dice missing/fail.
     out = _need(_emote(ctx, key, "cancel_after_start", fault=faults.get("cancel_after_start")),
                 "cancel_after_start")
-    _poll_rows(ctx, out.op_id, _started, 10.0)
-    stop, pages, rows = _stop_and_read(ctx, out)
-    post = _post_watch(ctx, key)
-    _rec(ctx, tags, _case_row("cancel_after_start", "actor_1", out, pages, stop, post))
-    obs["cancel_after_start"] = post[2][-1]
+    playing = _poll_rows(ctx, out.op_id, _playing, 10.0)
+    if playing is None:
+        peek = _job_read(ctx, out.op_id, 0)
+        st = peek.payload["str"].get("state") if peek.status == "done" else ""
+        if st in f03_common.TERMINAL_JOB_STATES:
+            pages, rows, _ = _finish_job(ctx, out)
+            _rec(ctx, tags, _case_row("cancel_after_start", "actor_1", out, pages))
+            obs["cancel_after_start"] = rows[-1]
+        else:
+            stop, pages, rows = _stop_and_read(ctx, out)
+            post = _try_post_watch(ctx, key)
+            _rec(ctx, tags, _case_row("cancel_after_start", "actor_1", out, pages, stop, post))
+            obs["cancel_after_start"] = (post[2][-1] if post else rows[-1])
+    else:
+        stop, pages, rows = _stop_and_read(ctx, out)
+        post = _try_post_watch(ctx, key)
+        if post is None:
+            raise RuntimeError("post_stop_watch: rejected after in-course stop")
+        _rec(ctx, tags, _case_row("cancel_after_start", "actor_1", out, pages, stop, post))
+        obs["cancel_after_start"] = post[2][-1]
 
     if full and "S3-08" in tags:
         # interrupt_between_samples: la sonda arranca y cancela entre dos muestras periodicas y cierra sola en "done"
