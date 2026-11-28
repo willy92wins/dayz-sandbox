@@ -206,10 +206,9 @@ class TakeFakeExt(FakeExt):
     def _srv_nums(self, t, tick, kind, subj="", so="", v1=0.0, v2=0.0, v3=0.0, v4=0.0,
                   v5=0.0, v6=0.0, v7=0.0, v8=0.0, v9=0.0, v10=0.0, v11=0.0, frame=None):
         frame = self.peer.frame if frame is None else int(frame)
-        arm = float(t.get("arm_tick") or 0.0)
         disp = float(t.get("disp_tick") or 0.0)
-        dtsum = tick - arm + 50.0 if arm else tick - self._tick() + 50.0
-        take_dt = tick - disp if disp else 0.0
+        dtsum = float(tick)
+        take_dt = (tick - disp) if disp else 0.0
         return ([frame, _r3(tick), _r3(dtsum), _r3(take_dt),
                  _r3(v1), _r3(v2), _r3(v3), _r3(v4), _r3(v5), _r3(v6), _r3(v7),
                  _r3(v8), _r3(v9), _r3(v10), _r3(v11)],
@@ -220,10 +219,9 @@ class TakeFakeExt(FakeExt):
                   aux=0.0, req_tid="", req_state="", req_origin="", resp_class="",
                   cur_tid="", cur_state="", cur_origin="", frame=None):
         frame = self.peer.frame if frame is None else int(frame)
-        arm = float(t.get("arm_tick") or 0.0)
         go_del = float(t.get("go_deliver_tick") or 0.0)
-        dtsum = tick - arm if arm else 0.0
-        take_dt = tick - go_del if go_del else 0.0
+        dtsum = float(tick)
+        take_dt = (tick - go_del) if go_del else 0.0
         pos = pos or [7500.0, 17.4, 7500.0]
         return ([frame, _r3(tick), _r3(dtsum), _r3(take_dt),
                  int(sandbox), int(hud), int(quick), int(widget),
@@ -500,13 +498,6 @@ class TakeFakeExt(FakeExt):
         self._append_srv(jid, t, now - 30.0, "arm_ready", subj=take_id, so="armada",
                          v1=t["allow_pre"], v2=1.0, v3=2.0, v4=0.0,
                          v5=t["sched_srv"], v6=t["sched_cli"], v7=0.0)
-        self._send_rpc(RPC_GO, {
-            "take_id": take_id, "mode": mode, "sched_cli": t["sched_cli"],
-            "go_send_tick": t["go_send_tick"], "disp_tick": t["disp_tick"],
-            "allow_pre": t["allow_pre"], "epoch": self.epoch, "go_delay_ms": t["go_delay_ms"],
-            "origin": "rpc",
-        })
-        t["rpc_go_sent"] = True
         return ("done", "", self.jobs.fill_start_read(jid, "take:arm"))
 
     def _emit_go(self, t, jid, tick):
@@ -517,6 +508,13 @@ class TakeFakeExt(FakeExt):
                          v5=t["sched_srv"], v6=t["sched_cli"], v7=0.0)
         self._append_srv(t.get("srv_jid") or "", t, tick, "rpc_emit", subj="TAKE_STATE", so="sent",
                          v1=40.0, v2=1.0) if t.get("srv_jid") else None
+        self._send_rpc(RPC_GO, {
+            "take_id": t["take_id"], "mode": t["mode"], "sched_cli": t["sched_cli"],
+            "go_send_tick": t["go_send_tick"], "disp_tick": t["disp_tick"],
+            "allow_pre": t["allow_pre"], "epoch": self.epoch, "go_delay_ms": t["go_delay_ms"],
+            "origin": "rpc",
+        })
+        t["rpc_go_sent"] = True
 
     def _emit_dispatch(self, t, jid, tick):
         if t["disp_emitted"]:
@@ -654,9 +652,6 @@ class TakeFakeExt(FakeExt):
                              v5=0.0, v6=1.0, v7=1.0, v8=1.0, v9=1.0, v10=0.0,
                              v11=1.0 if key_stop else 0.0)
         if srv_jid:
-            # Muestra de director en la frontera y en el frame anterior, para continuidad cruda.
-            self._append_srv(srv_jid, t, stop - 1.0, "director_sample", subj="director", so=so,
-                             v1=1.0, v2=1.0, v3=0.0, v4=0.0, frame=max(1, stop_frame - 1))
             self._append_srv(srv_jid, t, stop, "take_terminal", subj=t["take_id"], so=so,
                              v1=float(stop_frame), v2=stop, v3=stop_dt, v4=120.0,
                              v5=float(stop_frame), v6=1.0, v7=1.0, v8=allow_post,
@@ -672,20 +667,23 @@ class TakeFakeExt(FakeExt):
             self._append_srv(srv_jid, t, stop + 110.0, "act_sample", subj="actor_1", so=so,
                              v1=t.get("last_actor1", [0, 0, 0])[0], v2=t.get("last_actor1", [0, 0, 0])[1],
                              v3=t.get("last_actor1", [0, 0, 0])[2], v4=0.0)
+            started = bool(t.get("disp_emitted"))
             for step in range(38):
                 tick = stop + step * 50.0
-                pending = t["pending_not_cancelled"] and (tick - stop) < 3200.0
-                late = t["pending_not_cancelled"] and not pending
+                pending = started and t["pending_not_cancelled"] and (tick - stop) < 3200.0
+                late = started and t["pending_not_cancelled"] and not pending
                 self._append_srv(srv_jid, t, tick, "act_sample", subj="actor_2", so=so,
                                  v1=t.get("last_actor2", [0, 0, 0])[0], v2=t.get("last_actor2", [0, 0, 0])[1],
-                                 v3=t.get("last_actor2", [0, 0, 0])[2], v5=1.0,
-                                 v6=1000.0 if late else 1051.0, v7=1.0 if late else 13.0,
-                                 v8=11.0, v9=1.0 if pending else 0.0, v10=1.0 if pending else 0.0,
-                                 v11=0.0)
+                                 v3=t.get("last_actor2", [0, 0, 0])[2], v5=1.0 if started else 0.0,
+                                 v6=1000.0 if late else (1051.0 if started else 0.0),
+                                 v7=1.0 if late else (13.0 if started else 0.0),
+                                 v8=11.0 if started else 10.0, v9=1.0 if pending else 0.0,
+                                 v10=1.0 if pending else 0.0, v11=0.0)
             self._append_srv(srv_jid, t, stop + 100.0, "director_sample", subj="director", so=so,
-                             v1=1.0, v2=1.0, v3=allow_post, v4=0.0)
+                             v1=1.0, v2=1.0, v3=allow_post, v4=0.0, frame=stop_frame + 1)
             self._append_srv(srv_jid, t, stop + 200.0, "director_sample", subj="director", so=so,
-                             v1=1.0, v2=1.0, v3=allow_post, v4=0.0)
+                             v1=1.0, v2=1.0, v3=allow_post, v4=0.0, frame=stop_frame + 2)
+            t["last_srv_frame"] = max(int(t.get("last_srv_frame") or 0), stop_frame + 2)
             if key_stop:
                 self._append_srv(srv_jid, t, stop + 5.0, "key_rpc", subj=t["take_id"], so="accepted",
                                  v1=float(t["epoch"]), v2=0.0, v3=float(t["epoch"]))
@@ -706,21 +704,13 @@ class TakeFakeExt(FakeExt):
                              req_origin="juego", resp_class="first_terminal",
                              cur_epoch=float(t["epoch"]), cur_tid=t["take_id"], cur_state="parada",
                              cur_origin="juego", aux=t.get("seq_par", 0))
-        # Salida observada de la camara y respuesta de mirada tras los pulsos.
-        go_del = float(t.get("go_deliver_tick") or stop)
-        last_active_frame = int(t.get("last_cli_frame") or self.peer.frame)
-        final_active_tick = stop - 1.0
-        self._append_cli(jid, t, final_active_tick, "frame_sample", detail="active",
-                         sandbox=1.0, hud=1.0, quick=1.0, widget=0.0,
-                         pos=_path_at(final_active_tick - go_del)[0], yaw=PLAYER_YAW,
-                         frame=last_active_frame + 1)
-        for k in range(4):
-            tick = stop + 80.0 + 80.0 * k
-            self._append_cli(jid, t, tick, "frame_sample", detail="released",
-                             sandbox=0.0, hud=0.0, quick=0.0, widget=1.0,
-                             pos=_path_at(tick - go_del)[0],
-                             yaw=LOOK_YAW if k >= 1 else PLAYER_YAW,
-                             frame=last_active_frame + 2 + k)
+        if origin in ("hombre_muerto", "abort_test"):
+            last_f = int(t.get("last_cli_frame") or self.peer.frame)
+            for k in range(3):
+                self._append_cli(jid, t, stop + 80.0 * (k + 1), "frame_sample", detail="released",
+                                 sandbox=0.0, hud=0.0, quick=0.0, widget=1.0,
+                                 yaw=LOOK_YAW, frame=last_f + 1 + k)
+            t["last_cli_frame"] = last_f + 3
         if origin == "abort_test":
             self._append_cli(jid, t, stop + 30.0, "cli_safety_exit", detail="lease_expired", aux=0)
 
@@ -773,10 +763,14 @@ class TakeFakeExt(FakeExt):
             self._emit_srv_observer(t, jid, now)
 
     def _emit_srv_observer(self, t, jid, tick, quiet=False):
-        frame = self.peer.frame
-        if frame == t.get("last_srv_frame"):
+        frame = int(self.peer.frame)
+        last = t.get("last_srv_frame")
+        if last is not None and int(last) >= 0 and frame == last:
             return
         t["last_srv_frame"] = frame
+        self._emit_srv_observer_at(t, jid, tick, frame)
+
+    def _emit_srv_observer_at(self, t, jid, tick, frame):
         disp = float(t.get("disp_tick") or 0.0)
         stop = float(t.get("stop_tick") or 0.0)
         armed = bool(t.get("arm_jid")) and disp > 0.0
@@ -796,7 +790,7 @@ class TakeFakeExt(FakeExt):
         t["last_actor1"] = p1
         self._append_srv(jid, t, tick, "act_sample", subj="actor_1",
                          so="rodando" if armed and tick >= disp else "pre_go",
-                         v1=p1[0], v2=p1[1], v3=p1[2], v4=s1)
+                         v1=p1[0], v2=p1[1], v3=p1[2], v4=s1, frame=frame)
         # actor_2: gesto pendiente y despues parada sin cues.
         mark2 = FIXTURE.get("actors", [{}, {}])[1].get("mark_pos_m", [104.0, 10.0, 104.0])
         if not armed or tick < disp + a2_lag:
@@ -808,17 +802,20 @@ class TakeFakeExt(FakeExt):
                       v8=11.0, v9=1.0 if pending else 0.0, v10=1.0 if pending else 0.0, v11=0.0)
         t["last_actor2"] = [a2["v1"], a2["v2"], a2["v3"]]
         self._append_srv(jid, t, tick, "act_sample", subj="actor_2",
-                         so="rodando" if armed and tick >= disp else "pre_go", **a2)
+                         so="rodando" if armed and tick >= disp else "pre_go", frame=frame, **a2)
         # director: permiso previo, 0 en la ventana protegida, restaurado despues.
-        if not armed:
-            allow = t.get("allow_pre", 1.0)
-        elif stop and tick >= stop:
+        if stop and tick >= stop:
             allow = 0.0 if t.get("no_restore") else t.get("allow_pre", 1.0)
-        else:
+        elif t.get("arm_jid"):
             allow = 0.0
-        self._append_srv(jid, t, tick, "director_sample", subj="director",
-                         so="rodando" if armed and tick >= disp else "pre_go",
-                         v1=1.0, v2=1.0, v3=allow, v4=0.0)
+        else:
+            allow = t.get("allow_pre", 1.0)
+        emit_dir = bool(t.get("arm_jid")) or not t.get("did_dir_pre")
+        if emit_dir:
+            self._append_srv(jid, t, tick, "director_sample", subj="director",
+                             so="rodando" if armed and tick >= disp else "pre_go",
+                             v1=1.0, v2=1.0, v3=allow, v4=0.0, frame=frame)
+            t["did_dir_pre"] = True
         # Q4: despierto con FTO 2, bajada a 0, HALT con waypoints y ONCE tras el GO.
         if armed and not t.get("q4_done"):
             for off, vals in ((-45.0, (0.0, 2.0, 0.0, 0.0)), (-35.0, (0.0, 0.0, 0.0, 0.0)),
@@ -837,15 +834,19 @@ class TakeFakeExt(FakeExt):
 
     # ------------------------------------------------------------------ ticks del cliente
     def _emit_cli_frame(self, t, jid, tick, active=False):
-        frame = self.peer.frame
-        if frame == t.get("last_cli_frame"):
+        frame = int(self.peer.frame)
+        last = t.get("last_cli_frame")
+        if last is not None and int(last) >= 0 and frame == last:
             return
         t["last_cli_frame"] = frame
+        self._emit_cli_frame_at(t, jid, tick, active, frame)
+
+    def _emit_cli_frame_at(self, t, jid, tick, active, frame):
         go_del = float(t.get("go_deliver_tick") or 0.0)
         stop = float(t.get("stop_tick") or 0.0)
         if not go_del:
             self._append_cli(jid, t, tick, "frame_sample", detail="pre_go", sandbox=0.0,
-                             hud=0.0, quick=0.0, widget=1.0, yaw=PLAYER_YAW)
+                             hud=0.0, quick=0.0, widget=1.0, yaw=PLAYER_YAW, frame=frame)
             return
         take_dt = tick - go_del
         if active and stop and tick >= stop:
@@ -860,10 +861,11 @@ class TakeFakeExt(FakeExt):
         pos, yaw, pitch, fov = _path_at(take_dt)
         if dev and take_dt >= dev[1]:
             pos = [pos[0] + dev[0], pos[1], pos[2]]
+        yaw_out = LOOK_YAW if (stop and tick >= stop + 80.0) else PLAYER_YAW
         self._append_cli(jid, t, tick, "frame_sample", detail="active" if active else "released",
                          sandbox=1.0 if active else 0.0, hud=1.0 if active else 0.0,
                          quick=1.0 if active else 0.0, widget=0.0 if active else 1.0,
-                         pos=pos, yaw=PLAYER_YAW, pitch=pitch, fov=fov)
+                         pos=pos, yaw=yaw_out, pitch=pitch, fov=fov, frame=frame)
 
     def _emit_cli_tick(self, now):
         for jid, (take_id, t) in list(self.cli_watch.items()):

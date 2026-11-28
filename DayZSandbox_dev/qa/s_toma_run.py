@@ -28,8 +28,9 @@ TAKE_PREFIX_LEN = 8
 LOOK_DX_PX = 40.0
 LOOK_PULSES = 38
 LOOK_PULSE_MS = 40.0
-POST_WATCH_MS = 1500.0
+POST_WATCH_MS = 2200.0
 WATCH_MS = 30000.0
+WATCH_TO_MS = 5000.0
 S3B_CASES = ("old_take_same_epoch", "other_epoch", "other_director_c1", "other_director_c2")
 S3C_CASES = (
     "drop_first_req", "drop_first_ack", "simul_key_and_web", "held_go_after_key",
@@ -233,6 +234,7 @@ def _take_meta(ctx, stage, rep, case_id, take_id, mode, allow_dmg_pre_b, go_dela
         "allow_dmg_pre_b": int(allow_dmg_pre_b),
         "go_delay_ms": float(go_delay_ms),
         "h_start_ms": float(h_start_ms),
+        "srv_epoch": 1,
     })
 
 
@@ -476,10 +478,10 @@ def _run_take(ctx, fx, stage, rep, case_id, label, mode="rpc", allow_dmg_pre_b=1
     h_start = ctx.now_h_ms()
     if restart_epoch:
         _scene_restart_epoch(ctx, take_id)
-    if reset_first:
-        _scene_reset(ctx, fx, take_id)
     if perturb:
         _scene_perturb(ctx, take_id)
+    if reset_first:
+        _scene_reset(ctx, fx, take_id)
     _scene_apply(ctx, fx, take_id, allow_dmg_pre_b=allow_dmg_pre_b)
     _scene_verify(ctx, take_id)
     _act_scene_populate(ctx, fx)
@@ -491,9 +493,10 @@ def _run_take(ctx, fx, stage, rep, case_id, label, mode="rpc", allow_dmg_pre_b=1
     if ui_blocker:
         _cam_set(ctx, take_id, "set_ui_blocker", strs={"ui_blocker": ui_blocker})
     _cam_load(ctx, take_id, fx["camera_path"]["path_hash"])
-    srv_jid, cli_jid = _start_observers(ctx, take_id, watch_ms)
     srv_pre_tick = _clock_pings(ctx, "server", stage, rep, "pre", gen=None)
     cli_pre_tick = _clock_pings(ctx, "client", stage, rep, "pre", gen=None)
+    srv_jid, cli_jid = _start_observers(ctx, take_id, watch_ms)
+    _sleep_until(ctx, ctx.now_h_ms() + 80.0)
     if mode == "common_time":
         sched_srv = (srv_pre_tick if srv_pre_tick is not None else ctx.now_h_ms()) + float(sched_ahead_ms)
         sched_cli = (cli_pre_tick if cli_pre_tick is not None else ctx.now_h_ms()) + float(sched_ahead_ms)
@@ -510,6 +513,8 @@ def _run_take(ctx, fx, stage, rep, case_id, label, mode="rpc", allow_dmg_pre_b=1
     go_h = ctx.now_h_ms()
     cut_start_h = None
     cut_end_h = None
+    _ahead = float(sched_ahead_ms) if (actual_mode == "common_time" and mode == "common_time") else 0.0
+    stop_at = go_h
     if cut_after_ms is not None and cut_ms:
         _sleep_until(ctx, go_h + float(cut_after_ms))
         cut_start_h = ctx.now_h_ms()
@@ -520,8 +525,8 @@ def _run_take(ctx, fx, stage, rep, case_id, label, mode="rpc", allow_dmg_pre_b=1
                               int(cut_ms) + 8000)
         _sleep_until(ctx, cut_end_h)
     if stop_ms is not None:
-        _ahead = float(sched_ahead_ms) if (actual_mode == "common_time" and mode == "common_time"
-                                           and float(stop_ms) >= float(sched_ahead_ms)) else 0.0
+        if float(stop_ms) < float(sched_ahead_ms):
+            _ahead = 0.0
         stop_at = go_h + _ahead + float(stop_ms)
         if key_at_ms is not None:
             key_h = go_h + _ahead + float(key_at_ms)
@@ -539,8 +544,13 @@ def _run_take(ctx, fx, stage, rep, case_id, label, mode="rpc", allow_dmg_pre_b=1
             _stimulus(ctx, "web_stop" if stop_origin == "web" else "key_press", stage, rep, case_id, take_id,
                       stop_at, key=fx["expected_default_key"] if stop_origin != "web" else "", sign=1)
             _look_pulses(ctx, stage, rep, case_id, take_id, stop_at)
-    _clock_pings(ctx, "server", stage, rep, "post", gen=None)
-    _clock_pings(ctx, "client", stage, rep, "post", gen=None)
+    if stop_ms is not None:
+        watch_end = max(go_h + _ahead + WATCH_TO_MS, stop_at + float(post_stop_watch_ms))
+    elif cut_end_h is not None:
+        watch_end = cut_end_h + 900.0
+    else:
+        watch_end = ctx.now_h_ms()
+    _sleep_until(ctx, watch_end)
     if cut_start_h is not None:
         for peer in PEERS:
             _cut_window(ctx, stage, case_id, take_id, peer, cut_start_h, cut_end_h or ctx.now_h_ms(),
@@ -548,6 +558,8 @@ def _run_take(ctx, fx, stage, rep, case_id, label, mode="rpc", allow_dmg_pre_b=1
     srv_rows = _finish_job(ctx, "server", srv_jid)
     cli_rows = _finish_job(ctx, "client", cli_jid)
     arm_rows = _finish_job(ctx, "server", arm_jid)
+    _clock_pings(ctx, "server", stage, rep, "post", gen=None)
+    _clock_pings(ctx, "client", stage, rep, "post", gen=None)
     out = {"take_id": take_id, "arm": arm, "actual_mode": actual_mode, "arm_jid": arm_jid,
            "srv_jid": srv_jid, "cli_jid": cli_jid, "srv_rows": srv_rows, "cli_rows": cli_rows,
            "arm_rows": arm_rows, "h_start": h_start}
@@ -609,8 +621,9 @@ def _step_s1sel(ctx, fx):
         sel.append(take)
     ct = []
     for rep in (1, 2, 3):
+        allow = 0 if rep == 2 else 1
         take = _run_take(ctx, fx, "S1c", rep, f"s1c_r{rep}", f"ct-r{rep}", mode="common_time",
-                         allow_dmg_pre_b=1, stop_origin="web", stop_ms=3000.0,
+                         allow_dmg_pre_b=allow, stop_origin="web", stop_ms=3000.0,
                          reset_first=True, sched_ahead_ms=800.0)
         ct.append(take)
     return {"sel": sel, "common_time": ct}
@@ -630,8 +643,9 @@ def _step_s2(ctx, fx):
 def _step_s2c(ctx, fx):
     reps = []
     for rep in (1, 2, 3):
+        allow = 0 if rep == 2 else 1
         take = _run_take(ctx, fx, "S2c", rep, f"s2c_r{rep}", f"s2c-r{rep}", mode="common_time",
-                         allow_dmg_pre_b=1, stop_origin="juego", stop_ms=3000.0,
+                         allow_dmg_pre_b=allow, stop_origin="juego", stop_ms=3000.0,
                          key_at_ms=3000.0, reset_first=True, sched_ahead_ms=800.0)
         reps.append(take)
     return {"reps": reps}
@@ -642,11 +656,12 @@ def _step_s3a(ctx, fx):
     # Rechazos sincronos de armado: un observador de segmento (sin take_meta) cubre los tres intentos.
     seg_tid = _take_id(ctx, "s3aobs")
     srv_seg, cli_seg = _start_observers(ctx, seg_tid)
+    _sleep_until(ctx, ctx.now_h_ms() + 80.0)
     for err in ("cam_not_ready", "actor_incapable", "no_director"):
         tid = _take_id(ctx, err.replace("_", "-")[:12])
         arm = _arm(ctx, fx, tid, "rpc", expect_err=err)
         out[err] = {"arm": arm, "take_id": tid}
-    _sleep_until(ctx, ctx.now_h_ms() + 1900.0)
+    _sleep_until(ctx, ctx.now_h_ms() + 2200.0)
     _finish_job(ctx, "server", srv_seg)
     _finish_job(ctx, "client", cli_seg)
     # Corte sin efectos: GO debido mas alla de la ventana, lease ya vencido en el corte.
@@ -833,16 +848,24 @@ def _run_main(ctx, fx, fault=None):
     ctx.fault = fault
     ctx.mutant_takes = []
     _run_meta(ctx, fx)
-    _step_s0a(ctx, fx)
-    _step_s0b(ctx, fx)
-    _step_s1(ctx, fx)
-    _step_s1sel(ctx, fx)
-    _step_s2(ctx, fx)
-    _step_s2c(ctx, fx)
-    _step_s3a(ctx, fx)
-    _step_s3b(ctx, fx)
-    _step_s3c(ctx, fx)
-    _step_s3d(ctx, fx)
+    steps = (
+        ("S0a", _step_s0a),
+        ("S0b", _step_s0b),
+        ("S1", _step_s1),
+        ("S1sel", _step_s1sel),
+        ("S2", _step_s2),
+        ("S2c", _step_s2c),
+        ("S3a", _step_s3a),
+        ("S3b", _step_s3b),
+        ("S3c", _step_s3c),
+        ("S3d", _step_s3d),
+    )
+    raw = os.environ.get("DSBX_QA_FASES", "").strip()
+    wanted = {p.strip() for p in raw.split(",") if p.strip()} if raw else None
+    for name, fn in steps:
+        if wanted is not None and name not in wanted:
+            continue
+        fn(ctx, fx)
 
 
 def _run_mutant(ctx, fx, name):
