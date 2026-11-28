@@ -7,6 +7,7 @@ const string DSBX_QA_ACT_SEED_CLASS = "Armband_Red";
 const string DSBX_QA_ACT_SEED_SLOT = "Armband";
 const float DSBX_QA_ACT_ARRIVE_M = 1.5;
 const int DSBX_QA_ACT_OBS_MAX_ROWS = 14;
+const float DSBX_QA_ACT_HOLD_CLEAR_MS = 1000.0;
 
 class DSBX_QA_ActorRec : Managed
 {
@@ -196,6 +197,7 @@ class DSBX_QA_EmoReq : Managed
 	ref array<float> m_HistIh;
 	ref array<float> m_HistDisp;
 	float m_CombatObsTick;
+	float m_HoldDeadlineMs;
 
 	void DSBX_QA_EmoReq()
 	{
@@ -256,6 +258,7 @@ class DSBX_QA_EmoReq : Managed
 		m_HistIh = new array<float>();
 		m_HistDisp = new array<float>();
 		m_CombatObsTick = 0.0;
+		m_HoldDeadlineMs = 0.0;
 	}
 }
 
@@ -2328,12 +2331,19 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 			return;
 		}
 		EntityAI held = ent.GetItemInHands();
+		if (!held)
+		{
+			return;
+		}
+		// HANDS: HumanInventory.LocalDestroyEntity encola HandEventDestroy y no vacía el slot
+		// en el mismo frame (P:/scripts/3_game/systems/inventory/humaninventory.c:372-386).
+		// Vanilla servidor: ObjectDelete del ítem (playerbase.c:6986, game.c:705) y
+		// LocalDestroyEntityInHands (man.c:230-234, playerbase.c:6994); ctactor.c:72-73 hace ambos.
+		g_Game.ObjectDelete(held);
+		held = ent.GetItemInHands();
 		if (held)
 		{
-			if (!ent.GetHumanInventory().LocalDestroyEntity(held))
-			{
-				g_Game.ObjectDelete(held);
-			}
+			ent.LocalDestroyEntityInHands();
 		}
 	}
 
@@ -2483,24 +2493,10 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 		if (hold)
 		{
 			ClearHands(ent);
-			if (ent.GetItemInHands() != null)
-			{
-				req.m_Phase = "done";
-				m_Jobs.EndJob(op.op_id, "failed", "hold_failed");
-				Fail(res, "spawn_failed");
-				return;
-			}
-			EntityAI heavy = ent.GetHumanInventory().CreateInHands(DSBX_QA_ACT_HEAVY_CLASS);
-			NoteEffect();
-			if (!heavy)
-			{
-				req.m_Phase = "done";
-				m_Jobs.EndJob(op.op_id, "failed", "hold_failed");
-				Fail(res, "spawn_failed");
-				return;
-			}
-			req.m_Heavy = heavy;
-			req.m_Holding = true;
+			req.m_Phase = "wait_hands";
+			req.m_HoldDeadlineMs = now + DSBX_QA_ACT_HOLD_CLEAR_MS;
+			m_Jobs.FillStartRead(res.read, op.op_id, "actor:" + actorId);
+			return;
 		}
 		if (testCase == "stale_callback_isolation")
 		{
@@ -2985,6 +2981,11 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 		{
 			return;
 		}
+		if (req.m_Phase == "wait_hands")
+		{
+			TickWaitHands(req, now);
+			return;
+		}
 		if (req.m_Phase == "wait_combat")
 		{
 			TickWaitCombat(req, now);
@@ -3031,6 +3032,55 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 					}
 				}
 			}
+		}
+	}
+
+	void TickWaitHands(DSBX_QA_EmoReq req, float now)
+	{
+		PlayerBase ent = req.m_Actor;
+		if (!ent)
+		{
+			req.m_Phase = "done";
+			if (req.m_JobId != "")
+			{
+				m_Jobs.EndJob(req.m_JobId, "failed", "spawn_failed:hands_busy");
+			}
+			return;
+		}
+		ClearHands(ent);
+		if (ent.GetItemInHands() != null)
+		{
+			if (now >= req.m_HoldDeadlineMs)
+			{
+				req.m_Phase = "done";
+				if (req.m_JobId != "")
+				{
+					m_Jobs.EndJob(req.m_JobId, "failed", "spawn_failed:hands_busy");
+				}
+			}
+			return;
+		}
+		EntityAI heavy = ent.GetHumanInventory().CreateInHands(DSBX_QA_ACT_HEAVY_CLASS);
+		NoteEffect();
+		if (!heavy)
+		{
+			req.m_Phase = "done";
+			if (req.m_JobId != "")
+			{
+				m_Jobs.EndJob(req.m_JobId, "failed", "spawn_failed:create_null");
+			}
+			return;
+		}
+		req.m_Heavy = heavy;
+		req.m_Holding = true;
+		req.m_MaxCbAtReq = EmoteCB.DsbxCbCounter();
+		if (req.m_TestCase == "require_combat")
+		{
+			req.m_Phase = "wait_combat";
+		}
+		else
+		{
+			IssueRequest(req, now, true);
 		}
 	}
 

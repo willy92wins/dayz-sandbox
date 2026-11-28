@@ -86,6 +86,8 @@ RETAIN_CAP = 256
 # (brief §2.3 y §4 S4; s3_eval.py:2603-2631). Igual que TickEmote / SettleAfterCleanup en DSBX_QA_X_Actor.c.
 SELF_CLOSE_CASES = frozenset({"never_starts", "interrupt_between_samples", "stale_callback_isolation"})
 HOLD_CASES = frozenset({"never_starts", "cancel_before_start", "interrupt_between_samples"})
+HANDS_CLEAR_DELAY_TICKS = 2
+HOLD_CLEAR_MS = 1000.0
 
 CHARACTERS = frozenset(
     ["SurvivorM_" + n for n in (
@@ -398,6 +400,8 @@ class Req:
         self.interrupt_phase = 0
         self.interrupt_due = None
         self.canceled_label = ""
+        self.wait_hands = False
+        self.hold_deadline = 0.0
 
     # ------------------------------------------------------------------ lectura
     def can_play(self):
@@ -520,6 +524,20 @@ class Req:
     # ------------------------------------------------------------------ avance
     def tick(self, now):
         ext = self.ext
+        if self.wait_hands:
+            held = ext.hands_item(self.actor_id)
+            if held is not None:
+                if now >= self.hold_deadline and self.job is not None:
+                    self.wait_hands = False
+                    ext.jobs.end_job(self.job, "failed", "spawn_failed:hands_busy")
+                return
+            if ext.create_in_hands(self.actor_id) is None:
+                self.wait_hands = False
+                if self.job is not None:
+                    ext.jobs.end_job(self.job, "failed", "spawn_failed:create_null")
+                return
+            self.wait_hands = False
+            self.emit("event", now)
         if self.old_due is not None and now >= self.old_due:
             self.old_due = None
             self.foreign += 1
@@ -667,12 +685,25 @@ class ActorFakeExt(FakeExt):
         return a.get("hands")
 
     def clear_hands(self, aid):
+        """El borrado no es inmediato: el slot sigue ocupado HANDS_CLEAR_DELAY_TICKS ticks."""
         a = self.actors.get(aid)
-        if a is not None:
-            a["hands"] = None
+        if a is None:
+            return
+        if a.get("hands"):
+            a["hands_clear_left"] = HANDS_CLEAR_DELAY_TICKS
+
+    def _advance_hands_clear(self):
+        for a in self.actors.values():
+            left = a.get("hands_clear_left")
+            if not left:
+                continue
+            a["hands_clear_left"] = left - 1
+            if a["hands_clear_left"] <= 0:
+                a["hands"] = None
+                a.pop("hands_clear_left", None)
 
     def create_in_hands(self, aid):
-        """Replica CreateInHands: null si el slot sigue ocupado (C viejo sin ClearHands)."""
+        """Replica CreateInHands: null si el slot sigue ocupado (C viejo sin espera)."""
         a = self.actors.get(aid)
         if a is None or a.get("hands"):
             return None
@@ -1030,12 +1061,9 @@ class ActorFakeExt(FakeExt):
         if err:
             return ("rejected", err, wire.empty_payload())
         if case in HOLD_CASES:
-            # C arreglo: vacia GetItemInHands y exige manos vacias antes de CreateInHands.
-            # C viejo: CreateInHands con el slot ocupado -> null -> error/spawn_failed.
+            # C arreglo r13: ClearHands no vacía el mismo tick; espera ticks (tope HOLD_CLEAR_MS).
+            # C viejo (fd1ba79): ClearHands + GetItemInHands + CreateInHands en el mismo frame -> spawn_failed.
             self.clear_hands(aid)
-            if self.hands_item(aid) is not None or self.create_in_hands(aid) is None:
-                self.jobs.end_job(jid, "failed", "hold_failed")
-                return ("error", "spawn_failed", wire.empty_payload())
         self.req_counter += 1
         req = Req(self, self.req_counter, aid, key, case, op.get("qa_fault", ""), now, nums)
         req.job = jid
@@ -1045,10 +1073,14 @@ class ActorFakeExt(FakeExt):
             req.old_cb = self.cb_counter
             req.cb_max = self.cb_counter
             req.old_due = now + 500.0
+        if case in HOLD_CASES:
+            req.wait_hands = True
+            req.hold_deadline = now + HOLD_CLEAR_MS
         self.reqs[req.seq] = req
         self.actor_reqs[aid] = req
         self.job_reqs[jid] = req
-        req.emit("event", now)
+        if not req.wait_hands:
+            req.emit("event", now)
         return ("done", "", self.jobs.fill_start_read(jid, resource))
 
     # ------------------------------------------------------------------ ticks
@@ -1067,6 +1099,7 @@ class ActorFakeExt(FakeExt):
             self._graceful_exit()
         now = self._now()
         dt_ms = float(timeslice_s) * 1000.0
+        self._advance_hands_clear()
         for jid in list(self.behs):
             beh = self.behs[jid]
             if self.jobs.get_state(jid) != "running":

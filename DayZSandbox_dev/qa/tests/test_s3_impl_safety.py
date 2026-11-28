@@ -173,24 +173,32 @@ class TestS3ImplSafety(unittest.TestCase):
         hold_at = body.find("bool hold =")
         self.assertGreater(hold_at, 0)
         hold = body[hold_at:]
-        clear_at = hold.find("ClearHands(ent)")
-        empty_at = hold.find("GetItemInHands()")
-        create_at = hold.find("CreateInHands(DSBX_QA_ACT_HEAVY_CLASS)")
-        self.assertGreater(clear_at, 0)
-        self.assertGreater(empty_at, clear_at)
-        self.assertGreater(create_at, empty_at)
+        self.assertIn("wait_hands", hold)
+        self.assertIn("ClearHands(ent)", hold)
+        self.assertNotIn("CreateInHands(DSBX_QA_ACT_HEAVY_CLASS)", hold)
         self.assertIn("interrupt_between_samples", hold[:hold.find("if (hold)")])
         drop = self._get_fn_body(src, "void DropHeavy(", "void DoEmoteRun(")
         self.assertIn("ClearHands(req.m_Actor)", drop)
         self.assertIn("void ClearHands(PlayerBase ent)", src)
         retire = self._get_fn_body(src, "void RetireActorReqs(", "void ClearHands(")
         self.assertIn("ClearHands(rec.m_Ent)", retire)
+        clear = self._get_fn_body(src, "void ClearHands(PlayerBase ent)", "void DropHeavy(")
+        self.assertIn("g_Game.ObjectDelete(held)", clear)
+        self.assertIn("LocalDestroyEntityInHands()", clear)
+        wait = self._get_fn_body(src, "void TickWaitHands(", "void TickWaitCombat(")
+        self.assertIn("spawn_failed:hands_busy", wait)
+        self.assertIn("spawn_failed:create_null", wait)
+        self.assertIn("CreateInHands(DSBX_QA_ACT_HEAVY_CLASS)", wait)
+        self.assertIn("DSBX_QA_ACT_HOLD_CLEAR_MS", src)
 
     def test_fake_create_in_hands_fails_when_occupied_old_c(self):
         ext = _ext_with_actors()
         self.assertIsNotNone(ext.create_in_hands("actor_1"))
         self.assertIsNone(ext.create_in_hands("actor_1"))
         ext.clear_hands("actor_1")
+        self.assertIsNone(ext.create_in_hands("actor_1"), "borrado diferido: sigue ocupado")
+        ext.on_tick(0.05)
+        ext.on_tick(0.05)
         self.assertIsNotNone(ext.create_in_hands("actor_1"))
 
     def _emote_hold(self, ext, op_id, case):
@@ -212,6 +220,41 @@ class TestS3ImplSafety(unittest.TestCase):
             st, rs, _pl = self._emote_hold(ext2, "emo-" + case, case)
             self.assertEqual((st, rs), ("done", ""), case)
             self.assertEqual(ext2.hands_item("actor_1"), "WoodenLog")
+            ext2.on_tick(0.05)
+            ext2.on_tick(0.05)
+            self.assertEqual(ext2.hands_item("actor_1"), "WoodenLog")
+
+    def _old_c_hold_same_tick(self, ext, aid):
+        """fd1ba79: ClearHands y CreateInHands en el mismo frame."""
+        ext.clear_hands(aid)
+        if ext.hands_item(aid) is not None:
+            return "spawn_failed:hands_busy"
+        if ext.create_in_hands(aid) is None:
+            return "spawn_failed:create_null"
+        return "ok"
+
+    def test_old_c_same_tick_clear_fails_when_delete_deferred(self):
+        ext = _ext_with_actors()
+        ext.actors["actor_1"]["hands"] = "WoodenLog"
+        self.assertEqual(self._old_c_hold_same_tick(ext, "actor_1"), "spawn_failed:hands_busy")
+        ext.on_tick(0.05)
+        ext.on_tick(0.05)
+        self.assertIsNone(ext.hands_item("actor_1"))
+        self.assertEqual(self._old_c_hold_same_tick(ext, "actor_1"), "ok")
+
+    def test_fake_hold_waits_ticks_then_create_in_hands(self):
+        ext = _ext_with_actors()
+        ext.actors["actor_1"]["hands"] = "WoodenLog"
+        st, rs, _pl = self._emote_hold(ext, "emo-wait", "never_starts")
+        self.assertEqual((st, rs), ("done", ""))
+        self.assertEqual(ext.hands_item("actor_1"), "WoodenLog")
+        jid = "emo-wait"
+        self.assertEqual(ext.jobs.get_state(jid), "running")
+        ext.on_tick(0.05)
+        self.assertEqual(ext.hands_item("actor_1"), "WoodenLog")
+        ext.on_tick(0.05)
+        self.assertEqual(ext.hands_item("actor_1"), "WoodenLog")
+        self.assertEqual(ext.jobs.get_state(jid), "running")
 
     def test_dobehaviour_optional_nums_assign_only_on_hit(self):
         src = X_ACTOR.read_text(encoding="utf-8")
