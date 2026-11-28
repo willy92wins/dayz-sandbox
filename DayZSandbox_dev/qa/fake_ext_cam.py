@@ -433,6 +433,20 @@ class CamFakeExt(FakeExt):
             return 1.0
         return 0.0
 
+    def _ovl_vis_src(self):
+        if self.test_overlay_visible:
+            return 1.0
+        if self.hud_hidden and self.aux_vis_mask != 0:
+            return 2.0
+        return 0.0
+
+    def _ovl_vis_name(self):
+        if self.test_overlay_visible:
+            return "test_overlay"
+        if self.hud_hidden and self.aux_vis_mask != 0:
+            return "aux_hud"
+        return ""
+
     def _qb_vis_b(self):
         return 1.0 if (_elem_vis_mask(self.hud_flags_mask) & 128) else 0.0
 
@@ -602,6 +616,7 @@ class CamFakeExt(FakeExt):
                 "sample_job_id": self.active_sample_job_id,
                 "sample_job_state": sample_state,
                 "saved_names_csv": self._saved_names_csv(),
+                "ovl_vis_name": self._ovl_vis_name(),
             },
             scalars_num={
                 "frame": float(self.peer.frame),
@@ -649,6 +664,7 @@ class CamFakeExt(FakeExt):
                 "qb_items_n": float(self.qb_items_n),
                 "menu_open_b": self.menu_open_b,
                 "ovl_vis_b": self._ovl_vis_b(),
+                "ovl_vis_src": self._ovl_vis_src(),
             },
         )
         return ("done", "", payload)
@@ -984,8 +1000,10 @@ class CamFakeExt(FakeExt):
                 "qb_items_n": float(self.qb_items_n),
                 "menu_open_b": self.menu_open_b,
                 "ovl_vis_b": self._ovl_vis_b(),
+                "ovl_vis_src": self._ovl_vis_src(),
                 "player_in_veh_b": self.player_in_veh_b,
-            }
+            },
+            scalars_str={"ovl_vis_name": self._ovl_vis_name()},
         )
         return ("done", "", payload)
 

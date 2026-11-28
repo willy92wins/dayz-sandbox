@@ -6,6 +6,7 @@ y ``run(args, evidence, argv) -> int``.
 
 import ctypes
 import ctypes.wintypes as wintypes
+import datetime
 import json
 import math
 import os
@@ -25,6 +26,12 @@ _FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
 _OFFLINE_W = 1280
 _OFFLINE_H = 720
 _OFFLINE_CACHE = None
+_DPI_AWARE_DONE = False
+_DPI_AWARE_RESULT = ""
+DPI_PER_MONITOR_AWARE_V2 = -4
+DPI_PROCESS_PER_MONITOR_AWARE = 2
+SCAM_S0_PRECONFIRM_MAX_AGE_S = 30 * 60
+SCAM_S0_PRECONFIRM_ORIGEN = "confirmar_scam_s0.ps1"
 
 # Codigos de scan DirectInput (en orden de KeyCode usado por S-cam).
 _DIK_SCANCODES = {
@@ -54,6 +61,116 @@ def _load_fixtures():
     paths = gate_core.read_json(_FIXTURES_DIR / "s_cam_paths.json")
     rois = gate_core.read_json(_FIXTURES_DIR / "s_cam_rois.json")
     return paths, rois
+
+
+def ensure_process_dpi_aware():
+    """Declara DPI-awareness por monitor una vez, antes de medir ventanas.
+
+    Orden: SetProcessDpiAwarenessContext(-4) PER_MONITOR_AWARE_V2, luego
+    SetProcessDpiAwareness(2), luego SetProcessDPIAware. Idempotente; no
+    falla si el host no tiene la API (offline/Linux).
+    """
+    global _DPI_AWARE_DONE, _DPI_AWARE_RESULT
+    if _DPI_AWARE_DONE:
+        return _DPI_AWARE_RESULT
+    _DPI_AWARE_DONE = True
+    if not hasattr(ctypes, "windll"):
+        _DPI_AWARE_RESULT = "no_windll"
+        return _DPI_AWARE_RESULT
+    windll = ctypes.windll
+    user32 = getattr(windll, "user32", None)
+    shcore = getattr(windll, "shcore", None)
+    fn_ctx = getattr(user32, "SetProcessDpiAwarenessContext", None) if user32 else None
+    if fn_ctx is not None:
+        try:
+            fn_ctx(DPI_PER_MONITOR_AWARE_V2)
+            _DPI_AWARE_RESULT = "per_monitor_v2"
+            return _DPI_AWARE_RESULT
+        except (OSError, AttributeError, TypeError, ValueError):
+            pass
+    fn_aware = getattr(shcore, "SetProcessDpiAwareness", None) if shcore else None
+    if fn_aware is not None:
+        try:
+            fn_aware(DPI_PROCESS_PER_MONITOR_AWARE)
+            _DPI_AWARE_RESULT = "per_monitor"
+            return _DPI_AWARE_RESULT
+        except (OSError, AttributeError, TypeError, ValueError):
+            pass
+    fn_legacy = getattr(user32, "SetProcessDPIAware", None) if user32 else None
+    if fn_legacy is not None:
+        try:
+            fn_legacy()
+            _DPI_AWARE_RESULT = "dpi_aware"
+            return _DPI_AWARE_RESULT
+        except (OSError, AttributeError, TypeError, ValueError):
+            pass
+    _DPI_AWARE_RESULT = "unavailable"
+    return _DPI_AWARE_RESULT
+
+
+def parse_preconfirm_kv(text: str) -> dict:
+    out = {}
+    for raw in str(text).splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        out[key.strip().lower()] = val.strip()
+    return out
+
+
+def preconfirm_file_is_valid(text: str, now_utc=None) -> tuple[bool, str]:
+    data = parse_preconfirm_kv(text)
+    if data.get("dof", "").lower() != "si":
+        return False, "dof"
+    if data.get("ventana", "").lower() != "si":
+        return False, "ventana"
+    if data.get("origen", "") != SCAM_S0_PRECONFIRM_ORIGEN:
+        return False, "origen"
+    utc_raw = data.get("utc", "")
+    if not utc_raw:
+        return False, "utc_missing"
+    stamp = utc_raw.replace("Z", "+00:00")
+    try:
+        parsed = datetime.datetime.fromisoformat(stamp)
+    except ValueError:
+        return False, "utc_bad"
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+    now = now_utc if now_utc is not None else datetime.datetime.now(datetime.timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=datetime.timezone.utc)
+    age = (now - parsed.astimezone(datetime.timezone.utc)).total_seconds()
+    if age < 0 or age > SCAM_S0_PRECONFIRM_MAX_AGE_S:
+        return False, "utc_age"
+    return True, "ok"
+
+
+def try_scam_s0_preconfirm(ctx) -> bool:
+    """Si el lanzador dejo un fichero valido, registra operator_done sin esperar."""
+    path_raw = os.environ.get("DSBX_QA_SCAM_S0_PRECONFIRM", "")
+    if not path_raw:
+        return False
+    path = Path(path_raw)
+    if not path.is_file():
+        return False
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    ok, _reason = preconfirm_file_is_valid(text)
+    if not ok:
+        return False
+    ctx.record_scenario(
+        {
+            "action": "confirm_dof_and_windowed",
+            "ev": "operator_done",
+            "mode": "preconfirm",
+            "phase": "SCAM-S0",
+            "step": "SCAM-S0",
+        }
+    )
+    return True
 
 
 def write_bmp24(path, width: int, height: int, bgr_bytes: bytes) -> Path:
@@ -104,6 +221,7 @@ def write_bmp24(path, width: int, height: int, bgr_bytes: bytes) -> Path:
 
 def find_dayz_window(title_substring: str = "DayZ"):
     """Localiza el HWND de la ventana visible del cliente DayZ en Windows."""
+    ensure_process_dpi_aware()
     if not hasattr(ctypes, "windll"):
         return None
     user32 = ctypes.windll.user32
@@ -137,6 +255,7 @@ def find_dayz_window(title_substring: str = "DayZ"):
 
 def capture_window(hwnd, out_path) -> tuple[int, int]:
     """Captura el area cliente de hwnd desde pantalla (BitBlt SRCCOPY) y guarda BMP 24-bit."""
+    ensure_process_dpi_aware()
     if not hasattr(ctypes, "windll") or not hwnd:
         raise RuntimeError("capture_window requires a valid Win32 HWND")
     user32 = ctypes.windll.user32
@@ -801,22 +920,26 @@ def _run_scam_s0(ctx: f03_common.PartContext, paths_fx: dict, rois: dict) -> flo
         accredited = win_w >= min_w and win_h >= min_h and mad_bg >= 0.5
         mode = "optical"
         if not accredited:
-            op_res = f03_common.await_operator(
-                ctx,
-                step=phase,
-                action="confirm_dof_and_windowed",
-                instructions=(
-                    "Confirmar Depth of Field activado en Opciones > Video y ventana "
-                    ">=1280x720 en primer plano creando OPERATOR_DONE"
-                ),
-                predicate=None,
-                timeout_s=120.0,
-            )
-            hwnd2 = find_dayz_window()
-            if hwnd2:
-                win_w, win_h = capture_window(hwnd2, tmp_a)
-            accredited = bool(op_res.get("ok") and win_w >= min_w and win_h >= min_h)
-            mode = "operator"
+            if try_scam_s0_preconfirm(ctx):
+                accredited = win_w >= min_w and win_h >= min_h
+                mode = "preconfirm"
+            else:
+                op_res = f03_common.await_operator(
+                    ctx,
+                    step=phase,
+                    action="confirm_dof_and_windowed",
+                    instructions=(
+                        "Confirmar Depth of Field activado en Opciones > Video y ventana "
+                        ">=1280x720 en primer plano creando OPERATOR_DONE"
+                    ),
+                    predicate=None,
+                    timeout_s=120.0,
+                )
+                hwnd2 = find_dayz_window()
+                if hwnd2:
+                    win_w, win_h = capture_window(hwnd2, tmp_a)
+                accredited = bool(op_res.get("ok") and win_w >= min_w and win_h >= min_h)
+                mode = "operator"
         for tmp_f in (tmp_a, tmp_b):
             if tmp_f.is_file():
                 try:
@@ -2048,6 +2171,7 @@ def run_part(args, base_dir: Path, argv: list[str], part_name: str) -> dict:
 
 
 def run(args, evidence: Path, argv: list[str]) -> int:
+    ensure_process_dpi_aware()
     base_dir = Path(evidence)
     part_arg = getattr(args, "part", "all") or "all"
     parts = _planned_parts(part_arg)

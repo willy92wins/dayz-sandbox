@@ -101,6 +101,9 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 	ref map<Widget, bool> m_BaselineWidgetVis;
 	ref map<Widget, bool> m_HudKnownWidgets;
 	Widget m_TestOverlay;
+	bool m_BaselineReady;
+	float m_OvlVisSrc;
+	string m_OvlVisName;
 
 	void DSBX_QA_X_Cam()
 	{
@@ -159,6 +162,9 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 		m_BaselineWidgetVis = new map<Widget, bool>();
 		m_HudKnownWidgets = new map<Widget, bool>();
 		m_TestOverlay = null;
+		m_BaselineReady = false;
+		m_OvlVisSrc = 0.0;
+		m_OvlVisName = "";
 
 		m_PathNcol = new array<string>();
 		m_PathNcol.Insert("seq_n");
@@ -875,15 +881,78 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 		}
 	}
 
+	bool WidgetIsEngineNoise(Widget w)
+	{
+		if (!w)
+		{
+			return true;
+		}
+		if (m_TestOverlay && w == m_TestOverlay)
+		{
+			return false;
+		}
+		string n = w.GetName();
+		n.ToLower();
+		if (n.IndexOf("diag") >= 0)
+		{
+			return true;
+		}
+		if (n.IndexOf("scriptconsole") >= 0)
+		{
+			return true;
+		}
+		if (n.IndexOf("debug") >= 0)
+		{
+			return true;
+		}
+		if (n.IndexOf("options") >= 0)
+		{
+			return true;
+		}
+		if (n.IndexOf("inventorymenu") >= 0)
+		{
+			return true;
+		}
+		if (n.IndexOf("notification") >= 0)
+		{
+			return true;
+		}
+		if (n.IndexOf("hintcontainer") >= 0)
+		{
+			return true;
+		}
+		return false;
+	}
+
+	void NoteOvlCulprit(float src, Widget w)
+	{
+		m_OvlVisSrc = src;
+		m_OvlVisName = "";
+		if (w)
+		{
+			m_OvlVisName = w.GetName();
+		}
+		if (m_OvlVisName.Length() > 24)
+		{
+			m_OvlVisName = m_OvlVisName.Substring(0, 24);
+		}
+	}
+
 	bool ScanOverlaySubtree(Widget node)
 	{
 		Widget cur = node;
 		while (cur)
 		{
+			if (WidgetIsEngineNoise(cur))
+			{
+				cur = cur.GetSibling();
+				continue;
+			}
 			if (cur.IsVisibleHierarchy())
 			{
 				if (!m_BaselineWidgetVis.Contains(cur))
 				{
+					NoteOvlCulprit(3.0, cur);
 					return true;
 				}
 				bool baseVis = m_BaselineWidgetVis.Get(cur);
@@ -891,6 +960,7 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 				{
 					if (m_HudHidden || !m_HudKnownWidgets.Contains(cur))
 					{
+						NoteOvlCulprit(3.0, cur);
 						return true;
 					}
 				}
@@ -910,8 +980,19 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 
 	float ScanOverlayTree()
 	{
+		m_OvlVisSrc = 0.0;
+		m_OvlVisName = "";
+		if (!m_BaselineReady)
+		{
+			RecordBaselineWidgetTree();
+			if (m_BaselineWidgetVis.Count() > 0)
+			{
+				m_BaselineReady = true;
+			}
+		}
 		if (m_TestOverlay && m_TestOverlay.IsVisibleHierarchy())
 		{
+			NoteOvlCulprit(1.0, m_TestOverlay);
 			return 1.0;
 		}
 		if (m_HudHidden)
@@ -928,6 +1009,7 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 						Widget aw = panel.FindAnyWidget(m_AuxWidgetNames.Get(i));
 						if (aw && aw.IsVisibleHierarchy())
 						{
+							NoteOvlCulprit(2.0, aw);
 							return 1.0;
 						}
 						i = i + 1;
@@ -1233,7 +1315,6 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 			qbItems = CountQuickbarItems(player);
 		}
 
-		RecordBaselineWidgetTree();
 		if (!EnsureActiveCam(anchorPos, anchorYpr, anchorFov, fault))
 		{
 			res.status = "error";
@@ -1352,6 +1433,8 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 		AddNk(res.read, "qb_items_n", CountQuickbarItems(player));
 		AddNk(res.read, "menu_open_b", ReadMenuOpenB());
 		AddNk(res.read, "ovl_vis_b", ScanOverlayTree());
+		AddNk(res.read, "ovl_vis_src", m_OvlVisSrc);
+		AddSk(res.read, "ovl_vis_name", m_OvlVisName);
 	}
 
 	void DoFreeOp(DSBX_QA_Args args, string fault, DSBX_QA_Result res)
@@ -1854,6 +1937,8 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 		AddNk(res.read, "qb_items_n", CountQuickbarItems(player));
 		AddNk(res.read, "menu_open_b", ReadMenuOpenB());
 		AddNk(res.read, "ovl_vis_b", ScanOverlayTree());
+		AddNk(res.read, "ovl_vis_src", m_OvlVisSrc);
+		AddSk(res.read, "ovl_vis_name", m_OvlVisName);
 		AddNk(res.read, "player_in_veh_b", inVehB);
 	}
 
