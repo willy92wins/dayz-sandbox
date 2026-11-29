@@ -1052,6 +1052,7 @@ class TestS3Fix16ClapCmdModAndHarness(unittest.TestCase):
         w = (QA_DIR / "probe" / "DayZSandbox_QA" / "scripts" / "4_World" / "DSBX_QA_W_Actor.c").read_text(encoding="utf-8")
         add = w[w.find("void DsbxEndAdditive("):w.find("override protected void CreateEmoteCallback(")]
         self.assertIn("CMD_ACTIONINT_INTERRUPT", add)
+        self.assertIn("ID_EMOTE_CLAP", add)
 
     def test_fake_clap_finish_does_not_clear_until_delete(self):
         ext = _ext_with_actors()
@@ -1214,3 +1215,104 @@ class TestS3WoodenCrateResetA3(unittest.TestCase):
                 dst)
         self.assertEqual(chk["status"], "fail", chk)
         self.assertIn("props_classes", chk["detail"])
+
+
+class TestS3Fix17P12InterruptPoisonQuiet(unittest.TestCase):
+    """p12: INTERRUPT en move, combate que juega nod, quietud 2999 ms, roam residual."""
+
+    def test_c_end_additive_interrupts_only_clap(self):
+        w = (QA_DIR / "probe" / "DayZSandbox_QA" / "scripts" / "4_World" / "DSBX_QA_W_Actor.c").read_text(
+            encoding="utf-8")
+        add = w[w.find("void DsbxEndAdditive("):w.find("override protected void CreateEmoteCallback(")]
+        self.assertIn("ID_EMOTE_CLAP", add)
+        self.assertIn("CMD_ACTIONINT_INTERRUPT", add)
+        self.assertIn("CMD_ACTIONINT_END", add)
+        interrupt_idx = add.find("CMD_ACTIONINT_INTERRUPT")
+        clap_idx = add.find("ID_EMOTE_CLAP")
+        self.assertLess(clap_idx, interrupt_idx)
+        self.assertIn("if (m_CurrentGestureID == EmoteConstants.ID_EMOTE_CLAP)", add)
+
+    def test_c_wait_combat_does_not_play_emote(self):
+        src = X_ACTOR.read_text(encoding="utf-8")
+        fn = src[src.find("void TickWaitCombat("):src.find("void TickRequest(")]
+        self.assertIn("IssueRequest(req, now, false)", fn)
+        self.assertIn("BeginCancel(req, now, \"rechazado\", \"reject\")", fn)
+        self.assertNotIn("IssueRequest(req, now, true)", fn)
+        self.assertNotIn("IssueRequest(req, now, req.m_Fault != \"combat_emote_as_done\")", fn)
+
+    def test_c_settled_emits_before_endjob_and_halts(self):
+        src = X_ACTOR.read_text(encoding="utf-8")
+        fn = src[src.find("void TickEmote("):src.find("void TickWaitHands(")]
+        settled = fn[fn.find('if (req.m_Phase == "settled")'):]
+        self.assertIn("EmitEmoRow(req, \"periodic\", now)", settled)
+        self.assertLess(settled.find('EmitEmoRow(req, "periodic", now)'), settled.find("m_Jobs.EndJob"))
+        self.assertIn("StopActorMotion", settled)
+        onend = src[src.find("override void OnJobEnd("):src.find("override void OnShutdown(")]
+        self.assertIn("StopActorMotion(req.m_Actor)", onend)
+
+    def test_fake_interrupt_nonclap_move_cancels_like_p12(self):
+        ext = _ext_with_actors()
+        ext.additive_interrupt_nonclap = True
+        packed = _pack(
+            {"actor_id": "actor_1", "emote_key": "move", "test_case": "normal"},
+            {"start_timeout_ms": 5000.0, "finish_timeout_ms": 15000.0, "sample_step_ms": 250.0},
+        )
+        st, rs, _pl = ext.on_start_op(
+            {"verb": "act_emote_run", "op_id": "move-p12", "qa_fault": None},
+            wire.unpack_payload(packed), packed)
+        self.assertEqual((st, rs), ("done", ""))
+        req = ext.actor_reqs["actor_1"]
+        ext.peer.now = req.t_req + fake_ext_actor.EMOTE_START_DELAY_MS + 1.0
+        ext.on_tick(0.05)
+        ext.peer.now = req.start_tick + 1801.0
+        ext.on_tick(0.05)
+        self.assertEqual(req.on_finish, 1)
+        self.assertEqual(req.raw_p, 1)
+        self.assertEqual(req.cause, "cb_canceled")
+        self.assertIn("actor_1", ext.graph_poisoned)
+
+    def test_fake_default_move_still_finishes_normal(self):
+        ext = _ext_with_actors()
+        packed = _pack(
+            {"actor_id": "actor_1", "emote_key": "move", "test_case": "normal"},
+            {"start_timeout_ms": 5000.0, "finish_timeout_ms": 15000.0, "sample_step_ms": 250.0},
+        )
+        st, rs, _pl = ext.on_start_op(
+            {"verb": "act_emote_run", "op_id": "move-ok", "qa_fault": None},
+            wire.unpack_payload(packed), packed)
+        self.assertEqual((st, rs), ("done", ""))
+        req = ext.actor_reqs["actor_1"]
+        ext.peer.now = req.t_req + fake_ext_actor.EMOTE_START_DELAY_MS + 1.0
+        ext.on_tick(0.05)
+        ext.peer.now = req.start_tick + 1801.0
+        ext.on_tick(0.05)
+        self.assertEqual(req.on_finish, 1)
+        self.assertEqual(req.raw_p, 0)
+        self.assertEqual(req.state, "terminado")
+        self.assertNotIn("actor_1", ext.graph_poisoned)
+
+    def test_fake_never_starts_quiet_window_covers_3000(self):
+        ext = _ext_with_actors()
+        packed = _pack(
+            {"actor_id": "actor_1", "emote_key": "nod", "test_case": "never_starts"},
+            {"start_timeout_ms": 500.0, "finish_timeout_ms": 15000.0, "sample_step_ms": 250.0,
+             "post_watch_ms": 3000.0},
+        )
+        st, rs, _pl = ext.on_start_op(
+            {"verb": "act_emote_run", "op_id": "ns-quiet", "qa_fault": None},
+            wire.unpack_payload(packed), packed)
+        self.assertEqual((st, rs), ("done", ""))
+        req = ext.actor_reqs["actor_1"]
+        ext.peer.now = req.t_req + 501.0
+        ext.on_tick(0.05)
+        self.assertGreater(req.cancel_tick, 0.0)
+        for ms in range(0, 4500, 250):
+            ext.peer.now = req.cancel_tick + 50.0 + ms
+            ext.on_tick(0.05)
+        self.assertGreater(req.cleanup_tick, 0.0)
+        job = ext.jobs.jobs_by_id["ns-quiet"]
+        ncol = job["ncol"]
+        n = len(ncol)
+        ti = ncol.index("tick_ms")
+        last_tick = job["ncell"][(job["rows_total"] - 1) * n + ti]
+        self.assertGreaterEqual(last_tick - req.cleanup_tick, 3000.0)

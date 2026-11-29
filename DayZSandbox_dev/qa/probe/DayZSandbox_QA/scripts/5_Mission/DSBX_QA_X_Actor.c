@@ -3515,11 +3515,18 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 		{
 			if (now - req.m_SettleTick >= req.m_PostWatchMs && req.m_JobId != "")
 			{
+				// p12 S3-09: EndJob a post_watch exacto dejaba last_tick = cleanup+2999 (muestra
+				// periódica 1 ms antes). Emitir en el cierre acredita last_tick >= cleanup+3000.
+				EmitEmoRow(req, "periodic", now);
 				string jobToEnd = req.m_JobId;
 				req.m_JobId = "";
 				req.m_Phase = "done";
 				// Limpieza de seguridad tras la última fila: no deja peticiones pendientes en el actor.
 				DSBX_QA_ActorRegistry.Get().SetEmote(req.m_Actor, 0);
+				if (req.m_Actor)
+				{
+					StopActorMotion(req.m_Actor);
+				}
 				m_Jobs.EndJob(jobToEnd, "done", "");
 			}
 			else
@@ -3603,7 +3610,10 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 			{
 				return;
 			}
-			IssueRequest(req, now, req.m_Fault != "combat_emote_as_done");
+			// FightingNow (FSM Expansion) puede ser 1 con IsFighting()/CanPlayEmote aún 1:
+			// PlayEmote arranca el nod y S3-07 ve terminated_under_combat (p12).
+			// La petición se registra; no se manda al actor.
+			IssueRequest(req, now, false);
 			if (req.m_Fault == "combat_emote_as_done")
 			{
 				// Mutante: ignora el combate y da el gesto por terminado.
@@ -3615,12 +3625,7 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 				req.m_EvFinish = true;
 				return;
 			}
-			EmoteManager em = req.m_Actor.GetEmoteManager();
-			if (em && !em.CanPlayEmote(req.m_ExpEmoteId))
-			{
-				// El gestor de gestos rechaza con el actor en combate.
-				BeginCancel(req, now, "rechazado", "reject");
-			}
+			BeginCancel(req, now, "rechazado", "reject");
 			return;
 		}
 		if (now - req.m_WaitStartTick >= req.m_CombatWaitMs)
@@ -3873,6 +3878,7 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 			}
 			ForceClearSticky(req.m_Actor, em);
 			ReleaseCommandModifier(req.m_Actor);
+			StopActorMotion(req.m_Actor);
 		}
 		req.m_Phase = "done";
 	}
@@ -3897,6 +3903,10 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 			return;
 		}
 		req.m_JobId = "";
+		if (req.m_Actor)
+		{
+			StopActorMotion(req.m_Actor);
+		}
 		if (req.m_TestCase == "require_combat" && req.m_Actor)
 		{
 			DSBX_QA_ActorRegistry.Get().ClearFighting(req.m_Actor);

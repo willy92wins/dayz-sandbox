@@ -285,6 +285,13 @@ class Beh:
             if self.vt >= self.duration:
                 self.done = True
         elif self.mode == "ROAM":
+            a = self.ext.actors.get(self.actor_id)
+            drift = float(a.get("drift_m") or 0.0) if a else 0.0
+            if drift > 0.0 and a is not None:
+                # p12: locomocion residual tras INTERRUPT de move saca al actor del radio.
+                self.p[0] = self.p0[0] + drift
+                a["drift_m"] = 0.0
+                a["x"], a["z"] = self.p[0], self.p[1]
             if self.fault != "roam_stand_still":
                 if self.dwell_until >= 0.0:
                     if self.vt >= self.dwell_until:
@@ -643,7 +650,11 @@ class Req:
             self.cancel(now, "timeout")
         if self.start_due is not None and now >= self.start_due and not self.cancel_requested:
             self.start_due = None
-            self.bind_callback(now)
+            if self.actor_id in ext.graph_poisoned:
+                # p12: tras INTERRUPT de move, CanPlayEmote=1 pero PlayEmote no liga callback.
+                pass
+            else:
+                self.bind_callback(now)
             # Igual que el motor: un gesto one-shot (p.ej. nod) termina solo; cancel_after_start
             # tambien puede acabar antes del job_stop del runner.
             if self.case in ("normal", "cancel_after_start"):
@@ -665,8 +676,16 @@ class Req:
                 self.last_sticky_ms = now
                 self.sticky_due = now + STICKY_RETRY_MS
                 if not self.cancel_requested:
-                    self.finish_normal(now)
-                    self.done_at = now + 100.0
+                    # p12: INTERRUPT en move da OnFinish(true). clap INTERRUPT da cb_normal.
+                    if ext.additive_interrupt_nonclap and self.key != "clap":
+                        self.on_finish_canceled(now)
+                        ext.graph_poisoned.add(self.actor_id)
+                        a = ext.actors.get(self.actor_id)
+                        if a is not None:
+                            a["drift_m"] = 40.0
+                    else:
+                        self.finish_normal(now)
+                        self.done_at = now + 100.0
             else:
                 self.sticky_due = None
         if self.finite_due is not None and now >= self.finite_due and self.on_finish == 0:
@@ -790,6 +809,8 @@ class ActorFakeExt(FakeExt):
         self.canplay_logs = []
         self.cleanup_logs = []
         self.job_stop_idle_logs = []
+        self.additive_interrupt_nonclap = False
+        self.graph_poisoned = set()
 
     def _clear_last(self, op_id):
         self.last = {
@@ -1364,6 +1385,7 @@ class ActorFakeExt(FakeExt):
                     self.jobs.end_job(req.job, "done", "")
                 elif quiet is not None and now - quiet >= req.post_watch:
                     # r4: vigilancia de quietud cumplida: ultima muestra y cierre en "done" sin job_stop.
+                    # last_tick debe ser >= cleanup + QUIET_MIN_MS (p12: 2999 < 3000).
                     req.emit("periodic", now)
                     self.jobs.end_job(req.job, "done", "")
                 elif now - req.t_req >= 60000.0:
@@ -1380,6 +1402,11 @@ class ActorFakeExt(FakeExt):
     def on_job_end(self, job_id, state, reason):
         self.behs.pop(job_id, None)
         req = self.job_reqs.get(job_id)
+        if req is not None:
+            self.graph_poisoned.discard(req.actor_id)
+            a = self.actors.get(req.actor_id)
+            if a is not None:
+                a["drift_m"] = 0.0
         if req is None or job_id != req.job:
             return
         # parada o fallo: no re-cancela un job ya parado/limpiado (S3-08 cancel_in_stopped_job).

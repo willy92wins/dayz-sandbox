@@ -291,9 +291,14 @@ modded class EmoteManager
 	{
 		if (m_Callback)
 		{
-			// INTERRUPT: blend inmediato (emotemanager.c InterruptCallbackCommand).
-			// FINISH no existe en clap ONETIME (CMD_GESTUREMOD_CLAP).
-			m_Callback.InternalCommand(DayZPlayerConstants.CMD_ACTIONINT_INTERRUPT);
+			// clap ONETIME: INTERRUPT cierra con OnFinish(false) (p12).
+			// move/down/come/tauntthink: INTERRUPT cierra con pCanceled=true y deja el
+			// comando en un estado que no acepta el siguiente PlayEmote (p12 S3-04/08/05).
+			if (m_CurrentGestureID == EmoteConstants.ID_EMOTE_CLAP)
+			{
+				m_Callback.InternalCommand(DayZPlayerConstants.CMD_ACTIONINT_INTERRUPT);
+			}
+			m_Callback.InternalCommand(DayZPlayerConstants.CMD_ACTIONINT_END);
 			m_Callback.InternalCommand(DayZPlayerConstants.CMD_ACTIONINT_FINISH);
 		}
 		EndCallbackCommand();
