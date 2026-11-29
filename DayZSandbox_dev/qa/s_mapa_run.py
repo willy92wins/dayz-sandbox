@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import math
@@ -66,6 +67,33 @@ ALL_STEPS = (
     "neg_bridge",
     "neg_roof",
 )
+DIAG_ENV = "DSBX_QA_MAPA_DIAG"
+DIAG_CANDIDATES_ENV = "DSBX_QA_MAPA_DIAG_CANDIDATES"
+DIAG_PART_NAME = "diag"
+DIAG_NORMAL_OFFSETS = (-2, -1, 0, 1, 2)
+DIAG_SEA_CLASS_M = 1.0
+
+
+def _env_flag(name):
+    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _diag_activo():
+    """Modo diag Ronda 1: solo servidor, sin sello y sin parte de evidencia M1."""
+    return _env_flag(DIAG_ENV)
+
+
+def _diag_candidates_path():
+    raw = os.environ.get(DIAG_CANDIDATES_ENV, "").strip()
+    if raw:
+        return Path(raw)
+    return REPO_ROOT / "_encargo" / "diag" / "r1_candidatos.json"
+
+
+def _load_diag_candidates():
+    path = _diag_candidates_path()
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return list(data.get("candidates") or []), path
 
 
 def _fases_activas():
@@ -191,7 +219,247 @@ def _mutant_name(part_name):
     return ""
 
 
+def _diag_float(value):
+    try:
+        out = float(value)
+    except (OverflowError, TypeError, ValueError):
+        return None
+    return out if math.isfinite(out) else None
+
+
+def _diag_patch_rows(ctx, cand, cand_idx):
+    """Lecturas patch_row 16x16 a 3.75 m; devuelve filas y, sea_b y los op_ids."""
+    roi = [int(v) for v in cand["roi_px"]]
+    rows = [[None] * 16 for _ in range(16)]
+    op_ids = []
+    error = None
+    for r in range(16):
+        z0 = WORLD_SIZE - STEP_PX * (roi[1] + r)
+        row_n = cand_idx * 16 + r
+        for half in (0, 8):
+            x0 = STEP_PX * (roi[0] + half)
+            out = issue_one(ctx, "server", "map_world_read", _pack_world("patch_row", x0, z0, STEP_PX, row_n))
+            op_ids.append(out.op_id)
+            if out.status != "done":
+                error = error or (out.status + (":" + out.reason if out.reason else ""))
+                continue
+            payload_rows = out.payload.get("rows") or []
+            if len(payload_rows) != 8:
+                error = error or "patch_row_shape"
+                continue
+            for k, cell in enumerate(payload_rows):
+                y = _diag_float(cell.get("y_m"))
+                sb = _diag_float(cell.get("sea_b"))
+                if y is None or sb is None:
+                    error = error or "patch_cell_not_finite"
+                    continue
+                rows[r][half + k] = [y, sb]
+    return rows, op_ids, error
+
+
+def _diag_locate(ctx, cand):
+    out = issue_one(
+        ctx,
+        "server",
+        "map_feature_locate",
+        _pack_locate(cand["point_id"], cand["feature_kind"], "calibrate", cand["world_roi_m"]),
+    )
+    num = out.payload.get("num", {}) if out.status == "done" else {}
+    sstr = out.payload.get("str", {}) if out.status == "done" else {}
+    return {
+        "op_id": out.op_id,
+        "status": out.status,
+        "op_reason": out.reason,
+        "decision_id": sstr.get("decision_id", ""),
+        "reject_reason_id": sstr.get("reject_reason_id", ""),
+        "srv_feature_found_b": num.get("srv_feature_found_b"),
+        "srv_x_m": num.get("srv_x_m"),
+        "srv_y_m": num.get("srv_y_m"),
+        "srv_z_m": num.get("srv_z_m"),
+        "prominence_m": num.get("prominence_m"),
+    }
+
+
+def _diag_place_line(ctx, cand, offset_cells, writer):
+    axis = "z" if cand.get("feature_kind") == "coast_ns" else "x"
+    cx = float(cand["center_x_m"])
+    cz = float(cand["center_z_m"])
+    offset_m = float(offset_cells) * STEP_PX
+    if axis == "z":
+        req_x, req_z = cx, cz + offset_m
+    else:
+        req_x, req_z = cx + offset_m, cz
+    req_id = "%s#%+d" % (cand["point_id"], int(offset_cells))
+    out = issue_one(ctx, "server", "map_place_ground", _pack_place(req_id, req_x, req_z))
+    num = out.payload.get("num", {}) if out.status == "done" else {}
+    sstr = out.payload.get("str", {}) if out.status == "done" else {}
+    terrain = _diag_float(num.get("terrain_y_m"))
+    road = _diag_float(num.get("road_y_m"))
+    ray_b = _diag_float(num.get("ray_hit_b"))
+    hit = _diag_float(num.get("hit_y_m"))
+    if terrain is None or road is None or ray_b is None or hit is None:
+        elevated = None
+    else:
+        elevated = bool((road - terrain > 0.25) or (ray_b == 1.0 and hit - terrain > 0.25))
+    decision = sstr.get("decision_id", "")
+    reason = sstr.get("reject_reason_id", "")
+    if out.status != "done":
+        result = "rejected"
+        reason = out.reason or out.status
+    else:
+        result = "placed" if decision == "placed" else "rejected"
+    line = {
+        "schema": "dsbx.smapa.diag.r1.v1",
+        "kind": "place",
+        "candidate": cand["point_id"],
+        "point_id": req_id,
+        "feature_kind": cand.get("feature_kind"),
+        "axis": axis,
+        "offset_cells": int(offset_cells),
+        "offset_m": offset_m,
+        "center_x_m": cx,
+        "center_z_m": cz,
+        "req_x_m": req_x,
+        "req_z_m": req_z,
+        "op_id": out.op_id,
+        "status": out.status,
+        "op_reason": out.reason,
+        "decision_id": decision,
+        "result": result,
+        "reason": reason,
+        "terrain_y_m": terrain,
+        "road_y_m": road,
+        "ray_hit_b": ray_b,
+        "hit_y_m": hit,
+        "elevated": elevated,
+    }
+    for key in ("frame", "delete_frame_n", "post_frame_n", "diag_del_wait_n", "post_count_n"):
+        if key in num:
+            line[key] = num[key]
+    if "diag_del_trace_s" in sstr:
+        line["diag_del_trace_s"] = sstr["diag_del_trace_s"]
+    writer(line)
+    return line
+
+
+def _run_diag(ctx):
+    """Ronda 1: mide los candidatos de r1_candidatos.json sin evaluar el oraculo."""
+    candidates, cand_path = _load_diag_candidates()
+    diag_path = ctx.samples_dir / "diag_r1.jsonl"
+    all_ids = []
+    placements_n = 0
+    patch_reads_n = 0
+    t0 = ctx.bridge.now_ms()
+
+    with diag_path.open("w", encoding="utf-8", newline="\n") as fh:
+        def writer(line):
+            fh.write(json.dumps(line, sort_keys=True, ensure_ascii=False, allow_nan=False) + "\n")
+            fh.flush()
+
+        for cand_idx, cand in enumerate(candidates):
+            rows, patch_ids, patch_error = _diag_patch_rows(ctx, cand, cand_idx)
+            all_ids.extend(patch_ids)
+            patch_reads_n += len(patch_ids)
+            locate = _diag_locate(ctx, cand)
+            all_ids.append(locate["op_id"])
+            writer(
+                {
+                    "schema": "dsbx.smapa.diag.r1.v1",
+                    "kind": "patch",
+                    "candidate": cand["point_id"],
+                    "point_id": cand["point_id"],
+                    "feature_kind": cand.get("feature_kind"),
+                    "center_x_m": float(cand["center_x_m"]),
+                    "center_z_m": float(cand["center_z_m"]),
+                    "roi_px": [int(v) for v in cand["roi_px"]],
+                    "world_roi_m": [float(v) for v in cand["world_roi_m"]],
+                    "expected_k_star": cand.get("expected_k_star"),
+                    "step_px_m": STEP_PX,
+                    "sea_class_m": DIAG_SEA_CLASS_M,
+                    "rows": rows,
+                    "op_ids": patch_ids,
+                    "read_status": "error" if patch_error else "done",
+                    "read_error": patch_error,
+                    "locate": locate,
+                }
+            )
+            for offset in DIAG_NORMAL_OFFSETS:
+                line = _diag_place_line(ctx, cand, offset, writer)
+                all_ids.append(line["op_id"])
+                placements_n += 1
+
+    _record_step(
+        ctx,
+        "diag_r1",
+        all_ids,
+        t0,
+        extra={
+            "diag_candidates": str(cand_path),
+            "diag_relpath": "samples/diag_r1.jsonl",
+            "candidates_n": len(candidates),
+            "patch_reads_n": patch_reads_n,
+            "placements_n": placements_n,
+        },
+    )
+    metrics = {
+        "candidates_n": len(candidates),
+        "patch_reads_n": patch_reads_n,
+        "placements_n": placements_n,
+        "diag_candidates": str(cand_path),
+        "diag_relpath": "samples/diag_r1.jsonl",
+    }
+    return gate_core.make_verdict(SPIKE_ID, 2, metrics=metrics, reasons=["diag_mode_no_evidence"])
+
+
+def _mark_part_diag(part_dir):
+    path = Path(part_dir) / "part.json"
+    data = {}
+    try:
+        if path.is_file():
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                data = loaded
+    except (OSError, ValueError):
+        data = {}
+    data["mode"] = "diag"
+    data["counts_as_evidence"] = False
+    data["diag_r1_relpath"] = "samples/diag_r1.jsonl"
+    gate_core.write_json(path, data)
+
+
+def _run_diag_part(args, base_dir, argv):
+    """Parte diag: solo servidor, sin sello y con veredicto no-PASA explicito."""
+    diag_args = copy.copy(args)
+    diag_args.both = False
+    fixture = _load_fixture()
+    _materialize_fixture(fixture)
+    part_dir = Path(base_dir) / DIAG_PART_NAME
+    verdict = None
+    with PartContext(
+        base_dir=Path(base_dir),
+        part_name=DIAG_PART_NAME,
+        spike_id=SPIKE_ID,
+        args=diag_args,
+        argv=argv,
+        repo_root=REPO_ROOT,
+    ) as ctx:
+        if ctx.startup_reason:
+            verdict = gate_core.make_verdict(SPIKE_ID, 2, reasons=[ctx.startup_reason])
+        else:
+            ctx.samples_dir.mkdir(parents=True, exist_ok=True)
+            (ctx.samples_dir / "s_mapa_certifying_capture.json").write_text(
+                _canonical_json(fixture["certifying_capture"]), encoding="utf-8", newline="\n"
+            )
+            verdict = _run_diag(ctx)
+        ctx.finalize_manifest()
+    _mark_part_diag(part_dir)
+    gate_core.write_json(part_dir / "verdict.json", verdict)
+    return verdict
+
+
 def run_part(args, base_dir, argv, part_name):
+    if _diag_activo():
+        return _run_diag_part(args, base_dir, argv)
     fases = _fases_activas()
     fixture = _load_fixture()
     cal = _pts_by_id(fixture, "calibration_points")
@@ -527,6 +795,15 @@ def run_part(args, base_dir, argv, part_name):
 
 def run(args, evidence, argv):
     base_dir = Path(evidence)
+    if _diag_activo():
+        started = gate_core.utc_now()
+        last = run_part(args, base_dir, argv, DIAG_PART_NAME)
+        if not (base_dir / "manifest.json").is_file():
+            gate_core.write_json(
+                base_dir / "manifest.json",
+                gate_core.make_manifest("spike", SPIKE_ID, args, argv, started, gate_core.utc_now()),
+            )
+        return int(last.get("exit_code", 2)) if last else 2
     part_arg = getattr(args, "part", "all") or "all"
     all_parts = ["run"] + [f"mut-{name}" for name in s_mapa_mutants.EXPECTED_MUTANTS]
     parts = all_parts if part_arg == "all" else [part_arg]
@@ -543,3 +820,4 @@ def run(args, evidence, argv):
     if part_arg != "all" and not all((base_dir / p / "verdict.json").is_file() for p in all_parts):
         return int(last.get("exit_code", 2)) if last else 2
     return int(agg["exit_code"])
+
