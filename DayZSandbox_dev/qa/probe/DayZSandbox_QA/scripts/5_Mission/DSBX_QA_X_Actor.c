@@ -205,6 +205,7 @@ class DSBX_QA_EmoReq : Managed
 	bool m_FirstPeriodicDone;
 	float m_CancelTimerMs;
 	string m_StopKind;
+	bool m_StickySent;
 	float m_RetireTick;
 	ref array<ref DSBX_QA_EmoRow> m_Retained;
 	ref array<float> m_HistTick;
@@ -270,6 +271,7 @@ class DSBX_QA_EmoReq : Managed
 		m_FirstPeriodicDone = false;
 		m_CancelTimerMs = 0.0;
 		m_StopKind = "";
+		m_StickySent = false;
 		m_RetireTick = 0.0;
 		m_Retained = new array<ref DSBX_QA_EmoRow>();
 		m_HistTick = new array<float>();
@@ -3075,6 +3077,7 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 			// Aún no hay petición emitida (esperando combate): ningún callback es suyo.
 			return;
 		}
+		Print("[DSBX_QA_DIAG] onbound key=" + req.m_EmoteKey + " case=" + req.m_TestCase + " cb_inst_id=" + cbInstId.ToString() + " cmd_mod=" + Bool01(player.GetCommandModifier_Action() != null).ToString() + " sticky_end_sent=" + Bool01(req.m_StickySent).ToString());
 		if (cbInstId > req.m_MaxCbAtReq && req.m_CbInst == 0 && req.m_CancelRequested == 0)
 		{
 			req.m_CbInst = cbInstId;
@@ -3123,6 +3126,7 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 		{
 			return;
 		}
+		Print("[DSBX_QA_DIAG] onfinish key=" + req.m_EmoteKey + " case=" + req.m_TestCase + " cb_inst_id=" + cbInstId.ToString() + " pCanceled=" + Bool01(canceled).ToString() + " cmd_mod=" + Bool01(player.GetCommandModifier_Action() != null).ToString() + " sticky_end_sent=" + Bool01(req.m_StickySent).ToString());
 		if (req.m_CbInst != 0 && cbInstId == req.m_CbInst)
 		{
 			FinishBound(req, canceled);
@@ -3384,7 +3388,15 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 		}
 		if (req.m_Actor)
 		{
-			DSBX_QA_ActorRegistry.Get().EndStickyEmote(req.m_Actor);
+			// En stop (job_stop) NO se manda END/INTERRUPT extra: SetEmote(0) ya retiró el gesto y el
+			// callback debe cerrar por Cancel() con pCanceled=true. DsbxEndAdditive sobre clap manda
+			// INTERRUPT (DSBX_QA_W_Actor.c:300-303), que cierra con OnFinish(false) y deja raw_p_canceled=0
+			// (p12 cancel_after_start); el END-only de TickCancelling (~3777) sigue cubriendo el resto.
+			if (stopKind != "stop")
+			{
+				req.m_StickySent = true;
+				DSBX_QA_ActorRegistry.Get().EndStickyEmote(req.m_Actor);
+			}
 			EmoteManager em = req.m_Actor.GetEmoteManager();
 			if (em)
 			{
@@ -3717,6 +3729,7 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 			{
 				if (req.m_LastStickyFinishMs <= 0.0 || now - req.m_LastStickyFinishMs >= DSBX_QA_ACT_STICKY_RETRY_MS)
 				{
+					req.m_StickySent = true;
 					DSBX_QA_ActorRegistry.Get().EndStickyEmote(req.m_Actor);
 					req.m_LastStickyFinishMs = now;
 					PrintStickyFinish(req, req.m_Actor.GetEmoteManager(), now);
@@ -3730,6 +3743,7 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 			{
 				if (req.m_LastFiniteFinishMs <= 0.0 || now - req.m_LastFiniteFinishMs >= DSBX_QA_ACT_STICKY_RETRY_MS)
 				{
+					req.m_StickySent = true;
 					DSBX_QA_ActorRegistry.Get().EndStickyEmote(req.m_Actor);
 					req.m_LastFiniteFinishMs = now;
 					PrintFiniteFinish(req, req.m_Actor.GetEmoteManager(), now);
@@ -3774,6 +3788,7 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 			}
 			else
 			{
+				req.m_StickySent = true;
 				DSBX_QA_ActorRegistry.Get().EndStickyEmote(req.m_Actor);
 				ReleaseCommandModifier(req.m_Actor);
 				EmoteManager em2 = req.m_Actor.GetEmoteManager();

@@ -81,6 +81,7 @@ EMOTE_DRAIN_MS = 200.0
 EMOTE_DRAIN_INTERRUPT_MS = 40.0
 EMOTE_CLEANUP_MS = 50.0
 EMOTE_LATE_START_MS = 300.0
+DORMANT_SLEEP_MS = 550.0  # eAIState_Dormant.Guard(): sin waypoints ni jugadores, la FSM se duerme ~550 ms
 RETAIN_CAP = 256
 # r4: casos que no reciben job_stop: la sonda los cierra sola en "done" tras post_watch_ms de quietud
 # (brief §2.3 y §4 S4; s3_eval.py:2603-2631). Igual que TickEmote / SettleAfterCleanup en DSBX_QA_X_Actor.c.
@@ -98,6 +99,17 @@ CANPLAY_DIAG_MS = 1000.0
 STICKY_KEYS = frozenset({"clap", "move", "down", "come", "tauntthink"})
 FINITE_KEYS = frozenset({"nod", "shake", "shrug"})
 FINITE_FINISH_MS = 4000.0
+
+
+def _dormant_sleep_ms():
+    raw = os.environ.get("DSBX_QA_DORMANT_MS", "").strip()
+    if not raw:
+        return DORMANT_SLEEP_MS
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        return DORMANT_SLEEP_MS
+
 
 CHARACTERS = frozenset(
     ["SurvivorM_" + n for n in (
@@ -145,26 +157,78 @@ def _load_catalog():
     return cat
 
 
-def _probe_end_additive_has_finish():
-    """p13: END+FINISH en DsbxEndAdditive deja move en_curso hasta el timeout.
-
-    El fake lee la sonda real para que su default reproduzca el fallo de 2503e55 y deje de
-    reproducirlo en cuanto el FINISH desaparece del cierre. No es una etiqueta del oraculo:
-    es la misma firma que se midio en el servidor (sticky_finish move rel=1800..7800).
-    """
-    override = os.environ.get("DSBX_QA_W_ACTOR", "").strip()
-    path = (Path(override) if override else
-            Path(__file__).resolve().parent / "probe" / "DayZSandbox_QA" / "scripts"
-            / "4_World" / "DSBX_QA_W_Actor.c")
+def _probe_read(env_key, rel_path):
+    """Fuente real de la sonda: override por entorno o el fichero del worktree (None si ilegible)."""
+    override = os.environ.get(env_key, "").strip()
+    path = Path(override) if override else Path(__file__).resolve().parent / rel_path
     try:
-        src = path.read_text(encoding="utf-8")
+        return path.read_text(encoding="utf-8")
     except OSError:
-        return False
+        return None
+
+
+def _probe_end_additive_mode():
+    """Como cierra DsbxEndAdditive de verdad: 'end', 'finish' (p13) o 'invalid'.
+
+    P1 (Sol): un fichero ilegible/faltante no puede tomar la rama cb_normal. Si no se puede
+    leer el bloque o no contiene la llamada real ``EndCallbackCommand()``, el fake falla
+    cerrado ('invalid': el gesto queda colgado hasta el timeout, nunca se aprueba).
+    """
+    src = _probe_read("DSBX_QA_W_ACTOR", Path("probe") / "DayZSandbox_QA" / "scripts"
+                      / "4_World" / "DSBX_QA_W_Actor.c")
+    if src is None:
+        return "invalid"
     start = src.find("void DsbxEndAdditive(")
     end = src.find("override protected void CreateEmoteCallback(", start)
     if start < 0 or end < 0:
-        return False
-    return "CMD_ACTIONINT_FINISH" in src[start:end]
+        return "invalid"
+    body = src[start:end]
+    if "CMD_ACTIONINT_FINISH" in body:
+        return "finish"
+    if "EndCallbackCommand(" not in body:
+        return "invalid"
+    return "end"
+
+
+def _probe_end_additive_has_finish():
+    """Compatibilidad: True si el cierre no es el END real (incluye ''invalido'')."""
+    return _probe_end_additive_mode() != "end"
+
+
+def _probe_wakeup_info():
+    """Lee la sonda real para saber si DsbxWakeActor existe y si SetEmote lo llama.
+
+    El fake no usa un flag por defecto: sin wakeup en SetEmote (o sin ``StartDefault()`` en
+    la definicion) el actor se duerme a los ~550 ms y su FSM deja de consumir exp_pending_id.
+    """
+    info = {"ok": False, "reason": "", "definition": False, "setemote": False, "create": False}
+    sources = [
+        _probe_read("DSBX_QA_EXP_BACKEND", Path("probe") / "DayZSandbox_QA_Expansion" / "scripts"
+                    / "4_World" / "DSBX_QA_Exp_Backend.c"),
+        _probe_read("DSBX_QA_X_ACTOR", Path("probe") / "DayZSandbox_QA" / "scripts"
+                    / "5_Mission" / "DSBX_QA_X_Actor.c"),
+    ]
+    if sources[0] is None:
+        info["reason"] = "unreadable"
+        return info
+    for src in sources:
+        if src is None:
+            continue
+        define = src.find("void DsbxWakeActor(")
+        if define >= 0 and "StartDefault()" in src[define:define + 1200]:
+            info["definition"] = True
+        start = src.find("override void SetEmote(")
+        end = src.find("override int PendingEmote(", start)
+        if start >= 0 and end > start and "DsbxWakeActor(" in src[start:end]:
+            info["setemote"] = True
+        start = src.find("override PlayerBase CreateActor(")
+        end = src.find("override void ReleaseActor(", start)
+        if start >= 0 and end > start and "DsbxWakeActor(" in src[start:end]:
+            info["create"] = True
+    info["ok"] = bool(info["definition"] and info["setemote"])
+    if not info["ok"]:
+        info["reason"] = "missing_wakeup" if info["definition"] or info["setemote"] else "no_wakeup"
+    return info
 
 
 def _inside_obstacle(x, z):
@@ -458,6 +522,7 @@ class Req:
         self.inv_deadline = 0.0
         self.finite_due = None
         self.cleanup_row_done = False
+        self.dormant_retired = False
 
     # ------------------------------------------------------------------ lectura
     def can_play(self):
@@ -674,20 +739,27 @@ class Req:
             self.cancel(now, "timeout")
         if self.start_due is not None and now >= self.start_due and not self.cancel_requested:
             self.start_due = None
-            if self.actor_id in ext.graph_poisoned:
-                # p12: tras INTERRUPT de move, CanPlayEmote=1 pero PlayEmote no liga callback.
-                pass
+            if ext.is_dormant(self.actor_id, now):
+                # fix19: FSM dormida -> Expansion_SetEmote deja exp_pending_id sin consumidor.
+                # El gesto no liga callback; la sonda lo retira en TickActive (start_timeout).
+                self.dormant_retired = True
+                ext.dormant_logs.append(
+                    "dormant key=%s case=%s cb=0 pending=%s" % (self.key, self.case, self.pending))
             else:
-                self.bind_callback(now)
-            # Igual que el motor: un gesto one-shot (p.ej. nod) termina solo; cancel_after_start
-            # tambien puede acabar antes del job_stop del runner.
-            if self.case in ("normal", "cancel_after_start"):
-                if self.key in STICKY_KEYS:
-                    self.sticky_due = now + STICKY_FINISH_MS
-                elif ext.finite_never_finishes and self.key in FINITE_KEYS:
-                    self.finite_due = now + FINITE_FINISH_MS
+                if self.actor_id in ext.graph_poisoned:
+                    # p12: tras INTERRUPT de move, CanPlayEmote=1 pero PlayEmote no liga callback.
+                    pass
                 else:
-                    self.finish_due = now + EMOTE_PLAY_MS
+                    self.bind_callback(now)
+                # Igual que el motor: un gesto one-shot (p.ej. nod) termina solo; cancel_after_start
+                # tambien puede acabar antes del job_stop del runner.
+                if self.case in ("normal", "cancel_after_start"):
+                    if self.key in STICKY_KEYS:
+                        self.sticky_due = now + STICKY_FINISH_MS
+                    elif ext.finite_never_finishes and self.key in FINITE_KEYS:
+                        self.finite_due = now + FINITE_FINISH_MS
+                    else:
+                        self.finish_due = now + EMOTE_PLAY_MS
         if self.late_due is not None and now >= self.late_due:
             self.late_due = None
             self.bind_callback(now)
@@ -700,7 +772,13 @@ class Req:
                 self.last_sticky_ms = now
                 self.sticky_due = now + STICKY_RETRY_MS
                 if not self.cancel_requested:
-                    if ext.p13_move_end_finish_stuck and self.key == "move":
+                    # P1: si la sonda no manda el END real (bloque ausente/ilegible o sin
+                    # EndCallbackCommand), no se aprueba: el cierre queda colgado hasta el
+                    # finish_timeout, como p13. 'finish' solo afecta a move; 'invalid' a todo
+                    # gesto sticky no-clap.
+                    broken = ext.p13_move_end_finish_stuck and (
+                        self.key == "move" or (ext.end_additive_invalid and self.key != "clap"))
+                    if broken:
                         # p13: END+FINISH no cierra move; sigue en_curso hasta finish_timeout
                         # y alli cae en cb_canceled (fila agotado -> cancelado).
                         if self.stuck_move_timeout_due is None:
@@ -754,7 +832,12 @@ class Req:
                     "can_play_false key=%s case=%s proc=%s cmd_mod=%s"
                     % (self.key, self.case, proc, cmd_m))
                 self.last_canplay_diag = now
-        if self.case == "never_starts" and not self.cancel_requested and now >= self.t_req + self.start_timeout:
+        if (self.start_tick <= 0.0 and not self.cancel_requested
+                and self.case not in ("require_combat", "post_stop_watch")
+                and self.start_due is None and self.req_tick > 0.0
+                and now - self.req_tick >= self.start_timeout):
+            # TickActive: si el gesto no ligo callback en start_timeout (manos ocupadas o FSM
+            # dormida) la sonda lo retira con BeginCancel(agotado, timeout).
             self.cancel(now, "timeout")
         if self.interrupt_due is not None and now >= self.interrupt_due:
             self.interrupt_due = None
@@ -847,7 +930,12 @@ class ActorFakeExt(FakeExt):
         self.cleanup_logs = []
         self.job_stop_idle_logs = []
         self.additive_interrupt_nonclap = False
-        self.p13_move_end_finish_stuck = _probe_end_additive_has_finish()
+        self.end_additive_mode = _probe_end_additive_mode()
+        self.end_additive_invalid = self.end_additive_mode == "invalid"
+        self.p13_move_end_finish_stuck = self.end_additive_mode != "end"
+        self.wakeup = _probe_wakeup_info()
+        self.wakeup_ok = bool(self.wakeup["ok"])
+        self.dormant_logs = []
         self.graph_poisoned = set()
 
     def _clear_last(self, op_id):
@@ -886,6 +974,28 @@ class ActorFakeExt(FakeExt):
 
     def _now(self):
         return self.peer.local_ms()
+
+    def is_dormant(self, aid, now):
+        """FSM dormida: sin waypoints, sin jugadores y sin wakeup en la sonda.
+
+        eAIState_Dormant.Guard() solo deja dormir al actor quieto y sin waypoints
+        (eaistate_dormant.c:50-83); OnEntry hace DisableSimulation(true) (:8-12). Con
+        DsbxWakeActor en cada SetEmote la FSM vuelve a Idle y consume exp_pending_id.
+
+        ``DSBX_QA_DORMANT_MS`` solo ajusta el retardo (por defecto 550 ms). El e2e
+        offline lo baja a 0 para reproducir la dormancia ya consumada de la mini-sonda:
+        el runner termina S1 y entra en S4 en menos de 550 ms de reloj real, mientras
+        que en la partida real pasaron ~43 ms desde el letargo hasta el primer gesto.
+        No es un flag de wakeup: ``wakeup_ok`` sigue leyendose de la sonda.
+        """
+        if self.wakeup_ok:
+            return False
+        a = self.actors.get(aid)
+        if a is None:
+            return False
+        if a.get("waypoints"):
+            return False
+        return (now - a.get("born", now)) >= _dormant_sleep_ms()
 
     def hands_item(self, aid):
         a = self.actors.get(aid)
@@ -1163,7 +1273,8 @@ class ActorFakeExt(FakeExt):
         seed = float(nums.get("seed_pre_gear_b", 0.0)) == 1.0
         for aid, char, row, items in parsed:
             a = {"x": float(row.get("x_m", 0.0)), "z": float(row.get("z_m", 0.0)), "real_class": "eAI_" + char,
-                 "items": list(DEFAULT_GEAR), "hands": None, "cmd_mod": 0}
+                 "items": list(DEFAULT_GEAR), "hands": None, "cmd_mod": 0,
+                 "born": self._now(), "waypoints": 0}
             if seed:
                 if self.attach_ex(a, "Armband", "Armband_Red") or self.attach_world(a, "Armband", "Armband_Red"):
                     seeded += 1
@@ -1289,6 +1400,8 @@ class ActorFakeExt(FakeExt):
             if err == "bad_args":
                 return ("rejected", "bad_args:job", wire.empty_payload())
             return ("rejected", err, wire.empty_payload())
+        if wps:
+            self.actors[aid]["waypoints"] = 1
         self.behs[jid] = Beh(self, jid, aid, mode, threat, nums, wps, op.get("qa_fault", ""))
         return ("done", "", self.jobs.fill_start_read(jid, "actor:" + aid))
 
@@ -1420,7 +1533,8 @@ class ActorFakeExt(FakeExt):
                     self.jobs.end_job(j, "failed", "lease_expired")
             req.tick(now)
             if req.job is not None and self.jobs.get_state(req.job) == "running":
-                quiet = req.quiet_since() if req.case in SELF_CLOSE_CASES else None
+                quiet = (req.quiet_since()
+                         if req.case in SELF_CLOSE_CASES or req.dormant_retired else None)
                 if req.done_at is not None and now >= req.done_at:
                     self.jobs.end_job(req.job, "done", "")
                 elif quiet is not None and now - quiet >= req.post_watch:

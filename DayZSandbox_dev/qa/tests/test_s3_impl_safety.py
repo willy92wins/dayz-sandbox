@@ -71,6 +71,37 @@ def _ext_with_actors():
     return ext
 
 
+class _Env:
+    """Override de entorno con restauracion exacta (los defaults del fake se leen al crear ext)."""
+
+    def __init__(self, **values):
+        self.values = values
+        self.old = {}
+
+    def __enter__(self):
+        for key, value in self.values.items():
+            self.old[key] = os.environ.get(key)
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = str(value)
+        return self
+
+    def __exit__(self, *_exc):
+        for key, value in self.old.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        return False
+
+
+def _mutated_copy(src, transform):
+    tmp = Path(tempfile.mkdtemp()) / src.name
+    tmp.write_text(transform(src.read_text(encoding="utf-8")), encoding="utf-8")
+    return tmp
+
+
 class TestS3ImplSafety(unittest.TestCase):
     def test_crate_cargo_is_read_ingame_after_create_and_before_reset(self):
         # Auditor VAL smapa4-s3: lectura GetCargo() de la caja tras CreateObjectEx y antes del reset (solo Print).
@@ -1433,3 +1464,197 @@ class TestS3Fix18MiniProbePhases(unittest.TestCase):
             else:
                 os.environ["DSBX_QA_FASES"] = old
         self.assertEqual(calls, ["S0", "S1", "S4", "S5"])
+
+
+class TestS3Fix19DormantWakeup(unittest.TestCase):
+    """fix19: la FSM dormida no consume exp_pending_id; DsbxWakeActor (leido de la sonda) la despierta."""
+
+    EXP = (QA_DIR / "probe" / "DayZSandbox_QA_Expansion" / "scripts" / "4_World"
+           / "DSBX_QA_Exp_Backend.c")
+
+    def _start(self, ext, key, case, op_id):
+        nums = {"start_timeout_ms": 5000.0, "finish_timeout_ms": 15000.0, "sample_step_ms": 250.0}
+        packed = _pack({"actor_id": "actor_1", "emote_key": key, "test_case": case}, nums)
+        st, rs, _pl = ext.on_start_op(
+            {"verb": "act_emote_run", "op_id": op_id, "qa_fault": None},
+            wire.unpack_payload(packed), packed)
+        self.assertEqual((st, rs), ("done", ""))
+        return ext.actor_reqs["actor_1"]
+
+    def _row(self, req):
+        nums, svals = req.row("event", req.ext.peer.now)
+        row = dict(zip(fake_ext_actor.E_NCOLS, nums))
+        row.update(zip(fake_ext_actor.E_SCOLS, svals))
+        return row
+
+    def _no_setemote_wake(self):
+        return _mutated_copy(
+            self.EXP,
+            lambda s: "\n".join(line for line in s.splitlines()
+                                if 'DsbxWakeActor("setemote")' not in line) + "\n")
+
+    def _no_wake_calls(self):
+        return _mutated_copy(
+            self.EXP,
+            lambda s: "\n".join(line for line in s.splitlines()
+                                if "ai.DsbxWakeActor(" not in line) + "\n")
+
+    def test_real_probe_declares_wakeup_in_create_and_setemote(self):
+        ext = _ext_with_actors()
+        self.assertTrue(ext.wakeup_ok, ext.wakeup)
+        self.assertTrue(ext.wakeup["definition"], ext.wakeup)
+        self.assertTrue(ext.wakeup["setemote"], ext.wakeup)
+        self.assertTrue(ext.wakeup["create"], ext.wakeup)
+
+    def test_strip_only_setemote_wakeup_is_detected_as_missing(self):
+        with _Env(DSBX_QA_EXP_BACKEND=str(self._no_setemote_wake())):
+            ext = _ext_with_actors()
+            self.assertFalse(ext.wakeup_ok, ext.wakeup)
+            self.assertTrue(ext.wakeup["definition"], ext.wakeup)
+            self.assertTrue(ext.wakeup["create"], ext.wakeup)
+            self.assertFalse(ext.wakeup["setemote"], ext.wakeup)
+            self.assertEqual(ext.wakeup["reason"], "missing_wakeup")
+
+    def test_missing_exp_backend_fails_closed_as_dormant_source(self):
+        with _Env(DSBX_QA_EXP_BACKEND=str(Path(tempfile.mkdtemp()) / "absent.c")):
+            ext = _ext_with_actors()
+            self.assertFalse(ext.wakeup_ok, ext.wakeup)
+            self.assertEqual(ext.wakeup["reason"], "unreadable")
+
+    def test_without_wakeup_cancel_after_start_retires_at_start_timeout_no_playing_row(self):
+        with _Env(DSBX_QA_EXP_BACKEND=str(self._no_wake_calls())):
+            ext = _ext_with_actors()
+            ext.peer.now = 1600.0  # actor born 1000: > DORMANT_SLEEP_MS
+            req = self._start(ext, "clap", "cancel_after_start", "cas-dormant")
+            ext.peer.now = req.t_req + fake_ext_actor.EMOTE_START_DELAY_MS + 1.0
+            ext.on_tick(0.05)
+            self.assertEqual(req.start_tick, 0.0)
+            self.assertEqual(req.cb, 0)
+            self.assertEqual(req.playing, 0)
+            self.assertFalse(s3_run._playing(self._row(req)))
+            self.assertFalse(s3_eval._started_b(self._row(req)))
+            ext.peer.now = req.req_tick + req.start_timeout + 1.0
+            ext.on_tick(0.05)
+            self.assertGreater(req.cancel_tick, 0.0)
+            self.assertEqual(req.state, "agotado")
+            self.assertGreater(req.cleanup_tick, 0.0)
+            ext.peer.now = req.cancel_tick + req.post_watch + 1.0
+            ext.on_tick(0.05)
+            self.assertEqual(ext.jobs.get_state(req.job), "done")
+            self.assertEqual(ext.job_stop_idle_logs, [])
+            self.assertTrue(ext.dormant_logs)
+
+    def test_without_wakeup_normal_nod_never_starts(self):
+        with _Env(DSBX_QA_EXP_BACKEND=str(self._no_wake_calls())):
+            ext = _ext_with_actors()
+            ext.peer.now = 1600.0
+            req = self._start(ext, "nod", "normal", "nod-dormant")
+            ext.peer.now = req.t_req + fake_ext_actor.EMOTE_START_DELAY_MS + 1.0
+            ext.on_tick(0.05)
+            self.assertEqual(req.cb, 0)
+            self.assertFalse(s3_eval._started_b(self._row(req)))
+            ext.peer.now = req.req_tick + req.start_timeout + 1.0
+            ext.on_tick(0.05)
+            self.assertEqual(req.state, "agotado")
+            self.assertNotEqual(req.state, "terminado")
+
+    def test_with_wakeup_cancel_after_start_binds_and_job_stop_cancels(self):
+        ext = _ext_with_actors()
+        ext.peer.now = 1600.0
+        req = self._start(ext, "clap", "cancel_after_start", "cas-wake")
+        ext.peer.now = req.t_req + fake_ext_actor.EMOTE_START_DELAY_MS + 1.0
+        ext.on_tick(0.05)
+        self.assertGreater(req.start_tick, 0.0)
+        self.assertGreater(req.cb, 0)
+        self.assertEqual(req.playing, 1)
+        self.assertTrue(s3_run._playing(self._row(req)))
+        self.assertTrue(s3_eval._started_b(self._row(req)))
+        ext.on_job_end(req.job, "stopped", "")  # job_stop del runner
+        self.assertEqual(req.cancel_requested, 1)
+        ext.peer.now = req.cancel_tick + fake_ext_actor.EMOTE_DRAIN_MS + 1.0
+        ext.on_tick(0.05)
+        self.assertEqual(req.cause, "cb_canceled")
+        self.assertEqual(req.raw_p, 1)
+        self.assertEqual(req.state, "cancelado")
+
+    def test_waypoints_keep_actor_awake_even_without_wakeup(self):
+        with _Env(DSBX_QA_EXP_BACKEND=str(self._no_wake_calls())):
+            ext = _ext_with_actors()
+            packed = _pack(
+                {"actor_id": "actor_1", "mode": "ONCE", "threat_case": "none"},
+                {"reach_timeout_ms": 30000.0, "settle_window_ms": 10000.0, "sample_step_ms": 500.0},
+                ["wp_x_m", "wp_y_m", "wp_z_m"], [],
+                [{"wp_x_m": 4530.0, "wp_y_m": 0.0, "wp_z_m": 10330.0}],
+            )
+            st, rs, _pl = ext.on_start_op(
+                {"verb": "act_behaviour_run", "op_id": "beh-wp", "qa_fault": None},
+                wire.unpack_payload(packed), packed)
+            self.assertEqual((st, rs), ("done", ""))
+            ext.peer.now = 2000.0
+            self.assertFalse(ext.is_dormant("actor_1", ext.peer.now))
+
+
+class TestS3Fix19EndFailClosed(unittest.TestCase):
+    """P1 de Sol: sin EndCallbackCommand/END real el fake no puede aprobar con cb_normal."""
+
+    W = QA_DIR / "probe" / "DayZSandbox_QA" / "scripts" / "4_World" / "DSBX_QA_W_Actor.c"
+
+    def _move(self, ext):
+        packed = _pack(
+            {"actor_id": "actor_1", "emote_key": "move", "test_case": "normal"},
+            {"start_timeout_ms": 5000.0, "finish_timeout_ms": 15000.0, "sample_step_ms": 250.0},
+        )
+        st, rs, _pl = ext.on_start_op(
+            {"verb": "act_emote_run", "op_id": "move-broken", "qa_fault": None},
+            wire.unpack_payload(packed), packed)
+        self.assertEqual((st, rs), ("done", ""))
+        req = ext.actor_reqs["actor_1"]
+        ext.peer.now = req.t_req + fake_ext_actor.EMOTE_START_DELAY_MS + 1.0
+        ext.on_tick(0.05)
+        self.assertGreater(req.cb, 0)
+        return req
+
+    def test_missing_end_call_never_reports_cb_normal(self):
+        mut = _mutated_copy(self.W, lambda s: s.replace("EndCallbackCommand();", "", 1))
+        with _Env(DSBX_QA_W_ACTOR=str(mut)):
+            ext = _ext_with_actors()
+            self.assertEqual(ext.end_additive_mode, "invalid")
+            self.assertTrue(ext.end_additive_invalid)
+            self.assertTrue(ext.p13_move_end_finish_stuck)
+            req = self._move(ext)
+            ext.peer.now = req.start_tick + 1801.0
+            ext.on_tick(0.05)
+            self.assertEqual(req.on_finish, 0)
+            self.assertNotEqual(req.cause, "cb_normal")
+            self.assertEqual(req.state, "en_curso")
+            ext.peer.now = req.start_tick + req.finish_timeout + 1.0
+            ext.on_tick(0.05)
+            self.assertEqual(req.cause, "cb_canceled")
+            self.assertEqual(req.raw_p, 1)
+            self.assertEqual(req.state, "cancelado")
+
+    def test_unreadable_end_probe_fails_closed(self):
+        with _Env(DSBX_QA_W_ACTOR=str(Path(tempfile.mkdtemp()) / "absent.c")):
+            ext = _ext_with_actors()
+            self.assertEqual(ext.end_additive_mode, "invalid")
+            self.assertTrue(ext.p13_move_end_finish_stuck)
+
+    def test_broken_end_cannot_be_hidden_by_a_clean_flag(self):
+        mut = _mutated_copy(self.W, lambda s: s.replace("EndCallbackCommand();", "", 1))
+        with _Env(DSBX_QA_W_ACTOR=str(mut)):
+            ext = _ext_with_actors()
+            req = self._move(ext)
+            ext.peer.now = req.start_tick + 1801.0
+            ext.on_tick(0.05)
+            last = {"emote_state": req.state, "raw_p_canceled_b": req.raw_p}
+            clean = not (
+                last["emote_state"] != "terminado" or last["raw_p_canceled_b"] != 0)
+            self.assertFalse(clean, last)
+            # Aunque el positivo se declarase clean=True, el oraculo juzga la fila cruda: no hay
+            # cierre normal (cb_normal/terminado/raw_p=0), asi que no puede quedar verde.
+            nums, svals = req.row("event", ext.peer.now)
+            row = dict(zip(fake_ext_actor.E_NCOLS, nums))
+            row.update(zip(fake_ext_actor.E_SCOLS, svals))
+            self.assertFalse(s3_eval._started_b(row) and row["on_finish_called_b"] == 1.0
+                             and row["raw_p_canceled_b"] == 0.0, row)
+            self.assertNotEqual(row["emote_state"], "terminado", row)
