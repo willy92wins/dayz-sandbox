@@ -138,6 +138,10 @@ class FakeExt:
     def on_start_op(self, op, args_unpacked, raw_args):
         return ("rejected", "unknown_verb", wire.empty_payload())
 
+    def on_finish_op(self, op, args_unpacked):
+        """Cierra una orden que ``on_start_op`` dejo pendiente para otro frame."""
+        return ("rejected", "unknown_verb", wire.empty_payload())
+
     def on_tick(self, timeslice_s):
         pass
 
@@ -600,6 +604,8 @@ class Peer:
             return
         self._shutdown_done = True
         self.alive = False
+        self.jobs = []
+        self.burst = None
         self.job_mgr.shutdown_all()
         for ext in self.exts:
             ext.on_shutdown()
@@ -644,6 +650,14 @@ class Peer:
         self.job_mgr.tick_jobs(dt_s, now_ms)
         for ext in self.exts:
             ext.on_tick(dt_s)
+
+    def advance_frame(self, dt_s=0.016):
+        """Avanza un frame como el bucle real y cierra las continuaciones."""
+        self.frame += 1
+        self._apply()
+        self._drain_rpc()
+        self._step_extensions_and_jobs(dt_s)
+        self._finish_jobs()
 
     def _frame_loop(self):
         period = 1.0 / self.frame_hz
@@ -748,6 +762,13 @@ class Peer:
         self._burst_tick()
         still = []
         for job in self.jobs:
+            if job["phase"] == "ext_wait":
+                if self.frame < job["read_frame"]:
+                    still.append(job)
+                    continue
+                if not self._finish_ext_job(job):
+                    still.append(job)
+                continue
             if job["phase"] == "wait" and self.frame < job["read_frame"]:
                 if not self._expired(job):
                     still.append(job)
@@ -784,6 +805,24 @@ class Peer:
         if job["restante"] <= 0:
             return True
         return time.monotonic() > job["deadline"]
+
+    def _finish_ext_job(self, job):
+        """Cierra una orden diferida por la extension. False = sigue pendiente."""
+        status, reason, payload = job["ext"].on_finish_op(job["op"], job["args_unpacked"])
+        if status == "pending":
+            return False
+        if status == "done":
+            read_out = _new_payload_read(payload, has_payload=True)
+            if self.fault == "ack_only":
+                read_out = _new_empty_read()
+            body = self._done(job["op"], read_out, job)
+        elif status == "error":
+            body = self._error(job["op"], reason, job, is_new=True)
+        else:
+            body = self._rejected(job["op"], reason, job, is_new=True)
+        body = self._cap_new_result(body, is_new=True)
+        self._keep(body, job["bucket"])
+        return True
 
     def _is_f02_verb(self, verb):
         return verb in VERBS
@@ -911,6 +950,25 @@ class Peer:
             if self.fault == "ack_only":
                 read_out = _new_empty_read()
             body = self._done(op, read_out, stamp)
+        elif status == "pending":
+            # Continuacion diferida de la extension: el resultado no existe aun.
+            # Solo se emite cuando el bucle avanza frame (o el ext la descarta).
+            self.jobs.append(
+                {
+                    "op": op_ctx,
+                    "bucket": bucket,
+                    "recv_ms": recv_ms,
+                    "frame": self.frame,
+                    "restante": restante,
+                    "deadline": plazo,
+                    "phase": "ext_wait",
+                    "read_frame": self.frame + 1,
+                    "verb": verb,
+                    "ext": ext,
+                    "args_unpacked": args_unpacked,
+                }
+            )
+            return
         elif status == "error":
             body = self._error(op, reason, stamp, is_new=True)
         else:

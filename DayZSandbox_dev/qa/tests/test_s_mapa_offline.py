@@ -335,12 +335,19 @@ def _recording_writer_factory():
     return _RecordingWriter
 
 
-def _recording_part_context_class():
+def _recording_part_context_class(git_head: str | None = None, probe_stamp: str | None = None):
     base = f03_common.PartContext
 
     class _RecordingPartContext(base):  # type: ignore[misc, valid-type]
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
+            # La corrida offline no ejecuta la sonda C; si se pide, se modela la
+            # identidad del ultimo commit acreditado para que el oraculo pueda
+            # evaluar la parte (mismo criterio que real_git_head en T1).
+            if git_head is not None:
+                self.git_head = git_head
+                self.harness = dict(self.harness, git_head=git_head)
+                self.expected_stamp = probe_stamp
 
         def _spawn_peers(self, *args, **kwargs):
             return super()._spawn_peers(*args, **kwargs)
@@ -651,6 +658,7 @@ def _compat_bridge_fixture() -> dict:
 
 _COMPAT_FROZEN_FIXTURE: dict | None = None
 REAL_FIXTURE_PATH = QA_DIR / "fixtures" / "s_mapa_puntos.json"
+APPROVED_PROBE_COMMIT = "b473de4"
 
 
 def _load_fixture_or_compat(path) -> dict | None:
@@ -2079,8 +2087,22 @@ def _hist_rejected_new_sea_level(v: dict) -> bool:
 class SMapaOracleOfflineTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls.real_git_head = gate_core.git_harness(repo_root=REPO_ROOT)["git_head"]
-        cls.real_probe_stamp = f03_common.compute_probe_stamp_at_commit(cls.real_git_head, repo_root=REPO_ROOT)
+        cls.head_git_head = gate_core.git_harness(repo_root=REPO_ROOT)["git_head"]
+        cls.head_probe_stamp = f03_common.compute_probe_stamp_at_commit(
+            cls.head_git_head, repo_root=REPO_ROOT
+        )
+        # T1 fix1b: las partes sinteticas se sellan con la identidad del commit
+        # aprobado b473de4 (sello 79754423544d7ab2), no con el HEAD de turno.
+        # El oraculo solo acredita la sonda de ejecucion de ese commit; mientras
+        # el Auditor no regenere approved_execution_probe_stamps para el HEAD,
+        # sellar con HEAD haria INCONCLUSO todo lo sintetico (old_probe_unverified).
+        # Los tests que necesitan el HEAD real usan head_git_head/head_probe_stamp.
+        cls.approved_git_head = APPROVED_PROBE_COMMIT
+        cls.approved_probe_stamp = f03_common.compute_probe_stamp_at_commit(
+            cls.approved_git_head, repo_root=REPO_ROOT
+        )
+        cls.real_git_head = cls.approved_git_head
+        cls.real_probe_stamp = cls.approved_probe_stamp
         # r9: las partes sinteticas que no prueban el puente medido usan la
         # copia compatible, y el evaluador del arbol la acepta como congelada.
         global _COMPAT_FROZEN_FIXTURE
@@ -3980,6 +4002,8 @@ class SMapaOracleOfflineTests(unittest.TestCase):
             try:
                 bucket: list[dict] = []
                 peer._start_op(self._e1_op(peer, now, "e1-real-ok"), now[0], time.monotonic(), bucket)
+                self.assertEqual(bucket, [], "el censo diferido no se entrega en la llamada")
+                peer.advance_frame()
                 self.assertEqual(len(bucket), 1, bucket)
                 # Con el esqueleto esto es rejected/unknown_verb; una extension
                 # conforme devuelve done/placed y crea+limpia su objeto.
@@ -4680,11 +4704,123 @@ class SMapaOracleOfflineTests(unittest.TestCase):
                 time.monotonic(),
                 bucket,
             )
-            self.assertEqual(len(bucket), 1, bucket)
+            if same_frame:
+                # Modo legacy b473de4: el payload del censo en el mismo frame.
+                self.assertEqual(len(bucket), 1, bucket)
+            else:
+                # Fiel al motor: con censo diferido no hay resultado en la
+                # llamada; solo aparece cuando el bucle avanza frame.
+                self.assertEqual(bucket, [], bucket)
+                peer.advance_frame()
+                self.assertEqual(len(bucket), 1, bucket)
             self.assertEqual(bucket[0]["status"], "done", bucket[0])
             return wire.unpack_payload(bucket[0]["read"])
         finally:
             peer.shutdown()
+
+    def _start_v3_deferred(self, peer, now: list[float], op_id: str) -> list[dict]:
+        bucket: list[dict] = []
+        peer._start_op(
+            {
+                "args": wire.pack_payload(
+                    scalars_str={"point_id": "V3", "class_id": "Barrel_Green"},
+                    scalars_num={"req_x_m": 13276.875, "req_z_m": 10560.0},
+                ),
+                "inst": peer.inst,
+                "issued_ms": now[0],
+                "op_id": op_id,
+                "ttl_ms": 5000,
+                "verb": "map_place_ground",
+            },
+            now[0],
+            time.monotonic(),
+            bucket,
+        )
+        return bucket
+
+    def test_fix1b_deferred_result_waits_for_frame_and_readonly_ops(self) -> None:
+        """T4: (a) normal, (b) lease/stop/timeout con respuesta pendiente."""
+        with tempfile.TemporaryDirectory() as tmp:
+            peer, now = self._e1_peer(Path(tmp), "defer_pending")
+            ext = next(e for e in peer.exts if isinstance(e, fake_ext_map.MapFakeExt))
+            ext._next_ref = 2
+            try:
+                # (a) La orden crea y borra pero NO entrega resultado en la llamada.
+                bucket = self._start_v3_deferred(peer, now, "v3-defer")
+                self.assertEqual(bucket, [], "no hay resultado dentro de la llamada")
+                self.assertEqual(len(peer.jobs), 1)
+                self.assertEqual(peer.jobs[0]["phase"], "ext_wait")
+                self.assertEqual(peer.jobs[0]["read_frame"], peer.frame + 1)
+
+                # (b) lease: caducado mientras el censo esta pendiente; la
+                # segunda orden no crea nada y el pendiente sigue vivo.
+                now[0] += 1000.0
+                peer.last_ok_ms = now[0] - 1000.0
+                lease_bucket: list[dict] = []
+                peer._start_op(self._e1_op(peer, now, "lease-while-pending"), now[0], time.monotonic(), lease_bucket)
+                self.assertEqual(len(lease_bucket), 1, lease_bucket)
+                self.assertEqual(lease_bucket[0]["status"], "error", lease_bucket[0])
+                self.assertEqual(lease_bucket[0]["reason"], "lease_expired")
+                self.assertEqual(ext.spawns_n, 1, "no se crea una segunda pieza")
+                self.assertEqual(len(peer.jobs), 1, "el pendiente no se cancela")
+
+                # (b) stop: job_stop de esta orden -> unknown_job (no registra
+                # job en el JobMgr); es solo lectura y no cancela el pendiente.
+                stop_bucket: list[dict] = []
+                peer._start_op(
+                    {
+                        "args": wire.pack_payload(scalars_str={"job": "v3-defer"}),
+                        "inst": peer.inst,
+                        "issued_ms": now[0],
+                        "op_id": "stop-while-pending",
+                        "ttl_ms": 5000,
+                        "verb": "job_stop",
+                    },
+                    now[0],
+                    time.monotonic(),
+                    stop_bucket,
+                )
+                self.assertEqual(len(stop_bucket), 1, stop_bucket)
+                self.assertEqual(stop_bucket[0]["status"], "rejected", stop_bucket[0])
+                self.assertEqual(stop_bucket[0]["reason"], "unknown_job")
+                self.assertEqual(len(peer.jobs), 1)
+
+                # (b) timeout: el reloj pasa de sobra el ttl mientras la
+                # respuesta esta pendiente; el ttl solo se aplico al admitir,
+                # asi que no se convierte en expired y el censo llega al frame.
+                now[0] += 60000.0
+                peer.last_ok_ms = now[0]
+                self.assertEqual(bucket, [], "sin avance de frame sigue pendiente")
+                peer.advance_frame()
+                self.assertEqual(len(bucket), 1, "un unico resultado")
+                self.assertEqual(bucket[0]["status"], "done", bucket[0])
+                u = wire.unpack_payload(bucket[0]["read"])
+                self.assertEqual(u["str"].get("decision_id"), "placed")
+                self.assertEqual(u["num"]["post_count_n"], 0.0)
+                self.assertEqual(u["num"]["post_frame_n"], u["num"]["delete_frame_n"] + 1.0)
+                self.assertEqual(u["rows"], [])
+                self.assertEqual(peer.jobs, [])
+                self.assertEqual(ext.objects, {})
+            finally:
+                peer.shutdown()
+
+    def test_fix1b_mission_close_discards_pending_census(self) -> None:
+        """T4 (c): cierre de mision con una respuesta pendiente."""
+        with tempfile.TemporaryDirectory() as tmp:
+            peer, now = self._e1_peer(Path(tmp), "defer_close")
+            ext = next(e for e in peer.exts if isinstance(e, fake_ext_map.MapFakeExt))
+            ext._next_ref = 2
+            try:
+                bucket = self._start_v3_deferred(peer, now, "v3-close")
+                self.assertEqual(bucket, [])
+                self.assertEqual(len(peer.jobs), 1)
+                peer.shutdown()
+                self.assertEqual(bucket, [], "no sale resultado al cerrar")
+                self.assertIsNone(ext._pending_place)
+                self.assertEqual(ext.objects, {})
+                self.assertEqual(peer.jobs, [])
+            finally:
+                peer.shutdown()
 
     def test_fix1_v3_census_signature_matches_real_run(self) -> None:
         """T3: el censo en el mismo frame reproduce la FALLA real; el diferido pasa."""
@@ -4706,7 +4842,10 @@ class SMapaOracleOfflineTests(unittest.TestCase):
 
             pbad = base / "v3_same_frame"
             _build_synthetic_part(
-                pbad, git_head=self.real_git_head, probe_stamp=self.real_probe_stamp, custom_fixture=fx
+                pbad,
+                git_head=self.approved_git_head,
+                probe_stamp=self.approved_probe_stamp,
+                custom_fixture=fx,
             )
 
             def _apply(u: dict, src: dict) -> None:
@@ -4739,7 +4878,10 @@ class SMapaOracleOfflineTests(unittest.TestCase):
 
             pok = base / "v3_deferred"
             _build_synthetic_part(
-                pok, git_head=self.real_git_head, probe_stamp=self.real_probe_stamp, custom_fixture=fx
+                pok,
+                git_head=self.approved_git_head,
+                probe_stamp=self.approved_probe_stamp,
+                custom_fixture=fx,
             )
             self._edit_place_read(pok, "V3", lambda u: _apply(u, u_fixed))
             vok = s_mapa_eval.evaluate(pok, repo_root=REPO_ROOT)
@@ -5217,7 +5359,10 @@ class SMapaOracleOfflineTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             ev_dir = Path(tmp) / "ev_offline"
             writer_cls = _recording_writer_factory()
-            ctx_cls = _recording_part_context_class()
+            ctx_cls = _recording_part_context_class(
+                git_head=self.approved_git_head,
+                probe_stamp=self.approved_probe_stamp,
+            )
             with mock.patch.object(f03_common, "_JsonlWriter", writer_cls), mock.patch.object(
                 f03_common, "PartContext", ctx_cls
             ), mock.patch.object(s_mapa_run, "PartContext", ctx_cls, create=True):

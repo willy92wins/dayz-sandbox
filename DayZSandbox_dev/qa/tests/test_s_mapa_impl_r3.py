@@ -22,6 +22,7 @@ import s_mapa_eval
 import wire
 
 MAP_C = QA_DIR / "probe" / "DayZSandbox_QA" / "scripts" / "5_Mission" / "DSBX_QA_X_Map.c"
+PROBE_C = QA_DIR / "probe" / "DayZSandbox_QA" / "scripts" / "5_Mission" / "DSBX_QA_Probe.c"
 OLD_PROBE = QA_DIR / "tests" / "fixtures" / "DSBX_QA_X_Map.c.279597c"
 SEA_CLASS_M = 1.0
 
@@ -34,6 +35,67 @@ def _strip_c_comments(txt: str) -> str:
             line = line[: line.index("//")] + ("\n" if line.endswith("\n") else "")
         out.append(line)
     return "".join(out)
+
+
+def _method_body(code: str, name: str) -> str:
+    m = re.search(r"\bvoid\s+" + re.escape(name) + r"\s*\([^)]*\)\s*\{", code)
+    if not m:
+        return ""
+    i = m.end()
+    depth = 1
+    while i < len(code) and depth:
+        if code[i] == "{":
+            depth += 1
+        elif code[i] == "}":
+            depth -= 1
+        i += 1
+    return code[m.end() : i - 1]
+
+
+def _continuation_problems(map_code: str, probe_code: str) -> list[str]:
+    """Invariantes de la continuacion con propietario (fix1b T2/T3/T4)."""
+    m = _strip_c_comments(map_code)
+    p = _strip_c_comments(probe_code)
+    problems: list[str] = []
+
+    place = _method_body(m, "DoPlaceGround")
+    if "m_PostPending = true;" not in place:
+        problems.append("defer_missing")
+    if "m_PostOp = op;" not in place:
+        problems.append("defer_op_not_stored")
+    if "m_Probe.BeginExtJob(op, args, res.recv_ms, res.frame_recv);" not in place:
+        problems.append("defer_without_owner")
+    if "m_Probe.m_JobActive = true;" in place:
+        problems.append("defer_sets_bare_flag")
+
+    on_tick = _method_body(m, "OnTick")
+    if "m_Probe.FinishExtJob(res);" not in on_tick:
+        problems.append("finish_missing")
+    if "m_Probe.AbortExtJob(" not in on_tick:
+        problems.append("terminal_missing")
+    if "if (!op || !res)" not in on_tick:
+        problems.append("pending_state_guard_missing")
+    if "res.done_ms = m_Probe.NowMs();" not in on_tick:
+        problems.append("done_ms_clock")
+    if "g_Game.GetTime()" in on_tick:
+        problems.append("done_ms_gettime")
+
+    if "ext.OnStartOp(op, args, resExt);" not in p:
+        problems.append("ext_dispatch_missing")
+    else:
+        at = p.index("ext.OnStartOp(op, args, resExt);")
+        after = p[at : at + 260]
+        if "if (m_JobActive)" not in after or "return;" not in after:
+            problems.append("parent_dispatcher_restored")
+
+    begin = _method_body(p, "BeginExtJob")
+    if "m_JobOp = op;" not in begin:
+        problems.append("owner_not_stored")
+    if "FinishExtJob(" not in p or "AbortExtJob(" not in p:
+        problems.append("ext_finish_missing")
+    if "if (m_JobExtOwned)" not in _method_body(p, "Tick"):
+        problems.append("ext_owned_not_separated")
+    return sorted(set(problems))
 
 
 def _extract_seab_body(code: str) -> str:
@@ -169,10 +231,9 @@ class SMapaImplR3Tests(unittest.TestCase):
         self.assertEqual(float(fx["sea_level_m"]), 1.0)
 
         import f03_common
-        import gate_core
-        from tests.test_s_mapa_offline import _build_synthetic_part
+        from tests.test_s_mapa_offline import APPROVED_PROBE_COMMIT, _build_synthetic_part
 
-        head = gate_core.git_harness(repo_root=REPO_ROOT)["git_head"]
+        head = APPROVED_PROBE_COMMIT
         stamp = f03_common.compute_probe_stamp_at_commit(head, repo_root=REPO_ROOT)
         with tempfile.TemporaryDirectory() as tmp:
             pdir = Path(tmp) / "e9"
@@ -220,10 +281,9 @@ class SMapaImplR3Tests(unittest.TestCase):
     def test_c2_e9_surface_is_sea_y_gt_1(self) -> None:
         fx = s_mapa_eval._load_frozen_fixture()
         import f03_common
-        import gate_core
-        from tests.test_s_mapa_offline import _build_synthetic_part
+        from tests.test_s_mapa_offline import APPROVED_PROBE_COMMIT, _build_synthetic_part
 
-        head = gate_core.git_harness(repo_root=REPO_ROOT)["git_head"]
+        head = APPROVED_PROBE_COMMIT
         stamp = f03_common.compute_probe_stamp_at_commit(head, repo_root=REPO_ROOT)
         with tempfile.TemporaryDirectory() as tmp:
             pdir = Path(tmp) / "e9sis"
@@ -267,23 +327,58 @@ class SMapaImplR3Tests(unittest.TestCase):
             self.assertIn("invalid_sea_classification", v.get("reasons") or [])
 
     def test_f_post_census_is_deferred_to_next_frame(self) -> None:
-        """El censo posterior ocurre en OnTick, no en el frame del borrado."""
+        """El censo posterior ocurre en OnTick, con la op/res guardadas."""
         code = _strip_c_comments(MAP_C.read_text(encoding="utf-8"))
         self.assertNotIn("m_Probe.m_Frame + 1", code)
-        tick_at = code.index("override void OnTick(")
-        tick_end = code.index("override void OnJobEnd(", tick_at)
-        on_tick = code[tick_at:tick_end]
+        on_tick = _method_body(code, "OnTick")
         self.assertIn("m_PostPending", on_tick)
         self.assertIn("GetObjectsAtPosition", on_tick)
-        place_at = code.index("void DoPlaceGround(")
-        place = code[place_at:]
+        self.assertIn("m_Probe.FinishExtJob(res);", on_tick)
+        self.assertIn("m_Probe.AbortExtJob(", on_tick)
+        self.assertIn("res.done_ms = m_Probe.NowMs();", on_tick)
+        self.assertNotIn("g_Game.GetTime()", on_tick)
+        place = _method_body(code, "DoPlaceGround")
         self.assertIn("m_PostCensusPos = censusPos;", place)
-        self.assertIn("m_Probe.m_JobActive = true;", place)
+        self.assertIn("m_PostOp = op;", place)
+        self.assertIn("m_Probe.BeginExtJob(op, args, res.recv_ms, res.frame_recv);", place)
         guard_at = place.index("if (delFrame > 0)")
         post_at = place.index("GetObjectsAtPosition(censusPos, 2.0, postObjs")
         self.assertLess(guard_at, post_at)
         self.assertIn("m_PostPending = true;", place[guard_at:post_at])
         self.assertIn("return;", place[guard_at:post_at])
+
+    def test_f1_continuation_owner_and_clock_mutations_go_red(self) -> None:
+        """T4: quitar FinishJob / restaurar el dispatcher / usar GetTime = ROJO."""
+        map_src = MAP_C.read_text(encoding="utf-8")
+        probe_src = PROBE_C.read_text(encoding="utf-8")
+        self.assertEqual(_continuation_problems(map_src, probe_src), [])
+
+        no_finish = map_src.replace("m_Probe.FinishExtJob(res);", "")
+        self.assertIn("finish_missing", _continuation_problems(no_finish, probe_src))
+
+        no_owner = map_src.replace(
+            "m_Probe.BeginExtJob(op, args, res.recv_ms, res.frame_recv);",
+            "m_Probe.m_JobActive = true;",
+        )
+        self.assertIn("defer_without_owner", _continuation_problems(no_owner, probe_src))
+
+        get_time = map_src.replace(
+            "res.done_ms = m_Probe.NowMs();", "res.done_ms = g_Game.GetTime();"
+        )
+        probs = _continuation_problems(get_time, probe_src)
+        self.assertIn("done_ms_clock", probs)
+        self.assertIn("done_ms_gettime", probs)
+
+        parent = re.compile(
+            r"(ext\.OnStartOp\(op, args, resExt\);\s*)"
+            r"if \(m_JobActive\)\s*\{\s*return;\s*\}"
+        )
+        self.assertEqual(len(parent.findall(probe_src)), 1)
+        restored, n = parent.subn(r"\1", probe_src, count=1)
+        self.assertEqual(n, 1)
+        self.assertIn(
+            "parent_dispatcher_restored", _continuation_problems(map_src, restored)
+        )
 
     def test_d_d1_float32_edge(self) -> None:
         y32 = struct.unpack("<f", struct.pack("<f", 1.2))[0]

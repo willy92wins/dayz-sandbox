@@ -11,8 +11,10 @@ class DSBX_QA_X_Map : DSBX_QA_Ext
 	ref array<int> m_SeenRefs;
 	// Censo posterior diferido: el motor aplica ObjectDelete al cerrar el frame,
 	// asi que la consulta del frame siguiente es la unica que puede acreditar la
-	// limpieza.  Se conserva el resultado a medias y se completa en OnTick.
+	// limpieza.  La continuacion tiene propietario explicito: guarda la op y el
+	// resultado pendientes y se cierra (una sola vez) en OnTick.
 	bool m_PostPending;
+	DSBX_QA_Op m_PostOp;
 	ref DSBX_QA_Result m_PostRes;
 	vector m_PostCensusPos;
 
@@ -26,6 +28,7 @@ class DSBX_QA_X_Map : DSBX_QA_Ext
 		m_SeenObjs = new array<Object>();
 		m_SeenRefs = new array<int>();
 		m_PostPending = false;
+		m_PostOp = null;
 		m_PostRes = null;
 		m_PostCensusPos = Vector(0, 0, 0);
 	}
@@ -62,7 +65,7 @@ class DSBX_QA_X_Map : DSBX_QA_Ext
 		}
 		if (op.verb == "map_place_ground")
 		{
-			DoPlaceGround(args, res);
+			DoPlaceGround(op, args, res);
 			return;
 		}
 		res.status = "rejected";
@@ -76,14 +79,18 @@ class DSBX_QA_X_Map : DSBX_QA_Ext
 			return;
 		}
 		m_PostPending = false;
+		DSBX_QA_Op op = m_PostOp;
 		DSBX_QA_Result res = m_PostRes;
+		m_PostOp = null;
 		m_PostRes = null;
-		if (!res)
+		if (!m_Probe)
 		{
 			return;
 		}
-		if (!m_Probe)
+		if (!op || !res)
 		{
+			// Estado invalido: salida terminal unica, libera el slot.
+			m_Probe.AbortExtJob("pending_state_lost");
 			return;
 		}
 		array<Object> postObjs = new array<Object>();
@@ -94,9 +101,9 @@ class DSBX_QA_X_Map : DSBX_QA_Ext
 		FillCensus(res.read, postObjs, "post");
 		res.status = "done";
 		res.reason = "";
-		res.done_ms = g_Game.GetTime();
+		res.done_ms = m_Probe.NowMs();
 		res.frame_done = m_Probe.m_Frame;
-		m_Probe.FinishJob(res);
+		m_Probe.FinishExtJob(res);
 	}
 
 	override void OnJobEnd(string job_id, string state, string reason)
@@ -110,6 +117,7 @@ class DSBX_QA_X_Map : DSBX_QA_Ext
 	override void OnShutdown()
 	{
 		m_PostPending = false;
+		m_PostOp = null;
 		m_PostRes = null;
 		WipeLive();
 	}
@@ -756,7 +764,7 @@ class DSBX_QA_X_Map : DSBX_QA_Ext
 		}
 	}
 
-	void DoPlaceGround(DSBX_QA_Args args, DSBX_QA_Result res)
+	void DoPlaceGround(DSBX_QA_Op op, DSBX_QA_Args args, DSBX_QA_Result res)
 	{
 		string pointId;
 		string classId;
@@ -935,12 +943,10 @@ class DSBX_QA_X_Map : DSBX_QA_Ext
 			// Creo y borro en este frame: el censo posterior solo es honesto en
 			// el frame siguiente, cuando el motor ya aplico el borrado.
 			m_PostPending = true;
+			m_PostOp = op;
 			m_PostRes = res;
 			m_PostCensusPos = censusPos;
-			if (m_Probe)
-			{
-				m_Probe.m_JobActive = true;
-			}
+			m_Probe.BeginExtJob(op, args, res.recv_ms, res.frame_recv);
 			return;
 		}
 		postFrame = m_Probe.m_Frame;

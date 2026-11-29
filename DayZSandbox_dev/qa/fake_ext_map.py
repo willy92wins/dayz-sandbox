@@ -67,6 +67,7 @@ class MapFakeExt(FakeExt):
         # declarado +1) para que el veredicto offline coincida con la partida.
         self.same_frame_census = bool(same_frame_census)
         self._pending_del = []
+        self._pending_place = None
         self._fx = _load_fixture()
         self._patches = []
         self._surfaces = {}
@@ -99,16 +100,27 @@ class MapFakeExt(FakeExt):
             self.cleanup_n += 1
         self.objects.clear()
         self._pending_del = []
+        self._pending_place = None
 
     def _apply_pending_deletes(self):
-        for ref in self._pending_del:
+        for ref, _frame in self._pending_del:
             self.objects.pop(ref, None)
         self._pending_del = []
 
-    def _advance_frame(self):
-        if self.peer is not None:
-            self.peer.frame += 1
-        self._apply_pending_deletes()
+    def _apply_due_deletes(self):
+        """Aplica los borrados cuyo frame ya cerro (motor: al cerrar el frame)."""
+        frame = int(self._frame())
+        keep = []
+        for ref, dframe in self._pending_del:
+            if int(dframe) < frame:
+                self.objects.pop(ref, None)
+            else:
+                keep.append((ref, dframe))
+        self._pending_del = keep
+
+    def on_tick(self, timeslice_s):
+        # Cierre de frame del motor: ObjectDelete se aplica al frame siguiente.
+        self._apply_due_deletes()
 
     def _tick_ms(self):
         return float(self.peer.local_ms()) if self.peer else 0.0
@@ -442,6 +454,7 @@ class MapFakeExt(FakeExt):
             if self.peer is not None and not self.peer.lease_valid():
                 self.cleanup_n += 1
                 self.objects.clear()
+                self._pending_del = []
                 return ("error", "lease_expired", wire.empty_payload())
             self.m_SpawnSeqN += 1
             self.spawns_n += 1
@@ -453,8 +466,8 @@ class MapFakeExt(FakeExt):
             obs_y = terrain_y - bbox_min
             obs_surf = terrain_y
             self.objects[own_ref] = {"class_id": class_id, "x": obs_x, "z": obs_z}
-            del_frame = int(self._frame())
-            self._pending_del.append(own_ref)
+            del_frame = frame0
+            self._pending_del.append((own_ref, del_frame))
             self.cleanup_n += 1
             if reason == "":
                 decision = "placed"
@@ -463,55 +476,96 @@ class MapFakeExt(FakeExt):
             self.objects.clear()
             self._pending_del = []
         spawned = bool(do_spawn)
+        state = {
+            "op_id": op.get("op_id", ""),
+            "frame0": frame0,
+            "tick_ms": self._tick_ms(),
+            "seq_pre": seq_pre,
+            "seq_post": self.m_SpawnSeqN,
+            "point_id": point_id,
+            "decision": decision,
+            "reason": reason,
+            "hit_cls": hit_cls,
+            "obs_class": obs_class,
+            "req_x": req_x,
+            "req_z": req_z,
+            "terrain_y": terrain_y,
+            "road_y": road_y,
+            "ray_b": ray_b,
+            "hit_y": hit_y,
+            "ent_id": ent_id,
+            "obs_x": obs_x,
+            "obs_y": obs_y,
+            "obs_z": obs_z,
+            "bbox_min": bbox_min,
+            "bbox_max": bbox_max,
+            "obs_surf": obs_surf,
+            "pre_count": pre_count,
+            "census_pre": census_pre,
+            "own_ref": own_ref,
+            "del_frame": del_frame,
+        }
         if spawned and not self.same_frame_census and self.peer is not None:
-            # El censo posterior se toma en el frame siguiente, despues de que el
-            # motor aplique el borrado diferido.
-            self._advance_frame()
-            post_frame = int(self._frame())
-        elif spawned:
+            # Fiel al motor: ObjectDelete se aplica al cerrar el frame, asi que
+            # el censo posterior solo puede tomarse cuando el bucle avanza frame.
+            self._pending_place = state
+            return ("pending", "", wire.empty_payload())
+        if spawned:
             # Legacy b473de4: se declara un frame posterior pero se consulta ya.
-            post_frame = del_frame + 1
-        else:
-            post_frame = int(self._frame())
+            census_post = sorted(self.objects.items())
+            payload = self._place_payload(state, del_frame + 1, census_post)
+            self._apply_pending_deletes()
+            return ("done", "", payload)
         census_post = sorted(self.objects.items())
-        post_count = len(census_post)
+        payload = self._place_payload(state, int(self._frame()), census_post)
+        return ("done", "", payload)
+
+    def on_finish_op(self, op, args_unpacked):
+        state = self._pending_place
+        self._pending_place = None
+        if state is None or state.get("op_id") != op.get("op_id", ""):
+            return ("rejected", "unknown_verb", wire.empty_payload())
+        self._apply_due_deletes()
+        census_post = sorted(self.objects.items())
+        return ("done", "", self._place_payload(state, int(self._frame()), census_post))
+
+    def _place_payload(self, state, post_frame, census_post):
         rows = []
-        for ref, _ent in census_pre:
+        for ref, _ent in state["census_pre"]:
             rows.append({"id_n": float(ref), "ref_n": float(ref), "phase_s": "pre"})
         for ref, _ent in census_post:
             rows.append({"id_n": float(ref), "ref_n": float(ref), "phase_s": "post"})
-        if self._pending_del:
-            self._apply_pending_deletes()
+        obs_class = state["obs_class"]
         payload = wire.pack_payload(
             scalars_str={
-                "point_id": _clip32(point_id),
-                "decision_id": decision,
-                "reject_reason_id": reason,
-                "hit_class_id": _clip32(hit_cls),
+                "point_id": _clip32(state["point_id"]),
+                "decision_id": state["decision"],
+                "reject_reason_id": state["reason"],
+                "hit_class_id": _clip32(state["hit_cls"]),
                 "obs_class_id": _clip32(obs_class),
             },
             scalars_num={
-                "req_x_m": req_x,
-                "req_z_m": req_z,
-                "terrain_y_m": terrain_y,
-                "road_y_m": road_y,
-                "ray_hit_b": ray_b,
-                "hit_y_m": hit_y,
-                "seq_pre_n": float(seq_pre),
-                "seq_post_n": float(self.m_SpawnSeqN),
-                "ent_id_n": float(ent_id),
-                "obs_x_m": obs_x,
-                "obs_y_m": obs_y,
-                "obs_z_m": obs_z,
-                "bbox_min_y_m": bbox_min if obs_class else 0.0,
-                "bbox_max_y_m": bbox_max if obs_class else 0.0,
-                "obs_surf_y_m": obs_surf,
-                "pre_count_n": float(pre_count),
-                "post_count_n": float(post_count),
-                "tick_ms": self._tick_ms(),
-                "frame": float(frame0),
-                "own_ref_n": float(own_ref),
-                "delete_frame_n": float(del_frame),
+                "req_x_m": state["req_x"],
+                "req_z_m": state["req_z"],
+                "terrain_y_m": state["terrain_y"],
+                "road_y_m": state["road_y"],
+                "ray_hit_b": state["ray_b"],
+                "hit_y_m": state["hit_y"],
+                "seq_pre_n": float(state["seq_pre"]),
+                "seq_post_n": float(state["seq_post"]),
+                "ent_id_n": float(state["ent_id"]),
+                "obs_x_m": state["obs_x"],
+                "obs_y_m": state["obs_y"],
+                "obs_z_m": state["obs_z"],
+                "bbox_min_y_m": state["bbox_min"] if obs_class else 0.0,
+                "bbox_max_y_m": state["bbox_max"] if obs_class else 0.0,
+                "obs_surf_y_m": state["obs_surf"],
+                "pre_count_n": float(state["pre_count"]),
+                "post_count_n": float(len(census_post)),
+                "tick_ms": state["tick_ms"],
+                "frame": float(state["frame0"]),
+                "own_ref_n": float(state["own_ref"]),
+                "delete_frame_n": float(state["del_frame"]),
                 "post_frame_n": float(post_frame),
                 "census_ids_b": 1.0,
             },
@@ -519,7 +573,7 @@ class MapFakeExt(FakeExt):
             str_cols=["phase_s"],
             row_dicts=rows,
         )
-        return ("done", "", payload)
+        return payload
 
 
 def create_ext(peer, jobs):
