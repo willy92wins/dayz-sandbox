@@ -1733,6 +1733,14 @@ class TestS3Fix19EndFailClosed(unittest.TestCase):
             self.assertEqual(ext.end_additive_mode, "invalid")
             self.assertTrue(ext.p13_move_end_finish_stuck)
 
+    def test_undecodable_end_probe_fails_closed(self):
+        bad = Path(tempfile.mkdtemp()) / "bad.c"
+        bad.write_bytes(b"\xff\xfe\x80 void DsbxEndAdditive() { EndCallbackCommand(); }")
+        with _Env(DSBX_QA_W_ACTOR=str(bad)):
+            ext = _ext_with_actors()
+            self.assertEqual(ext.end_additive_mode, "invalid")
+            self.assertTrue(ext.p13_move_end_finish_stuck)
+
     def test_broken_end_cannot_be_hidden_by_a_clean_flag(self):
         mut = _mutated_copy(self.W, lambda s: s.replace("EndCallbackCommand();", "", 1))
         with _Env(DSBX_QA_W_ACTOR=str(mut)):

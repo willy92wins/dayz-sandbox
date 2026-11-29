@@ -164,7 +164,7 @@ def _probe_read(env_key, rel_path):
     path = Path(override) if override else Path(__file__).resolve().parent / rel_path
     try:
         return path.read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
 
 
