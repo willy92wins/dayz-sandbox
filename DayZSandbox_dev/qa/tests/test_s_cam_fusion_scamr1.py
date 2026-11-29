@@ -45,6 +45,9 @@ class TestScamFusionCamr1(unittest.TestCase):
         capture = capture.split("\ndef ", 1)[0]
         self.assertIn("focus_window(hwnd)", capture)
         self.assertIn("_capture_bgr", capture)
+        # PrintWindow cuelga al cliente real: solo opt-in, nunca el primer modo por defecto.
+        self.assertIn('modes = ("screen", "client")', capture)
+        self.assertIn("DSBX_QA_CAPTURE_PRINTWINDOW", capture)
 
     def test_cam09_probe_ignores_unnamed_and_hud_panel(self):
         self.assertIn("bool ScanOverlaySubtree(Widget node, Widget hudPanel)", self.cam)

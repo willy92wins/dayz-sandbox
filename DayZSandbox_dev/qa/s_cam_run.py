@@ -440,7 +440,13 @@ def capture_window(hwnd, out_path) -> tuple[int, int]:
 
     bgr = None
     last_err = None
-    for mode in ("printwindow", "screen", "client"):
+    # PrintWindow(PW_RENDERFULLCONTENT) deja mudo al cliente DayZDiag (3 partidas
+    # reales c87d51b/4508949: result_lost en la primera op tras la captura; el
+    # d22b1fd, que solo hacia BitBlt de pantalla, no se colgaba). Es opt-in.
+    modes = ("screen", "client")
+    if os.environ.get("DSBX_QA_CAPTURE_PRINTWINDOW") == "1":
+        modes = ("printwindow", "screen", "client")
+    for mode in modes:
         try:
             cand = _capture_bgr(hwnd, w, h, mode)
         except (RuntimeError, OSError) as exc:
