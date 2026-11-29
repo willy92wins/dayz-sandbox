@@ -82,6 +82,11 @@ def _ext_terminal_problems(probe_code: str) -> list[str]:
     if not finish or finish.count("FinishJob(") != 1:
         problems.append("finish_ext_job_calls_finishjob_once")
     abort = _typed_method_body(p, "AbortExtJob")
+    if re.search(
+        r"if\s*\(\s*!m_JobActive\s*\|\|\s*!m_JobExtOwned\s*\)\s*\{\s*return\s*;\s*\}",
+        abort,
+    ) is None:
+        problems.append("abort_ext_guard_missing")
     branch_m = re.search(r"if\s*\(\s*!op\s*\)\s*\{", abort)
     if branch_m is None:
         problems.append("abort_noop_branch_missing")
@@ -500,6 +505,15 @@ class SMapaImplR3Tests(unittest.TestCase):
         )
         self.assertNotEqual(no_index, probe_src)
         self.assertIn("abort_noop_consumes_index", _ext_terminal_problems(no_index))
+
+        no_guard = probe_src.replace(
+            "\tvoid AbortExtJob(string reason)\n\t{\n"
+            "\t\tif (!m_JobActive || !m_JobExtOwned)\n\t\t{\n\t\t\treturn;\n\t\t}\n",
+            "\tvoid AbortExtJob(string reason)\n\t{\n",
+            1,
+        )
+        self.assertNotEqual(no_guard, probe_src)
+        self.assertIn("abort_ext_guard_missing", _ext_terminal_problems(no_guard))
 
     def test_d_d1_float32_edge(self) -> None:
         y32 = struct.unpack("<f", struct.pack("<f", 1.2))[0]

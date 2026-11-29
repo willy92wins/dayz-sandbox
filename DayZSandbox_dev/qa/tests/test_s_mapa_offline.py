@@ -4740,21 +4740,21 @@ class SMapaOracleOfflineTests(unittest.TestCase):
 
     @staticmethod
     def _fake_peer_without_ext_wait_barrier():
-        """Carga fake_peer.py sin la barrera `frame < read_frame` de ext_wait."""
+        """Carga fake_peer.py quitando SOLO la condicion `frame < read_frame`."""
         src_path = QA_DIR / "fake_peer.py"
         src = src_path.read_text(encoding="utf-8")
-        barrier = (
+        old = (
             '            if job["phase"] == "ext_wait":\n'
             '                if self.frame < job["read_frame"]:\n'
             "                    still.append(job)\n"
             "                    continue\n"
-            "                if not self._finish_ext_job(job):\n"
-            "                    still.append(job)\n"
-            "                continue\n"
         )
-        if barrier not in src:
-            raise AssertionError("no esta la barrera ext_wait en fake_peer.py")
-        mutated = src.replace(barrier, "", 1)
+        new = '            if job["phase"] == "ext_wait":\n'
+        if old not in src:
+            raise AssertionError("no esta la guarda frame < read_frame en ext_wait")
+        mutated = src.replace(old, new, 1)
+        if mutated == src:
+            raise AssertionError("la mutacion no cambio fake_peer.py")
         mod = types.ModuleType("fake_peer_no_ext_wait_barrier")
         mod.__file__ = str(src_path)
         sys.modules[mod.__name__] = mod
@@ -4774,25 +4774,84 @@ class SMapaOracleOfflineTests(unittest.TestCase):
         peer.last_ok_ms = now[0]
         return peer, now
 
-    def test_fix1b_ext_wait_barrier_removal_goes_red_after_ttl(self) -> None:
-        """T4 (b): con monotonic +60 s, quitar la barrera ext_wait entrega expired."""
-        mut = self._fake_peer_without_ext_wait_barrier()
-        with tempfile.TemporaryDirectory() as tmp:
-            peer, now = self._e1_peer_from_module(mut, Path(tmp), "defer_no_barrier")
-            ext = next(e for e in peer.exts if isinstance(e, fake_ext_map.MapFakeExt))
-            ext._next_ref = 2
-            try:
-                bucket = self._start_v3_deferred(peer, now, "v3-no-barrier")
-                self.assertEqual(bucket, [])
-                self.assertEqual(len(peer.jobs), 1)
-                base_mono = time.monotonic()
-                with mock.patch("fake_peer.time.monotonic", lambda: base_mono + 60.0):
-                    peer.advance_frame()
-                self.assertEqual(len(bucket), 1, bucket)
-                self.assertEqual(bucket[0]["status"], "rejected", bucket[0])
-                self.assertEqual(bucket[0]["reason"], "expired", bucket[0])
-            finally:
-                peer.shutdown()
+    def test_fix1b_ext_wait_barrier_removal_delivers_on_recv_frame(self) -> None:
+        """T4 (b): sin `frame < read_frame` la extension se consulta y entrega `done`
+        en el frame de recepcion; el fake real difiere la entrega hasta el frame+1."""
+
+        class _ImmediateDoneExt:
+            def __init__(self):
+                self.calls = 0
+
+            def init(self, peer, jobs):
+                self.peer = peer
+
+            def handles(self, verb, role):
+                return verb == "no_barrier_probe"
+
+            def on_start_op(self, op, args, raw):
+                return ("pending", "", wire.empty_payload())
+
+            def on_finish_op(self, op, args):
+                self.calls += 1
+                return (
+                    "done",
+                    "",
+                    wire.pack_payload(
+                        scalars_str={"decision_id": "placed"},
+                        scalars_num={"post_frame_n": 0.0, "delete_frame_n": 0.0},
+                    ),
+                )
+
+            def on_tick(self, dt_s):
+                return None
+
+            def on_shutdown(self):
+                return None
+
+        def deliver(module):
+            with tempfile.TemporaryDirectory() as tmp:
+                peer, now = self._e1_peer_from_module(module, Path(tmp), "no_barrier")
+                ext = _ImmediateDoneExt()
+                peer.exts.insert(0, ext)
+                try:
+                    bucket: list[dict] = []
+                    peer._start_op(
+                        {
+                            "args": wire.pack_payload(
+                                scalars_str={"point_id": "V3"},
+                                scalars_num={"req_x_m": 13276.875, "req_z_m": 10560.0},
+                            ),
+                            "inst": peer.inst,
+                            "issued_ms": now[0],
+                            "op_id": "v3-no-barrier",
+                            "ttl_ms": 5000,
+                            "verb": "no_barrier_probe",
+                        },
+                        now[0],
+                        time.monotonic(),
+                        bucket,
+                    )
+                    self.assertEqual(bucket, [], "sin resultado dentro de la llamada")
+                    self.assertEqual(len(peer.jobs), 1, peer.jobs)
+                    self.assertEqual(peer.jobs[0]["phase"], "ext_wait")
+                    recv_frame = peer.frame
+                    self.assertEqual(peer.jobs[0]["read_frame"], recv_frame + 1)
+                    peer._finish_jobs()
+                    self.assertEqual(peer.frame, recv_frame, "no se avanza el frame")
+                    return bucket, ext.calls
+                finally:
+                    peer.shutdown()
+
+        real_bucket, real_calls = deliver(fake_peer)
+        self.assertEqual(real_bucket, [], "la real espera al frame siguiente")
+        self.assertEqual(real_calls, 0, "la real no consulta antes del frame")
+
+        mut_bucket, mut_calls = deliver(self._fake_peer_without_ext_wait_barrier())
+        self.assertEqual(mut_calls, 1, "el mutante consulta en el frame de recepcion")
+        self.assertEqual(len(mut_bucket), 1, mut_bucket)
+        self.assertEqual(mut_bucket[0]["status"], "done", mut_bucket[0])
+        u = wire.unpack_payload(mut_bucket[0]["read"])
+        self.assertEqual(u["num"]["post_frame_n"], u["num"]["delete_frame_n"])
 
     def test_fix1b_deferred_result_waits_for_frame_and_readonly_ops(self) -> None:
         """T4: (a) normal, (b) lease/stop/timeout con respuesta pendiente."""
@@ -4846,6 +4905,7 @@ class SMapaOracleOfflineTests(unittest.TestCase):
                 # asi que no se convierte en expired y el censo llega al frame.
                 base_mono = time.monotonic()
                 with mock.patch("fake_peer.time.monotonic", lambda: base_mono + 60.0):
+                    peer._finish_jobs()
                     self.assertEqual(bucket, [], "sin avance de frame sigue pendiente")
                     peer.advance_frame()
                 self.assertEqual(len(bucket), 1, "un unico resultado")
