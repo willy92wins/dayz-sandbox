@@ -1707,8 +1707,9 @@ class DSBX_QA_X_Perf : DSBX_QA_Ext
 			expectedRows = 1;
 		}
 		res.status = "done";
-		EnsurePayloadHas(res.read);
+		// FillStartRead ya inserta 'payload' en has; EnsurePayloadHas va DESPUES y no duplica (el oraculo exige has == [payload]).
 		m_Jobs.FillStartRead(res.read, op.op_id, "perf_sampler");
+		EnsurePayloadHas(res.read);
 		PutStr(res.read, "step_id", stepId);
 		PutStr(res.read, "modset_sig", m_ModsetSig);
 		PutNum(res.read, "start_tick_ms", m_StartTickMs);
