@@ -1067,8 +1067,20 @@ def _run_scam_s0(ctx: f03_common.PartContext, paths_fx: dict, rois: dict) -> flo
             tmp_skip = ctx.part_dir / "samples" / "_s0_skip_window.bmp"
             try:
                 win_w, win_h = capture_window(hwnd_skip, tmp_skip)
-            except (OSError, ValueError):
+            except Exception as exc:
+                # La medida preliminar es prescindible: si la captura falla
+                # (p. ej. RuntimeError "GetClientRect failed"), se registra el
+                # fallo como dato y la partida sigue S1..S5 sin acreditar S0.
                 win_w = win_h = 0
+                ctx.record_scenario(
+                    {
+                        "error": str(exc),
+                        "error_type": type(exc).__name__,
+                        "ev": "s0_capture_error",
+                        "phase": phase,
+                        "step": "capture",
+                    }
+                )
             finally:
                 if tmp_skip.is_file():
                     try:
