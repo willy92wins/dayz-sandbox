@@ -1,0 +1,48 @@
+{
+  "checks": [
+    {
+      "detail": "invalid_sea_classification",
+      "id": "MAP-01",
+      "status": "missing"
+    },
+    {
+      "detail": "invalid_sea_classification",
+      "id": "MAP-02",
+      "status": "missing"
+    },
+    {
+      "detail": "invalid_sea_classification",
+      "id": "MAP-03",
+      "status": "missing"
+    },
+    {
+      "detail": "invalid_sea_classification",
+      "id": "MAP-04",
+      "status": "missing"
+    },
+    {
+      "detail": "invalid_sea_classification",
+      "id": "MAP-05",
+      "status": "missing"
+    },
+    {
+      "detail": "invalid_sea_classification",
+      "id": "MAP-06",
+      "status": "missing"
+    },
+    {
+      "detail": "invalid_sea_classification",
+      "id": "MAP-07",
+      "status": "missing"
+    }
+  ],
+  "error": null,
+  "exit_code": 2,
+  "id": "S-mapa",
+  "metrics": {},
+  "reasons": [
+    "invalid_sea_classification"
+  ],
+  "schema": "dsbx-qa-verdict/1",
+  "verdict": "INCONCLUSO"
+}

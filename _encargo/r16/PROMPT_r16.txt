@@ -1,0 +1,1 @@
+Ronda 16 de S-mapa opcion A. Lee y ejecuta el encargo de C:/tmp/dsbx-sp-s-mapa-int/_encargo/r16/ENCARGO_r16_grok.md. Es tu unica instruccion. Rutas desde la raiz de este directorio, nunca ../ en bash. No hagas commits, no borres, no uses python -c ni heredoc.

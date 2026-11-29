@@ -245,8 +245,16 @@ def run_part(args, base_dir, argv, part_name):
                     if sb == 0.0:
                         land.append(yv)
             luma_range = (fixture.get("certifying_capture") or {}).get("global_luma_range") or {}
-            y_min = float(luma_range.get("y_min_m", min(land)))
-            y_max = float(luma_range.get("y_max_m", max(land)))
+            y_min_raw = luma_range.get("y_min_m") if isinstance(luma_range, dict) else None
+            y_max_raw = luma_range.get("y_max_m") if isinstance(luma_range, dict) else None
+            if (
+                not s_mapa_eval._is_finite_num(y_min_raw)
+                or not s_mapa_eval._is_finite_num(y_max_raw)
+                or not (float(y_min_raw) < float(y_max_raw))
+            ):
+                raise ValueError("invalid_global_luma_range")
+            y_min = float(y_min_raw)
+            y_max = float(y_max_raw)
             bg_line = []
             for r_g in range(32):
                 line = bytearray(PNG_W)
@@ -297,6 +305,11 @@ def run_part(args, base_dir, argv, part_name):
                 "crs": "CRS.Simple",
                 "tile_urls": tile_urls,
                 "external_domains": domains,
+                "notes": [
+                    "Plan B: la imagen es relieve de SurfaceY; u/v no son un satelite independiente.",
+                    "C2/V3 patch_row_ops se reconstruyen de ground_query (run_20261129T012637Z) no de world_read in-game; stamp/head/hello se copian de HEAD.",
+                    "global_luma_range conserva la geometria de imagen de r7 (rango_global), no el contraste vivo.",
+                ],
             }
             (samples / "map_provenance.json").write_text(_canonical_json(provenance), encoding="utf-8", newline="\n")
             _record_step(ctx, "world_and_relief_read", grid_ids + patch_ids, t0)

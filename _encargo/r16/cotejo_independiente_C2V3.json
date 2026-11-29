@@ -1,0 +1,49 @@
+{
+  "verificado_por": {
+    "script": "_encargo/r14/verif/verif_recert.py",
+    "salida": "_encargo/r14/verif/recert_verif_r15_salida.json",
+    "salida_sha256": "6323f6e7b97e55bd6e1a222cefa2d957bffe7c3402117d8065eafd3c4981b08a",
+    "script_sha256": "ffd4ae7d79e09423a02e21084a10e7aa8b9602041e0ccb3534357fc190e2aeb6"
+  },
+  "nota_plan_b": "u,v salen de x,z por la rejilla 3,75 m. El detector de imagen del oraculo (luma de SurfaceY, Plan B) no es un satelite independiente.",
+  "rasgos": {
+    "C2": {
+      "k_star": 8,
+      "x_m": 14880.0,
+      "z_m": 13288.125,
+      "u_px": 3968.0,
+      "v_px": 552.5,
+      "d1_m": 0.339996337890625,
+      "tierra_min_m": 1.339996337890625,
+      "kind": "coast_ns",
+      "y_km1": 1.339996337890625,
+      "y_k": 0.9599573016166687,
+      "roi_px": [
+        3960,
+        545,
+        3975,
+        560
+      ],
+      "k_estrella_verif": 8
+    },
+    "V3": {
+      "k_star": 8,
+      "x_m": 13276.875,
+      "z_m": 10560.0,
+      "u_px": 3540.5,
+      "v_px": 1280.0,
+      "d1_m": 0.37989139556884766,
+      "tierra_min_m": 1.3798913955688477,
+      "kind": "coast_ew",
+      "y_km1": 1.3798913955688477,
+      "y_k": 0.8398914337158203,
+      "roi_px": [
+        3533,
+        1272,
+        3548,
+        1287
+      ],
+      "k_estrella_verif": 8
+    }
+  }
+}

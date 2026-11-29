@@ -1,0 +1,45 @@
+{
+  "argv": [
+    "spike",
+    "S-mapa",
+    "--both",
+    "--build",
+    "diag",
+    "--part",
+    "run",
+    "--oracle-commit",
+    "eebb2d6f6e3f6abd44df605f590117705a67a26b",
+    "--pbo",
+    "C:\\dsbx-m1\\smapa_scam_dia_v2\\paquete\\mods\\@DayZSandbox_QA\\Addons\\DayZSandbox_QA.pbo",
+    "--evidence",
+    "C:\\dsbx-m1\\resultados\\smapa_scam_partida_c564cbd_20261128T105452Z\\evidence_smapa",
+    "--server-profile",
+    "C:\\dsbx-m1\\smapa_scam_dia_v2\\paquete\\run_20261128T105452Z\\profiles\\server",
+    "--client-profile",
+    "C:\\dsbx-m1\\smapa_scam_dia_v2\\paquete\\run_20261128T105452Z\\profiles\\client",
+    "--peer-timeout",
+    "600"
+  ],
+  "both": true,
+  "build": "diag",
+  "ended_utc": "2026-11-28T11:09:50Z",
+  "faults": [],
+  "harness": {
+    "git_dirty": false,
+    "git_head": "c564cbd85775a43959266bc1ee82122f284454b4",
+    "platform": "Windows-10-10.0.19045-SP0",
+    "python": "3.14.7"
+  },
+  "id": "S-mapa",
+  "kind": "spike",
+  "params": {
+    "hold_ms": 2000,
+    "lease_ms": 3000,
+    "port": null,
+    "retry_ms": 2000,
+    "seed": 20261026,
+    "ttl_ms": 5000
+  },
+  "schema": "dsbx-qa-manifest/1",
+  "started_utc": "2026-11-28T11:08:37Z"
+}

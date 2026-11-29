@@ -176,6 +176,21 @@ def _strip_enforce_comments(txt: str) -> str:
     return "".join(out)
 
 
+def _extract_seab_body_offline(code: str) -> str:
+    m = re.search(r"float\s+SeaB\s*\(\s*float\s+y\s*\)\s*\{", code)
+    if not m:
+        return ""
+    i = m.end()
+    depth = 1
+    while i < len(code) and depth:
+        if code[i] == "{":
+            depth += 1
+        elif code[i] == "}":
+            depth -= 1
+        i += 1
+    return code[m.end() : i - 1]
+
+
 def _probe_c_problems(txt: str) -> list[str]:
     """Comprueba la sonda Enforce por codigo real, no por menciones en comentarios."""
     code = _strip_enforce_comments(txt)
@@ -197,14 +212,34 @@ def _probe_c_problems(txt: str) -> list[str]:
     ):
         if token not in code:
             problems.append(f"missing_code_token:{token}")
-    if not re.search(r"y\s*<=\s*(DSBX_QA_SEA_CLASS_M|1\.0)", code):
-        problems.append("missing_sea_class_threshold")
+    const_m = re.search(r"static\s+const\s+float\s+DSBX_QA_SEA_CLASS_M\s*=\s*([0-9.]+)\s*;", code)
+    if const_m is None or const_m.group(1) != "1.0":
+        problems.append("sea_class_constant_not_1")
+    seab = _extract_seab_body_offline(code)
+    if not seab:
+        problems.append("missing_seab_body")
+    elif re.search(r"y\s*<=\s*DSBX_QA_SEA_CLASS_M", seab) is None:
+        problems.append("seab_does_not_compare_constant")
+    rest = code.replace(seab, "", 1) if seab else code
+    if re.search(r"y\s*<=\s*1\.0", rest):
+        problems.append("y_le_1_outside_seab")
     if "SurfaceIsSea" in code:
         problems.append("forbidden_token:SurfaceIsSea")
+    if "SurfaceGetSeaLevelMin" in code or "SurfaceGetSeaLevelMax" in code:
+        problems.append("forbidden_token:SurfaceGetSeaLevelMinMax")
+    for line in code.splitlines():
+        if "SurfaceGetSeaLevel" in line and "SurfaceGetSeaLevelMin" not in line and "SurfaceGetSeaLevelMax" not in line:
+            if 'PutNum' not in line or "sea_level_m" not in line:
+                if "float seaLevel = g_Game.SurfaceGetSeaLevel();" in line:
+                    continue
+                problems.append("tide_api_outside_publish")
+                break
     if re.search(r"prom\s*=\s*[^\n]*SurfaceGetSeaLevel", code) or re.search(
         r"prom\s*=\s*[^\n]*seaLevel", code
     ):
         problems.append("tide_in_prom")
+    if re.search(r"yland\s*-\s*t\b", code) or re.search(r"yland\s*-\s*seaLevel", code):
+        problems.append("tide_in_prom_indirect")
     if re.search(r"\bSeaB\s*\([^)]*SurfaceGetSeaLevel", code) or re.search(
         r"\bSeaB\s*\([^)]*seaLevel", code
     ):
@@ -1824,8 +1859,90 @@ def _load_s_mapa_eval_at_commit(rev: str, module_name: str):
     # se les da la copia compatible de la fixture para que acepten las partes
     # sinteticas que no van sobre el puente medido real.
     if _COMPAT_FROZEN_FIXTURE is not None:
-        mod._load_frozen_fixture = lambda: _load_fixture_or_compat(mod.FROZEN_FIXTURE_PATH)
+        def _frozen_hist():
+            return _fixture_sea_level_copy(_load_fixture_or_compat(mod.FROZEN_FIXTURE_PATH), 0.0)
+
+        mod._load_frozen_fixture = _frozen_hist
+    _orig_ev = mod.evaluate
+
+    def _evaluate_hist(part_dir, *args, **kwargs):
+        return _orig_ev(_hist_part_sea0(part_dir), *args, **kwargs)
+
+    mod.evaluate = _evaluate_hist
     return mod
+
+
+def _fixture_sea_level_copy(fx: dict, level: float) -> dict:
+    data = json.loads(json.dumps(fx))
+
+    def _walk(obj):
+        if isinstance(obj, dict):
+            if "sea_level_m" in obj:
+                obj["sea_level_m"] = float(level)
+            for v in obj.values():
+                _walk(v)
+        elif isinstance(obj, list):
+            for v in obj:
+                _walk(v)
+
+    _walk(data)
+    return data
+
+
+def _reclass_samples_sea0(obj):
+    if isinstance(obj, dict):
+        samples = obj.get("samples_256")
+        if isinstance(samples, list):
+            new = []
+            for cell in samples:
+                if isinstance(cell, (list, tuple)) and len(cell) >= 2:
+                    y = float(cell[0])
+                    new.append([y, 1.0 if y <= 0.0 else 0.0])
+                else:
+                    new.append(cell)
+            obj["samples_256"] = new
+        for v in obj.values():
+            _reclass_samples_sea0(v)
+    elif isinstance(obj, list):
+        for v in obj:
+            _reclass_samples_sea0(v)
+
+
+def _hist_part_sea0(part_dir: Path) -> Path:
+    dest = Path(tempfile.mkdtemp(prefix="smapa_hist0_"))
+    shutil.copytree(part_dir, dest, dirs_exist_ok=True)
+    for p in dest.rglob("*"):
+        if not p.is_file():
+            continue
+        if p.suffix == ".json":
+            data = json.loads(p.read_text(encoding="utf-8"))
+            data = _fixture_sea_level_copy(data, 0.0) if isinstance(data, dict) else data
+            if isinstance(data, dict):
+                _reclass_samples_sea0(data)
+            p.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        elif p.suffix == ".jsonl":
+            lines = []
+            for line in p.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                row = json.loads(line)
+                packed = ((row.get("result") or {}).get("read")) if isinstance(row, dict) else None
+                if isinstance(packed, dict):
+                    ncol = list(packed.get("ncol") or [])
+                    if "y_m" in ncol and "sea_b" in ncol:
+                        yi = ncol.index("y_m")
+                        si = ncol.index("sea_b")
+                        ncell = packed.get("ncell") or []
+                        nc = len(ncol)
+                        nrows = int(packed.get("rows") or 0)
+                        for ri in range(nrows):
+                            y = float(ncell[ri * nc + yi])
+                            ncell[ri * nc + si] = 1.0 if y <= 0.0 else 0.0
+                        packed["ncell"] = ncell
+                        row["result"]["read"] = packed
+                lines.append(json.dumps(row, separators=(",", ":")))
+            p.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+    return dest
 
 
 def _hist_rejected_new_sea_level(v: dict) -> bool:
@@ -4975,7 +5092,22 @@ class SMapaOracleOfflineTests(unittest.TestCase):
             if len(path) >= 2 and path[0] == "verification_points" and path[1] == 2:
                 return True
             if len(path) >= 3 and path[0] == "certifying_capture" and path[1] == "patches":
-                return True
+                pid = path[2]
+                if pid in ("C2", "V3"):
+                    return True
+                if pid in ("C1", "C3", "V1", "V2"):
+                    if any(x in ("sea_b", "sea_level_m") for x in path):
+                        return True
+                    if "ncell" in path and isinstance(path[-1], int) and path[-1] % 2 == 1:
+                        return True
+                    if "nv" in path:
+                        return True
+                    if "patch_luma_256" in path or path[-1] == "patch_luma_sha256":
+                        return True
+                    if len(path) >= 5 and path[3] == "samples_256" and path[-1] == 1:
+                        return True
+                    return False
+                return False
             if path[:3] == ("certifying_capture", "surfaces", "P_ROOF"):
                 return True
             if path[:3] == ("certifying_capture", "surfaces", "P_BRIDGE"):
@@ -5926,7 +6058,7 @@ class SMapaOracleOfflineTests(unittest.TestCase):
             self.assertEqual(c3["detail"], "cleanup_count_mismatch:V1:2->1")
 
     def test_r13_01_marea_observada(self) -> None:
-        """r13: la marea observada de hoy (0,741 y 0,766) se acepta con la fixture en 0,0.
+        """r13: la marea observada de hoy (0,741 y 0,766) se acepta con la fixture a 1,0.
 
         Reproduce la partida del 28-nov: la fixture certifica ``sea_level_m`` =
         0,0 (r7) y el motor lee la marea dinamica.  Con el evaluador de

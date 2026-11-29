@@ -376,6 +376,21 @@ def main() -> None:
                 raise SystemExit(f"imagen {pid} no casa: {img} vs {src_uv[2]},{src_uv[3]}")
         if abs(float(det["srv_x_m"]) - float(cx)) > 0.02 or abs(float(det["srv_z_m"]) - float(cz)) > 0.02:
             raise SystemExit(f"mundo {pid} no casa: {det} vs {cx},{cz}")
+        if pid in C2V3:
+            cotejo_path = ROOT / "_encargo" / "r16" / "cotejo_independiente_C2V3.py"
+            import importlib.util
+
+            spec = importlib.util.spec_from_file_location("cotejo_independiente_C2V3", cotejo_path)
+            cotejo = importlib.util.module_from_spec(spec)
+            assert spec.loader is not None
+            spec.loader.exec_module(cotejo)
+            ind = cotejo.derive_c2_v3()["rasgos"][pid]
+            if int(det.get("k_star", -1)) != int(ind["k_star"]):
+                raise SystemExit(f"cotejo k* {pid}: {det.get('k_star')} vs {ind['k_star']}")
+            if abs(float(det["srv_x_m"]) - float(ind["x_m"])) > 0.02 or abs(float(det["srv_z_m"]) - float(ind["z_m"])) > 0.02:
+                raise SystemExit(f"cotejo mundo {pid}: {det} vs {ind['x_m']},{ind['z_m']}")
+            if abs(cu - float(ind["u_px"])) > 1e-4 or abs(cv - float(ind["v_px"])) > 1e-4:
+                raise SystemExit(f"cotejo imagen {pid}: {cu},{cv} vs {ind['u_px']},{ind['v_px']}")
         point = {
             "point_id": pid,
             "feature_kind": kind,

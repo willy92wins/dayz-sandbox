@@ -208,8 +208,8 @@ def _sea_tide_read_ok(val: object, fixture_level: float) -> bool:
 def _tide_step_cap_m(dt_s: float) -> float:
     """Tope de salto de marea para un intervalo ``dt_s`` (r14, C5).
 
-    ``max(TIDE_MAX_STEP_M, TIDE_RATE_M_S * dt_s)``.  Sin dt (None o no finito)
-    se usa solo el piso de 0,05 m.
+    ``max(TIDE_MAX_STEP_M, TIDE_RATE_M_S * dt_s)``.  dt negativo o no finito
+    devuelve NaN (la secuencia se rechaza; no hay suelo de 0,05 m).
     """
     if not math.isfinite(dt_s) or dt_s < 0.0:
         return float("nan")
@@ -223,13 +223,11 @@ def _sea_tide_sequence_ok(
 ) -> bool:
     """La marea de una parte es una sola trayectoria continua y plausible.
 
-    Cada lectura tiene que caer en el rango fisico (o ser el 0,0 heredado de la
-    certificacion de la r7).  El salto entre lecturas consecutivas no puede
-    superar ``_tide_step_cap_m(dt)``, con ``dt`` tomado de ``tick_ms`` de las
-    mismas ops (tiempo de motor ``g_Game.GetTime()``, el campo de tiempo real
-    que ya viaja en el payload de ``map_world_read``).  Sin ticks se aplica el
-    piso de 0,05 m (ops ~0,2 s).  Un salto por encima del tope no es la misma
-    marea y no puede sostener la geometria: INCONCLUSO, nunca FALLA.
+    Cada lectura tiene que caer en el rango fisico [0,5; 1,0].  El salto entre
+    lecturas consecutivas no puede superar ``_tide_step_cap_m(dt)``, con ``dt``
+    tomado de ``tick_ms`` de las mismas ops (tiempo de motor ``g_Game.GetTime()``).
+    Sin ticks se aplica 0,05 m (ops ~0,2 s).  Un salto por encima del tope no es
+    la misma marea y no puede sostener la geometria: INCONCLUSO, nunca FALLA.
     """
     if ticks_ms is not None and len(ticks_ms) != len(readings):
         return False
@@ -1378,11 +1376,13 @@ def _verify_certifying_capture(
 
     luma_range = cert_cap.get("global_luma_range")
     if not isinstance(luma_range, dict):
-        return (None, "unaccredited_fixture")
+        return (None, "invalid_global_luma_range")
     cy_min = luma_range.get("y_min_m")
     cy_max = luma_range.get("y_max_m")
-    if not (_is_finite_num(cy_min) and _is_finite_num(cy_max)) or float(cy_max) - float(cy_min) < 1.0:
-        return (None, "unaccredited_fixture")
+    if not (_is_finite_num(cy_min) and _is_finite_num(cy_max)) or not (float(cy_min) < float(cy_max)):
+        return (None, "invalid_global_luma_range")
+    if float(cy_max) - float(cy_min) < 1.0:
+        return (None, "invalid_global_luma_range")
     cy_min_f = float(cy_min)
     cy_max_f = float(cy_max)
 
@@ -1853,6 +1853,13 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
     # ``_sea_tide_sequence_ok``.
     sea_level_m = float(fixture["sea_level_m"])
     luma_range = cert_cap.get("global_luma_range") if isinstance(cert_cap.get("global_luma_range"), dict) else {}
+    if (
+        not isinstance(luma_range, dict)
+        or not _is_finite_num(luma_range.get("y_min_m"))
+        or not _is_finite_num(luma_range.get("y_max_m"))
+        or not (float(luma_range["y_min_m"]) < float(luma_range["y_max_m"]))
+    ):
+        return _inconclusive("invalid_global_luma_range")
     cy_min_f = float(luma_range["y_min_m"])
     cy_max_f = float(luma_range["y_max_m"])
 

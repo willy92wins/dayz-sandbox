@@ -1,0 +1,238 @@
+﻿diff --git a/DayZSandbox_dev/qa/s_mapa_eval.py b/DayZSandbox_dev/qa/s_mapa_eval.py
+index 10dfec8..4d569da 100644
+--- a/DayZSandbox_dev/qa/s_mapa_eval.py
++++ b/DayZSandbox_dev/qa/s_mapa_eval.py
+@@ -23,7 +23,7 @@ Lee exclusivamente ``<part_dir>/manifest.json`` y ``<part_dir>/samples/``:
+        - ``read.ncol``: ``["y_m", "sea_b"]`` con ``rows == chunk_n``:
+          ``y_m`` es ``g_Game.SurfaceY(x, z)`` [m] en ``float`` canonico sin
+          cuantizacion adicional (N29, N30); ``sea_b`` es ``1.0`` si
+-         ``g_Game.SurfaceIsSea(x, z) || y_m <= sea_level_m``, ``0.0`` en tierra.
++         ``y_m <= 1.0`` (``DSBX_QA_SEA_CLASS_M``), ``0.0`` en tierra.
+      * ``map_feature_locate``:
+        - ``args``: ``sk=["point_id","feature_kind","mode_id"]``,
+          ``nk=["x_min_m","z_min_m","x_max_m","z_max_m"]`` en ``"calibrate"`` y
+@@ -33,7 +33,7 @@ Lee exclusivamente ``<part_dir>/manifest.json`` y ``<part_dir>/samples/``:
+        - ``read.nk``: ``req_x_m`` [m], ``req_z_m`` [m], ``srv_feature_found_b`` (0/1),
+          ``srv_x_m`` [m], ``srv_y_m`` [m], ``srv_z_m`` [m], ``prominence_m`` [m],
+          ``err_xz_m`` [m], ``err_reflected_z_m`` [m], ``tick_ms`` [ms], ``frame``.
+-         Proveniencia: malla 16x16 evaluada con ``SurfaceY`` y ``SurfaceIsSea`` en el
++         Proveniencia: malla 16x16 evaluada con ``SurfaceY`` y ``sea_b = (y <= 1.0)`` en el
+          servidor (centroide de ``M_srv`` con ``y >= y_max - 0.5`` en ``relief_peak`` o
+          punto medio ``k* - 0.5`` en ``coast_ns``/``coast_ew``).
+        - ``read.ncol``: ``["sx_m","sz_m","y_m","sea_b"]`` (``rows == 2`` muestras de
+@@ -120,6 +120,20 @@ SURFACE_IDS = ("P_GROUND", "P_OUT", "P_BRIDGE", "P_ROOF")
+ # z = 15360,0 - 3,75*v sobre un mundo de 15360,0 m.
+ GRID_STEP_M = 3.75
+ WORLD_SIZE_M = 15360.0
++# Marea observada por el motor (``SurfaceGetSeaLevel()``): el brief (adenda del
++# 24-nov) mide ``SurfaceGetSeaLevelMin()`` = 0,5 y ``SurfaceGetSeaLevelMax()`` =
++# 1,0.  Fuera de ese rango la lectura no es la marea del mundo.
++TIDE_MIN_M = 0.5
++TIDE_MAX_M = 1.0
++# Variacion maxima entre dos lecturas consecutivas de la misma parte.  En la
++# partida del 28-nov (r13) las 320 lecturas de ``map_world_read`` van de
++# 0,500004 a 0,999998 y el salto maximo entre ops consecutivas es 0,02515 m
++# (sinusoide de amplitud 0,25 m y periodo ~12,5 s).  0,05 m es casi el doble de
++# ese maximo entre ops ~0,2 s.  r14: el tope se normaliza por dt real
++# ``tick_ms`` (``g_Game.GetTime()``): max(0,05 m, 0,2 m/s * dt_s).  0,2 m/s
++# cubre la marea medida (~0,13 m/s = 0,25 m / (12,5/2) en el flanco).
++TIDE_MAX_STEP_M = 0.05
++TIDE_RATE_M_S = 0.2
+ # Clase contractual de la plantilla (§4.3, D5).  No basta con que la respuesta
+ # repita la clase pedida: el pedido y la observacion tienen que ser esta clase.
+ CONTRACT_CLASS = "Barrel_Green"
+@@ -175,17 +189,81 @@ def _same_num(val: object, ref: float, tol: float) -> bool:
+     return _is_finite_num(val) and abs(float(val) - float(ref)) <= tol
+ 
+ 
+-def _sea_tide_read_ok(val: object, level: float) -> bool:
+-    """La marea leida es un dato observado: con L=1,0 cae en [0,5; 1,0].
++def _sea_tide_read_ok(val: object, fixture_level: float) -> bool:
++    """La marea leida es un dato fisico plausible del motor.
+ 
+-    Con L=0,0 (certificacion de la r7) la lectura tiene que decir 0,0.
++    Acepta la marea observada en vez de exigir el nivel fijo de la fixture:
++    ``SurfaceGetSeaLevel()`` recorre [0,5; 1,0] (``SurfaceGetSeaLevelMin()`` y
++    ``Max()`` medidos, adenda del brief del 24-nov).  El 0,0 de la r7 ya no
++    se admite: C2/V3 recertifican a 1,0.  NaN, infinito, negativos y el resto
++    fuera de rango no pasan.  La coherencia entre lecturas la juzga
++    ``_sea_tide_sequence_ok``.
+     """
+     if not _is_finite_num(val):
+         return False
+     tide = float(val)
+-    if float(level) == 1.0:
+-        return 0.5 <= tide <= 1.0
+-    return abs(tide - 0.0) <= 1e-3
++    return TIDE_MIN_M <= tide <= TIDE_MAX_M
++
++
++def _tide_step_cap_m(dt_s: float) -> float:
++    """Tope de salto de marea para un intervalo ``dt_s`` (r14, C5).
++
++    ``max(TIDE_MAX_STEP_M, TIDE_RATE_M_S * dt_s)``.  Sin dt (None o no finito)
++    se usa solo el piso de 0,05 m.
++    """
++    if not math.isfinite(dt_s) or dt_s < 0.0:
++        return float("nan")
++    return max(TIDE_MAX_STEP_M, TIDE_RATE_M_S * float(dt_s))
++
++
++def _sea_tide_sequence_ok(
++    readings: list[object],
++    fixture_level: float,
++    ticks_ms: list[object] | None = None,
++) -> bool:
++    """La marea de una parte es una sola trayectoria continua y plausible.
++
++    Cada lectura tiene que caer en el rango fisico (o ser el 0,0 heredado de la
++    certificacion de la r7).  El salto entre lecturas consecutivas no puede
++    superar ``_tide_step_cap_m(dt)``, con ``dt`` tomado de ``tick_ms`` de las
++    mismas ops (tiempo de motor ``g_Game.GetTime()``, el campo de tiempo real
++    que ya viaja en el payload de ``map_world_read``).  Sin ticks se aplica el
++    piso de 0,05 m (ops ~0,2 s).  Un salto por encima del tope no es la misma
++    marea y no puede sostener la geometria: INCONCLUSO, nunca FALLA.
++    """
++    if ticks_ms is not None and len(ticks_ms) != len(readings):
++        return False
++    ordered: list[tuple[float | None, object]] = []
++    if ticks_ms is not None:
++        ticks_f: list[float] = []
++        for tval in ticks_ms:
++            if not _is_finite_num(tval):
++                return False
++            ticks_f.append(float(tval))
++        for i in range(1, len(ticks_f)):
++            if ticks_f[i] < ticks_f[i - 1]:
++                return False
++        order = sorted(range(len(readings)), key=lambda i: ticks_f[i])
++        ordered = [(ticks_f[i], readings[i]) for i in order]
++    else:
++        ordered = [(None, val) for val in readings]
++    prev: float | None = None
++    prev_tick: float | None = None
++    for tick, val in ordered:
++        if not _sea_tide_read_ok(val, fixture_level):
++            return False
++        tide = float(val)
++        if prev is not None:
++            if tick is not None and prev_tick is not None:
++                cap = _tide_step_cap_m((tick - prev_tick) / 1000.0)
++                if not math.isfinite(cap) or abs(tide - prev) > cap:
++                    return False
++            else:
++                if abs(tide - prev) > TIDE_MAX_STEP_M:
++                    return False
++        prev = tide
++        prev_tick = tick
++    return True
+ 
+ 
+ def _sea_class_exact(y_m: float, sea_b: float, level: float) -> bool:
+@@ -404,7 +482,7 @@ def locate_world_feature_from_patch(
+     samples_256: list[tuple[float, float]] | list[list[float]],
+     world_roi_m: list[float] | tuple[float, float, float, float],
+     feature_kind: str,
+-    sea_level_m: float = 0.0,
++    sea_level_m: float = 1.0,
+ ) -> dict[str, object] | None:
+     """Reconstruye el rasgo fisico en coordenadas del mundo desde las 256 muestras (§4.2(1), N30)."""
+     if not isinstance(samples_256, list) or len(samples_256) != 256:
+@@ -1271,9 +1349,9 @@ def _verify_certifying_capture(
+             return (None, "unaccredited_fixture")
+ 
+     # Vinculacion con el mundo e imagen.  El nivel que clasifica el mar es el
+-    # ``sea_level_m`` de la fixture (enmienda del mar, 24-nov): vale 1,0 (el
+-    # contrato) o 0,0 (la certificacion de la r7) y tiene que ser el mismo en
+-    # la fixture, su acreditacion, la captura y la procedencia.
++    # ``sea_level_m`` de la fixture (enmienda del mar, 24-nov): vale 1,0 y
++    # tiene que ser el mismo en la fixture, su acreditacion, la captura y la
++    # procedencia.  El 0,0 de la r7 ya no se admite.
+     for key, exp_val in (
+         ("world_name", "chernarusplus"),
+         ("world_size_m", 15360.0),
+@@ -1290,7 +1368,7 @@ def _verify_certifying_capture(
+             return (None, "unaccredited_fixture")
+ 
+     sea_level_raw = fixture.get("sea_level_m")
+-    if not _is_finite_num(sea_level_raw) or float(sea_level_raw) not in (0.0, 1.0):
++    if not _is_finite_num(sea_level_raw) or float(sea_level_raw) != 1.0:
+         return (None, "unaccredited_fixture")
+     sea_level_m = float(sea_level_raw)
+     for source in (accred, cert_cap, provenance):
+@@ -1768,8 +1846,15 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
+     if cert_err is not None or reconstructed_certified is None:
+         return _inconclusive(cert_err or "unaccredited_fixture")
+ 
+-    # Enmienda del mar (24-nov): el nivel que clasifica es el de la fixture.
++    # Enmienda del mar (24-nov): el nivel que clasifica ``sea_b`` y reconstruye
++    # el rasgo certificado es el de la fixture, no la marea viva.  La fixture
++    # congela con que nivel se certificaron sus ``sea_b`` y sus coordenadas; la
++    # marea observada de cada lectura se valida aparte, en
++    # ``_sea_tide_sequence_ok``.
+     sea_level_m = float(fixture["sea_level_m"])
++    luma_range = cert_cap.get("global_luma_range") if isinstance(cert_cap.get("global_luma_range"), dict) else {}
++    cy_min_f = float(luma_range["y_min_m"])
++    cy_max_f = float(luma_range["y_max_m"])
+ 
+     ops, ops_err = _extract_complete_ops(bridge_rows, build, expected_stamp)
+     if ops_err is not None:
+@@ -1924,6 +2009,8 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
+     grid_samples: dict[tuple[int, int], tuple[float, float]] = {}
+     patch_samples: dict[tuple[int, int, int], tuple[float, float]] = {}
+     land_heights: list[float] = []
++    tide_reads: list[object] = []
++    tide_ticks_ms: list[object] = []
+ 
+     for idx_g, oid in enumerate(grid_op_ids):
+         op = ops.get(oid)
+@@ -1943,8 +2030,8 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
+                 return _inconclusive("missing_world_read_scalars")
+         if abs(float(u_read["num"]["world_size_m"]) - 15360.0) > 1e-3:
+             return _inconclusive("world_geometry_mismatch")
+-        if not _sea_tide_read_ok(u_read["num"].get("sea_level_m"), sea_level_m):
+-            return _inconclusive("world_geometry_mismatch")
++        tide_reads.append(u_read["num"].get("sea_level_m"))
++        tide_ticks_ms.append(u_read["num"].get("tick_ms"))
+ 
+         r_glob = idx_g // 4
+         c_chunk = (idx_g % 4) * 8
+@@ -1995,8 +2082,8 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
+                 return _inconclusive("missing_world_read_scalars")
+         if abs(float(u_read["num"]["world_size_m"]) - 15360.0) > 1e-3:
+             return _inconclusive("world_geometry_mismatch")
+-        if not _sea_tide_read_ok(u_read["num"].get("sea_level_m"), sea_level_m):
+-            return _inconclusive("world_geometry_mismatch")
++        tide_reads.append(u_read["num"].get("sea_level_m"))
++        tide_ticks_ms.append(u_read["num"].get("tick_ms"))
+ 
+         p_idx = idx_p // 32
+         rem = idx_p % 32
+@@ -2032,6 +2119,9 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
+             if sb == 0.0:
+                 land_heights.append(yv)
+ 
++    if not _sea_tide_sequence_ok(tide_reads, sea_level_m, tide_ticks_ms):
++        return _inconclusive("world_geometry_mismatch")
++
+     if len(grid_samples) != 1024 or len(patch_samples) != 1536:
+         return _inconclusive("incomplete_world_read_samples")
+ 
+@@ -2257,7 +2347,7 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
+                 line_ba = bytearray(4096)
+                 for c_g in range(32):
+                     yv, sb = grid_samples[(r_g, c_g)]
+-                    l_val = quantize_luma(yv, sb, y_min_obs, y_max_obs)
++                    l_val = quantize_luma(yv, sb, cy_min_f, cy_max_f)
+                     c_start = c_g * 128
+                     line_ba[c_start : c_start + 128] = bytes([l_val]) * 128
+                 bg_rows_bytes.append(bytes(line_ba))
+@@ -2269,7 +2359,7 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
+                     row_target = rec_rows[v0 + r_l]
+                     for c_l in range(16):
+                         yv, sb = patch_samples[(p_idx, r_l, c_l)]
+-                        row_target[u0 + c_l] = quantize_luma(yv, sb, y_min_obs, y_max_obs)
++                        row_target[u0 + c_l] = quantize_luma(yv, sb, cy_min_f, cy_max_f)
+ 
+             mismatch_px = 0
+             max_abs_err = 0

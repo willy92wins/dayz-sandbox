@@ -49,7 +49,7 @@ def _load_fixture():
 
 
 class MapFakeExt(FakeExt):
-    def __init__(self):
+    def __init__(self, legacy_sea: bool = False):
         super().__init__()
         self.peer = None
         self.jobs = None
@@ -59,6 +59,7 @@ class MapFakeExt(FakeExt):
         self.objects = {}
         self._next_ref = 1
         self._seen = {}
+        self.legacy_sea = bool(legacy_sea)
         self._fx = _load_fixture()
         self._patches = []
         self._surfaces = {}
@@ -102,7 +103,11 @@ class MapFakeExt(FakeExt):
         return TIDE_MEAN_M + TIDE_AMP_M * math.sin(2.0 * math.pi * t_s / TIDE_PERIOD_S)
 
     def _sea_b(self, y):
-        return 1.0 if float(y) <= SEA_CLASS_M else 0.0
+        yv = float(y)
+        if self.legacy_sea:
+            surface_is_sea = yv <= 0.0
+            return 1.0 if (surface_is_sea or yv <= float(self._tide_m())) else 0.0
+        return 1.0 if yv <= SEA_CLASS_M else 0.0
 
     def _sample(self, x, z):
         for sid, s in self._surfaces.items():
