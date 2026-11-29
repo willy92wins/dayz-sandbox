@@ -266,6 +266,25 @@ class SMapaImplR3Tests(unittest.TestCase):
             self.assertEqual(int(v.get("exit_code") or 0), 2, v)
             self.assertIn("invalid_sea_classification", v.get("reasons") or [])
 
+    def test_f_post_census_is_deferred_to_next_frame(self) -> None:
+        """El censo posterior ocurre en OnTick, no en el frame del borrado."""
+        code = _strip_c_comments(MAP_C.read_text(encoding="utf-8"))
+        self.assertNotIn("m_Probe.m_Frame + 1", code)
+        tick_at = code.index("override void OnTick(")
+        tick_end = code.index("override void OnJobEnd(", tick_at)
+        on_tick = code[tick_at:tick_end]
+        self.assertIn("m_PostPending", on_tick)
+        self.assertIn("GetObjectsAtPosition", on_tick)
+        place_at = code.index("void DoPlaceGround(")
+        place = code[place_at:]
+        self.assertIn("m_PostCensusPos = censusPos;", place)
+        self.assertIn("m_Probe.m_JobActive = true;", place)
+        guard_at = place.index("if (delFrame > 0)")
+        post_at = place.index("GetObjectsAtPosition(censusPos, 2.0, postObjs")
+        self.assertLess(guard_at, post_at)
+        self.assertIn("m_PostPending = true;", place[guard_at:post_at])
+        self.assertIn("return;", place[guard_at:post_at])
+
     def test_d_d1_float32_edge(self) -> None:
         y32 = struct.unpack("<f", struct.pack("<f", 1.2))[0]
         d32 = y32 - 1.0

@@ -4651,6 +4651,102 @@ class SMapaOracleOfflineTests(unittest.TestCase):
             self.assertEqual(c3l["status"], "missing")
             self.assertEqual(c3l["detail"], "cleanup_identity_unproven:V1")
 
+    def _fake_place_v3(self, tmp: Path, name: str, *, same_frame: bool) -> dict:
+        """Deja que el fake ejecute V3 y devuelve su payload de resultado."""
+        with mock.patch.object(
+            fake_ext_map,
+            "create_ext",
+            lambda peer, jobs: fake_ext_map.MapFakeExt(same_frame_census=same_frame),
+        ):
+            peer, now = self._e1_peer(tmp, name)
+        ext = next(e for e in peer.exts if isinstance(e, fake_ext_map.MapFakeExt))
+        try:
+            # La corrida real trae own_ref 2 con el censo previo vacio.
+            ext._next_ref = 2
+            bucket: list[dict] = []
+            peer._start_op(
+                {
+                    "args": wire.pack_payload(
+                        scalars_str={"point_id": "V3", "class_id": "Barrel_Green"},
+                        scalars_num={"req_x_m": 13276.875, "req_z_m": 10560.0},
+                    ),
+                    "inst": peer.inst,
+                    "issued_ms": now[0],
+                    "op_id": name,
+                    "ttl_ms": 5000,
+                    "verb": "map_place_ground",
+                },
+                now[0],
+                time.monotonic(),
+                bucket,
+            )
+            self.assertEqual(len(bucket), 1, bucket)
+            self.assertEqual(bucket[0]["status"], "done", bucket[0])
+            return wire.unpack_payload(bucket[0]["read"])
+        finally:
+            peer.shutdown()
+
+    def test_fix1_v3_census_signature_matches_real_run(self) -> None:
+        """T3: el censo en el mismo frame reproduce la FALLA real; el diferido pasa."""
+        fx = s_mapa_eval._load_frozen_fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            u_legacy = self._fake_place_v3(base, "v3_legacy", same_frame=True)
+            self.assertEqual(u_legacy["str"].get("decision_id"), "placed")
+            self.assertEqual(u_legacy["num"]["own_ref_n"], 2.0)
+            self.assertEqual(u_legacy["num"]["pre_count_n"], 0.0)
+            self.assertEqual(u_legacy["num"]["post_count_n"], 1.0)
+            self.assertEqual(
+                u_legacy["num"]["post_frame_n"],
+                u_legacy["num"]["delete_frame_n"] + 1.0,
+            )
+            self.assertIn(
+                {"id_n": 2.0, "ref_n": 2.0, "phase_s": "post"}, u_legacy["rows"]
+            )
+
+            pbad = base / "v3_same_frame"
+            _build_synthetic_part(
+                pbad, git_head=self.real_git_head, probe_stamp=self.real_probe_stamp, custom_fixture=fx
+            )
+
+            def _apply(u: dict, src: dict) -> None:
+                for key in (
+                    "pre_count_n",
+                    "post_count_n",
+                    "own_ref_n",
+                    "delete_frame_n",
+                    "post_frame_n",
+                    "census_ids_b",
+                ):
+                    u["num"][key] = src["num"][key]
+                u["rows"] = [dict(r) for r in src["rows"]]
+
+            self._edit_place_read(pbad, "V3", lambda u: _apply(u, u_legacy))
+            vbad = s_mapa_eval.evaluate(pbad, repo_root=REPO_ROOT)
+            self.assertEqual(int(vbad["exit_code"]), 1, vbad)
+            c3 = next(c for c in vbad["checks"] if c["id"] == "MAP-03")
+            self.assertEqual(c3["status"], "fail")
+            self.assertEqual(c3["detail"], "cleanup_own_object_remains:V3:2")
+
+            u_fixed = self._fake_place_v3(base, "v3_deferred", same_frame=False)
+            self.assertEqual(u_fixed["num"]["pre_count_n"], 0.0)
+            self.assertEqual(u_fixed["num"]["post_count_n"], 0.0)
+            self.assertEqual(
+                u_fixed["num"]["post_frame_n"],
+                u_fixed["num"]["delete_frame_n"] + 1.0,
+            )
+            self.assertEqual(u_fixed["rows"], [])
+
+            pok = base / "v3_deferred"
+            _build_synthetic_part(
+                pok, git_head=self.real_git_head, probe_stamp=self.real_probe_stamp, custom_fixture=fx
+            )
+            self._edit_place_read(pok, "V3", lambda u: _apply(u, u_fixed))
+            vok = s_mapa_eval.evaluate(pok, repo_root=REPO_ROOT)
+            self.assertEqual(int(vok["exit_code"]), 0, vok)
+            c3ok = next(c for c in vok["checks"] if c["id"] == "MAP-03")
+            self.assertEqual(c3ok["status"], "pass", c3ok)
+
     def test_r6_05_booleans_and_pground_request(self) -> None:
         """Punto 5: ray_hit_b booleano, hit_class coherente y P_GROUND pedida por la orden."""
         old_eval = _load_s_mapa_eval_at_commit("d92f798", "s_mapa_eval_old_r6_05")

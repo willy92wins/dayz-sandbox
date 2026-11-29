@@ -9,6 +9,12 @@ class DSBX_QA_X_Map : DSBX_QA_Ext
 	ref array<int> m_LiveRefs;
 	ref array<Object> m_SeenObjs;
 	ref array<int> m_SeenRefs;
+	// Censo posterior diferido: el motor aplica ObjectDelete al cerrar el frame,
+	// asi que la consulta del frame siguiente es la unica que puede acreditar la
+	// limpieza.  Se conserva el resultado a medias y se completa en OnTick.
+	bool m_PostPending;
+	ref DSBX_QA_Result m_PostRes;
+	vector m_PostCensusPos;
 
 	void DSBX_QA_X_Map()
 	{
@@ -19,6 +25,9 @@ class DSBX_QA_X_Map : DSBX_QA_Ext
 		m_LiveRefs = new array<int>();
 		m_SeenObjs = new array<Object>();
 		m_SeenRefs = new array<int>();
+		m_PostPending = false;
+		m_PostRes = null;
+		m_PostCensusPos = Vector(0, 0, 0);
 	}
 
 	override void Init(DSBX_QA_Probe probe)
@@ -62,6 +71,32 @@ class DSBX_QA_X_Map : DSBX_QA_Ext
 
 	override void OnTick(float timeslice)
 	{
+		if (!m_PostPending)
+		{
+			return;
+		}
+		m_PostPending = false;
+		DSBX_QA_Result res = m_PostRes;
+		m_PostRes = null;
+		if (!res)
+		{
+			return;
+		}
+		if (!m_Probe)
+		{
+			return;
+		}
+		array<Object> postObjs = new array<Object>();
+		array<CargoBase> postCargo = new array<CargoBase>();
+		g_Game.GetObjectsAtPosition(m_PostCensusPos, 2.0, postObjs, postCargo);
+		PutNum(res.read, "post_count_n", postObjs.Count());
+		PutNum(res.read, "post_frame_n", m_Probe.m_Frame);
+		FillCensus(res.read, postObjs, "post");
+		res.status = "done";
+		res.reason = "";
+		res.done_ms = g_Game.GetTime();
+		res.frame_done = m_Probe.m_Frame;
+		m_Probe.FinishJob(res);
 	}
 
 	override void OnJobEnd(string job_id, string state, string reason)
@@ -74,6 +109,8 @@ class DSBX_QA_X_Map : DSBX_QA_Ext
 
 	override void OnShutdown()
 	{
+		m_PostPending = false;
+		m_PostRes = null;
 		WipeLive();
 	}
 
@@ -862,9 +899,6 @@ class DSBX_QA_X_Map : DSBX_QA_Ext
 			decision = "placed";
 		}
 		WipeLive();
-		postFrame = m_Probe.m_Frame + 1;
-		g_Game.GetObjectsAtPosition(censusPos, 2.0, postObjs, postCargo);
-		postCount = postObjs.Count();
 		MarkPayload(res.read);
 		PutStr(res.read, "point_id", pointId);
 		PutStr(res.read, "decision_id", decision);
@@ -887,17 +921,33 @@ class DSBX_QA_X_Map : DSBX_QA_Ext
 		PutNum(res.read, "bbox_max_y_m", bboxMax[1]);
 		PutNum(res.read, "obs_surf_y_m", obsSurfY);
 		PutNum(res.read, "pre_count_n", preCount);
-		PutNum(res.read, "post_count_n", postCount);
 		PutNum(res.read, "tick_ms", g_Game.GetTime());
 		PutNum(res.read, "frame", m_Probe.m_Frame);
 		PutNum(res.read, "own_ref_n", ownRef);
 		PutNum(res.read, "delete_frame_n", delFrame);
-		PutNum(res.read, "post_frame_n", postFrame);
 		PutNum(res.read, "census_ids_b", m_CensusIdsB);
 		res.read.ncol.Insert("id_n");
 		res.read.ncol.Insert("ref_n");
 		res.read.scol.Insert("phase_s");
 		FillCensus(res.read, preObjs, "pre");
+		if (delFrame > 0)
+		{
+			// Creo y borro en este frame: el censo posterior solo es honesto en
+			// el frame siguiente, cuando el motor ya aplico el borrado.
+			m_PostPending = true;
+			m_PostRes = res;
+			m_PostCensusPos = censusPos;
+			if (m_Probe)
+			{
+				m_Probe.m_JobActive = true;
+			}
+			return;
+		}
+		postFrame = m_Probe.m_Frame;
+		g_Game.GetObjectsAtPosition(censusPos, 2.0, postObjs, postCargo);
+		postCount = postObjs.Count();
+		PutNum(res.read, "post_count_n", postCount);
+		PutNum(res.read, "post_frame_n", postFrame);
 		FillCensus(res.read, postObjs, "post");
 		res.status = "done";
 		res.reason = "";

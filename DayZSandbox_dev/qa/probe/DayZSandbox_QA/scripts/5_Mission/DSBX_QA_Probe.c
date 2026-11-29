@@ -1755,6 +1755,10 @@ class DSBX_QA_Probe : Managed
 				{
 					DSBX_QA_Result resExt = MakeResult(op, "done", "", recvMs, frameRecv);
 					ext.OnStartOp(op, args, resExt);
+					if (m_JobActive)
+					{
+						return;
+					}
 					resExt.done_ms = NowMs();
 					resExt.frame_done = m_Frame;
 					FinishInstant(resExt);

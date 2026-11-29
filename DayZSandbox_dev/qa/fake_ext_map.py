@@ -50,7 +50,7 @@ def _load_fixture():
 
 
 class MapFakeExt(FakeExt):
-    def __init__(self, legacy_sea: bool = False):
+    def __init__(self, legacy_sea: bool = False, same_frame_census: bool = False):
         super().__init__()
         self.peer = None
         self.jobs = None
@@ -61,6 +61,12 @@ class MapFakeExt(FakeExt):
         self._next_ref = 1
         self._seen = {}
         self.legacy_sea = bool(legacy_sea)
+        # Modelo fiel del motor: ObjectDelete se aplica al cerrar el frame, asi
+        # que el censo del mismo frame aun ve el objeto propio.  El modo legacy
+        # reproduce la sonda b473de4 (censo en el mismo frame y post_frame_n
+        # declarado +1) para que el veredicto offline coincida con la partida.
+        self.same_frame_census = bool(same_frame_census)
+        self._pending_del = []
         self._fx = _load_fixture()
         self._patches = []
         self._surfaces = {}
@@ -92,6 +98,17 @@ class MapFakeExt(FakeExt):
         if self.objects:
             self.cleanup_n += 1
         self.objects.clear()
+        self._pending_del = []
+
+    def _apply_pending_deletes(self):
+        for ref in self._pending_del:
+            self.objects.pop(ref, None)
+        self._pending_del = []
+
+    def _advance_frame(self):
+        if self.peer is not None:
+            self.peer.frame += 1
+        self._apply_pending_deletes()
 
     def _tick_ms(self):
         return float(self.peer.local_ms()) if self.peer else 0.0
@@ -385,6 +402,7 @@ class MapFakeExt(FakeExt):
             return ("rejected", "bad_args", wire.empty_payload())
         req_x = float(nm["req_x_m"])
         req_z = float(nm["req_z_m"])
+        frame0 = int(self._frame())
         seq_pre = self.m_SpawnSeqN
         fault = op.get("qa_fault") or ""
         out_map = req_x < 0.0 or req_x > WORLD_SIZE or req_z < 0.0 or req_z > WORLD_SIZE
@@ -410,7 +428,7 @@ class MapFakeExt(FakeExt):
                 do_spawn = True
         else:
             do_spawn = True
-        census_pre = list(self.objects.values())
+        census_pre = sorted(self.objects.items())
         pre_count = len(census_pre)
         obs_class = ""
         ent_id = 0
@@ -435,26 +453,35 @@ class MapFakeExt(FakeExt):
             obs_y = terrain_y - bbox_min
             obs_surf = terrain_y
             self.objects[own_ref] = {"class_id": class_id, "x": obs_x, "z": obs_z}
-            if self.peer is not None:
-                self.peer.frame += 1
             del_frame = int(self._frame())
-            self.objects.pop(own_ref, None)
+            self._pending_del.append(own_ref)
             self.cleanup_n += 1
             if reason == "":
                 decision = "placed"
         else:
             self.cleanup_n += 1
             self.objects.clear()
-        if self.peer is not None:
-            self.peer.frame += 1
-        post_frame = int(self._frame())
-        census_post = list(self.objects.values())
+            self._pending_del = []
+        spawned = bool(do_spawn)
+        if spawned and not self.same_frame_census and self.peer is not None:
+            # El censo posterior se toma en el frame siguiente, despues de que el
+            # motor aplique el borrado diferido.
+            self._advance_frame()
+            post_frame = int(self._frame())
+        elif spawned:
+            # Legacy b473de4: se declara un frame posterior pero se consulta ya.
+            post_frame = del_frame + 1
+        else:
+            post_frame = int(self._frame())
+        census_post = sorted(self.objects.items())
         post_count = len(census_post)
         rows = []
-        for i, _ent in enumerate(census_pre):
-            rows.append({"id_n": 0.0, "ref_n": float(i + 1), "phase_s": "pre"})
-        for i, _ent in enumerate(census_post):
-            rows.append({"id_n": 0.0, "ref_n": float(100 + i + 1), "phase_s": "post"})
+        for ref, _ent in census_pre:
+            rows.append({"id_n": float(ref), "ref_n": float(ref), "phase_s": "pre"})
+        for ref, _ent in census_post:
+            rows.append({"id_n": float(ref), "ref_n": float(ref), "phase_s": "post"})
+        if self._pending_del:
+            self._apply_pending_deletes()
         payload = wire.pack_payload(
             scalars_str={
                 "point_id": _clip32(point_id),
@@ -482,7 +509,7 @@ class MapFakeExt(FakeExt):
                 "pre_count_n": float(pre_count),
                 "post_count_n": float(post_count),
                 "tick_ms": self._tick_ms(),
-                "frame": self._frame(),
+                "frame": float(frame0),
                 "own_ref_n": float(own_ref),
                 "delete_frame_n": float(del_frame),
                 "post_frame_n": float(post_frame),
