@@ -4738,6 +4738,62 @@ class SMapaOracleOfflineTests(unittest.TestCase):
         )
         return bucket
 
+    @staticmethod
+    def _fake_peer_without_ext_wait_barrier():
+        """Carga fake_peer.py sin la barrera `frame < read_frame` de ext_wait."""
+        src_path = QA_DIR / "fake_peer.py"
+        src = src_path.read_text(encoding="utf-8")
+        barrier = (
+            '            if job["phase"] == "ext_wait":\n'
+            '                if self.frame < job["read_frame"]:\n'
+            "                    still.append(job)\n"
+            "                    continue\n"
+            "                if not self._finish_ext_job(job):\n"
+            "                    still.append(job)\n"
+            "                continue\n"
+        )
+        if barrier not in src:
+            raise AssertionError("no esta la barrera ext_wait en fake_peer.py")
+        mutated = src.replace(barrier, "", 1)
+        mod = types.ModuleType("fake_peer_no_ext_wait_barrier")
+        mod.__file__ = str(src_path)
+        sys.modules[mod.__name__] = mod
+        exec(compile(mutated, str(src_path), "exec"), mod.__dict__)
+        return mod
+
+    @staticmethod
+    def _e1_peer_from_module(module, tmp: Path, name: str):
+        cfg = tmp / f"{name}.json"
+        cfg.write_bytes(b'{"key":"k","retry_ms":200,"url":"http://127.0.0.1:9/"}\n')
+        now = [1000.0]
+        peer = module.Peer(
+            str(cfg), "server", 0, 60.0, None, clock_ms_fn=lambda: now[0]
+        )
+        peer.lease_ms = 60.0
+        peer.hello_ok = True
+        peer.last_ok_ms = now[0]
+        return peer, now
+
+    def test_fix1b_ext_wait_barrier_removal_goes_red_after_ttl(self) -> None:
+        """T4 (b): con monotonic +60 s, quitar la barrera ext_wait entrega expired."""
+        mut = self._fake_peer_without_ext_wait_barrier()
+        with tempfile.TemporaryDirectory() as tmp:
+            peer, now = self._e1_peer_from_module(mut, Path(tmp), "defer_no_barrier")
+            ext = next(e for e in peer.exts if isinstance(e, fake_ext_map.MapFakeExt))
+            ext._next_ref = 2
+            try:
+                bucket = self._start_v3_deferred(peer, now, "v3-no-barrier")
+                self.assertEqual(bucket, [])
+                self.assertEqual(len(peer.jobs), 1)
+                base_mono = time.monotonic()
+                with mock.patch("fake_peer.time.monotonic", lambda: base_mono + 60.0):
+                    peer.advance_frame()
+                self.assertEqual(len(bucket), 1, bucket)
+                self.assertEqual(bucket[0]["status"], "rejected", bucket[0])
+                self.assertEqual(bucket[0]["reason"], "expired", bucket[0])
+            finally:
+                peer.shutdown()
+
     def test_fix1b_deferred_result_waits_for_frame_and_readonly_ops(self) -> None:
         """T4: (a) normal, (b) lease/stop/timeout con respuesta pendiente."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -4785,13 +4841,13 @@ class SMapaOracleOfflineTests(unittest.TestCase):
                 self.assertEqual(stop_bucket[0]["reason"], "unknown_job")
                 self.assertEqual(len(peer.jobs), 1)
 
-                # (b) timeout: el reloj pasa de sobra el ttl mientras la
+                # (b) timeout: time.monotonic pasa de sobra el ttl mientras la
                 # respuesta esta pendiente; el ttl solo se aplico al admitir,
                 # asi que no se convierte en expired y el censo llega al frame.
-                now[0] += 60000.0
-                peer.last_ok_ms = now[0]
-                self.assertEqual(bucket, [], "sin avance de frame sigue pendiente")
-                peer.advance_frame()
+                base_mono = time.monotonic()
+                with mock.patch("fake_peer.time.monotonic", lambda: base_mono + 60.0):
+                    self.assertEqual(bucket, [], "sin avance de frame sigue pendiente")
+                    peer.advance_frame()
                 self.assertEqual(len(bucket), 1, "un unico resultado")
                 self.assertEqual(bucket[0]["status"], "done", bucket[0])
                 u = wire.unpack_payload(bucket[0]["read"])

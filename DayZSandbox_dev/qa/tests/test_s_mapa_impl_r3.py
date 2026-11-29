@@ -52,6 +52,46 @@ def _method_body(code: str, name: str) -> str:
     return code[m.end() : i - 1]
 
 
+def _typed_method_body(code: str, name: str) -> str:
+    m = re.search(
+        r"\b(?:void|bool|int|float|string)\s+" + re.escape(name) + r"\s*\([^)]*\)\s*\{",
+        code,
+    )
+    if not m:
+        return ""
+    return _brace_block(code, m.end() - 1)
+
+
+def _brace_block(code: str, open_idx: int) -> str:
+    i = open_idx + 1
+    depth = 1
+    while i < len(code) and depth:
+        if code[i] == "{":
+            depth += 1
+        elif code[i] == "}":
+            depth -= 1
+        i += 1
+    return code[open_idx + 1 : i - 1]
+
+
+def _ext_terminal_problems(probe_code: str) -> list[str]:
+    """Cierre terminal de la continuacion: FinishJob unico y aborto consume indice."""
+    p = _strip_c_comments(probe_code)
+    problems: list[str] = []
+    finish = _typed_method_body(p, "FinishExtJob")
+    if not finish or finish.count("FinishJob(") != 1:
+        problems.append("finish_ext_job_calls_finishjob_once")
+    abort = _typed_method_body(p, "AbortExtJob")
+    branch_m = re.search(r"if\s*\(\s*!op\s*\)\s*\{", abort)
+    if branch_m is None:
+        problems.append("abort_noop_branch_missing")
+    else:
+        branch = _brace_block(abort, branch_m.end() - 1)
+        if re.search(r"m_OpIndex\s*=\s*m_OpIndex\s*\+\s*1", branch) is None:
+            problems.append("abort_noop_consumes_index")
+    return sorted(problems)
+
+
 def _continuation_problems(map_code: str, probe_code: str) -> list[str]:
     """Invariantes de la continuacion con propietario (fix1b T2/T3/T4)."""
     m = _strip_c_comments(map_code)
@@ -434,6 +474,32 @@ class SMapaImplR3Tests(unittest.TestCase):
         self.assertIn(
             "parent_dispatcher_restored", _continuation_problems(map_src, restored)
         )
+
+    def test_f2_probe_abort_consumes_index_and_finish_once(self) -> None:
+        """P2: FinishExtJob cierra una sola vez y el aborto sin op consume el indice."""
+        probe_src = PROBE_C.read_text(encoding="utf-8")
+        self.assertEqual(_ext_terminal_problems(probe_src), [])
+
+        twice = probe_src.replace(
+            "FinishJob(res);\n\t\treturn true;",
+            "FinishJob(res);\n\t\tFinishJob(res);\n\t\treturn true;",
+            1,
+        )
+        self.assertNotEqual(twice, probe_src)
+        self.assertIn(
+            "finish_ext_job_calls_finishjob_once", _ext_terminal_problems(twice)
+        )
+
+        no_index = probe_src.replace(
+            "if (m_Ops && m_OpIndex < m_Ops.Count())\n"
+            "\t\t\t{\n"
+            "\t\t\t\tm_OpIndex = m_OpIndex + 1;\n"
+            "\t\t\t}\n",
+            "",
+            1,
+        )
+        self.assertNotEqual(no_index, probe_src)
+        self.assertIn("abort_noop_consumes_index", _ext_terminal_problems(no_index))
 
     def test_d_d1_float32_edge(self) -> None:
         y32 = struct.unpack("<f", struct.pack("<f", 1.2))[0]

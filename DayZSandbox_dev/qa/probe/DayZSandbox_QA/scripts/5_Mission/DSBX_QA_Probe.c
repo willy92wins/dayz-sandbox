@@ -1380,6 +1380,11 @@ class DSBX_QA_Probe : Managed
 		if (!op)
 		{
 			// Sin op no hay orden a la que responder: solo se libera el slot.
+			// Consumir el indice como FinishJob evita re-ejecutar StartOp.
+			if (m_Ops && m_OpIndex < m_Ops.Count())
+			{
+				m_OpIndex = m_OpIndex + 1;
+			}
 			m_JobActive = false;
 			m_JobExtOwned = false;
 			m_JobExtWait = false;
