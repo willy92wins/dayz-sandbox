@@ -33,6 +33,8 @@ DPI_PROCESS_PER_MONITOR_AWARE = 2
 SCAM_S0_PRECONFIRM_MAX_AGE_S = 30 * 60
 SCAM_S0_PRECONFIRM_ORIGEN = "confirmar_scam_s0.ps1"
 SCAM_S0_SKIP_ENV = "DSBX_QA_SCAM_S0_SKIP"
+# Margen tras path_hold para que el probe vuelva al long-poll antes del stop.
+_STOP_SETTLE_S = 0.30
 
 # Codigos de scan DirectInput (en orden de KeyCode usado por S-cam).
 _DIK_SCANCODES = {
@@ -275,13 +277,158 @@ def find_dayz_window(title_substring: str = "DayZ"):
     return found[0][1]
 
 
+def _is_window_foreground(hwnd) -> bool:
+    """True si hwnd es la ventana en primer plano."""
+    if not hasattr(ctypes, "windll") or not hwnd:
+        return False
+    try:
+        return int(ctypes.windll.user32.GetForegroundWindow()) == int(hwnd)
+    except OSError:
+        return False
+
+
+def focus_window(hwnd) -> bool:
+    """Restaura y trae hwnd al frente; True si quedo en primer plano.
+
+    Sin foco el cliente DayZ no integra el teclado de free-cam (input_frames
+    queda en 0) y la captura BitBlt de pantalla puede devolver el escritorio
+    si la ventana no es visible.
+    """
+    ensure_process_dpi_aware()
+    if not hasattr(ctypes, "windll") or not hwnd:
+        return False
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    try:
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        else:
+            user32.ShowWindow(hwnd, 5)  # SW_SHOW
+        user32.AllowSetForegroundWindow(-1)  # ASFW_ANY
+        my_tid = int(kernel32.GetCurrentThreadId())
+        fg = int(user32.GetForegroundWindow())
+        fg_tid = int(user32.GetWindowThreadProcessId(fg, None)) if fg else 0
+        attached = False
+        if fg_tid and fg_tid != my_tid:
+            attached = bool(user32.AttachThreadInput(my_tid, fg_tid, True))
+        user32.BringWindowToTop(hwnd)
+        user32.SetForegroundWindow(hwnd)
+        user32.SetFocus(hwnd)
+        if attached:
+            user32.AttachThreadInput(my_tid, fg_tid, False)
+    except OSError:
+        return False
+    return _is_window_foreground(hwnd)
+
+
+def focus_dayz_window(title_substring: str = "DayZ"):
+    """Enfoca la ventana del cliente DayZ; devuelve su HWND o None."""
+    hwnd = find_dayz_window(title_substring)
+    if not hwnd:
+        return None
+    if not _is_window_foreground(hwnd):
+        focus_window(hwnd)
+    return hwnd
+
+
+class _BITMAPINFOHEADER(ctypes.Structure):
+    _fields_ = [
+        ("biSize", wintypes.DWORD),
+        ("biWidth", wintypes.LONG),
+        ("biHeight", wintypes.LONG),
+        ("biPlanes", wintypes.WORD),
+        ("biBitCount", wintypes.WORD),
+        ("biCompression", wintypes.DWORD),
+        ("biSizeImage", wintypes.DWORD),
+        ("biXPelsPerMeter", wintypes.LONG),
+        ("biYPelsPerMeter", wintypes.LONG),
+        ("biClrUsed", wintypes.DWORD),
+        ("biClrImportant", wintypes.DWORD),
+    ]
+
+
+def _bgr_from_dib(gdi32, mem_dc, hbmp, w, h) -> bytes:
+    """Lee el bitmap seleccionado en mem_dc como BGR 24-bit empaquetado."""
+    bmi = _BITMAPINFOHEADER()
+    bmi.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
+    bmi.biWidth = w
+    bmi.biHeight = -h
+    bmi.biPlanes = 1
+    bmi.biBitCount = 24
+    bmi.biCompression = 0
+    stride = ((w * 3 + 3) // 4) * 4
+    raw = ctypes.create_string_buffer(stride * h)
+    lines = gdi32.GetDIBits(mem_dc, hbmp, 0, h, raw, ctypes.byref(bmi), 0)
+    if lines != h:
+        raise RuntimeError(f"GetDIBits returned {lines} != {h}")
+    raw_bytes = raw.raw
+    if stride == w * 3:
+        return raw_bytes
+    return b"".join(raw_bytes[y * stride : y * stride + w * 3] for y in range(h))
+
+
+def _capture_bgr(hwnd, w, h, mode: str) -> bytes:
+    """BGR del area cliente via PrintWindow, DC de ventana o pantalla."""
+    user32 = ctypes.windll.user32
+    gdi32 = ctypes.windll.gdi32
+    if mode == "screen":
+        pt = wintypes.POINT(0, 0)
+        user32.ClientToScreen(hwnd, ctypes.byref(pt))
+        ref_dc = user32.GetDC(0)
+        sx, sy = pt.x, pt.y
+        release = lambda: user32.ReleaseDC(0, ref_dc)
+    else:
+        ref_dc = user32.GetDC(hwnd)
+        sx, sy = 0, 0
+        release = lambda: user32.ReleaseDC(hwnd, ref_dc)
+    mem_dc = gdi32.CreateCompatibleDC(ref_dc)
+    hbmp = gdi32.CreateCompatibleBitmap(ref_dc, w, h)
+    old_bmp = gdi32.SelectObject(mem_dc, hbmp)
+    try:
+        if mode == "printwindow":
+            ok = user32.PrintWindow(hwnd, mem_dc, 0x00000002)  # PW_RENDERFULLCONTENT
+            if not ok:
+                raise RuntimeError("PrintWindow failed")
+        else:
+            ok = gdi32.BitBlt(mem_dc, 0, 0, w, h, ref_dc, sx, sy, 0x00CC0020)
+            if not ok:
+                raise RuntimeError("BitBlt failed")
+        return _bgr_from_dib(gdi32, mem_dc, hbmp, w, h)
+    finally:
+        gdi32.SelectObject(mem_dc, old_bmp)
+        gdi32.DeleteObject(hbmp)
+        gdi32.DeleteDC(mem_dc)
+        release()
+
+
+def _bgr_standard_deviation(bgr: bytes, w: int, h: int) -> float:
+    """Desviacion tipica de luminancia muestreada; ~0 = frame plano/negro."""
+    step_x = max(1, w // 48)
+    step_y = max(1, h // 27)
+    vals = []
+    for y in range(0, h, step_y):
+        base = y * w * 3
+        for x in range(0, w, step_x):
+            o = base + x * 3
+            if o + 2 < len(bgr):
+                vals.append(0.114 * bgr[o] + 0.587 * bgr[o + 1] + 0.299 * bgr[o + 2])
+    if not vals:
+        return 0.0
+    mean = sum(vals) / len(vals)
+    return math.sqrt(sum((v - mean) ** 2 for v in vals) / len(vals))
+
+
 def capture_window(hwnd, out_path) -> tuple[int, int]:
-    """Captura el area cliente de hwnd desde pantalla (BitBlt SRCCOPY) y guarda BMP 24-bit."""
+    """Captura el cliente de hwnd y guarda BMP 24-bit.
+
+    Enfoca la ventana y prueba PrintWindow (render off-screen, inmune a
+    oclusion) antes de BitBlt de pantalla. Rechaza frames planos/negros.
+    """
     ensure_process_dpi_aware()
     if not hasattr(ctypes, "windll") or not hwnd:
         raise RuntimeError("capture_window requires a valid Win32 HWND")
     user32 = ctypes.windll.user32
-    gdi32 = ctypes.windll.gdi32
+    focus_window(hwnd)
 
     rect = wintypes.RECT()
     if not user32.GetClientRect(hwnd, ctypes.byref(rect)):
@@ -291,55 +438,23 @@ def capture_window(hwnd, out_path) -> tuple[int, int]:
     if w <= 0 or h <= 0:
         raise RuntimeError(f"invalid client rect {w}x{h}")
 
-    pt = wintypes.POINT(0, 0)
-    user32.ClientToScreen(hwnd, ctypes.byref(pt))
-
-    src_dc = user32.GetDC(0)
-    mem_dc = gdi32.CreateCompatibleDC(src_dc)
-    hbmp = gdi32.CreateCompatibleBitmap(src_dc, w, h)
-    old_bmp = gdi32.SelectObject(mem_dc, hbmp)
-    try:
-        gdi32.BitBlt(mem_dc, 0, 0, w, h, src_dc, pt.x, pt.y, 0x00CC0020)
-
-        class _BITMAPINFOHEADER(ctypes.Structure):
-            _fields_ = [
-                ("biSize", wintypes.DWORD),
-                ("biWidth", wintypes.LONG),
-                ("biHeight", wintypes.LONG),
-                ("biPlanes", wintypes.WORD),
-                ("biBitCount", wintypes.WORD),
-                ("biCompression", wintypes.DWORD),
-                ("biSizeImage", wintypes.DWORD),
-                ("biXPelsPerMeter", wintypes.LONG),
-                ("biYPelsPerMeter", wintypes.LONG),
-                ("biClrUsed", wintypes.DWORD),
-                ("biClrImportant", wintypes.DWORD),
-            ]
-
-        bmi = _BITMAPINFOHEADER()
-        bmi.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
-        bmi.biWidth = w
-        bmi.biHeight = -h
-        bmi.biPlanes = 1
-        bmi.biBitCount = 24
-        bmi.biCompression = 0
-        stride = ((w * 3 + 3) // 4) * 4
-        raw = ctypes.create_string_buffer(stride * h)
-        lines = gdi32.GetDIBits(mem_dc, hbmp, 0, h, raw, ctypes.byref(bmi), 0)
-        if lines != h:
-            raise RuntimeError(f"GetDIBits returned {lines} != {h}")
-        raw_bytes = raw.raw
-        if stride == w * 3:
-            bgr = raw_bytes
-        else:
-            bgr = b"".join(raw_bytes[y * stride : y * stride + w * 3] for y in range(h))
-        write_bmp24(out_path, w, h, bgr)
-        return (w, h)
-    finally:
-        gdi32.SelectObject(mem_dc, old_bmp)
-        gdi32.DeleteObject(hbmp)
-        gdi32.DeleteDC(mem_dc)
-        user32.ReleaseDC(0, src_dc)
+    bgr = None
+    last_err = None
+    for mode in ("printwindow", "screen", "client"):
+        try:
+            cand = _capture_bgr(hwnd, w, h, mode)
+        except (RuntimeError, OSError) as exc:
+            last_err = exc
+            continue
+        if bgr is None:
+            bgr = cand
+        if _bgr_standard_deviation(cand, w, h) >= 1.0:
+            bgr = cand
+            break
+    if bgr is None:
+        raise RuntimeError(f"capture_window failed: {last_err}")
+    write_bmp24(out_path, w, h, bgr)
+    return (w, h)
 
 
 def _offline_planes():
@@ -461,6 +576,7 @@ class _InputDriver:
         self.build = ctx.build
         self.seq_n = 0
         self.file_path = None
+        self._focus_hwnd = None
         if self.build == "offline":
             prof = ctx.profiles.get("client")
             if prof is not None:
@@ -471,6 +587,16 @@ class _InputDriver:
     def _next_seq(self) -> int:
         self.seq_n += 1
         return self.seq_n
+
+    def _ensure_focus(self):
+        """En retail/diag, enfoca la ventana DayZ antes de inyectar input."""
+        if self.build == "offline":
+            return None
+        try:
+            self._focus_hwnd = focus_dayz_window()
+        except OSError:
+            self._focus_hwnd = None
+        return self._focus_hwnd
 
     def _append_offline(self, event: dict) -> None:
         if self.file_path is None:
@@ -595,6 +721,7 @@ class _InputDriver:
                 }
             )
         else:
+            self._ensure_focus()
             for k in keys:
                 self._send_win32_key(k, False)
             time.sleep(0.04)
@@ -617,6 +744,7 @@ class _InputDriver:
                 }
             )
         else:
+            self._ensure_focus()
             for k in keys:
                 self._send_win32_key(k, False)
             time.sleep(max(0.0, float(duration_ms) / 1000.0))
@@ -639,12 +767,35 @@ class _InputDriver:
                 }
             )
         else:
+            self._ensure_focus()
             self._send_win32_mouse_move(dx_px)
         return seq, issued
 
 
 def _client_inst(ctx: f03_common.PartContext) -> str:
     return str(ctx.bridge.registered("client") or "")
+
+
+def _focus_and_record(ctx: f03_common.PartContext, phase: str, step: str):
+    """Enfoca DayZ y deja evidencia (offline: no-op)."""
+    if ctx.build == "offline":
+        return None
+    try:
+        hwnd = focus_dayz_window()
+    except OSError:
+        hwnd = None
+    ok = _is_window_foreground(hwnd) if hwnd else False
+    ctx.record_scenario(
+        {
+            "ev": "focus",
+            "fg_b": 1.0 if ok else 0.0,
+            "h_ms": ctx.now_h_ms(),
+            "hwnd": int(hwnd or 0),
+            "phase": phase,
+            "step": step,
+        }
+    )
+    return hwnd
 
 
 def _issue_op(
@@ -1185,6 +1336,8 @@ def _run_scam_s1(
     )
     s_init_out = _read_state(ctx, phase, "s_init")
     dt0 = float(s_init_out.payload["num"].get("integrated_dt_s", 0.0))
+    # Sin foco el cliente ignora el teclado: free-cam no integra (dt=0).
+    _focus_and_record(ctx, phase, "pre_free_keys")
 
     # Tramo 1: 4.0 m/s durante 500 ms -> ~2.0 m.
     seq1, _ = drv.key_hold(["KC_W"], 500.0)
@@ -2077,13 +2230,17 @@ def _run_scam_s5(
         wire.pack_payload(scalars_num={"op_code": 5.0, "preset_mask": 258.0}),
     )
     _read_state(ctx, phase, "hud_preset")
+    _focus_and_record(ctx, phase, "pre_sample")
 
     sample_start = _issue_op(
         ctx,
         phase,
         "sample_s5_start",
         "scam_sample_start",
-        wire.pack_payload(scalars_num={"duration_ms": 3500.0}),
+        # La ventana debe cubrir el camino (stop a ~1.5 s de dtsum) mas la
+        # latencia del ultimo state-read/hold (~0.25 s). 3500 ms expiraba
+        # antes del stop y el probe dejaba de muestrear (sin u_over_100ms).
+        wire.pack_payload(scalars_num={"duration_ms": 6000.0}),
     )
     sample_job_id = str(sample_start.payload["str"].get("job", ""))
 
@@ -2098,6 +2255,9 @@ def _run_scam_s5(
 
     _poll_until_dtsum(ctx, cam_job_id, 1500.0)
     _read_state(ctx, phase, "pre_stop_hold", record=False, path_hold=1.0)
+    # Dejar que el probe vuelva al long-poll (hold ~2 s) tras procesar el
+    # path_hold, para que el job_stop no pague su RTT de op (~6 frames).
+    time.sleep(_STOP_SETTLE_S)
 
     stop_out = _issue_op(
         ctx,

@@ -21,7 +21,7 @@ class TestScamR4Impl(unittest.TestCase):
 
     def test_cam03_path_warmup_before_dtsum(self):
         self.assertIn("m_PathWarmupLeft", self.cam)
-        self.assertIn("m_PathWarmupLeft = 32", self.cam)
+        self.assertIn("m_PathWarmupLeft = 6", self.cam)
         self.assertIn("if (m_PathWarmupLeft > 0)", self.cam)
 
     def test_cam06_cam09_crosshair_is_engine_noise_and_hud_off(self):

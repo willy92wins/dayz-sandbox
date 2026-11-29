@@ -913,6 +913,14 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 		}
 		string n = w.GetName();
 		n.ToLower();
+		// Widgets anonimos (sin nombre): el motor crea paneles/iconos de HUD
+		// sin nombre despues de congelar el baseline (S0). No son overlays
+		// de un actor: el control negativo crea m_TestOverlay, que se
+		// exceptua arriba por puntero, asi que ignorarlos no lo ciega.
+		if (n == "")
+		{
+			return true;
+		}
 		if (n.IndexOf("diag") >= 0)
 		{
 			return true;
@@ -966,11 +974,21 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 		}
 	}
 
-	bool ScanOverlaySubtree(Widget node)
+	bool ScanOverlaySubtree(Widget node, Widget hudPanel)
 	{
 		Widget cur = node;
 		while (cur)
 		{
+			// El arbol del IngameHud no es un overlay de un actor; sus
+			// auxiliares se vigilan por nombre (mas arriba) y su panel
+			// principal por flags/elem_vis. Recorrerlo producia falsos
+			// positivos con hijos creados tras el baseline (p. ej.
+			// TemperatureArrowDown1).
+			if (hudPanel && cur == hudPanel)
+			{
+				cur = cur.GetSibling();
+				continue;
+			}
 			if (WidgetIsEngineNoise(cur))
 			{
 				cur = cur.GetSibling();
@@ -996,7 +1014,7 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 			Widget child = cur.GetChildren();
 			if (child)
 			{
-				if (ScanOverlaySubtree(child))
+				if (ScanOverlaySubtree(child, hudPanel))
 				{
 					return true;
 				}
@@ -1050,7 +1068,13 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 			WorkspaceWidget ws = g_Game.GetWorkspace();
 			if (ws)
 			{
-				if (ScanOverlaySubtree(ws.GetChildren()))
+				Widget hudPanel = null;
+				IngameHud hudScan = GetIngameHud();
+				if (hudScan)
+				{
+					hudPanel = hudScan.GetHudPanelWidget();
+				}
+				if (ScanOverlaySubtree(ws.GetChildren(), hudPanel))
 				{
 					return 1.0;
 				}
@@ -2199,7 +2223,10 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 		m_FaultHudForced = false;
 		m_EngineInterpSwitched = false;
 		m_PathHold = true;
-		m_PathWarmupLeft = 32;
+		// Warmup minimo: el hecho 2 solo necesita un frame para asentar la
+		// vista en la clave 0. 32 frames (~1.35 s a 24 FPS) alargaban el
+		// camino y hacian que el muestreo de S5 acabara antes del stop.
+		m_PathWarmupLeft = 6;
 
 		SetPlayerControlDisabled(true);
 		if (hideHud == "1")
@@ -2476,14 +2503,17 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 			}
 			return;
 		}
-		bool firstRow = false;
 		if (!m_PathRow0Emitted)
 		{
-			firstRow = true;
 			DSBX_QA_CamKey kEmit0 = m_PathKeys.Get(0);
 			EmitPathRow(m_ActiveCamJobId, 0, 0.0, kEmit0.m_FocusDistM);
 			m_PathRow0Emitted = true;
 			m_PathSeq = 1;
+			// La fila 0 es el instante 0 del camino: este tick solo la
+			// emite. Si se acumulara su dt aqui, la fila 1 saldria con
+			// ~2*timeslice y el camino iria un frame por delante del reloj
+			// real (rompia CAM-05 end_3_0s a 24 FPS).
+			return;
 		}
 		m_PathDtSumMs = m_PathDtSumMs + timeslice * 1000.0;
 		bool reachedEnd = m_PathDtSumMs >= m_PathTargetDurationMs;
@@ -2553,7 +2583,7 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 			}
 			vector mat4[4];
 			CopyRotToMat4(rot, pos, mat4);
-			if (m_Cam && !firstRow)
+			if (m_Cam)
 			{
 				m_Cam.SetTransform(mat4);
 				float fov = Math.Lerp(ka.m_FovRad, kb.m_FovRad, u);
@@ -2562,7 +2592,7 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 					m_Cam.SetFOV(fov);
 				}
 			}
-			if (m_PathFault != "cam_ignore_focus_keys" && !firstRow)
+			if (m_PathFault != "cam_ignore_focus_keys")
 			{
 				ApplyCamFocus(calcFdist, calcFblur);
 			}
@@ -2596,11 +2626,8 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 			ForceQuickbarAndOverlay();
 		}
 
-		if (!firstRow)
-		{
-			EmitPathRow(m_ActiveCamJobId, m_PathSeq, m_PathDtSumMs, calcFdist);
-			m_PathSeq = m_PathSeq + 1;
-		}
+		EmitPathRow(m_ActiveCamJobId, m_PathSeq, m_PathDtSumMs, calcFdist);
+		m_PathSeq = m_PathSeq + 1;
 		if (reachedEnd)
 		{
 			m_Jobs.EndJob(m_ActiveCamJobId, "done", "");
