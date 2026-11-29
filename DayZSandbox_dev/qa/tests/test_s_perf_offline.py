@@ -8482,7 +8482,120 @@ class TestWardrobeClassesExistInVanilla(unittest.TestCase):
             self.assertGreaterEqual(sc, 2, f"{cls_name} scope efectivo {sc} < 2")
             self.assertIn(cls_name, fixture["required_classes_csv"].split(","))
             scoped.append((cls_name, sc))
-        self.assertGreaterEqual(len(scoped), 8)
+            self.assertGreaterEqual(len(scoped), 8)
+
+
+class TestFix4ProbeRegressions(unittest.TestCase):
+    """fix4: the probe must keep the documented optional defaults and must not
+    lose the first warmup tick to the float32 sum rounding."""
+
+    QA = Path(__file__).resolve().parent.parent
+    ACTOR = QA / "probe/DayZSandbox_QA/scripts/5_Mission/DSBX_QA_X_Actor.c"
+    PERF = QA / "probe/DayZSandbox_QA/scripts/5_Mission/DSBX_QA_X_Perf.c"
+
+    def test_actor_optional_args_keep_defaults(self):
+        text = self.ACTOR.read_text(encoding="utf-8")
+        for call, key, var in (
+            ("GetStr", "threat_case", "threat"),
+            ("GetNum", "settle_window_ms", "settleF"),
+            ("GetNum", "combat_wait_ms", "combatWaitF"),
+        ):
+            self.assertNotIn(
+                f'{call}(args, "{key}", {var});',
+                text,
+                f"optional {key} loses its default when omitted (the helper resets the out-param)",
+            )
+
+    def test_actor_probe_model_accepts_the_real_s_perf_payload(self):
+        import fake_ext_actor
+
+        self.assertFalse(fake_ext_actor.probe_resets_optional("threat_case"))
+        self.assertFalse(fake_ext_actor.probe_resets_optional("settle_window_ms"))
+        self.assertFalse(fake_ext_actor.probe_resets_optional("combat_wait_ms"))
+
+        import fake_peer
+
+        class _Peer:
+            lease_ms = 3000.0
+            frame = 0
+
+            def local_ms(self):
+                return 1000.0
+
+            def lease_valid(self):
+                return True
+
+            def is_transport_connected(self):
+                return True
+
+        ext = fake_ext_actor.ActorFakeExt()
+        peer = _Peer()
+        jobs = fake_peer.JobMgr(peer)
+        ext.init(peer, jobs)
+        ext.core_start = 1000.0
+        ext.actors["a0"] = {"x": 0.0, "z": 0.0, "real_class": "eAI_SurvivorM_Mirek", "items": []}
+        ext.actors["a1"] = {"x": 1.0, "z": 1.0, "real_class": "eAI_SurvivorF_Eva", "items": []}
+        beh = ext._behaviour_run(
+            {"op_id": "op-beh", "qa_fault": ""},
+            {
+                "str": {"actor_id": "a0", "mode": "ROAM"},
+                "num": {"duration_ms": 50000000.0, "sample_step_ms": 20000.0, "radius_m": 6.0},
+                "rows": [],
+            },
+        )
+        self.assertEqual(beh[:2], ("done", ""))
+        emo = ext._emote_run(
+            {"op_id": "op-emo", "qa_fault": ""},
+            {
+                "str": {"actor_id": "a1", "emote_key": "clap", "test_case": "normal"},
+                "num": {"start_timeout_ms": 5000.0, "finish_timeout_ms": 15000.0, "sample_step_ms": 250.0},
+                "rows": [],
+            },
+        )
+        self.assertEqual(emo[:2], ("done", ""))
+
+    def test_runner_skips_cycle2_preflight_after_failed_n6_teardown(self):
+        import s_perf_run
+
+        calls = {"pf2": 0}
+
+        def _pf2(ctx, fixture):
+            calls["pf2"] += 1
+
+        with (
+            mock.patch.object(s_perf_run, "_preflight_wait_director",
+                              lambda ctx, fx: types.SimpleNamespace(status="done", reason="")),
+            mock.patch.object(s_perf_run, "_apply",
+                              lambda ctx, fx, step: types.SimpleNamespace(status="done", reason="")),
+            mock.patch.object(s_perf_run, "_run_window", lambda ctx, fx, step: {}),
+            mock.patch.object(s_perf_run, "_run_negative_battery", lambda ctx, fx: False),
+            mock.patch.object(s_perf_run, "_preflight", _pf2),
+            mock.patch.object(s_perf_run, "_final_snap", lambda ctx, fx: None),
+            mock.patch.object(s_perf_run, "_fases", lambda: None),
+            mock.patch.object(s_perf_run, "_fase_on", lambda fases, tag: True),
+        ):
+            s_perf_run._run_run_part(object())
+        self.assertEqual(calls["pf2"], 0)
+
+    def test_warmup_gate_uses_exact_elapsed(self):
+        text = self.PERF.read_text(encoding="utf-8")
+        self.assertNotIn("tickMs < m_StartTickMs + m_WarmupMs", text)
+        self.assertIn("tickMs - m_StartTickMs < m_WarmupMs", text)
+
+    def test_warmup_real_numbers_reproduce_the_rounding(self):
+        import struct
+
+        def f32(x):
+            return struct.unpack("f", struct.pack("f", x))[0]
+
+        start = f32(259622.015625)   # job start_tick_ms in the real run
+        warmup = f32(30000.0)
+        row0 = f32(289622.0)         # first tick_ms emitted by the real sampler
+        self.assertEqual(f32(start + warmup), row0)
+        self.assertLess(f32(row0 - start), warmup)
+        row1 = f32(289622.25)
+        self.assertGreaterEqual(f32(row1 - start), warmup)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -294,7 +294,7 @@ class DSBX_QA_X_Perf : DSBX_QA_Ext
 		float tickMs = m_Probe.NowMs();
 		if (!m_SampleStartedB)
 		{
-			if (tickMs < m_StartTickMs + m_WarmupMs)
+			if (tickMs - m_StartTickMs < m_WarmupMs)
 			{
 				return;
 			}

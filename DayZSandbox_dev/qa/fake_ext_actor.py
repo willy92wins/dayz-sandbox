@@ -26,6 +26,39 @@ PREFIX = "act_"
 RPC_BASE = 26102810
 
 FIX_DIR = Path(__file__).resolve().parent / "fixtures"
+PROBE_ACTOR_SRC = (
+    Path(__file__).resolve().parent
+    / "probe"
+    / "DayZSandbox_QA"
+    / "scripts"
+    / "5_Mission"
+    / "DSBX_QA_X_Actor.c"
+)
+
+_PROBE_BARE_READS = {
+    "threat_case": ("GetStr", "threat"),
+    "settle_window_ms": ("GetNum", "settleF"),
+    "combat_wait_ms": ("GetNum", "combatWaitF"),
+}
+
+
+def probe_resets_optional(key: str) -> bool:
+    """True when the real probe reads ``key`` with a bare GetStr/GetNum.
+
+    Those helpers zero the out-param on entry, so a bare read replaces the
+    documented default by ""/0.0. The fake mirrors that exact behaviour so an
+    offline run rejects the same payloads as the probe at this source state.
+    """
+    spec = _PROBE_BARE_READS.get(key)
+    if spec is None:
+        return False
+    try:
+        text = PROBE_ACTOR_SRC.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    call, var = spec
+    return f'{call}(args, "{key}", {var});' in text
+
 
 VERBS = frozenset(
     {
@@ -924,6 +957,10 @@ class ActorFakeExt(FakeExt):
         aid, mode = strs.get("actor_id"), strs.get("mode")
         if not aid or not mode or "sample_step_ms" not in nums or float(nums["sample_step_ms"]) <= 0.0:
             return self._bad()
+        if probe_resets_optional("threat_case") and "threat_case" not in strs:
+            return self._bad()
+        if probe_resets_optional("settle_window_ms") and "settle_window_ms" not in nums:
+            return self._bad()
         threat = strs.get("threat_case", "none")
         if threat not in ("none", "require_threat"):
             return self._bad()
@@ -955,6 +992,8 @@ class ActorFakeExt(FakeExt):
         cases = ("normal", "require_combat", "cancel_before_start", "cancel_after_start", "post_stop_watch",
                  "interrupt_between_samples", "never_starts", "stale_callback_isolation")
         if not aid or not key or case not in cases:
+            return self._bad()
+        if probe_resets_optional("combat_wait_ms") and "combat_wait_ms" not in nums:
             return self._bad()
         if aid not in self.actors:
             return ("rejected", "unknown_actor", wire.empty_payload())

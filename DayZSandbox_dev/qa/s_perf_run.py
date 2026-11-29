@@ -884,7 +884,7 @@ def _n6_foreign(ctx, fixture):
                          "c1": c1.op_id, "after_partial": after_partial["last"].op_id if after_partial.get("last") else "",
                          "retirement": retirement["last"].op_id if retirement.get("last") else "",
                          "c2": c2.op_id, "final": final["last"].op_id if final.get("last") else ""})
-    return inj
+    return bool(op.get("ok"))
 
 
 def _run_negative_battery(ctx, fixture):
@@ -896,7 +896,7 @@ def _run_negative_battery(ctx, fixture):
     _n5_battery(ctx, fixture)
     _n4_area(ctx, fixture)
     _snap_all(ctx, "inc2")
-    _n6_foreign(ctx, fixture)
+    return _n6_foreign(ctx, fixture)
 
 
 def _run_run_part(ctx):
@@ -932,10 +932,11 @@ def _run_run_part(ctx):
                 fatal = True
                 break
         run_battery = not fatal and fases is None
+    bench_ok = None
     if run_battery:
-        _run_negative_battery(ctx, fixture)
+        bench_ok = _run_negative_battery(ctx, fixture)
     if not fatal:
-        if fases is None:
+        if fases is None and bench_ok is not False:
             pf2 = _preflight(ctx, fixture)
             if pf2.status != "done":
                 _write_technical(ctx, f"preflight_cycle2_{pf2.status}_{pf2.reason}", "S0")
