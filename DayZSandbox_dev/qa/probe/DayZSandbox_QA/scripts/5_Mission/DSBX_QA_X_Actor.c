@@ -900,6 +900,34 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 		m_LastOpReason = res.reason;
 	}
 
+	// Auditor (VAL smapa4-s3): lectura in-game de GetCargo() de la caja; solo evidencia (Print), sin efecto en el oraculo.
+	void PrintCrateCargo(string tag, Object obj)
+	{
+		EntityAI ent = EntityAI.Cast(obj);
+		if (!ent || !ent.GetInventory())
+		{
+			return;
+		}
+		CargoBase cg = ent.GetInventory().GetCargo();
+		int n = -1;
+		string names = "";
+		if (cg)
+		{
+			n = cg.GetItemCount();
+			int k = 0;
+			while (k < n && k < 4)
+			{
+				EntityAI it = cg.GetItem(k);
+				if (it)
+				{
+					names = names + it.GetType() + ",";
+				}
+				k = k + 1;
+			}
+		}
+		Print("[DSBX_QA] crate_cargo tag=" + tag + " class=" + obj.GetType() + " cargo_n=" + n.ToString() + " items=" + names);
+	}
+
 	int SpawnProps(int propsN, array<Object> created)
 	{
 		int made = 0;
@@ -913,6 +941,7 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 			m_LoPropsEver = m_LoPropsEver + 1;
 			if (obj)
 			{
+				PrintCrateCargo("after_create", obj);
 				m_Props.Insert(obj);
 				if (created)
 				{
@@ -1365,6 +1394,7 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 			Object prop = m_Props.Get(p);
 			if (prop)
 			{
+				PrintCrateCargo("before_reset", prop);
 				g_Game.ObjectDelete(prop);
 				NoteMutation();
 				delProps = delProps + 1;

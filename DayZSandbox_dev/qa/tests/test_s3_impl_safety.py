@@ -72,6 +72,22 @@ def _ext_with_actors():
 
 
 class TestS3ImplSafety(unittest.TestCase):
+    def test_crate_cargo_is_read_ingame_after_create_and_before_reset(self):
+        # Auditor VAL smapa4-s3: lectura GetCargo() de la caja tras CreateObjectEx y antes del reset (solo Print).
+        src = X_ACTOR.read_text(encoding="utf-8")
+        start = src.find("void PrintCrateCargo(")
+        self.assertGreater(start, 0, "PrintCrateCargo missing")
+        body = src[start:src.find("int SpawnProps(", start)]
+        self.assertIn("GetInventory().GetCargo()", body)
+        self.assertIn("GetItemCount()", body)
+        self.assertIn("[DSBX_QA] crate_cargo tag=", body)
+        spawn = src[src.find("int SpawnProps("):src.find("void DeleteObjectCounted(")]
+        self.assertIn('PrintCrateCargo("after_create", obj)', spawn)
+        self.assertLess(spawn.find("PrintCrateCargo"), spawn.find("m_Props.Insert(obj)"))
+        reset = src.find('PrintCrateCargo("before_reset", prop)')
+        self.assertGreater(reset, 0, "before_reset print missing")
+        self.assertLess(reset, src.find("g_Game.ObjectDelete(prop)", reset))
+
     def test_item_fits_slot_walks_config_base_and_scalar_inventory_slot(self):
         src = X_ACTOR.read_text(encoding="utf-8")
         start = src.find("bool ItemFitsSlot(")
