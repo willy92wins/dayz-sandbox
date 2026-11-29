@@ -1614,6 +1614,100 @@ class TestS3Fix19EndFailClosed(unittest.TestCase):
         self.assertGreater(req.cb, 0)
         return req
 
+    def _start_sticky(self, ext, key, op_id):
+        packed = _pack(
+            {"actor_id": "actor_1", "emote_key": key, "test_case": "normal"},
+            {"start_timeout_ms": 5000.0, "finish_timeout_ms": 15000.0, "sample_step_ms": 250.0},
+        )
+        st, rs, _pl = ext.on_start_op(
+            {"verb": "act_emote_run", "op_id": op_id, "qa_fault": None},
+            wire.unpack_payload(packed), packed)
+        self.assertEqual((st, rs), ("done", ""))
+        req = ext.actor_reqs["actor_1"]
+        ext.peer.now = req.t_req + fake_ext_actor.EMOTE_START_DELAY_MS + 1.0
+        ext.on_tick(0.05)
+        self.assertGreater(req.cb, 0)
+        return req
+
+    def _assert_stuck(self, ext, req):
+        """En el sticky_due no hay cierre normal; cae en cb_canceled al finish_timeout."""
+        ext.peer.now = req.start_tick + 1801.0
+        ext.on_tick(0.05)
+        self.assertEqual(req.on_finish, 0)
+        self.assertNotEqual(req.cause, "cb_normal")
+        self.assertEqual(req.state, "en_curso")
+        ext.peer.now = req.start_tick + req.finish_timeout + 1.0
+        ext.on_tick(0.05)
+        self.assertEqual(req.cause, "cb_canceled")
+        self.assertEqual(req.raw_p, 1)
+        self.assertEqual(req.state, "cancelado")
+
+    def test_a_current_code_closes_end_with_cb_normal(self):
+        with _Env(DSBX_QA_W_ACTOR=None):
+            ext = _ext_with_actors()
+            self.assertEqual(ext.end_additive_mode, "end")
+            self.assertFalse(ext.end_additive_invalid)
+            self.assertFalse(ext.p13_move_end_finish_stuck)
+            req = self._move(ext)
+            ext.peer.now = req.start_tick + 1801.0
+            ext.on_tick(0.05)
+            self.assertEqual(req.on_finish, 1)
+            self.assertEqual(req.cause, "cb_normal")
+            self.assertEqual(req.state, "terminado")
+
+    def test_c_commented_end_call_is_invalid(self):
+        variants = {
+            "line": lambda s: s.replace("EndCallbackCommand();",
+                                        "// EndCallbackCommand();", 1),
+            "block": lambda s: s.replace("EndCallbackCommand();",
+                                         "/* EndCallbackCommand(); */", 1),
+        }
+        for name, transform in variants.items():
+            with self.subTest(comment=name):
+                mut = _mutated_copy(self.W, transform)
+                with _Env(DSBX_QA_W_ACTOR=str(mut)):
+                    ext = _ext_with_actors()
+                    self.assertEqual(ext.end_additive_mode, "invalid")
+                    self.assertTrue(ext.end_additive_invalid)
+                    self._assert_stuck(ext, self._move(ext))
+
+    def test_d_end_call_only_inside_string_literal_is_invalid(self):
+        mut = _mutated_copy(
+            self.W, lambda s: s.replace("EndCallbackCommand();",
+                                        'Print("EndCallbackCommand()");', 1))
+        with _Env(DSBX_QA_W_ACTOR=str(mut)):
+            ext = _ext_with_actors()
+            self.assertEqual(ext.end_additive_mode, "invalid")
+            self.assertTrue(ext.end_additive_invalid)
+            self._assert_stuck(ext, self._move(ext))
+
+    def test_e_finish_without_end_is_invalid_for_every_nonclap_sticky(self):
+        mut = _mutated_copy(
+            self.W, lambda s: s.replace("EndCallbackCommand();",
+                                        "CMD_ACTIONINT_FINISH;", 1))
+        with _Env(DSBX_QA_W_ACTOR=str(mut)):
+            for key in ("move", "down", "come", "tauntthink"):
+                with self.subTest(key=key):
+                    ext = _ext_with_actors()
+                    self.assertEqual(ext.end_additive_mode, "invalid")
+                    self.assertTrue(ext.end_additive_invalid)
+                    req = self._start_sticky(ext, key, "e-%s" % key)
+                    self._assert_stuck(ext, req)
+
+    def test_f_end_plus_finish_is_finish_and_move_stays_stuck(self):
+        mut = _mutated_copy(
+            self.W, lambda s: s.replace(
+                "EndCallbackCommand();",
+                "EndCallbackCommand();\n\t\t"
+                "m_Callback.InternalCommand(DayZPlayerConstants.CMD_ACTIONINT_FINISH);", 1))
+        with _Env(DSBX_QA_W_ACTOR=str(mut)):
+            ext = _ext_with_actors()
+            self.assertEqual(ext.end_additive_mode, "finish")
+            self.assertFalse(ext.end_additive_invalid)
+            self.assertTrue(ext.p13_move_end_finish_stuck)
+            req = self._move(ext)
+            self._assert_stuck(ext, req)
+
     def test_missing_end_call_never_reports_cb_normal(self):
         mut = _mutated_copy(self.W, lambda s: s.replace("EndCallbackCommand();", "", 1))
         with _Env(DSBX_QA_W_ACTOR=str(mut)):

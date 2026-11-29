@@ -16,6 +16,7 @@ Modset: si junto a la configuracion del peer hay ``s3_modset.json`` con ``{"expa
 import json
 import math
 import os
+import re
 import threading
 from pathlib import Path
 
@@ -167,26 +168,69 @@ def _probe_read(env_key, rel_path):
         return None
 
 
+_C_NOISE_RE = re.compile(
+    r"//[^\n]*|/\*.*?\*/|\"(?:\\.|[^\"\\])*\"", re.DOTALL)
+
+
+def _strip_c_comments_and_strings(src):
+    """Sustituye comentarios y literales de C por espacios conservando saltos de linea.
+
+    Una sola pasada: ``//...`` hasta fin de linea, ``/*...*/`` multilinea y literales
+    ``"..."`` con escapes. El texto devuelto tiene las mismas lineas/columnas utiles para
+    el analisis de delimitadores, pero sin ruido que pueda simular una llamada real.
+    """
+    def _blank(match):
+        return "".join(ch if ch == "\n" else " " for ch in match.group(0))
+
+    return _C_NOISE_RE.sub(_blank, src)
+
+
+def _balanced_body(src, header_re):
+    """Cuerpo ``{...}`` balanceado de la primera funcion cuyo encabezado casa header_re.
+
+    ``src`` debe venir ya limpio de comentarios/literales. Devuelve None si no aparece el
+    encabezado o si las llaves no quedan balanceadas.
+    """
+    match = header_re.search(src)
+    if not match:
+        return None
+    open_brace = src.find("{", match.end())
+    if open_brace < 0:
+        return None
+    depth = 0
+    for i in range(open_brace, len(src)):
+        ch = src[i]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return src[open_brace + 1:i]
+    return None
+
+
 def _probe_end_additive_mode():
     """Como cierra DsbxEndAdditive de verdad: 'end', 'finish' (p13) o 'invalid'.
 
-    P1 (Sol): un fichero ilegible/faltante no puede tomar la rama cb_normal. Si no se puede
-    leer el bloque o no contiene la llamada real ``EndCallbackCommand()``, el fake falla
-    cerrado ('invalid': el gesto queda colgado hasta el timeout, nunca se aprueba).
+    P1 (Sol): un fichero ilegible/faltante no puede tomar la rama cb_normal. Tampoco vale
+    el texto crudo: comentar ``// EndCallbackCommand();`` o dejarlo solo en un literal no
+    es una llamada real. Se limpia el ruido, se acota el cuerpo balanceado de
+    ``void DsbxEndAdditive()`` y se exige ``EndCallbackCommand(...)`` antes de clasificar
+    ``CMD_ACTIONINT_FINISH``. Sin llamada real el fake falla cerrado ('invalid': el gesto
+    queda colgado hasta el timeout, nunca se aprueba).
     """
     src = _probe_read("DSBX_QA_W_ACTOR", Path("probe") / "DayZSandbox_QA" / "scripts"
                       / "4_World" / "DSBX_QA_W_Actor.c")
     if src is None:
         return "invalid"
-    start = src.find("void DsbxEndAdditive(")
-    end = src.find("override protected void CreateEmoteCallback(", start)
-    if start < 0 or end < 0:
+    clean = _strip_c_comments_and_strings(src)
+    body = _balanced_body(clean, re.compile(r"\bvoid\s+DsbxEndAdditive\s*\("))
+    if body is None:
         return "invalid"
-    body = src[start:end]
-    if "CMD_ACTIONINT_FINISH" in body:
+    if not re.search(r"\bEndCallbackCommand\s*\(", body):
+        return "invalid"
+    if re.search(r"\bCMD_ACTIONINT_FINISH\b", body):
         return "finish"
-    if "EndCallbackCommand(" not in body:
-        return "invalid"
     return "end"
 
 
