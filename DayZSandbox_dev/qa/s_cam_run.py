@@ -32,6 +32,7 @@ DPI_PER_MONITOR_AWARE_V2 = -4
 DPI_PROCESS_PER_MONITOR_AWARE = 2
 SCAM_S0_PRECONFIRM_MAX_AGE_S = 30 * 60
 SCAM_S0_PRECONFIRM_ORIGEN = "confirmar_scam_s0.ps1"
+SCAM_S0_SKIP_ENV = "DSBX_QA_SCAM_S0_SKIP"
 
 # Codigos de scan DirectInput (en orden de KeyCode usado por S-cam).
 _DIK_SCANCODES = {
@@ -159,6 +160,12 @@ def preconfirm_file_is_valid(text: str, now_utc=None) -> tuple[bool, str]:
     if age < 0 or age > SCAM_S0_PRECONFIRM_MAX_AGE_S:
         return False, "utc_age"
     return True, "ok"
+
+
+def scam_s0_skip_requested() -> bool:
+    """True si el lanzador pidio correr S-cam sin operador de SCAM-S0."""
+    raw = str(os.environ.get(SCAM_S0_SKIP_ENV, "") or "").strip().lower()
+    return raw in ("1", "si", "sí", "true", "yes", "on")
 
 
 def try_scam_s0_preconfirm(ctx) -> bool:
@@ -898,7 +905,48 @@ def _run_scam_s0(ctx: f03_common.PartContext, paths_fx: dict, rois: dict) -> flo
     anchor_y = float(fix_out.payload["num"].get("anchor_y_m", 301.6))
     _read_state(ctx, phase, "s0_state")
 
-    if ctx.build == "offline":
+    if scam_s0_skip_requested():
+        # Sin operador (lanzador con -SinOperadorS0): no se espera confirmacion
+        # y no se toca el DoF. ``operator_timeout`` es el evento que el oraculo
+        # ya reconoce como "no hubo operador"; el ``dof_config`` queda sin
+        # acreditar y CAM-07/CAM-08 saldran missing. Nunca se escribe OPERATOR_DONE.
+        hwnd_skip = find_dayz_window()
+        win_w = win_h = 0
+        if hwnd_skip:
+            tmp_skip = ctx.part_dir / "samples" / "_s0_skip_window.bmp"
+            try:
+                win_w, win_h = capture_window(hwnd_skip, tmp_skip)
+            except (OSError, ValueError):
+                win_w = win_h = 0
+            finally:
+                if tmp_skip.is_file():
+                    try:
+                        tmp_skip.unlink()
+                    except OSError:
+                        pass
+        ctx.operator_timed_out = True
+        ctx.record_scenario(
+            {
+                "action": "confirm_dof_and_windowed",
+                "ev": "operator_timeout",
+                "phase": phase,
+                "step": phase,
+            }
+        )
+        ctx.record_scenario(
+            {
+                "accredited_b": False,
+                "ev": "dof_config",
+                "h_ms": ctx.now_h_ms(),
+                "mad_bg_50m": 0.0,
+                "mode": "operator",
+                "phase": phase,
+                "step": "dof_config",
+                "window_h": int(win_h),
+                "window_w": int(win_w),
+            }
+        )
+    elif ctx.build == "offline":
         ctx.record_scenario(
             {
                 "accredited_b": True,
