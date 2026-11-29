@@ -79,6 +79,7 @@ class DSBX_QA_BehRun : Managed
 	vector m_LastArrival;
 	bool m_DestArrived;
 	bool m_DestReported;
+	float m_LastEmitDtsum;
 	int m_LoopIdx;
 	bool m_LoopReported;
 	bool m_RequireThreat;
@@ -125,6 +126,7 @@ class DSBX_QA_BehRun : Managed
 		m_LastArrival = vector.Zero;
 		m_DestArrived = false;
 		m_DestReported = false;
+		m_LastEmitDtsum = -1.0;
 		m_LoopIdx = 0;
 		m_LoopReported = false;
 		m_RequireThreat = false;
@@ -1302,7 +1304,7 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 			{
 				return false;
 			}
-			if (!ent.LocalTakeEntityAsAttachmentEx(made, slotId))
+			if (!ent.LocalTakeEntityToTargetAttachmentEx(ent, made, slotId))
 			{
 				g_Game.ObjectDelete(made);
 				return false;
@@ -1968,7 +1970,7 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 		n.Insert(run.m_BuildingsNear);
 		n.Insert(run.m_TicksChecked);
 		n.Insert(run.m_OutOfRadius);
-		n.Insert(BoolF(ent.IsFighting()));
+		n.Insert(BoolF(backend.FightingNow(ent)));
 		n.Insert(BoolF(ent.IsRaised()));
 		n.Insert(ActorHealth(rec));
 		n.Insert(InfHealth(rec));
@@ -2187,7 +2189,16 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 					run.m_NextRowMs = run.m_DtsumMs + run.m_StepMs;
 				}
 			}
-			AppendBehRow(run, pos, now);
+			// Partida da90e8c urban: dos filas con el mismo dtsum_ms/tick (seq 239 y 240).
+			if (finalRow || run.m_LastEmitDtsum < 0.0 || run.m_DtsumMs > run.m_LastEmitDtsum)
+			{
+				run.m_LastEmitDtsum = run.m_DtsumMs;
+				AppendBehRow(run, pos, now);
+			}
+			else if (run.m_DestArrived)
+			{
+				run.m_DestReported = true;
+			}
 		}
 		if (finalRow)
 		{
@@ -2780,7 +2791,7 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 				cbPresent = BoolF(em.m_Callback != null);
 			}
 			pending = backend.PendingEmote(a);
-			fighting = BoolF(a.IsFighting());
+			fighting = BoolF(backend.FightingNow(a));
 			raised = BoolF(a.IsRaised());
 			health = a.GetHealth("", "");
 			faction = backend.FactionClass(a);
@@ -2965,10 +2976,15 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 		}
 		if (req.m_Actor)
 		{
+			DSBX_QA_ActorRegistry.Get().EndStickyEmote(req.m_Actor);
 			EmoteManager em = req.m_Actor.GetEmoteManager();
-			if (em && em.m_Callback)
+			if (em)
 			{
-				em.m_Callback.Cancel();
+				if (em.m_Callback)
+				{
+					em.m_Callback.Cancel();
+				}
+				em.ServerRequestEmoteCancel();
 			}
 		}
 		req.m_Phase = "cancelling";
@@ -3286,6 +3302,16 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 			}
 			else
 			{
+				DSBX_QA_ActorRegistry.Get().EndStickyEmote(req.m_Actor);
+				EmoteManager em2 = req.m_Actor.GetEmoteManager();
+				if (em2)
+				{
+					if (em2.m_Callback)
+					{
+						em2.m_Callback.Cancel();
+					}
+					em2.ServerRequestEmoteCancel();
+				}
 				if (now - req.m_CancelReqTick >= 1000.0 + req.m_PostWatchMs)
 				{
 					// La limpieza no llegó a completarse: se aborta la vigilancia (el evaluador lo verá).

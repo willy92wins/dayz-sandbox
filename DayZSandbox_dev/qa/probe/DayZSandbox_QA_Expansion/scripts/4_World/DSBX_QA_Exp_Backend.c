@@ -238,13 +238,32 @@ class DSBX_QA_ExpansionBackend : DSBX_QA_ActorBackend
 		{
 			return false;
 		}
-		eAITarget t = ai.GetTarget();
-		if (!t)
+		// Firmas en ai_scripts.pbo 1.9.84: eAI_GetTargetEntity, GetTarget().GetEntity, m_eAI_IsFightingFSM.
+		EntityAI tgt = ai.eAI_GetTargetEntity();
+		if (!tgt || tgt != inf)
 		{
 			return false;
 		}
-		EntityAI tgt = t.GetEntity();
-		return tgt && tgt == inf;
+		return ai.m_eAI_IsFightingFSM;
+	}
+
+	override bool FightingNow(PlayerBase actor)
+	{
+		eAIBase ai = eAIBase.Cast(actor);
+		if (!ai)
+		{
+			return super.FightingNow(actor);
+		}
+		if (ai.m_eAI_IsFightingFSM)
+		{
+			return true;
+		}
+		eAIGroup g = ai.GetGroup();
+		if (g && g.IsInCombat())
+		{
+			return true;
+		}
+		return actor.IsFighting();
 	}
 
 	override void EndStickyEmote(PlayerBase actor)

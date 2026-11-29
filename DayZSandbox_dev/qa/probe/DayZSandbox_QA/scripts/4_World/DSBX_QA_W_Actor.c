@@ -91,6 +91,15 @@ class DSBX_QA_ActorBackend : Managed
 		return false;
 	}
 
+	bool FightingNow(PlayerBase actor)
+	{
+		if (!actor)
+		{
+			return false;
+		}
+		return actor.IsFighting();
+	}
+
 	void EndStickyEmote(PlayerBase actor)
 	{
 	}
@@ -278,8 +287,10 @@ modded class EmoteManager
 	{
 		if (m_Callback)
 		{
-			m_Callback.InternalCommand(DayZPlayerConstants.CMD_ACTIONINT_END);
+			// FINISH cierra el bucle additive con OnFinish(false); END solo para el blend (dayzplayer.c).
+			m_Callback.InternalCommand(DayZPlayerConstants.CMD_ACTIONINT_FINISH);
 		}
+		EndCallbackCommand();
 	}
 
 	override protected void CreateEmoteCallback(typename callbacktype, int id, int mask, bool fullbody)

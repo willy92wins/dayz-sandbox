@@ -180,6 +180,7 @@ class Beh:
         self.carry = 0.0
         self.seq = 0
         self.next_sample = 0.0
+        self.last_emit_vt = None
         self.state = "en_ruta"
         self.done = False
         self.tidx = 0
@@ -329,8 +330,10 @@ class Beh:
         while not self.done and self.carry >= VSTEP_MS:
             self.carry -= VSTEP_MS
             if self.vt >= self.next_sample:
-                n, s = self.row()
-                self.ext.jobs.append_row(self.jid, n, s)
+                if self.last_emit_vt is None or self.vt > self.last_emit_vt:
+                    n, s = self.row()
+                    self.ext.jobs.append_row(self.jid, n, s)
+                    self.last_emit_vt = self.vt
                 self.next_sample += self.step
             self._substep()
         if self.done:
@@ -338,6 +341,7 @@ class Beh:
                 return False  # r6: el trabajo sigue en marcha hasta su tiempo real minimo (lease corto)
             n, s = self.row()
             self.ext.jobs.append_row(self.jid, n, s)
+            self.last_emit_vt = self.vt
             return True
         return False
 
@@ -721,7 +725,7 @@ class ActorFakeExt(FakeExt):
         return True
 
     def attach_world(self, actor, slot, item):
-        """CreateObjectEx + LocalTakeEntityAsAttachmentEx."""
+        """CreateObjectEx + LocalTakeEntityToTargetAttachmentEx."""
         actor["items"].append((slot, item))
         return True
 
@@ -739,9 +743,11 @@ class ActorFakeExt(FakeExt):
         if c is None or c["actor_id"] != actor_id:
             return {"fighting": 0.0, "raised": 0.0, "actor_health": 100.0 if actor_id in self.actors else 0.0,
                     "inf_health": 0.0, "disp": 0.0, "obs_tick": 0.0, "faction": "", "infected_id": ""}
+        # Partida da90e8c: AddTarget inmediato, SetIsFightingFSM ~0.8 s despues; IsFighting() vanilla sigue 0.
+        fsm = 1.0 if elapsed_s >= 0.8 else 0.0
         return {
-            "fighting": 1.0,
-            "raised": 1.0,
+            "fighting": fsm,
+            "raised": fsm,
             "actor_health": _r3(max(1.0, 100.0 - 0.5 * elapsed_s)),
             "inf_health": _r3(max(1.0, 100.0 - 0.8 * elapsed_s)),
             "disp": _r3(0.3 * elapsed_s),

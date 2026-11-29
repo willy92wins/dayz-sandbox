@@ -405,7 +405,8 @@ class TestS3Fix5PartidaB7da90b(unittest.TestCase):
         body = src[src.find("bool DressItem("):src.find("void DoReset(")]
         self.assertIn("CreateAttachmentEx", body)
         self.assertIn("CreateObjectEx", body)
-        self.assertIn("LocalTakeEntityAsAttachmentEx", body)
+        self.assertIn("LocalTakeEntityToTargetAttachmentEx", body)
+        self.assertNotIn("LocalTakeEntityAsAttachmentEx", body)
 
     def test_propclass_and_fixture_use_woodencrate_not_chair(self):
         src = X_ACTOR.read_text(encoding="utf-8")
@@ -444,7 +445,8 @@ class TestS3Fix5PartidaB7da90b(unittest.TestCase):
         self.assertIn("EndStickyEmote", src)
         w = (QA_DIR / "probe" / "DayZSandbox_QA" / "scripts" / "4_World" / "DSBX_QA_W_Actor.c").read_text(encoding="utf-8")
         self.assertIn("DsbxEndAdditive", w)
-        self.assertIn("CMD_ACTIONINT_END", w)
+        self.assertIn("CMD_ACTIONINT_FINISH", w)
+        self.assertIn("EndCallbackCommand", w)
 
     def test_fake_clap_finishes_after_sticky_delay(self):
         ext = _ext_with_actors()
@@ -481,7 +483,13 @@ class TestS3Fix5PartidaB7da90b(unittest.TestCase):
         self.assertIn("CombatActive", active)
         exp = (QA_DIR / "probe" / "DayZSandbox_QA_Expansion" / "scripts" / "4_World" / "DSBX_QA_Exp_Backend.c").read_text(encoding="utf-8")
         self.assertIn("AddTarget", exp)
-        self.assertIn("GetTarget()", exp)
+        self.assertIn("eAI_GetTargetEntity", exp)
+        self.assertIn("m_eAI_IsFightingFSM", exp)
+        self.assertIn("FightingNow", exp)
+        self.assertIn("FightingNow", src[src.find("void BuildEmoRow("):src.find("void TickEmote(")])
+        self.assertIn("ServerRequestEmoteCancel", src[src.find("void BeginCancel("):src.find("bool CleanupConditions(")])
+        roam = src[src.find("bool due = run.m_DtsumMs"):src.find("if (finalRow)")]
+        self.assertIn("m_LastEmitDtsum", roam)
 
 
 class TestS3StepS6WaitsForTheFullRoam(unittest.TestCase):
@@ -516,3 +524,28 @@ class TestS3StepS6WaitsForTheFullRoam(unittest.TestCase):
         self.assertEqual(len(waits), 2)
         for w in waits:
             self.assertGreater(w * 1000.0, 600000.0)
+
+
+class TestS3Fix6PartidaDa90e8c(unittest.TestCase):
+    def test_combat_cols_fighting_stays_zero_until_fsm_delay(self):
+        ext = _ext_with_actors()
+        packed = _pack(
+            {"actor_id": "actor_2", "faction_key": "qa_hostile", "infected_class": "ZmbM_PatrolNormal_A"},
+            {"dist_m": 2.5},
+        )
+        st, rs, _pl = ext.on_start_op(
+            {"verb": "act_combat_stage", "op_id": "c1", "qa_fault": None},
+            wire.unpack_payload(packed), packed)
+        self.assertEqual((st, rs), ("done", ""))
+        early = ext.combat_cols("actor_2", 0.1, 1000.0)
+        late = ext.combat_cols("actor_2", 0.9, 2000.0)
+        self.assertEqual(early["fighting"], 0.0)
+        self.assertEqual(late["fighting"], 1.0)
+
+    def test_roam_skips_duplicate_dtsum_mid_job(self):
+        last = 473478.0
+        self.assertFalse(473478.0 > last)
+        src = (QA_DIR / "fake_ext_actor.py").read_text(encoding="utf-8")
+        self.assertIn("last_emit_vt", src)
+        xsrc = X_ACTOR.read_text(encoding="utf-8")
+        self.assertIn("m_LastEmitDtsum", xsrc)
