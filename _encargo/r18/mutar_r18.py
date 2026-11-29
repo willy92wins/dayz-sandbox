@@ -11,6 +11,7 @@ QA = ROOT / "DayZSandbox_dev" / "qa"
 EV = QA / "s_mapa_eval.py"
 FAKE = QA / "fake_ext_map.py"
 PROBE = QA / "probe" / "DayZSandbox_QA" / "scripts" / "5_Mission" / "DSBX_QA_X_Map.c"
+COTEJO = ROOT / "_encargo" / "r18" / "cotejo_recert_vs_verif.py"
 PY = r"C:\Python314\python.exe"
 
 EVAL_TESTS = [
@@ -281,7 +282,7 @@ M = [
     (
         "M20b_quita_rev_parse",
         EV,
-        "    try:\n        full_head = f03_common.resolve_git_head(git_head, repo_root=root)\n    except f03_common.StampSourceUnavailableError:\n        return _inconclusive(\"stamp_source_unavailable\")\n    if full_head == REJECTED_PART_HEAD_FULL or any(\n        full_head.startswith(pref.lower()) for pref in REJECTED_PART_HEAD_PREFIXES\n    ):\n        return _inconclusive(\"old_probe_unverified\")\n\n    try:\n        expected_stamp = f03_common.compute_probe_stamp_at_commit(full_head, repo_root=root)\n    except f03_common.StampSourceUnavailableError:\n        return _inconclusive(\"stamp_source_unavailable\")\n    stamp_l = expected_stamp.strip().lower() if isinstance(expected_stamp, str) else \"\"\n    if stamp_l in REJECTED_PROBE_STAMPS:\n        return _inconclusive(\"old_probe_unverified\")\n    frozen_for_stamp = _load_frozen_fixture() or {}\n    approved = set()\n    for blob in (\n        (frozen_for_stamp.get(\"accreditation\") or {}),\n        (frozen_for_stamp.get(\"certifying_capture\") or {}),\n    ):\n        s = blob.get(\"certifying_probe_stamp\")\n        if isinstance(s, str) and HEX_STAMP_RE.match(s):\n            approved.add(s.lower())\n    if stamp_l not in approved and not _probe_e9_at_commit(full_head, root):\n        return _inconclusive(\"old_probe_unverified\")\n",
+        "    try:\n        full_head = f03_common.resolve_git_head(git_head, repo_root=root)\n    except f03_common.StampSourceUnavailableError:\n        return _inconclusive(\"stamp_source_unavailable\")\n    if full_head == REJECTED_PART_HEAD_FULL or any(\n        full_head.startswith(pref.lower()) for pref in REJECTED_PART_HEAD_PREFIXES\n    ):\n        return _inconclusive(\"old_probe_unverified\")\n\n    try:\n        expected_stamp = f03_common.compute_probe_stamp_at_commit(full_head, repo_root=root)\n    except f03_common.StampSourceUnavailableError:\n        return _inconclusive(\"stamp_source_unavailable\")\n    stamp_l = expected_stamp.strip().lower() if isinstance(expected_stamp, str) else \"\"\n    if stamp_l in REJECTED_PROBE_STAMPS:\n        return _inconclusive(\"old_probe_unverified\")\n    frozen_for_stamp = _load_frozen_fixture() or {}\n    approved_exec = set()\n    accred_stamps = frozen_for_stamp.get(\"accreditation\") or {}\n    raw_exec = accred_stamps.get(\"approved_execution_probe_stamps\")\n    if isinstance(raw_exec, list):\n        for s in raw_exec:\n            if isinstance(s, str) and HEX_STAMP_RE.match(s):\n                sl = s.lower()\n                if sl not in BANNED_EXECUTION_PROBE_STAMPS:\n                    approved_exec.add(sl)\n    if stamp_l not in approved_exec and not _probe_e9_at_commit(full_head, root):\n        return _inconclusive(\"old_probe_unverified\")\n",
         "    head_l = git_head.strip().lower()\n    for pref in REJECTED_PART_HEAD_PREFIXES:\n        if head_l.startswith(pref.lower()):\n            return _inconclusive(\"old_probe_unverified\")\n    try:\n        expected_stamp = f03_common.compute_probe_stamp_at_commit(git_head, repo_root=root)\n    except f03_common.StampSourceUnavailableError:\n        return _inconclusive(\"stamp_source_unavailable\")\n",
         "eval",
         ["test_r20_02_part_head_279597_short_inconclusive"],
@@ -289,11 +290,74 @@ M = [
         False,
         ["test_r20_02_part_head_279597_short_inconclusive"],
     ),
+    (
+        "M21a_admite_2ea0556_por_sello_captura",
+        EV,
+        "    frozen_for_stamp = _load_frozen_fixture() or {}\n    approved_exec = set()\n    accred_stamps = frozen_for_stamp.get(\"accreditation\") or {}\n    raw_exec = accred_stamps.get(\"approved_execution_probe_stamps\")\n    if isinstance(raw_exec, list):\n        for s in raw_exec:\n            if isinstance(s, str) and HEX_STAMP_RE.match(s):\n                sl = s.lower()\n                if sl not in BANNED_EXECUTION_PROBE_STAMPS:\n                    approved_exec.add(sl)\n    if stamp_l not in approved_exec and not _probe_e9_at_commit(full_head, root):\n        return _inconclusive(\"old_probe_unverified\")\n",
+        "    frozen_for_stamp = _load_frozen_fixture() or {}\n    approved = set()\n    for blob in (\n        (frozen_for_stamp.get(\"accreditation\") or {}),\n        (frozen_for_stamp.get(\"certifying_capture\") or {}),\n    ):\n        s = blob.get(\"certifying_probe_stamp\")\n        if isinstance(s, str) and HEX_STAMP_RE.match(s):\n            approved.add(s.lower())\n    if stamp_l not in approved and not _probe_e9_at_commit(full_head, root):\n        return _inconclusive(\"old_probe_unverified\")\n",
+        "eval",
+        ["test_r21_01_part_head_2ea0556_inconclusive"],
+        "admite 2ea0556 porque el sello de captura esta en la lista",
+        False,
+        ["test_r21_01_part_head_2ea0556_inconclusive"],
+    ),
+    (
+        "M21b_cotejo_sin_veredicto_global",
+        COTEJO,
+        "    if \"veredicto\" not in recert:\n        report[\"ok\"] = False\n        report[\"errores\"].append({\"err\": \"falta_veredicto_global\"})\n    elif recert.get(\"veredicto\") != \"PASA\":\n        report[\"ok\"] = False\n        report[\"errores\"].append({\"err\": \"veredicto_global\", \"got\": recert.get(\"veredicto\")})\n    if \"procedencia_fallos\" not in recert:\n        report[\"ok\"] = False\n        report[\"errores\"].append({\"err\": \"falta_procedencia_fallos\"})\n",
+        "    if False:\n        report[\"ok\"] = False\n",
+        "eval",
+        ["test_r21_03_cotejo_rejects_inconcluso_or_missing_procedencia"],
+        "cotejo no exige veredicto global ni procedencia_fallos",
+        False,
+        ["test_r21_03_cotejo_rejects_inconcluso_or_missing_procedencia"],
+    ),
+    (
+        "M22a_sonda_umbral_080",
+        FAKE,
+        "        return 1.0 if yv <= SEA_CLASS_M else 0.0",
+        "        return 1.0 if yv <= 0.80 else 0.0",
+        "eval",
+        ["test_r22_fake_umbral_080_c2_v3_siguen_mar", "test_r22_sonda_umbral_080_nunca_pasa"],
+        "sea_b = y <= 0,80 en el fake",
+        False,
+        ["test_r22_fake_umbral_080_c2_v3_siguen_mar"],
+    ),
+    (
+        "M22b_runner_rango_r7_eval_observado",
+        QA / "s_mapa_run.py",
+        "            rng_obs, rel_err = s_mapa_eval.relief_luma_range(land)\n"
+        "            if rel_err is not None or rng_obs is None:\n"
+        "                ctx.finalize_manifest()\n"
+        "                verdict = gate_core.make_verdict(SPIKE_ID, 2, reasons=[rel_err or \"degenerate_relief_range\"])\n"
+        "                gate_core.write_json(ctx.part_dir / \"verdict.json\", verdict)\n"
+        "                return verdict\n"
+        "            y_min, y_max = rng_obs\n",
+        "            luma_range = (fixture.get(\"certifying_capture\") or {}).get(\"global_luma_range\") or {}\n"
+        "            y_min = float(luma_range[\"y_min_m\"])\n"
+        "            y_max = float(luma_range[\"y_max_m\"])\n",
+        "eval",
+        ["test_r20_map01_frozen_range_pending_brief_decision"],
+        "runner usa rango r7; evaluador el observado",
+        False,
+        ["test_r20_map01_frozen_range_pending_brief_decision"],
+    ),
+    (
+        "M22c_eval_rango_r7_runner_observado",
+        EV,
+        "quantize_luma(yv, sb, y_min_obs, y_max_obs)",
+        "quantize_luma(yv, sb, cy_min_f, cy_max_f)",
+        "eval",
+        ["test_r22_map01_observed_range_not_r7"],
+        "evaluador usa rango r7; runner el observado",
+        True,
+        ["test_r22_map01_observed_range_not_r7"],
+    ),
 ]
 
 
 def main() -> int:
-    orig = {p: p.read_bytes() for p in {EV, FAKE, PROBE, QA / "s_mapa_run.py"}}
+    orig = {p: p.read_bytes() for p in {EV, FAKE, PROBE, QA / "s_mapa_run.py", COTEJO}}
     ok = True
     try:
         for row in M:

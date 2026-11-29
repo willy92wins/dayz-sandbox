@@ -1,8 +1,4 @@
 {
-  "verif_path": "C:/tmp/dsbx-sp-s-mapa-int/_encargo/r14/verif/recert_verif_r15_salida.json",
-  "verif_sha256": "b31e1bc6cc51302890b04bebdd02aecd82dec0410bfdaac286e869a8c763e7ad",
-  "recert_path": "C:/tmp/dsbx-sp-s-mapa-int/_encargo/r18/recert_C2V3_r18.json",
-  "recert_sha256": "d5f6f8c8b25d3066dc2f6dfa534dbbdd579d3edc006779d9b158cc8398979f35",
   "ok": true,
   "errores": [],
   "contraste_excluidos": {
@@ -70,5 +66,9 @@
   "rasgos_errs": {
     "C2": [],
     "V3": []
-  }
+  },
+  "verif_path": "C:/tmp/dsbx-sp-s-mapa-int/_encargo/r14/verif/recert_verif_r15_salida.json",
+  "verif_sha256": "b31e1bc6cc51302890b04bebdd02aecd82dec0410bfdaac286e869a8c763e7ad",
+  "recert_path": "C:/tmp/dsbx-sp-s-mapa-int/_encargo/r18/recert_C2V3_r18.json",
+  "recert_sha256": "8d67f32c5cad36199d947f6402dd8201cb29b3c3c1c9deb0c061b39f4b0e40a8"
 }

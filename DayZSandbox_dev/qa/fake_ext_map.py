@@ -153,7 +153,9 @@ class MapFakeExt(FakeExt):
                     return y, sb, None
         if z < 2800.0:
             return -2.0, self._sea_b(-2.0), None
-        return 2.0, self._sea_b(2.0), None
+        # Tierra de malla alta: con y_min observado ~1 m el luma de y=2 m
+        # comprimía MAP-01 (mean_abs_diff_flipped < 15).
+        return 80.0, self._sea_b(80.0), None
 
     def _road_ray(self, x, z, terrain_y):
         y, _sb, surf = self._sample(x, z)

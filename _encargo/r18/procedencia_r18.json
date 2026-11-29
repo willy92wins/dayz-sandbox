@@ -152,7 +152,7 @@
    "git_head": null,
    "probe_stamp": "f041c0eddb6930af",
    "sin_git": true,
-   "nota": "Sesion nueva: ground_query, no world_read in-game. hello/stamp de meta de samples.json (sonda r7 f041c0e/2ea0556: clasificaba SurfaceIsSea || marea). git_head ausente. capture_kind=derived_from_ground_query"
+   "nota": "Sesion nueva: ground_query, no world_read in-game. hello/stamp historico de captura (samples r7 / git 2ea0556); no es sonda de ejecucion E9. git_head ausente. capture_kind=derived_from_ground_query"
   }
  ],
  "parches": {
@@ -7239,7 +7239,30 @@
   "done_utc": "20261129T012917Z",
   "marea_constante_m": 1.0,
   "probe_stamp_from_hello": "f041c0eddb6930af",
-  "probe_atribucion": "sonda r7 stamp f041c0eddb6930af / git 2ea0556; clasificaba con SurfaceIsSea || marea",
+  "probe_atribucion": "hello/sello historico de captura f041c0eddb6930af (samples r7 / git 2ea0556); no es sonda de ejecucion E9",
   "git_head": null
+ },
+ "etiquetas_sesiones": {
+  "pool": {
+   "n_ficheros": 15,
+   "n_done": 47517,
+   "n_xz_distintos": 47249
+  },
+  "citadas": {
+   "n_ficheros": 14,
+   "n_done": 44647
+  },
+  "recert_C2_V3_runs": [
+   "run_20261123T140807Z",
+   "run_20261129T012637Z"
+  ]
+ },
+ "sea_side_band_decision": {
+  "texto": "La adenda (brief :501/:508 clase exacta, mar si SurfaceY <= 1,0; :515) sustituye la banda ±0,20 de REGLA_SELECCION_r7 §1. Tierra >= 1,20 m en la linea central (D1). Lectura (a). Lectura (b) mar si y<=0,80 queda descartada; una sonda con ese umbral no puede dar PASA.",
+  "muestra_mar_C2": 0.9599573016166687,
+  "muestra_mar_V3": 0.8398914337158203,
+  "margen_C2_frente_a_1_0": 0.0400426983833313,
+  "margen_V3_frente_a_1_0": 0.1601085662841797,
+  "banda_simetrica_literal_cumple": false
  }
 }

@@ -261,9 +261,13 @@ def run_part(args, base_dir, argv, part_name):
                 verdict = gate_core.make_verdict(SPIKE_ID, 2, reasons=[luma_err])
                 gate_core.write_json(ctx.part_dir / "verdict.json", verdict)
                 return verdict
-            luma_range = (fixture.get("certifying_capture") or {}).get("global_luma_range") or {}
-            y_min = float(luma_range["y_min_m"])
-            y_max = float(luma_range["y_max_m"])
+            rng_obs, rel_err = s_mapa_eval.relief_luma_range(land)
+            if rel_err is not None or rng_obs is None:
+                ctx.finalize_manifest()
+                verdict = gate_core.make_verdict(SPIKE_ID, 2, reasons=[rel_err or "degenerate_relief_range"])
+                gate_core.write_json(ctx.part_dir / "verdict.json", verdict)
+                return verdict
+            y_min, y_max = rng_obs
             bg_line = []
             for r_g in range(32):
                 line = bytearray(PNG_W)

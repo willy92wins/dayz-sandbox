@@ -321,14 +321,14 @@ def main() -> int:
 
     if not procedencia_ok:
         all_ok = False
-        out["procedencia_fallos"] = {
-            "sha256_incorrectos": [
-                {"run": e.get("run"), "cited": e.get("cited_sha256"), "got": e.get("sha256")}
-                for e in sha_bad
-            ],
-            "y_conflictos": [{"run": e.get("run"), "n": e.get("y_conflictos")} for e in y_conf],
-            "faltan_archivos": [e.get("run") for e in missing_files],
-        }
+    out["procedencia_fallos"] = {
+        "sha256_incorrectos": [
+            {"run": e.get("run"), "cited": e.get("cited_sha256"), "got": e.get("sha256")}
+            for e in sha_bad
+        ],
+        "y_conflictos": [{"run": e.get("run"), "n": e.get("y_conflictos")} for e in y_conf],
+        "faltan_archivos": [e.get("run") for e in missing_files],
+    }
     out["veredicto"] = "PASA" if all_ok else "INCONCLUSO"
     if not procedencia_ok:
         out["motivo"] = "INCONCLUSO: sha256 o conflicto de altura en procedencia"
@@ -336,7 +336,9 @@ def main() -> int:
         "C2 y V3, con `REGLA_COSTAS_r7` (sha256 "
         "`2036b16d61e35c6bcb70e5bfb523908ac52ac033ea3c67fcb23996bd08725a9b`) "
         "y la tierra a 1,20 m o mas: se juzgan con los datos de la r7 "
-        "(brief: 15 sesiones, 47 249 puntos; en disco: ver n_sesiones_*). "
+        "(pool = 15 ficheros / 47 517 done / 47 249 XZ distintos; "
+        "citadas = 14 / 44 647; recert C2/V3 = run_20261123T140807Z + "
+        "run_20261129T012637Z). "
         "El detector de costa solo mira la linea central del parche, que es "
         "la del transecto y ya esta medida."
     )
@@ -355,6 +357,7 @@ def main() -> int:
         "n_done_r7": out["n_done_r7"],
         "n_xz_unicos_en_malla_3_75": out["n_xz_unicos_en_malla_3_75"],
         "veredicto": out["veredicto"],
+        "procedencia_fallos": out["procedencia_fallos"],
         "lado_mar": {pid: out["rasgos"][pid].get("lado_mar") for pid in ("C2", "V3") if pid in out["rasgos"]},
         "producido_por": out["producido_por"],
         "verificado_por": out["verificado_por"],
@@ -370,7 +373,13 @@ def main() -> int:
         "n_sesiones_r7_citadas": 13,
         "n_sesiones_procedencia": out["procedencia"]["n_sesiones"],
         "discrepancia_sesiones": {
-            "brief_adenda": {"sesiones": 15, "puntos": 47249},
+            "brief_adenda": {
+                "sesiones_ficheros_pool": 15,
+                "done_pool": 47517,
+                "xz_distintos": 47249,
+                "citadas_ficheros": 14,
+                "citadas_done": 44647,
+            },
             "procedencia_r7": 13,
             "sesion_nueva": 1,
             "total_citadas": out["procedencia"]["n_sesiones"],

@@ -1,6 +1,6 @@
 {
   "script": "_encargo/r18/recert_C2V3_r18.py",
-  "script_sha256": "fa94c5881691b963db4657866e5c3f4e09ad9e6f63b3685618718d7029538641",
+  "script_sha256": "c5b944c9a33bbb44b3aa97ca703f085932dae030c46d270481ac73c80888368b",
   "regla_path": "C:/tmp/dsbx-f03b-work/spikes/s-mapa-sonda/REGLA_COSTAS_r7.md",
   "sea_level_m": 1.0,
   "land_min_req_m": 1.2,
@@ -291,12 +291,17 @@
   "regla_sha256_ok": true,
   "procedencia": {
     "path": "_encargo/r18/procedencia_r18.json",
-    "sha256": "19bf1081a67be33e22160eb5b4913a7007e0e00bbaa0e7ff137f57bb935dd2d4",
+    "sha256": "f8d5c5091de651ea546a693406a210bb19e162654737e0f326e1dffe3a944607",
     "n_sesiones": 14
   },
   "n_done_r7": 44647,
   "n_xz_unicos_en_malla_3_75": 19399,
   "veredicto": "PASA",
+  "procedencia_fallos": {
+    "sha256_incorrectos": [],
+    "y_conflictos": [],
+    "faltan_archivos": []
+  },
   "lado_mar": {
     "C2": {
       "linea": "columna_8",
@@ -336,7 +341,7 @@
   "producido_por": {
     "script": "_encargo/r18/recert_C2V3_r18.py",
     "productor": "Grok r18",
-    "script_sha256": "fa94c5881691b963db4657866e5c3f4e09ad9e6f63b3685618718d7029538641"
+    "script_sha256": "c5b944c9a33bbb44b3aa97ca703f085932dae030c46d270481ac73c80888368b"
   },
   "verificado_por": {
     "script": "_encargo/r14/verif/verif_recert.py",
@@ -352,14 +357,17 @@
     "marea_constante_m": 1.0,
     "stamp_head_hello": "hello/stamp de samples.json de la sesion; git_head null"
   },
-  "regla_tierra_cita_literal": "C2 y V3, con `REGLA_COSTAS_r7` (sha256 `2036b16d61e35c6bcb70e5bfb523908ac52ac033ea3c67fcb23996bd08725a9b`) y la tierra a 1,20 m o mas: se juzgan con los datos de la r7 (brief: 15 sesiones, 47 249 puntos; en disco: ver n_sesiones_*). El detector de costa solo mira la linea central del parche, que es la del transecto y ya esta medida.",
+  "regla_tierra_cita_literal": "C2 y V3, con `REGLA_COSTAS_r7` (sha256 `2036b16d61e35c6bcb70e5bfb523908ac52ac033ea3c67fcb23996bd08725a9b`) y la tierra a 1,20 m o mas: se juzgan con los datos de la r7 (pool = 15 ficheros / 47 517 done / 47 249 XZ distintos; citadas = 14 / 44 647; recert C2/V3 = run_20261123T140807Z + run_20261129T012637Z). El detector de costa solo mira la linea central del parche, que es la del transecto y ya esta medida.",
   "regla_tierra_interpretacion": "linea_central",
   "n_sesiones_r7_citadas": 13,
   "n_sesiones_procedencia": 14,
   "discrepancia_sesiones": {
     "brief_adenda": {
-      "sesiones": 15,
-      "puntos": 47249
+      "sesiones_ficheros_pool": 15,
+      "done_pool": 47517,
+      "xz_distintos": 47249,
+      "citadas_ficheros": 14,
+      "citadas_done": 44647
     },
     "procedencia_r7": 13,
     "sesion_nueva": 1,

@@ -434,9 +434,8 @@ def main() -> None:
             "sin_git": True,
             "nota": (
                 "Sesion nueva: ground_query, no world_read in-game. "
-                "hello/stamp de meta de samples.json (sonda r7 "
-                "f041c0e/2ea0556: clasificaba SurfaceIsSea || marea). "
-                "git_head ausente. capture_kind="
+                "hello/stamp historico de captura (samples r7 / git 2ea0556); "
+                "no es sonda de ejecucion E9. git_head ausente. capture_kind="
                 + C2V3_CAPTURE_KIND
             ),
         }
@@ -451,13 +450,28 @@ def main() -> None:
         "marea_constante_m": SEA_CLASS_M,
         "probe_stamp_from_hello": stamp_from_hello,
         "probe_atribucion": (
-            "sonda r7 stamp f041c0eddb6930af / git 2ea0556; "
-            "clasificaba con SurfaceIsSea || marea"
+            "hello/sello historico de captura f041c0eddb6930af "
+            "(samples r7 / git 2ea0556); no es sonda de ejecucion E9"
         ),
         "git_head": None,
     }
     proc["c2v3_capture_kind"] = C2V3_CAPTURE_KIND
     proc["c2v3_derived_from"] = derived_from
+    proc["etiquetas_sesiones"] = {
+        "pool": {
+            "n_ficheros": 15,
+            "n_done": 47517,
+            "n_xz_distintos": 47249,
+        },
+        "citadas": {
+            "n_ficheros": 14,
+            "n_done": 44647,
+        },
+        "recert_C2_V3_runs": [
+            "run_20261123T140807Z",
+            "run_20261129T012637Z",
+        ],
+    }
     proc_out = ROOT / "_encargo" / "r18" / "procedencia_r18.json"
     y_index = load_y_index(proc)
 
@@ -578,6 +592,32 @@ def main() -> None:
                 "k_star": int(det.get("k_star")),
                 "diagonal": "a-d",
             }
+
+    sea_side_samples = {}
+    for pid in ("C2", "V3"):
+        samples = patches_out[pid]["samples_256"]
+        kind = str(patches_out[pid]["feature_kind"])
+        if kind == "coast_ns":
+            line = [samples[r * 16 + 8] for r in range(16)]
+        else:
+            line = [samples[8 * 16 + c] for c in range(16)]
+        sea_ys = [float(cell[0]) for cell in line if float(cell[0]) <= SEA_CLASS_M]
+        sea_side_samples[pid] = sea_ys
+    c2_sea = max(sea_side_samples["C2"]) if sea_side_samples["C2"] else None
+    v3_sea = max(sea_side_samples["V3"]) if sea_side_samples["V3"] else None
+    proc["sea_side_band_decision"] = {
+        "texto": (
+            "La adenda (brief :501/:508 clase exacta, mar si SurfaceY <= 1,0; :515) "
+            "sustituye la banda ±0,20 de REGLA_SELECCION_r7 §1. Tierra >= 1,20 m "
+            "en la linea central (D1). Lectura (a). Lectura (b) mar si y<=0,80 queda "
+            "descartada; una sonda con ese umbral no puede dar PASA."
+        ),
+        "muestra_mar_C2": c2_sea,
+        "muestra_mar_V3": v3_sea,
+        "margen_C2_frente_a_1_0": None if c2_sea is None else (1.0 - float(c2_sea)),
+        "margen_V3_frente_a_1_0": None if v3_sea is None else (1.0 - float(v3_sea)),
+        "banda_simetrica_literal_cumple": False,
+    }
 
     head_cert = head_fx["certifying_capture"]
     surfaces = json.loads(json.dumps(head_cert["surfaces"]))

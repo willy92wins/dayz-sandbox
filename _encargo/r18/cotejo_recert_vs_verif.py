@@ -110,30 +110,41 @@ def rasgo_from_verif(own: dict) -> dict:
     }
 
 
-def main() -> int:
-    if not VERIF_OUT.is_file() or not RECERT.is_file():
-        print("faltan recert o verif")
-        return 1
-    raw = VERIF_OUT.read_bytes()
-    if raw.startswith(b"\xef\xbb\xbf"):
-        raw = raw[3:]
-    verif = json.loads(raw.decode("utf-8"))
-    recert = json.loads(RECERT.read_text(encoding="utf-8"))
+def cotejo_from_objects(verif: dict, recert: dict) -> dict:
+    """Cotejo en memoria. Exige veredicto global PASA y procedencia_fallos vacio."""
+    report = {"ok": True, "errores": []}
+    if "veredicto" not in recert:
+        report["ok"] = False
+        report["errores"].append({"err": "falta_veredicto_global"})
+    elif recert.get("veredicto") != "PASA":
+        report["ok"] = False
+        report["errores"].append({"err": "veredicto_global", "got": recert.get("veredicto")})
+    if "procedencia_fallos" not in recert:
+        report["ok"] = False
+        report["errores"].append({"err": "falta_procedencia_fallos"})
+    else:
+        pf = recert["procedencia_fallos"]
+        if not isinstance(pf, dict):
+            report["ok"] = False
+            report["errores"].append({"err": "procedencia_fallos_tipo"})
+        else:
+            for k in ("sha256_incorrectos", "y_conflictos", "faltan_archivos"):
+                if k not in pf:
+                    report["ok"] = False
+                    report["errores"].append({"err": "falta_procedencia_fallos_campo", "campo": k})
+                elif pf[k]:
+                    report["ok"] = False
+                    report["errores"].append({"err": "procedencia_fallos_no_vacio", "campo": k})
+    motivo = recert.get("motivo")
+    if motivo:
+        report["ok"] = False
+        report["errores"].append({"err": "motivo_presente", "got": motivo})
     contraste = verif.get("contraste")
-    report = {
-        "verif_path": VERIF_OUT.as_posix(),
-        "verif_sha256": sha256_file(VERIF_OUT),
-        "recert_path": RECERT.as_posix(),
-        "recert_sha256": sha256_file(RECERT),
-        "ok": True,
-        "errores": [],
-    }
     if not isinstance(contraste, dict):
         report["ok"] = False
         report["errores"].append({"err": "sin_contraste"})
-        OUT.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
-        print(json.dumps({"ok": False, "motivo": "sin_contraste"}))
-        return 1
+        report["contraste_all_true"] = False
+        return report
     report["contraste_excluidos"] = {
         k: {"motivo": v} for k, v in CONTRASTE_EXCLUIDOS.items()
     }
@@ -171,8 +182,6 @@ def main() -> int:
                 "falsos": falsos_comp,
             }
         )
-
-    # Igualdad exacta recert r18 vs numeros propios del verificador (no vs r14).
     for pid in ("C2", "V3"):
         own = verif["parches_r7"][pid]
         derived = rasgo_from_verif(own)
@@ -191,7 +200,27 @@ def main() -> int:
         if errs:
             report["ok"] = False
             report["errores"].extend(errs)
+    return report
 
+
+def main() -> int:
+    if not VERIF_OUT.is_file() or not RECERT.is_file():
+        print("faltan recert o verif")
+        return 1
+    raw = VERIF_OUT.read_bytes()
+    if raw.startswith(b"\xef\xbb\xbf"):
+        raw = raw[3:]
+    verif = json.loads(raw.decode("utf-8"))
+    recert = json.loads(RECERT.read_text(encoding="utf-8"))
+    report = cotejo_from_objects(verif, recert)
+    report["verif_path"] = VERIF_OUT.as_posix()
+    report["verif_sha256"] = sha256_file(VERIF_OUT)
+    report["recert_path"] = RECERT.as_posix()
+    report["recert_sha256"] = sha256_file(RECERT)
+    if not isinstance(verif.get("contraste"), dict):
+        OUT.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+        print(json.dumps({"ok": False, "motivo": "sin_contraste"}))
+        return 1
     OUT.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
     print(json.dumps({"ok": report["ok"], "n_err": len(report["errores"]), "contraste_all_true": report["contraste_all_true"]}))
     return 0 if report["ok"] else 1

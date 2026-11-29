@@ -1113,8 +1113,11 @@ def _build_synthetic_part(
         or (float(y_max_raw) - float(y_min_raw) < 1.0)
     ):
         raise ValueError("invalid_global_luma_range")
-    y_min_m = float(y_min_raw)
-    y_max_m = float(y_max_raw)
+    rng_obs, rel_err = s_mapa_eval.relief_luma_range(land_vals)
+    if rel_err is not None or rng_obs is None:
+        y_min_m, y_max_m = float(y_min_raw), float(y_max_raw)
+    else:
+        y_min_m, y_max_m = rng_obs
 
     # Construir raster 4096x4096
     bg_rows: list[bytes] = []
@@ -7152,12 +7155,7 @@ class SMapaOracleOfflineTests(unittest.TestCase):
         )
 
     def test_r20_map01_frozen_range_pending_brief_decision(self) -> None:
-        """Decision pendiente: MAP-01 usa rango congelado r7, no min/max de las 2560 lecturas.
-
-        Brief 2026-11-14-m1-f0.3-s-mapa-brief.md:78 toma y_min/y_max de tierra
-        de las 2560 muestras. Con sea_b=(y<=1,0) el min de tierra observado
-        siempre supera 1,0; el rango congelado r7 incluye y_min negativo.
-        """
+        """El rango r7 queda en la captura; el raster de partida usa tierra observada."""
         import s_mapa_run
 
         fx = s_mapa_eval._load_frozen_fixture()
@@ -7168,6 +7166,10 @@ class SMapaOracleOfflineTests(unittest.TestCase):
             s_mapa_run.fixture_luma_range_reason(fx),
             None,
         )
+        src_run = Path(s_mapa_run.__file__).read_text(encoding="utf-8")
+        self.assertIn("relief_luma_range", src_run)
+        src_eval = Path(s_mapa_eval.__file__).read_text(encoding="utf-8")
+        self.assertIn("quantize_luma(yv, sb, y_min_obs, y_max_obs)", src_eval)
 
     def test_r20_05_cert_stamp_mismatch_unaccredited(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -7206,6 +7208,205 @@ class SMapaOracleOfflineTests(unittest.TestCase):
         else:
             prov.pop("capture_kind", None)
         prov_path.write_text(json.dumps(prov, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+
+    def test_r21_01_part_head_2ea0556_inconclusive(self) -> None:
+        """El sello historico de captura no acredita la sonda de 2ea0556."""
+        head = "2ea0556"
+        stamp = f03_common.compute_probe_stamp_at_commit(head, repo_root=REPO_ROOT)
+        self.assertEqual(stamp, "f041c0eddb6930af")
+        self.assertFalse(s_mapa_eval._probe_e9_at_commit(head, REPO_ROOT))
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "r21_01"
+            _build_synthetic_part(
+                pdir,
+                git_head=head,
+                probe_stamp=stamp,
+            )
+            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(v.get("reasons"), ["old_probe_unverified"], v)
+            self.assertNotEqual(int(v.get("exit_code") or 0), 0)
+
+    def test_r22_e9_eebb2d6_probe_blob_not_execution(self) -> None:
+        """eebb2d6: blob DSBX_QA_Probe.c como 2ea0556; no vale de sonda de ejecucion."""
+        head = "eebb2d6"
+        stamp = f03_common.compute_probe_stamp_at_commit(head, repo_root=REPO_ROOT)
+        self.assertFalse(s_mapa_eval._probe_e9_at_commit(head, REPO_ROOT))
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "r22_eebb"
+            _build_synthetic_part(
+                pdir,
+                git_head=head,
+                probe_stamp=stamp,
+            )
+            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(v.get("reasons"), ["old_probe_unverified"], v)
+            self.assertNotEqual(int(v.get("exit_code") or 0), 0)
+
+    def test_r21_e9_token_bounds_reject_partial_plus(self) -> None:
+        self.assertIsNone(
+            s_mapa_eval.E9_Y_LE_CLASS_RE.search("y <= DSBX_QA_SEA_CLASS_M + 0.20")
+        )
+        self.assertIsNotNone(
+            s_mapa_eval.E9_Y_LE_CLASS_RE.search("if (y <= DSBX_QA_SEA_CLASS_M)")
+        )
+
+    def test_r21_02_recert_serializes_procedencia_fallos(self) -> None:
+        recert_path = REPO_ROOT / "_encargo" / "r18" / "recert_C2V3_r18.json"
+        recert = json.loads(recert_path.read_text(encoding="utf-8"))
+        self.assertIn("veredicto", recert)
+        self.assertIn("procedencia_fallos", recert)
+        pf = recert["procedencia_fallos"]
+        self.assertIn("sha256_incorrectos", pf)
+        self.assertIn("y_conflictos", pf)
+        self.assertIn("faltan_archivos", pf)
+
+    def test_r21_03_cotejo_rejects_inconcluso_or_missing_procedencia(self) -> None:
+        import importlib.util
+
+        cotejo_path = REPO_ROOT / "_encargo" / "r18" / "cotejo_recert_vs_verif.py"
+        spec = importlib.util.spec_from_file_location("cotejo_r18", cotejo_path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        recert = json.loads(
+            (REPO_ROOT / "_encargo" / "r18" / "recert_C2V3_r18.json").read_text(encoding="utf-8")
+        )
+        verif = json.loads(
+            (REPO_ROOT / "_encargo" / "r14" / "verif" / "recert_verif_r15_salida.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        bad = copy.deepcopy(recert)
+        bad["veredicto"] = "INCONCLUSO"
+        bad.pop("procedencia_fallos", None)
+        for pid in ("C2", "V3"):
+            bad["rasgos"][pid]["veredicto"] = "PASA"
+        report = mod.cotejo_from_objects(verif, bad)
+        self.assertFalse(report.get("ok"), report)
+        errs = {e.get("err") for e in report.get("errores") or []}
+        self.assertIn("veredicto_global", errs)
+        self.assertIn("falta_procedencia_fallos", errs)
+
+    def test_r21_07_y_1e39_inconclusive_no_raise(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "r21_07"
+            _build_synthetic_part(
+                pdir,
+                git_head=self.real_git_head,
+                probe_stamp=self.real_probe_stamp,
+            )
+            bridge = pdir / "samples" / "bridge.jsonl"
+            lines = bridge.read_text(encoding="utf-8").splitlines()
+            mutated = False
+            out_lines = []
+            for line in lines:
+                if not line.strip():
+                    continue
+                row = json.loads(line)
+                res = row.get("result") or {}
+                packed = res.get("read") if isinstance(res, dict) else None
+                if packed and row.get("ev") == "result" and isinstance(packed, dict):
+                    sk = list(packed.get("sk") or [])
+                    sv = list(packed.get("sv") or [])
+                    mode = dict(zip(sk, sv)).get("mode_id")
+                    ncol = list(packed.get("ncol") or [])
+                    if mode == "patch_row" and "y_m" in ncol and "sea_b" in ncol:
+                        yi = ncol.index("y_m")
+                        si = ncol.index("sea_b")
+                        ncell = packed.get("ncell") or []
+                        nc = len(ncol)
+                        nrows = int(packed.get("rows") or 0)
+                        for ri in range(nrows):
+                            y = float(ncell[ri * nc + yi])
+                            sb = float(ncell[ri * nc + si])
+                            if sb == 0.0 and y > 1.0:
+                                ncell[ri * nc + yi] = 1e39
+                                packed["ncell"] = ncell
+                                row["result"]["read"] = packed
+                                mutated = True
+                                break
+                out_lines.append(json.dumps(row, separators=(",", ":")))
+            self.assertTrue(mutated, "no hubo celda tierra para 1e39")
+            bridge.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(int(v.get("exit_code") or 0), 2, v)
+            self.assertIn("height_outside_float32", v.get("reasons") or [])
+
+    def test_r22_fake_umbral_080_c2_v3_siguen_mar(self) -> None:
+        ext = fake_ext_map.MapFakeExt()
+        self.assertEqual(ext._sea_b(0.959957), 1.0)
+        self.assertEqual(ext._sea_b(0.839891), 1.0)
+        self.assertEqual(ext._sea_b(0.80), 1.0)
+        self.assertEqual(ext._sea_b(0.8000001), 1.0)
+
+    def test_r22_sonda_umbral_080_nunca_pasa(self) -> None:
+        fx = s_mapa_eval._load_frozen_fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "r22_080"
+            _build_synthetic_part(
+                pdir,
+                git_head=self.real_git_head,
+                probe_stamp=self.real_probe_stamp,
+                custom_fixture=fx,
+            )
+            bridge = pdir / "samples" / "bridge.jsonl"
+            lines_out = []
+            mutated = False
+            for line in bridge.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                row = json.loads(line)
+                res = row.get("result") or {}
+                packed = res.get("read") if isinstance(res, dict) else None
+                if packed and row.get("ev") == "result" and isinstance(packed, dict):
+                    ncol = list(packed.get("ncol") or [])
+                    if "y_m" in ncol and "sea_b" in ncol:
+                        yi = ncol.index("y_m")
+                        si = ncol.index("sea_b")
+                        ncell = packed.get("ncell") or []
+                        nc = len(ncol)
+                        nrows = int(packed.get("rows") or 0)
+                        for ri in range(nrows):
+                            y = float(ncell[ri * nc + yi])
+                            new_sb = 1.0 if y <= 0.80 else 0.0
+                            if new_sb != float(ncell[ri * nc + si]):
+                                mutated = True
+                            ncell[ri * nc + si] = new_sb
+                        packed["ncell"] = ncell
+                        row["result"]["read"] = packed
+                lines_out.append(json.dumps(row, separators=(",", ":")))
+            bridge.write_text("\n".join(lines_out) + "\n", encoding="utf-8")
+            self.assertTrue(mutated, "ninguna celda 0,80<y<=1,0")
+            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertNotEqual(v.get("verdict"), "PASA", v)
+            self.assertNotEqual(int(v.get("exit_code") or 0), 0, v)
+            self.assertIn("invalid_sea_classification", v.get("reasons") or [], v)
+
+    def test_r22_map01_observed_range_not_r7(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "r22_map01"
+            _build_synthetic_part(
+                pdir,
+                git_head=self.real_git_head,
+                probe_stamp=self.real_probe_stamp,
+            )
+            prov = json.loads((pdir / "samples" / "map_provenance.json").read_text(encoding="utf-8"))
+            fx = s_mapa_eval._load_frozen_fixture()
+            r7 = fx["certifying_capture"]["global_luma_range"]
+            self.assertNotAlmostEqual(float(prov["y_min_m"]), float(r7["y_min_m"]), places=3)
+            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertNotEqual(v.get("verdict"), "INCONCLUSO", v)
+            map01 = next(c for c in (v.get("checks") or []) if c.get("id") == "MAP-01")
+            self.assertEqual(map01.get("status"), "pass", v)
+
+    def test_r22_relief_luma_range_degenerate(self) -> None:
+        rng, err = s_mapa_eval.relief_luma_range([])
+        self.assertIsNone(rng)
+        self.assertEqual(err, "degenerate_relief_range")
+        rng, err = s_mapa_eval.relief_luma_range([2.0, 2.5])
+        self.assertEqual(err, "degenerate_relief_range")
+        rng, err = s_mapa_eval.relief_luma_range([2.0, 4.0])
+        self.assertEqual(rng, (2.0, 4.0))
+        self.assertIsNone(err)
 
 
 if __name__ == "__main__":

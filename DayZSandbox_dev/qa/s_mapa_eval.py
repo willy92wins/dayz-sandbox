@@ -147,6 +147,8 @@ DERIVED_RUN_ID = "run_20261129T012637Z"
 REJECTED_PART_HEAD_PREFIXES = ("279597c",)
 REJECTED_PROBE_STAMPS = frozenset({"f67e9a732c2d8367"})
 REJECTED_PART_HEAD_FULL = "279597c4be224e7cea21113cdfc9c9920251b218"
+BANNED_EXECUTION_PROBE_STAMPS = frozenset({"f041c0eddb6930af", "f67e9a732c2d8367"})
+E9_Y_LE_CLASS_RE = re.compile(r"(?<![\w.])y\s*<=\s*DSBX_QA_SEA_CLASS_M(?!\s*[+\-*/.])")
 
 # Fixture congelada del propio oraculo (acreditacion contra la fuente, no contra
 # el hash que trae el paquete evaluado).  El evaluador la lee de su propio arbol;
@@ -168,6 +170,17 @@ SAT_ARTIFACT_KEYS = (
 
 def _is_finite_num(val: object) -> bool:
     return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val))
+
+
+def _finite_float32(val: object) -> float | None:
+    """float32 finito; None si no es numero finito o no cabe en IEEE-754 binary32."""
+    if not _is_finite_num(val):
+        return None
+    try:
+        packed = struct.pack("<f", float(val))
+    except (OverflowError, struct.error):
+        return None
+    return float(struct.unpack("<f", packed)[0])
 
 
 def _exact_int(val: object) -> int | None:
@@ -300,10 +313,19 @@ def _probe_e9_at_commit(git_head: str, repo_root: Path) -> bool:
     )
     if const_m is None or const_m.group(1) != "1.0":
         return False
-    if re.search(r"y\s*<=\s*DSBX_QA_SEA_CLASS_M", text) is None:
+    # Token bounds: no admite `y <= DSBX_QA_SEA_CLASS_M + 0.20`.
+    if E9_Y_LE_CLASS_RE.search(text) is None:
         return False
     if "SurfaceIsSea" in text:
         return False
+    if re.search(
+        r"override\s+bool\s+Handles\s*\(\s*string\s+verb\s*,\s*string\s+role\s*\)",
+        text,
+    ) is None:
+        return False
+    for verb in ("map_world_read", "map_feature_locate", "map_place_ground"):
+        if not re.search(rf'verb\s*==\s*"{verb}"', text):
+            return False
     return True
 
 
@@ -415,6 +437,28 @@ def _verify_sat_source(
     if provenance.get("sat_reference_image_sha256") not in (None, ref_sha):
         return "unaccredited_sat_source"
     return None
+
+
+def relief_luma_range(land_heights):
+    """min/max de tierra (sea_b == 0) de las 2560 muestras de ESTA partida.
+
+    El rango r7 de la captura certificadora no entra aqui. Si T esta vacio
+    o el ancho es < 1,0 m, (None, ``degenerate_relief_range``).
+    """
+    if not land_heights:
+        return None, "degenerate_relief_range"
+    ys = []
+    for y in land_heights:
+        if not _is_finite_num(y):
+            return None, "degenerate_relief_range"
+        ys.append(float(y))
+    if not ys:
+        return None, "degenerate_relief_range"
+    y_min_m = min(ys)
+    y_max_m = max(ys)
+    if y_max_m - y_min_m < 1.0:
+        return None, "degenerate_relief_range"
+    return (y_min_m, y_max_m), None
 
 
 def quantize_luma(y_m: float, sea_b: float, y_min_m: float, y_max_m: float) -> int:
@@ -538,9 +582,10 @@ def locate_world_feature_from_patch(
             if not isinstance(cell, (list, tuple)) or len(cell) != 2:
                 return None
             y_val, sea_val = cell[0], cell[1]
-            if not (_is_finite_num(y_val) and _is_finite_num(sea_val)):
+            y_f32 = _finite_float32(y_val)
+            if y_f32 is None or not _is_finite_num(sea_val):
                 return None
-            y_f = float(y_val)
+            y_f = y_f32
             sea_f = float(sea_val)
             if sea_f not in (0.0, 1.0):
                 return None
@@ -598,7 +643,9 @@ def locate_world_feature_from_patch(
             return None
         k_star = candidates[0]
         y_land = line[k_star - 1][0]
-        y_land_f32 = struct.unpack("<f", struct.pack("<f", float(y_land)))[0]
+        y_land_f32 = _finite_float32(y_land)
+        if y_land_f32 is None:
+            return None
         step_shore = float(y_land_f32) - float(sea_level_m)
         if step_shore < 0.20:
             return None
@@ -1881,15 +1928,16 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
     if stamp_l in REJECTED_PROBE_STAMPS:
         return _inconclusive("old_probe_unverified")
     frozen_for_stamp = _load_frozen_fixture() or {}
-    approved = set()
-    for blob in (
-        (frozen_for_stamp.get("accreditation") or {}),
-        (frozen_for_stamp.get("certifying_capture") or {}),
-    ):
-        s = blob.get("certifying_probe_stamp")
-        if isinstance(s, str) and HEX_STAMP_RE.match(s):
-            approved.add(s.lower())
-    if stamp_l not in approved and not _probe_e9_at_commit(full_head, root):
+    approved_exec = set()
+    accred_stamps = frozen_for_stamp.get("accreditation") or {}
+    raw_exec = accred_stamps.get("approved_execution_probe_stamps")
+    if isinstance(raw_exec, list):
+        for s in raw_exec:
+            if isinstance(s, str) and HEX_STAMP_RE.match(s):
+                sl = s.lower()
+                if sl not in BANNED_EXECUTION_PROBE_STAMPS:
+                    approved_exec.add(sl)
+    if stamp_l not in approved_exec and not _probe_e9_at_commit(full_head, root):
         return _inconclusive("old_probe_unverified")
 
     # Verificar hello 200 del servidor en bridge.jsonl
@@ -2168,9 +2216,12 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
                 return _inconclusive("grid_read_coordinates_mismatch")
 
         for k_col, rdict in enumerate(u_read["rows"]):
-            if not (_is_finite_num(rdict.get("y_m")) and _is_finite_num(rdict.get("sea_b"))):
+            yv32 = _finite_float32(rdict.get("y_m"))
+            if yv32 is None or not _is_finite_num(rdict.get("sea_b")):
+                if _is_finite_num(rdict.get("y_m")):
+                    return _inconclusive("height_outside_float32")
                 return _inconclusive("missing_grid_cell_values")
-            yv = float(rdict["y_m"])
+            yv = yv32
             sb = float(rdict["sea_b"])
             if not _sea_class_exact(yv, sb, sea_level_m):
                 return _inconclusive("invalid_sea_classification")
@@ -2223,9 +2274,12 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
                 return _inconclusive("patch_read_coordinates_mismatch")
 
         for k_col, rdict in enumerate(u_read["rows"]):
-            if not (_is_finite_num(rdict.get("y_m")) and _is_finite_num(rdict.get("sea_b"))):
+            yv32 = _finite_float32(rdict.get("y_m"))
+            if yv32 is None or not _is_finite_num(rdict.get("sea_b")):
+                if _is_finite_num(rdict.get("y_m")):
+                    return _inconclusive("height_outside_float32")
                 return _inconclusive("missing_patch_cell_values")
-            yv = float(rdict["y_m"])
+            yv = yv32
             sb = float(rdict["sea_b"])
             if not _sea_class_exact(yv, sb, sea_level_m):
                 return _inconclusive("invalid_sea_classification")
@@ -2239,12 +2293,10 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
     if len(grid_samples) != 1024 or len(patch_samples) != 1536:
         return _inconclusive("incomplete_world_read_samples")
 
-    if not land_heights:
-        return _inconclusive("degenerate_relief_range")
-    y_min_obs = min(land_heights)
-    y_max_obs = max(land_heights)
-    if y_max_obs - y_min_obs < 1.0:
-        return _inconclusive("degenerate_relief_range")
+    rng_obs, rel_err = relief_luma_range(land_heights)
+    if rel_err is not None or rng_obs is None:
+        return _inconclusive(rel_err or "degenerate_relief_range")
+    y_min_obs, y_max_obs = rng_obs
 
     # Decodificar y validar PNG
     png_rows, png_err = decode_and_validate_png(png_path, 4096, 4096)
@@ -2461,7 +2513,7 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
                 line_ba = bytearray(4096)
                 for c_g in range(32):
                     yv, sb = grid_samples[(r_g, c_g)]
-                    l_val = quantize_luma(yv, sb, cy_min_f, cy_max_f)
+                    l_val = quantize_luma(yv, sb, y_min_obs, y_max_obs)
                     c_start = c_g * 128
                     line_ba[c_start : c_start + 128] = bytes([l_val]) * 128
                 bg_rows_bytes.append(bytes(line_ba))
@@ -2473,7 +2525,7 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
                     row_target = rec_rows[v0 + r_l]
                     for c_l in range(16):
                         yv, sb = patch_samples[(p_idx, r_l, c_l)]
-                        row_target[u0 + c_l] = quantize_luma(yv, sb, cy_min_f, cy_max_f)
+                        row_target[u0 + c_l] = quantize_luma(yv, sb, y_min_obs, y_max_obs)
 
             mismatch_px = 0
             max_abs_err = 0

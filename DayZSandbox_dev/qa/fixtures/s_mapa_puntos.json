@@ -2,7 +2,7 @@
   "accreditation": {
     "accredited_ingame": false,
     "accredited_offline": true,
-    "certifying_capture_sha256": "57c149e6faf3b5539af35f66ebf02f99501fefe43d618cd201198ab0bd9d9ea4",
+    "certifying_capture_sha256": "d503b9215469350c5d109d587664208877c2deaa0fcf535c568150d32714ccbc",
     "certifying_evidence_relpath": "samples/s_mapa_certifying_capture.json",
     "certifying_probe_stamp": "f041c0eddb6930af",
     "height_px": 4096,
@@ -105,7 +105,7 @@
         "proto": "qa0"
       },
       "marea_constante_m": 1.0,
-      "probe_atribucion": "sonda r7 stamp f041c0eddb6930af / git 2ea0556; clasificaba con SurfaceIsSea || marea",
+      "probe_atribucion": "hello/sello historico de captura f041c0eddb6930af (samples r7 / git 2ea0556); no es sonda de ejecucion E9",
       "probe_stamp_from_hello": "f041c0eddb6930af",
       "run": "run_20261129T012637Z",
       "samples_sha256": "ebfd0d1ce90a53181f7360150d6b761d42d1e0ec978a7716a8d97568dfcdb4b9",
