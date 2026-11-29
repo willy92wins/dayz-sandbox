@@ -1,0 +1,8 @@
+== M15a_sea_b_siempre_1: MUERE rc=1 n=1 ['Ran 8 tests in 16.418s', 'FAILED (failures=1)']
+== M15b_sea_b_siempre_0: MUERE rc=1 n=1 ['Ran 8 tests in 17.307s', 'FAILED (failures=2)']
+== M15c_nivel_fijo_0: MUERE rc=1 n=1 ['Ran 8 tests in 13.582s', 'FAILED (failures=1)']
+== M15d_sonda_vieja_clasifica_con_marea: MUERE rc=1 n=2 ['Ran 8 tests in 11.077s', 'FAILED (failures=4)']
+== M15e_marea_fuera_rango: MUERE rc=1 n=1 ['Ran 8 tests in 18.694s', 'FAILED (failures=1)']
+== M15f_salto_marea_sin_tope: MUERE rc=1 n=1 ['Ran 8 tests in 24.469s', 'FAILED (failures=2)']
+restaurado True
+RESULTADO: PASS

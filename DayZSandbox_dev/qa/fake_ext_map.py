@@ -15,7 +15,10 @@ PREFIX = "map_"
 RPC_BASE = 26102870
 FIXTURE_PATH = Path(__file__).resolve().parent / "fixtures" / "s_mapa_puntos.json"
 WORLD_SIZE = 15360.0
-SEA_LEVEL = 0.0
+SEA_CLASS_M = 1.0
+TIDE_MEAN_M = 0.75
+TIDE_AMP_M = 0.25
+TIDE_PERIOD_S = 12.5
 BARREL_BBOX_MIN_Y = -0.0838766098022461
 BARREL_BBOX_MAX_Y = 0.9212318658828735
 _VERBS = frozenset({"map_world_read", "map_feature_locate", "map_place_ground"})
@@ -94,11 +97,18 @@ class MapFakeExt(FakeExt):
     def _frame(self):
         return float(self.peer.frame) if self.peer else 0.0
 
+    def _tide_m(self):
+        t_s = self._tick_ms() / 1000.0
+        return TIDE_MEAN_M + TIDE_AMP_M * math.sin(2.0 * math.pi * t_s / TIDE_PERIOD_S)
+
+    def _sea_b(self, y):
+        return 1.0 if float(y) <= SEA_CLASS_M else 0.0
+
     def _sample(self, x, z):
         for sid, s in self._surfaces.items():
             if abs(float(s["req_x_m"]) - x) <= 0.05 and abs(float(s["req_z_m"]) - z) <= 0.05:
                 y = float(s["terrain_y_m"])
-                sb = 1.0 if y <= SEA_LEVEL else 0.0
+                sb = self._sea_b(y)
                 return y, sb, s
         for roi, samples in self._patches:
             xmin, zmin, xmax, zmax = roi
@@ -116,9 +126,6 @@ class MapFakeExt(FakeExt):
                     def cell_y(rr, cc):
                         return float(samples[rr * 16 + cc][0])
 
-                    def cell_s(rr, cc):
-                        return float(samples[rr * 16 + cc][1])
-
                     a = cell_y(r0, c0)
                     b = cell_y(r0, c1)
                     c = cell_y(r1, c0)
@@ -127,16 +134,16 @@ class MapFakeExt(FakeExt):
                         y = a + (b - a) * fx + (d - b) * fy
                     else:
                         y = a + (c - a) * fy + (d - c) * fx
-                    sb = 1.0 if y <= SEA_LEVEL else 0.0
+                    sb = self._sea_b(y)
                     if abs(cu - round(cu)) < 1e-9 and abs(cv - round(cv)) < 1e-9:
                         rr = int(round(cv))
                         cc = int(round(cu))
                         y = cell_y(rr, cc)
-                        sb = cell_s(rr, cc)
+                        sb = self._sea_b(y)
                     return y, sb, None
         if z < 2800.0:
-            return -2.0, 1.0, None
-        return 2.0, 0.0, None
+            return -2.0, self._sea_b(-2.0), None
+        return 2.0, self._sea_b(2.0), None
 
     def _road_ray(self, x, z, terrain_y):
         y, _sb, surf = self._sample(x, z)
@@ -187,7 +194,7 @@ class MapFakeExt(FakeExt):
             scalars_str={"world_name": "chernarusplus", "mode_id": mode},
             scalars_num={
                 "world_size_m": WORLD_SIZE,
-                "sea_level_m": SEA_LEVEL,
+                "sea_level_m": self._tide_m(),
                 "x0_m": x0,
                 "z0_m": z0,
                 "step_m": step,
@@ -295,7 +302,7 @@ class MapFakeExt(FakeExt):
             if len(cands) == 1:
                 kstar = cands[0]
                 yland = line_y[kstar - 1]
-                prom = yland - SEA_LEVEL
+                prom = yland - SEA_CLASS_M
                 if prom >= 0.20:
                     found = 1.0
                     srv_y = yland

@@ -244,8 +244,9 @@ def run_part(args, base_dir, argv, part_name):
                     patch_samples[(p_idx, r_loc, c0 + k)] = (yv, sb)
                     if sb == 0.0:
                         land.append(yv)
-            y_min = min(land)
-            y_max = max(land)
+            luma_range = (fixture.get("certifying_capture") or {}).get("global_luma_range") or {}
+            y_min = float(luma_range.get("y_min_m", min(land)))
+            y_max = float(luma_range.get("y_max_m", max(land)))
             bg_line = []
             for r_g in range(32):
                 line = bytearray(PNG_W)
