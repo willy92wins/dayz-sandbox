@@ -318,6 +318,11 @@ WINDOW_MIN_MS = 60000.0
 WINDOW_MAX_MS = 65000.0
 EXPECTED_WINDOW_ROWS = 61
 SAMPLE_STEP_MS = 1000.0
+# The perf_sampler job page size is the PROBE's, not the brief's stale 20:
+# DSBX_QA_X_Perf.c starts the job with StartJob(..., 8, 4096, ...) and
+# DSBX_QA_Probe.c:1552-1568 chunks by job.m_PageSize (pagesN = ceil(rowsTotal/pageSize)).
+# Willy's archived run has 61 rows in 8 pages (last one 5 rows), i.e. page size 8.
+PROBE_JOB_PAGE_SIZE = 8
 SAMPLE_DT_MIN_MS = 500.0
 SAMPLE_DT_MAX_MS = 1500.0
 FPS_REL_TOL = 0.10
@@ -1267,6 +1272,14 @@ def _is_finite_number(val: Any) -> bool:
     if isinstance(val, bool) or not isinstance(val, (int, float)):
         return False
     return math.isfinite(float(val))
+
+
+def _int_page(val: Any) -> int | None:
+    """A page index is only valid as an exact INTEGER (Sol P1d H1: not 0.25, not absent)."""
+    if not _is_finite_number(val):
+        return None
+    f = float(val)
+    return int(f) if f == int(f) else None
 
 
 def _unpack_any_payload(obj: Any) -> tuple[dict[str, Any] | None, str | None]:
@@ -2775,14 +2788,20 @@ def evaluate(
                     "core_frame_done": _r_op.get("core_frame_done"),
                     "h_issued_ms": _r_op.get("issued_ms"),
                     "rows": list(_r_op["payload"]["rows"]),
-                    "page_n": _r_op["payload"]["num"].get("page_n", 0),
+                    # P1d H1: BOTH the requested and the delivered page index are
+                    # evidence. A reply that omits page_n or says 0.25 is not page 0.
+                    "req_page_n": _r_op["req"]["num"].get("page_n"),
+                    "raw_page_n": _r_op["payload"]["num"].get("page_n"),
+                    "page_n": _int_page(_r_op["payload"]["num"].get("page_n")),
                     "pages_n": _r_op["payload"]["num"].get("pages_n"),
                     "rows_total_n": _r_op["payload"]["num"].get("rows_total_n"),
+                    "start_tick_ms": _r_op["payload"]["num"].get("start_tick_ms"),
                 })
         merged_rows_by_seq: dict[int, dict[str, Any]] = {}
         raw_rows_list: list[dict[str, Any]] = []
         terminal_state = p_str.get("state", "running")
         terminal_num: dict[str, Any] = {}
+        terminal_conflicts: list[str] = []
 
         if w_op["payload"]["rows"]:
             for r in w_op["payload"]["rows"]:
@@ -2799,7 +2818,17 @@ def evaluate(
             st = rp_str.get("state", "")
             if st in TERMINAL_STATES:
                 terminal_state = st
-                terminal_num.update(rp_num)
+                for _tk in ("start_tick_ms", "rows_total_n", "pages_n"):
+                    if _tk in rp_num:
+                        if _tk in terminal_num and terminal_num[_tk] != rp_num[_tk]:
+                            terminal_conflicts.append(
+                                f"step {step_id}: contradictory {_tk} across terminal pages "
+                                f"({terminal_num[_tk]!r} vs {rp_num[_tk]!r})"
+                            )
+                        terminal_num[_tk] = rp_num[_tk]
+                for _tk, _tv in rp_num.items():
+                    if _tk not in ("start_tick_ms", "rows_total_n", "pages_n"):
+                        terminal_num[_tk] = _tv
             seen_in_read: set[int] = set()
             for row in r_op["payload"]["rows"]:
                 if "seq_n" in row and _is_finite_number(row["seq_n"]):
@@ -2832,6 +2861,7 @@ def evaluate(
             "expected_rows_n": int(p_num.get("expected_rows_n", 61)),
             "terminal_state": terminal_state,
             "terminal_num": terminal_num,
+            "terminal_conflicts": terminal_conflicts,
             "core_start_tick_ms": terminal_num.get("start_tick_ms"),
             "core_recv_ms": w_op.get("core_recv_ms"),
             "core_done_ms": w_op.get("core_done_ms"),
@@ -2945,9 +2975,11 @@ def evaluate(
                     prf03_violations.append(f"step {step_id}: row[{r_idx}] missing or non-finite column {col!r}")
                     return False
 
-        seqs = [int(r["seq_n"]) for r in rows]
-        if seqs != list(range(len(rows))):
-            prf03_violations.append(f"step {step_id}: seq_n not contiguous 0..{len(rows) - 1}")
+        # P1e H2: every delivered seq_n is an exact integer (0.5 is not seq 0).
+        seqs_i = [_int_page(r.get("seq_n")) for r in rows]
+        if any(_s is None for _s in seqs_i) or seqs_i != list(range(len(rows))):
+            prf03_violations.append(
+                f"step {step_id}: seq_n not contiguous exact integers 0..{len(rows) - 1}")
             return False
 
         # Warmup anchoring at job_read precision (r4 point 8): a row returned
@@ -2958,80 +2990,169 @@ def evaluate(
         # Sampler polls are mandatory evidence (r5 point 4, brief:149: page 0
         # every 2.0 s): without polls carrying core_done_ms, or with fewer
         # than that cadence gives over the window, PRF-03 is missing.
-        _polls = sorted(
-            (_rc for _rc in w_info.get("reads_core", [])
-             if _rc["state"] not in TERMINAL_STATES and _is_finite_number(_rc.get("core_done_ms"))),
-            key=lambda _rc: float(_rc["core_done_ms"]))
-        # Polls must be IN PLACE, not just numerous (r6 point 8): with a
-        # 500 ms tolerance over the 2000 ms cadence (brief:149) -- half a
-        # sample step, enough for harness scheduling jitter on a 1 Hz
-        # sampler and far below the 2.4 s shift this anchor exists to
-        # catch -- (a) no gap between the job start and the poll that
-        # first sees page 0 full exceeds 2000 + tolerance, and (b) some
-        # poll without row 0 has core_done_ms >= start + 30000 - (2000 +
-        # tolerance), proving row 0 did not exist before the warmup end.
+        # P1d H1: the emission chain runs from the window_start order to the
+        # FIRST terminal job_read (not just to the first full page); a page-1
+        # poll can fill the cadence but is never a row-0 witness, and a reply
+        # lacking an integer page_n (or saying 0.25) matches neither request
+        # nor page 0.
         _poll_tol_ms = 500.0
         _core_start_v = w_info.get("core_start_tick_ms")
-        _polls_ok = False
-        _term_page0 = [
-            _rc for _rc in w_info.get("reads_core", [])
-            if _rc.get("state") in TERMINAL_STATES
-            and int(_rc.get("page_n") or 0) == 0
-        ]
-        _all_reads = w_info.get("reads_core", [])
-        if _term_page0:
-            _pse = len(_term_page0[-1]["rows"])
+        _reads_core = w_info.get("reads_core", [])
+        _page_viol = list(w_info.get("terminal_conflicts") or [])
+        _term_reads = [_rc for _rc in _reads_core if _rc.get("state") in TERMINAL_STATES]
+        # P1e H2: the probe's counters are evidence, not defaults: rows_total_n and
+        # pages_n must be present and exact integers (61.9 or an absent counter is not
+        # what DSBX_QA_X_Perf.c emits). Every seq_n is checked below the same way.
+        _declared_total_i = _int_page(t_num.get("rows_total_n"))
+        _declared_pages = t_num.get("pages_n")
+        _declared_pages_i = _int_page(_declared_pages)
+        if _declared_total_i is None:
+            _page_viol.append(
+                f"step {step_id}: terminal rows_total_n missing or not an exact integer "
+                f"({t_num.get('rows_total_n')!r})")
+        if _declared_pages_i is None:
+            _page_viol.append(
+                f"step {step_id}: terminal pages_n missing or not an exact integer ({_declared_pages!r})")
+        # P1e H5: never feed an unbounded counter to range(). The fallback to the
+        # delivered row count only lets the comparisons below NAME the mismatch; the
+        # 0..N-1 range check is gated on a page-clean, row-count-exact drain, so
+        # rows_total_n=1e21 yields a verdict instead of OverflowError.
+        _declared_total = _declared_total_i if _declared_total_i is not None else len(rows)
+        _by_page: dict[int, list[dict[str, Any]]] = {}
+        for _rc in _term_reads:
+            _pn = _rc.get("page_n")
+            if _pn is None:
+                _page_viol.append(
+                    f"step {step_id}: terminal job_read without an integer page_n "
+                    f"(delivered {_rc.get('raw_page_n')!r})")
+                continue
+            _req_pn = _int_page(_rc.get("req_page_n"))
+            if _req_pn != _pn:
+                _page_viol.append(
+                    f"step {step_id}: terminal page_n={_pn} does not match the requested page "
+                    f"({_rc.get('req_page_n')!r})")
+            _by_page.setdefault(_pn, []).append(_rc)
+        _pns = sorted(_by_page)
+        _term_rows: list[dict[str, Any]] = []
+        if len(_pns) > 1:
+            if _pns != list(range(len(_pns))):
+                _page_viol.append(f"step {step_id}: terminal page_n not contiguous from 0 ({_pns})")
+            _sizes = [len(_by_page[_p][-1]["rows"]) for _p in _pns]
+            if any(s != PROBE_JOB_PAGE_SIZE for s in _sizes[:-1]):
+                _page_viol.append(
+                    f"step {step_id}: terminal page size {_sizes} != probe page size {PROBE_JOB_PAGE_SIZE} "
+                    f"(X_Perf StartJob pageSize)")
+            if not (1 <= _sizes[-1] <= PROBE_JOB_PAGE_SIZE):
+                _page_viol.append(
+                    f"step {step_id}: last terminal page size {_sizes[-1]} outside 1..{PROBE_JOB_PAGE_SIZE}")
+            if _declared_pages_i is not None and _declared_pages_i != len(_pns):
+                _page_viol.append(
+                    f"step {step_id}: pages_n={_declared_pages_i} != terminal pages {len(_pns)}")
+            _need_pages = math.ceil(_declared_total / PROBE_JOB_PAGE_SIZE) if _declared_total > 0 else 0
+            if _declared_pages_i is not None and _declared_pages_i != _need_pages:
+                _page_viol.append(
+                    f"step {step_id}: pages_n={_declared_pages_i} != ceil(rows_total_n/{PROBE_JOB_PAGE_SIZE})="
+                    f"{_need_pages}")
+            for _p in _pns:
+                _page_rows = _by_page[_p][-1]["rows"]
+                _seqs = [int(_rr["seq_n"]) for _rr in _page_rows if _is_finite_number(_rr.get("seq_n"))]
+                _exp_lo = _p * PROBE_JOB_PAGE_SIZE
+                _exp_hi = min(_exp_lo + PROBE_JOB_PAGE_SIZE, _declared_total) - 1
+                if _seqs != list(range(_exp_lo, _exp_hi + 1)):
+                    _page_viol.append(
+                        f"step {step_id}: terminal page {_p} does not deliver rows {_exp_lo}..{_exp_hi} "
+                        f"(got {_seqs[:3]}{'..' if len(_seqs) > 3 else ''})")
+                _term_rows.extend(_page_rows)
+        elif len(_pns) == 1 and _pns[0] == 0:
+            # Legacy single-read drain used by the offline fixtures: page 0 carrying
+            # EVERY declared row is accepted, but a partial page silently backed by
+            # poll rows is not (H2: pages_n=8 with only terminal page 0).
+            # P1e H2: a single terminal page 0 holding EVERY declared row is only the
+            # legacy fixture drain when the job declares exactly one page; pages_n=8
+            # with all 61 rows on page 0 is not the probe's pagination.
+            _only_rows = _by_page[0][-1]["rows"]
+            _term_rows.extend(_only_rows)
+            if _declared_pages_i is not None and _declared_pages_i != 1:
+                _page_viol.append(
+                    f"step {step_id}: single terminal page 0 declares pages_n={_declared_pages_i}, not 1")
+            if len(_only_rows) != _declared_total:
+                _page_viol.append(
+                    f"step {step_id}: terminal drain incomplete (page 0 has {len(_only_rows)} of "
+                    f"rows_total_n={_declared_total}; pages_n={_declared_pages!r})")
         else:
-            _pse = max((len(_rc["rows"]) for _rc in _all_reads), default=1)
-        _pse = max(1, min(20, int(_pse)))
-        # A 1-row "page" would make the first sample look like a full page.
-        # Require page_size_eff >= 5, or a coherent 61-row window whose
-        # pages_n == ceil(61 / page_size_eff) (real probe: 8 → 8 pages).
-        _tiny_ok = True
-        if _pse < 5:
-            _rt = int(t_num.get("rows_total_n", len(rows)))
-            _pn = int(t_num.get("pages_n") or 0)
-            _need_pages = math.ceil(EXPECTED_WINDOW_ROWS / _pse)
-            _tiny_ok = _rt == EXPECTED_WINDOW_ROWS and _pn == _need_pages
-        if _polls and _is_finite_number(_core_start_v) and _tiny_ok:
+            _page_viol.append(f"step {step_id}: no terminal page 0 (pages seen {_pns})")
+        # P1e H2/H5: each terminal seq_n must be an exact integer, and the full
+        # 0..N-1 coverage check only runs when the page checks are clean and the
+        # delivered count equals rows_total_n (so 1e21 never reaches range()).
+        _term_seqs_i = [_int_page(_rr.get("seq_n")) for _rr in _term_rows]
+        if any(_s is None for _s in _term_seqs_i):
+            _page_viol.append(
+                f"step {step_id}: terminal row seq_n missing or not an exact integer")
+        if len(_term_rows) != _declared_total:
+            _page_viol.append(
+                f"step {step_id}: terminal rows {len(_term_rows)} != rows_total_n={_declared_total}")
+        if not _page_viol and len(_term_rows) == _declared_total:
+            if sorted(_term_seqs_i) != list(range(_declared_total)):
+                _page_viol.append(
+                    f"step {step_id}: terminal pages do not deliver 0..{_declared_total - 1} exactly once")
+        _pse = PROBE_JOB_PAGE_SIZE
+        if _page_viol:
+            prf03_violations.extend(_page_viol)
+        _polls_all = sorted(
+            (_rc for _rc in _reads_core
+             if _rc["state"] not in TERMINAL_STATES and _is_finite_number(_rc.get("core_done_ms"))),
+            key=lambda _rc: float(_rc["h_issued_ms"]) if _is_finite_number(_rc.get("h_issued_ms"))
+            else float(_rc["core_done_ms"]))
+        _first_term_h = min(
+            (float(_rc["h_issued_ms"]) for _rc in _term_reads
+             if _is_finite_number(_rc.get("h_issued_ms"))), default=None)
+        # P1e H1: every link of the emission chain -- and the row-0 witness -- must be
+        # a page-0 running poll whose exact INTEGER page index was both requested and
+        # delivered. A page-1 reply, an absent page_n or 0.25 is not the page 0 the
+        # brief requires, so it can neither fill a cadence gap nor witness the warmup.
+        _page0_polls = [
+            _rc for _rc in _polls_all
+            if _int_page(_rc.get("req_page_n")) == 0
+            and _int_page(_rc.get("page_n")) == 0
+        ]
+        _polls_ok = False
+        if _page0_polls and _is_finite_number(_core_start_v) and not _page_viol and _first_term_h is not None:
             _cs = float(_core_start_v)
-            _full = next((_rc for _rc in _polls
-                          if len(_rc["rows"]) >= _pse
-                          or any(_is_finite_number(_rr.get("seq_n")) and int(_rr["seq_n"]) >= _pse - 1
-                                 for _rr in _rc["rows"])), None)
-            if _full is not None:
-                # Emission cadence is judged on the HARNESS clock (r7
-                # point 3): the enq instants of the polls and of the
-                # window start itself. A poll enqueued every 2000 ms
-                # whose delivery on the peer is delayed (the peer turn
-                # is held until the order resolves) is in place; the
-                # core stamps below still accredit which rows existed.
-                _by_h = sorted(
-                    (_rc for _rc in _polls if _is_finite_number(_rc.get("h_issued_ms"))),
-                    key=lambda _rc: float(_rc["h_issued_ms"]))
-                _full_h = float(_full["h_issued_ms"]) if _is_finite_number(_full.get("h_issued_ms")) else None
-                _h_chain = [float(_rc["h_issued_ms"]) for _rc in _by_h
-                            if _full_h is None or float(_rc["h_issued_ms"]) <= _full_h + 1e-9]
-                _a_ok = len(_h_chain) >= 2 and all(
-                    _b - _a <= 2000.0 + _poll_tol_ms + 1e-9
-                    for _a, _b in zip(_h_chain, _h_chain[1:]))
-                _b_ok = any(
-                    not any(_is_finite_number(_rr.get("seq_n")) and int(_rr["seq_n"]) == 0
-                            for _rr in _rc["rows"])
-                    and float(_rc["core_done_ms"]) >= _cs + WARMUP_MIN_MS - (2000.0 + _poll_tol_ms) - 1e-9
-                    for _rc in _polls)
-                # Cadence is judged only by the enqueued polls (r8
-                # point 3): the core stamps below accredit which rows
-                # existed, never which 2000 ms server slot a delivery
-                # fell into.
-                _polls_ok = _a_ok and _b_ok
+            _anchor = float(w_info["h_issued_ms"]) if _is_finite_number(w_info.get("h_issued_ms")) else None
+            _chain_h: list[float] = []
+            if _anchor is not None:
+                _chain_h.append(_anchor)
+            _chain_h.extend(
+                float(_rc["h_issued_ms"]) for _rc in _page0_polls
+                if _is_finite_number(_rc.get("h_issued_ms"))
+                and float(_rc["h_issued_ms"]) <= _first_term_h + 1e-9)
+            _chain_h.append(_first_term_h)
+            _a_ok = len(_chain_h) >= 2 and all(
+                _b - _a <= 2000.0 + _poll_tol_ms + 1e-9
+                for _a, _b in zip(_chain_h, _chain_h[1:]))
+            # The empty-page-0 witness must precede the first read that carries row 0
+            # (H3): an empty page read after row 0 was seen proves nothing about the warmup.
+            _first_row0_h = min(
+                (float(_rc["h_issued_ms"]) for _rc in _reads_core
+                 if _is_finite_number(_rc.get("h_issued_ms"))
+                 and any(_is_finite_number(_rr.get("seq_n")) and int(_rr["seq_n"]) == 0
+                         for _rr in _rc["rows"])), default=None)
+            _b_ok = any(
+                not any(_is_finite_number(_rr.get("seq_n")) and int(_rr["seq_n"]) == 0
+                        for _rr in _rc["rows"])
+                and float(_rc["core_done_ms"]) >= _cs + WARMUP_MIN_MS - (2000.0 + _poll_tol_ms) - 1e-9
+                and (_first_row0_h is None or float(_rc["h_issued_ms"]) < _first_row0_h - 1e-9)
+                for _rc in _page0_polls
+                if _is_finite_number(_rc.get("h_issued_ms")))
+            _polls_ok = _a_ok and _b_ok
         if not _polls_ok:
             prf03_missing = True
             w_info["warmup_missing"] = True
             w_info["poll_missing_reason"] = (
                 f"PRF-03: step {step_id}: sampler polls are not in place for the warmup anchor "
-                f"(page_size_eff={_pse}; no 2000+{_poll_tol_ms:.0f} ms emission gap chain on the harness clock to the first full page 0, "
-                f"or no poll without row 0 at/after start + {WARMUP_MIN_MS:.0f} - 2500 ms on the core clock) (missing)")
+                f"(page_size_eff={_pse}; no 2000+{_poll_tol_ms:.0f} ms emission gap chain on the harness clock "
+                f"from the window start to the first terminal, or no page-0 poll without row 0 before the first "
+                f"read that carries it, at/after start + {WARMUP_MIN_MS:.0f} - 2500 ms on the core clock) (missing)")
         first_tick = float(rows[0]["tick_ms"])
         last_tick = float(rows[-1]["tick_ms"])
         # Warmup is measured on the CORE clock (C3): the JobMgr start_tick_ms of the
@@ -3052,9 +3173,29 @@ def evaluate(
                     prf03_violations.append(
                         f"step {step_id}: start_tick_ms declared by the extension ({w_info['start_tick_ms']:.1f}) outside the core interval "
                         f"[{w_info['core_recv_ms']}, {w_info['core_done_ms']}]")
+            # P1e H3: the start used FOR THE WARMUP (the terminal pages' JobMgr
+            # start_tick_ms) is anchored ONLY to the core window_start seal; no poll
+            # may widen that interval. A running poll that declares a different
+            # start is judged separately as a contradiction, so a single altered
+            # poll can neither move nor widen the bound that accredits the start.
+            if _is_finite_number(w_info.get("core_recv_ms")) and _is_finite_number(w_info.get("core_done_ms")):
+                _seal_lo = float(w_info["core_recv_ms"]) - 2.0
+                _seal_hi = float(w_info["core_done_ms"]) + 2.0
+                if not (_seal_lo <= float(_core_start) <= _seal_hi):
+                    prf03_violations.append(
+                        f"step {step_id}: core start_tick_ms {float(_core_start):.1f} used for the warmup "
+                        f"falls outside the core seal interval [{_seal_lo:.1f}, {_seal_hi:.1f}]")
+            for _rc in _reads_core:
+                if (_rc["state"] not in TERMINAL_STATES
+                        and _is_finite_number(_rc.get("start_tick_ms"))
+                        and float(_rc["start_tick_ms"]) != float(_core_start)):
+                    prf03_violations.append(
+                        f"step {step_id}: running poll start_tick_ms {float(_rc['start_tick_ms']):.1f} "
+                        f"!= core start {float(_core_start):.1f} used for the warmup")
+                    break
             warmup_obs = first_tick - float(_core_start)
             if warmup_obs < WARMUP_MIN_MS:
-                prf03_violations.append(f"step {step_id}: effective warmup {warmup_obs:.1f} ms < {WARMUP_MIN_MS} ms")
+                prf03_violations.append(f"step {step_id}: effective warmup {warmup_obs:.3f} ms < {WARMUP_MIN_MS} ms")
 
         span_ms = last_tick - first_tick
         if span_ms < WINDOW_MIN_MS or span_ms > WINDOW_MAX_MS:

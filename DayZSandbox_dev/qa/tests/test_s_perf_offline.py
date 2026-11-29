@@ -508,7 +508,7 @@ def _job_read_done(
     state: str = "done",
     reason: str = "",
     rows_total_n: int = EXPECTED_WINDOW_ROWS,
-    pages_n: int = 4,
+    pages_n: int = 1,
     page_n: int = 0,
     end_tick_ms: float | None = None,
     onjobend_tick_ms: float | None = None,
@@ -523,7 +523,10 @@ def _job_read_done(
     _core_nums = {}
     if start_tick_ms is not None:
         _core_nums = {"start_tick_ms": start_tick_ms, "elapsed_dtsum_ms": 90000.0}
-    req = _pack_payload(scalars_str={"job": job_id})
+    # The real DSBX_QA_Probe.HandleJobRead requires an INTEGER page_n in the
+    # request (Probe.c:1540) and echoes it in the read; the request is part of
+    # the evidence (Sol P1d H1), so the synthetic order carries it too.
+    req = _pack_payload(scalars_str={"job": job_id}, scalars_num={"page_n": page_n})
     if bypass_wire_validation and rows is not None:
         # Use unpacked payload directly to allow rows with missing columns (for anti-fabrication tests)
         res = _unpacked_payload(
@@ -1074,6 +1077,70 @@ def _sampler_polls(job_id: str, rows: list, start_tick_ms: float) -> list:
     return out
 
 
+def _is_row0(row: dict) -> bool:
+    val = row.get("seq_n")
+    return isinstance(val, (int, float)) and not isinstance(val, bool) and float(val) == 0.0
+
+
+def _read_payload(rec: dict) -> dict | None:
+    """Unpack a job_read record's packed read; None if it is not a payload."""
+    try:
+        return wire.unpack_payload({k: rec["read"][k] for k in wire.PAYLOAD_KEYS if k in rec["read"]})
+    except Exception:
+        return None
+
+
+def _rewrite_read(rec: dict, n: dict, rows: list | None = None) -> None:
+    """Repack a job_read response keeping its columns and (unless overridden) its rows."""
+    rec["read"].update(_pack_payload(
+        scalars_str=n["str"], scalars_num=n["num"],
+        num_cols=list(n.get("ncol") or []), str_cols=list(n.get("scol") or []),
+        row_dicts=n["rows"] if rows is None else rows,
+    ))
+
+
+def _rewrite_req_page(rec: dict, page_n, *, omit: bool = False) -> None:
+    """Rewrite the job_read order's page_n (the probe requires an integer page_n)."""
+    n = _read_payload(rec) or {"str": {}, "num": {}}
+    job = (n.get("str") or {}).get("job", "")
+    num = {} if omit else {"page_n": float(page_n)}
+    rec["args"] = _pack_payload(scalars_str={"job": job}, scalars_num=num)
+    rec["payload_req"] = rec["args"]
+
+
+def _repaginate_terminal(recs: list[dict], size: int) -> list[dict]:
+    """Replace the drain's terminal pages by chunks of `size` rows (H2 variants)."""
+    done = [r for r in recs if r["verb"] == "job_read"
+            and (_read_payload(r) or {}).get("str", {}).get("state") == "done"]
+    if not done:
+        return recs
+    rows: list = []
+    for r in done:
+        rows.extend(_read_payload(r)["rows"])
+    n0 = _read_payload(done[0])
+    total = len(rows)
+    pages = max(1, math.ceil(total / size))
+    jid = (n0.get("str") or {}).get("job", "")
+    start = n0["num"].get("start_tick_ms")
+    marks = {k: n0["num"].get(k) for k in ("end_tick_ms", "onjobend_tick_ms", "released_tick_ms")}
+    done_ids = {id(r) for r in done}
+    out: list[dict] = []
+    inserted = False
+    for r in recs:
+        if id(r) in done_ids:
+            if not inserted:
+                for p in range(pages):
+                    out.append(_job_read_done(
+                        jid, state="done", rows=rows[p * size:(p + 1) * size],
+                        page_n=p, pages_n=pages, rows_total_n=total,
+                        start_tick_ms=start, **marks,
+                    ))
+                inserted = True
+            continue
+        out.append(r)
+    return out
+
+
 STEP_TICK_BASE = {"base": 0.0, "fixture": 200000.0, "inc1": 400000.0, "inc2": 600000.0}
 
 
@@ -1151,20 +1218,20 @@ def _step_segment(
     seg = [apply_rec or _step_apply_done(step, tick_ms=t0 - 32000.0)]
     if acts and STEP_SPEC[step]["actors_n"] > 0:
         seg.extend(_act_done(step=step))
-    seg.append(_window_start_done(step, job_id=jid, **ws_kw))
+    _ws_rec = _window_start_done(step, job_id=jid, **ws_kw)
+    seg.append(_ws_rec)
+    timed: list[tuple[float, dict]] = []
     for cp in range(n_snaps):
         sr = snap_rows(cp) if snap_rows else _build_snap_rows(step, cp_index=cp, total_cps=EXPECTED_SNAP_CHECKPOINTS)
         cp_off = cp * 5000.0 if snap_ticks is None else snap_ticks[cp]
         rec = _snap_done(step, tick_ms=t0 + cp_off + snap_tick_shift, rows=sr, census_dynamic_n=census_dynamic_n,
                          frame=int(rows[min(int(cp_off // 1000), len(rows) - 1)]["frame"]) if rows else 5000)
+        _snap_t = t0 + cp_off + snap_tick_shift
         if h_scale != 1.0:
             h = t0 + H_OFFSET_MS + cp_off * h_scale
             rec.update(issued_ms=h, ack_ms=h + 1.0, read_ms=h + 2.0, t_explicit=True)
-        seg.append(rec)
-    # Page-0 polls of the running sampler (brief:149: every 2.0 s) from
-    # the JOB START, as an honest runner polls (r6 point 8): warmup polls
-    # carry no rows yet, and each poll only carries rows with
-    # tick_ms <= the poll tick (r5 point 9), stamped by the core then.
+            _snap_t = t0 + cp_off * h_scale
+        timed.append((_snap_t, rec))
     if rows:
         _start_poll = float(ws_kw["start_tick_ms"]) + snap_tick_shift
         _last_poll = float(rows[-1]["tick_ms"]) + snap_tick_shift
@@ -1175,12 +1242,16 @@ def _step_segment(
             if poll_page_size is not None:
                 _keep = _keep[:poll_page_size]
             _pages_n = 4 if poll_page_size is None else max(1, math.ceil(len(rows) / poll_page_size))
-            seg.append(_job_read_done(jid, state="running", rows=_keep,
-                                      rows_total_n=len(rows), pages_n=_pages_n,
-                                      end_tick_ms=_poll_tick, onjobend_tick_ms=_poll_tick,
-                                      released_tick_ms=_poll_tick,
-                                      start_tick_ms=ws_kw["start_tick_ms"]))
+            prec = _job_read_done(jid, state="running", rows=_keep,
+                                  rows_total_n=len(rows), pages_n=_pages_n,
+                                  end_tick_ms=_poll_tick, onjobend_tick_ms=_poll_tick,
+                                  released_tick_ms=_poll_tick,
+                                  start_tick_ms=ws_kw["start_tick_ms"])
+            timed.append((_poll_tick, prec))
             _k += 1
+    timed.sort(key=lambda it: it[0])
+    for _t, rec in timed:
+        seg.append(rec)
     kw = {"rows": rows, "rows_total_n": len(rows), **_window_marks(rows)}
     kw.update(read_kwargs or {})
     kw.setdefault("start_tick_ms", ws_kw["start_tick_ms"])
@@ -2075,6 +2146,23 @@ class TestSPerfOffline(unittest.TestCase):
                 real(CANONICAL_FIXTURE["required_classes"], calls[0]),
             )
 
+    def test_prf05_measured_profile_uses_projection_return_excluding_class(self):
+        """Discarding the projection return cannot keep the fixture classes (P1c bonus)."""
+        with tempfile.TemporaryDirectory() as td:
+            real = s_perf_eval._measured_classes_from_observed
+
+            def _exclude_infected(rc, obs):
+                projected = real(rc, obs)
+                return {k: v for k, v in projected.items() if k != "infected"}
+
+            with mock.patch.object(
+                s_perf_eval, "_measured_classes_from_observed", _exclude_infected
+            ):
+                v = _eval_records(_full_run(negatives=False), td, "proj_cut")
+            classes = v["metrics"]["certified_budget"]["measured_profile"]["classes"]
+            self.assertNotIn("infected", classes)
+            self.assertNotEqual(classes, CANONICAL_FIXTURE["required_classes"])
+
     def test_prf01_observed_item_class_not_in_fixture_fails(self):
         """act_observe item_class outside the fixture class lock fails PRF-01 (P1b)."""
         recs = [_preflight_done()] + _act_done()
@@ -2793,7 +2881,7 @@ def _mutant_records(name: str) -> list[dict]:
             r["tick_ms"] = tick
             r["dtsum_ms"] = round(tick - rows[0]["tick_ms"], 1)
         return [_preflight_done()] + _step_segment(
-            "fixture", rows=rows, poll_every_ms=3000.0
+            "fixture", rows=rows, poll_every_ms=2000.0
         )
 
     raise KeyError(name)
@@ -4984,7 +5072,9 @@ class TestFinal2Regressions(unittest.TestCase):
                         _f2_set_num(r, start_tick_ms=n["rows"][0]["tick_ms"] - 1000.0)
             v = _eval_records(recs, td)
             self.assertEqual(_chk(v, "PRF-03"), "fail", v["reasons"][:4])
-            self.assertIn("effective warmup", _chk_detail(v, "PRF-03"))
+            detail = _chk_detail(v, "PRF-03")
+            self.assertTrue(
+                "effective warmup" in detail or "used for the warmup" in detail, detail)
 
     def test_f2_10_n1b_requires_stimulus_and_both_variants(self):
         with tempfile.TemporaryDirectory() as td:
@@ -5407,8 +5497,10 @@ class TestFinal3Regressions(unittest.TestCase):
                     pending.append(r)
                     continue
                 if r["verb"] == "job_read" and pending:
-                    out.extend(pending)
-                    pending = []
+                    n = wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS if k in r["read"]})
+                    if n.get("str", {}).get("state") in ("done", "stopped", "failed", "expired"):
+                        out.extend(pending)
+                        pending = []
                 out.append(r)
             v = _eval_records(out, td)
             self.assertNotEqual(_chk(v, "PRF-02"), "pass", v["reasons"][:4])
@@ -7673,7 +7765,7 @@ class TestFinal7Regressions(unittest.TestCase):
         polls.sort(key=lambda t: t[0])
         full_k = next(k for k, (_t, _r, n) in enumerate(polls) if len(n["rows"]) >= 20)
         for k, (pt, r, _n) in enumerate(polls):
-            issued = 310000.0 + k * 2000.0
+            issued = pt + H_OFFSET_MS
             if emission_gap and k >= 10:
                 issued += 23000.0
             r.update(issued_ms=issued, ack_ms=issued + 1.0, read_ms=issued + 2.0, t_explicit=True)
@@ -7977,7 +8069,7 @@ class TestFinal8Regressions(unittest.TestCase):
         pts = [pt for pt, _r in polls]
         for k, (pt, r) in enumerate(polls):
             step_ms = 4000.0 if issued_mode == "half" else 2000.0
-            issued = 310000.0 + k * step_ms
+            issued = pts[0] + H_OFFSET_MS + k * step_ms
             if issued_mode == "gap23" and k >= 10:
                 issued += 23000.0
             if issued_mode == "late_one" and k >= 3:
@@ -8392,16 +8484,858 @@ class TestPrf03EffectivePageSize(unittest.TestCase):
             v = _eval_records(self._page_run(8, 3000.0), td, "p8_3s")
             self.assertEqual(_chk(v, "PRF-03"), "missing", v["reasons"][:6])
 
-    def test_prf03_page20_still_passes(self):
+    def test_prf03_page20_is_not_the_probe_page_size(self):
+        """The probe starts the job with page size 8, so 20-row pages are not its output."""
         with tempfile.TemporaryDirectory() as td:
             v = _eval_records(self._page_run(20, 2000.0), td, "p20")
-            self.assertEqual(_chk(v, "PRF-03"), "pass", v["reasons"][:6])
+            self.assertEqual(_chk(v, "PRF-03"), "fail", v["reasons"][:6])
 
     def test_prf03_real_timing_page8_1_02s(self):
-        """Willy 29-nov: page_size=8, polls ~1.02 s from h=166403, row0 tick 196238."""
+        """Willy 29-nov: core start 166238, row0 196238, first enq 166403.332, polls ~1.02 s, page 8."""
+        core_start = 166238.0
+        row0 = 196238.0
+        first_enq = 166403.332
+        ws_enq = 166202.622
+        rows = _build_window_rows(
+            "fixture",
+            fps_mean=DEFAULT_FPS["fixture"],
+            fps_counter=DEFAULT_FPS["fixture"],
+            start_tick_ms=row0 - SAMPLE_STEP_MS,
+        )
+        self.assertEqual(rows[0]["tick_ms"], row0)
+        recs = [_preflight_done()] + _step_segment(
+            "fixture",
+            rows=rows,
+            ws_kwargs={"start_tick_ms": core_start},
+            poll_every_ms=1020.0,
+            poll_page_size=8,
+            paged_terminal_size=8,
+            acts=False,
+            n_snaps=0,
+        )
+        poll_i = 0
+        for r in recs:
+            if r["verb"] == "perf_window_start":
+                r.update(issued_ms=ws_enq, ack_ms=ws_enq + 1.0, read_ms=ws_enq + 2.0, t_explicit=True)
+            elif r["verb"] == "job_read":
+                issued = first_enq + poll_i * 1020.0
+                r.update(issued_ms=issued, ack_ms=issued + 1.0, read_ms=issued + 2.0, t_explicit=True)
+                poll_i += 1
         with tempfile.TemporaryDirectory() as td:
-            v = _eval_records(self._page_run(8, 1020.0), td, "p8_real")
-            self.assertEqual(_chk(v, "PRF-03"), "pass", v["reasons"][:6])
+            v = _eval_records(recs, td, "p8_real")
+            self.assertEqual(_chk(v, "PRF-03"), "pass", v["reasons"][:8])
+            part = Path(td) / "p8_real"
+            events = [
+                json.loads(line)
+                for line in (part / "samples" / "bridge.jsonl").read_text(encoding="utf-8").splitlines()
+                if line
+            ]
+            jr_enq = [
+                e for e in events
+                if e.get("ev") == "enq" and e.get("verb") == "job_read"
+            ]
+            self.assertEqual(jr_enq[0]["t_ms"], first_enq)
+            ws_res = next(
+                e for e in events
+                if e.get("ev") == "result" and e.get("op_id") == next(
+                    x["op_id"] for x in events if x.get("ev") == "enq" and x.get("verb") == "perf_window_start"
+                )
+            )
+            self.assertEqual(ws_res["result"]["recv_ms"], core_start)
+            self.assertEqual(rows[0]["tick_ms"], 196238.0)
+
+    def test_prf03_late_first_poll_is_missing(self):
+        """Cadence chain includes window start: first page-0 poll 30 s later is missing."""
+        recs = self._page_run(8, 1000.0)
+        polls = [
+            r for r in recs
+            if r["verb"] == "job_read" and (r.get("read") or {}).get("sv", [None, "running"])[1] == "running"
+            or (isinstance(r.get("payload_res"), dict) and False)
+        ]
+        # Drop running polls whose tick is before start+30000, then stamp the first remaining far later.
+        ws = next(r for r in recs if r["verb"] == "perf_window_start")
+        start = ws["payload_res"]["nv"][0] if "nv" in ws.get("payload_res", {}) else 166238.0
+        start = 166238.0
+        kept = []
+        dropped_running = 0
+        for r in recs:
+            if r["verb"] == "job_read":
+                hint = r.get("tick_hint")
+                unpacked = None
+                try:
+                    unpacked = wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS if k in r["read"]})
+                except Exception:
+                    unpacked = None
+                state = (unpacked or {}).get("str", {}).get("state")
+                if state == "running" and hint is not None and float(hint) < start + 30000.0:
+                    dropped_running += 1
+                    continue
+            kept.append(r)
+        self.assertGreater(dropped_running, 0)
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(kept, td, "late_poll")
+            self.assertEqual(_chk(v, "PRF-03"), "missing", v["reasons"][:8])
+
+    def _first_row0_h(self, recs) -> float | None:
+        out = []
+        for r in recs:
+            if r["verb"] != "job_read":
+                continue
+            n = _read_payload(r)
+            if n is None or r.get("tick_hint") is None:
+                continue
+            if any(_is_row0(rr) for rr in n.get("rows") or []):
+                out.append(float(r["tick_hint"]))
+        return min(out) if out else None
+
+    def _only_page1_witnesses(self, recs, core_start: float) -> None:
+        """Turn every legitimate empty page-0 witness into a page-1 poll."""
+        first_row0 = self._first_row0_h(recs)
+        assert first_row0 is not None
+        for r in recs:
+            if r["verb"] != "job_read":
+                continue
+            n = _read_payload(r)
+            if n is None:
+                continue
+            hint = r.get("tick_hint")
+            if (n.get("str") or {}).get("state") == "running" and hint is not None \
+                    and core_start + 27500.0 <= float(hint) < first_row0 \
+                    and not any(_is_row0(rr) for rr in n.get("rows") or []):
+                n["num"]["page_n"] = 1.0
+                _rewrite_read(r, n)
+                _rewrite_req_page(r, 1)
+
+    def _all_polls_fixture(self):
+        """Single terminal page carrying all 61 rows; running polls carry the whole
+        prefix by tick (no page-size truncation) so the delivered-row order is 0..60."""
+        rows = _build_window_rows(
+            "fixture",
+            fps_mean=DEFAULT_FPS["fixture"],
+            fps_counter=DEFAULT_FPS["fixture"],
+            start_tick_ms=196238.0,
+        )
+        recs = [_preflight_done()] + _step_segment(
+            "fixture", rows=rows, ws_kwargs={"start_tick_ms": 166238.0},
+            poll_every_ms=1000.0, poll_page_size=None, acts=False, n_snaps=0,
+        )
+        return rows, recs
+
+    def _demote_running_poll(self, r, n):
+        """Keep a running page-0 poll inside the cadence chain (natural h_issued_ms)
+        but move its CORE clock below the row-0 witness threshold (166238+27500), so
+        it can no longer act as the empty-page-0 witness. This decouples harness
+        cadence from witness eligibility and isolates the guard under test."""
+        natural_tick = float(r["tick_hint"])
+        r.update(issued_ms=natural_tick + H_OFFSET_MS,
+                 ack_ms=natural_tick + H_OFFSET_MS + 1.0,
+                 read_ms=natural_tick + H_OFFSET_MS + 2.0, t_explicit=True)
+        r["tick_hint"] = 193000.0
+        for key in ("end_tick_ms", "onjobend_tick_ms", "released_tick_ms"):
+            if key in n["num"]:
+                n["num"][key] = 193000.0
+        _rewrite_read(r, n)
+
+    def _witness_polls(self, recs, first_row0):
+        core_start = 166238.0
+        return [
+            (r, n, float(r["tick_hint"])) for r, n in self._running_polls(recs)
+            if r.get("tick_hint") is not None
+            and core_start + 27500.0 <= float(r["tick_hint"]) < first_row0
+            and not any(_is_row0(rr) for rr in n.get("rows") or [])
+        ]
+
+    def _req_page1_clone(self, natural_tick):
+        """A candidate row-0 witness whose ORDER asks page 1 but whose reply delivers
+        page 0, at a valid core clock; the request/delivery equality in the witness
+        filter is what rejects it."""
+        clone = _job_read_done(
+            "job-fixture", state="running", rows=[], rows_total_n=61, pages_n=8,
+            page_n=0, end_tick_ms=natural_tick, onjobend_tick_ms=natural_tick,
+            released_tick_ms=natural_tick, start_tick_ms=166238.0,
+        )
+        _rewrite_req_page(clone, 1)
+        base = natural_tick + H_OFFSET_MS + 3.0
+        clone.update(issued_ms=base, ack_ms=base + 1.0, read_ms=base + 2.0, t_explicit=True)
+        return clone
+
+    def _poll_with_fractional_dummy_seq(self):
+        """A fractional seq_n in a RUNNING poll only: delivered rows are 0..60 plus
+        one non-integer index, terminals stay 0..60."""
+        rows, recs = self._all_polls_fixture()
+        r30, r31 = rows[30], rows[31]
+        dummy = copy.deepcopy(r30)
+        dummy["seq_n"] = 61.5
+        dummy["tick_ms"] = (float(r30["tick_ms"]) + float(r31["tick_ms"])) / 2.0
+        dummy["frame"] = (int(r30["frame"]) + int(r31["frame"])) // 2
+        dummy["dtsum_ms"] = (float(r30["dtsum_ms"]) + float(r31["dtsum_ms"])) / 2.0
+        target = float(r31["tick_ms"])
+        hit = False
+        for r in recs:
+            if r["verb"] != "job_read":
+                continue
+            n = _read_payload(r)
+            if n is None or (n.get("str") or {}).get("state") != "running":
+                continue
+            if abs(float(r.get("tick_hint") or -1) - target) < 1e-6:
+                newrows = list(n["rows"]) + [dummy]
+                newrows.sort(key=lambda rr: float(rr["tick_ms"]))
+                _rewrite_read(r, n, rows=newrows)
+                hit = True
+        self.assertTrue(hit)
+        return recs
+
+    def _terminal_coverage_extra_seq(self):
+        """Terminal delivers 61 rows but seq 60 is replaced by an extra seq 61 (an
+        exact integer, no duplicate): every per-row check stays clean, only the
+        0..N-1 exact-coverage comparison of the terminal pages can reject it."""
+        rows, recs = self._all_polls_fixture()
+        r60 = rows[-1]
+        extra_tick = float(r60["tick_ms"]) + 500.0
+        last = copy.deepcopy(r60)
+        last["seq_n"] = 61.0
+        last["tick_ms"] = extra_tick
+        last["frame"] = int(r60["frame"]) + 51
+        last["dtsum_ms"] = float(r60["dtsum_ms"]) + 1000.0
+        done = 0
+        for r in recs:
+            if r["verb"] != "job_read":
+                continue
+            n = _read_payload(r)
+            if n is None or (n.get("str") or {}).get("state") != "done":
+                continue
+            newrows = list(n["rows"])
+            newrows[-1] = last
+            n["num"]["end_tick_ms"] = extra_tick + 100.0
+            n["num"]["onjobend_tick_ms"] = extra_tick + 200.0
+            n["num"]["released_tick_ms"] = extra_tick + 300.0
+            _rewrite_read(r, n, rows=newrows)
+            r["tick_hint"] = extra_tick + 1000.0
+            done += 1
+        self.assertEqual(done, 1)
+        return recs
+
+    def test_prf03_page1_empty_poll_is_not_the_row0_witness(self):
+        """H4(a): a page-1 poll is the ONLY empty poll after start+27.5 s.
+
+        With the current oracle a page-1 poll cannot be the witness, so this is
+        missing; removing the page-0 filter in memory makes the same run PASS,
+        which is what this test guards.
+        """
+        core_start = 166238.0
+        recs = self._page_run(8, 1000.0)
+        self._only_page1_witnesses(recs, core_start)
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(recs, td, "page1_only_witness")
+            self.assertEqual(_chk(v, "PRF-03"), "missing", v["reasons"][:8])
+
+    def test_prf03_page1_witness_with_fractional_or_missing_page_n_is_not_evidence(self):
+        """H1: the witness needs an INTEGER page index that matches the request AND the
+        reply: page 1 requested with 0.25/omitted, and page 0 requested with 0.25/omitted,
+        are both rejected."""
+        core_start = 166238.0
+        for mode in ("req1_fraction", "req1_omit", "req0_fraction", "req0_omit"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as td:
+                recs = self._page_run(8, 1000.0)
+                self._only_page1_witnesses(recs, core_start)
+                for r in recs:
+                    if r["verb"] != "job_read":
+                        continue
+                    n = _read_payload(r)
+                    if n is None or (n.get("str") or {}).get("state") != "running" \
+                            or int(n["num"].get("page_n") or 0) != 1:
+                        continue
+                    if mode.endswith("fraction"):
+                        n["num"]["page_n"] = 0.25
+                    else:
+                        n["num"].pop("page_n", None)
+                    _rewrite_read(r, n)
+                    if mode.startswith("req0"):
+                        _rewrite_req_page(r, 0)
+                v = _eval_records(recs, td, f"page1_{mode}")
+                self.assertEqual(_chk(v, "PRF-03"), "missing", v["reasons"][:8])
+
+    def test_prf03_poll_chain_runs_to_the_first_terminal(self):
+        """H1: suppressing the polls after the first full page leaves 53.3 s of silence
+        up to the first terminal; the cadence chain must cover that span (missing)."""
+        recs = self._page_run(8, 1000.0)
+        full_pos = None
+        for pos, r in enumerate(recs):
+            if r["verb"] != "job_read":
+                continue
+            n = _read_payload(r)
+            if n is None or (n.get("str") or {}).get("state") != "running":
+                continue
+            if len(n.get("rows") or []) >= 8:
+                full_pos = pos
+                break
+        self.assertIsNotNone(full_pos)
+        kept = [r for pos, r in enumerate(recs)
+                if pos <= full_pos or r["verb"] != "job_read"
+                or (_read_payload(r) or {}).get("str", {}).get("state") == "done"]
+        first_term = next(
+            float(r["tick_hint"]) for r in kept
+            if r["verb"] == "job_read"
+            and (_read_payload(r) or {}).get("str", {}).get("state") == "done")
+        last_poll = max(
+            float(r["tick_hint"]) for r in kept
+            if r["verb"] == "job_read"
+            and (_read_payload(r) or {}).get("str", {}).get("state") == "running")
+        self.assertGreater(first_term - last_poll, 50000.0)
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(kept, td, "chain_to_terminal")
+            self.assertEqual(_chk(v, "PRF-03"), "missing", v["reasons"][:8])
+
+    def test_prf03_repaginated_13_pages_of_5_fails(self):
+        """H2: the probe chunks by 8 (X_Perf StartJob ..., 8, ...); 13 pages of 5 is not its pagination."""
+        recs = _repaginate_terminal(self._page_run(8, 1000.0), 5)
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(recs, td, "pages5")
+            self.assertEqual(_chk(v, "PRF-03"), "fail", v["reasons"][:8])
+
+    def test_prf03_repaginated_21_pages_fails(self):
+        """H2: a page larger than the probe's 8-row capacity is not its pagination."""
+        recs = _repaginate_terminal(self._page_run(8, 1000.0), 21)
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(recs, td, "pages21")
+            self.assertEqual(_chk(v, "PRF-03"), "fail", v["reasons"][:8])
+
+    def test_prf03_terminal_pages_0_and_1_swapped_fails(self):
+        """H2: each terminal page must carry the rows of ITS index."""
+        recs = self._page_run(8, 1000.0)
+        done = [r for r in recs if r["verb"] == "job_read"
+                and (_read_payload(r) or {}).get("str", {}).get("state") == "done"]
+        by_page = {}
+        for r in done:
+            n = _read_payload(r)
+            by_page[int(n["num"]["page_n"])] = (r, n)
+        r0, n0 = by_page[0]
+        r1, n1 = by_page[1]
+        rows0, rows1 = list(n0["rows"]), list(n1["rows"])
+        _rewrite_read(r0, n0, rows=rows1)
+        _rewrite_read(r1, n1, rows=rows0)
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(recs, td, "pages_swapped")
+            self.assertEqual(_chk(v, "PRF-03"), "fail", v["reasons"][:8])
+
+    def test_prf03_pages_n_declared_without_draining_all_pages_fails(self):
+        """H2: pages_n=8 with only terminal page 0 read cannot accredit the 61 rows,
+        even when the running polls happen to have returned all of them (no union)."""
+        core_start = 166238.0
+        row0 = 196238.0
+        rows = _build_window_rows(
+            "fixture",
+            fps_mean=DEFAULT_FPS["fixture"],
+            fps_counter=DEFAULT_FPS["fixture"],
+            start_tick_ms=row0,
+        )
+        recs = [_preflight_done()] + _step_segment(
+            "fixture", rows=rows, ws_kwargs={"start_tick_ms": core_start},
+            poll_every_ms=1000.0, paged_terminal_size=8, acts=False, n_snaps=0,
+        )
+        kept = []
+        for r in recs:
+            if r["verb"] == "job_read":
+                n = _read_payload(r)
+                if n is not None and (n.get("str") or {}).get("state") == "done" \
+                        and int(n["num"].get("page_n") or 0) != 0:
+                    continue
+            kept.append(r)
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(kept, td, "page0_only")
+            self.assertEqual(_chk(v, "PRF-03"), "fail", v["reasons"][:8])
+
+    def test_prf03_contradictory_terminal_metadata_fails(self):
+        """H4(b): ONE terminal page declares 60 rows; the others 61. Isolating the
+        cross-terminal discrepancy: without that comparison the last page (61) wins
+        and the run passes."""
+        recs = self._page_run(8, 1000.0)
+        for r in recs:
+            if r["verb"] != "job_read":
+                continue
+            n = _read_payload(r)
+            if n is None or (n.get("str") or {}).get("state") != "done":
+                continue
+            if int(n["num"].get("page_n") or 0) == 0:
+                n["num"]["rows_total_n"] = 60.0
+            _rewrite_read(r, n)
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(recs, td, "meta_bad")
+            self.assertEqual(_chk(v, "PRF-03"), "fail", v["reasons"][:8])
+
+    def test_prf03_empty_terminal_page0_fails(self):
+        recs = self._page_run(8, 1000.0)
+        for r in recs:
+            if r["verb"] != "job_read":
+                continue
+            try:
+                n = wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS if k in r["read"]})
+            except Exception:
+                continue
+            if n.get("str", {}).get("state") == "done" and int(n.get("num", {}).get("page_n") or 0) == 0:
+                n["rows"] = []
+                r["read"].update(_pack_payload(
+                    scalars_str=n["str"], scalars_num=n["num"],
+                    num_cols=list(n.get("ncol") or []), str_cols=list(n.get("scol") or []),
+                    row_dicts=[],
+                ))
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(recs, td, "empty_p0")
+            self.assertEqual(_chk(v, "PRF-03"), "fail", v["reasons"][:8])
+
+    def _short_warmup_run(self, row0: float):
+        core_start = 166238.0
+        rows = _build_window_rows(
+            "fixture",
+            fps_mean=DEFAULT_FPS["fixture"],
+            fps_counter=DEFAULT_FPS["fixture"],
+            start_tick_ms=row0 - SAMPLE_STEP_MS,
+        )
+        recs = [_preflight_done()] + _step_segment(
+            "fixture",
+            rows=rows,
+            ws_kwargs={"start_tick_ms": core_start},
+            poll_every_ms=1000.0,
+            poll_page_size=8,
+            paged_terminal_size=8,
+            acts=False,
+            n_snaps=0,
+        )
+        return core_start, recs
+
+    def _terminals(self, recs):
+        return [(r, _read_payload(r)) for r in recs
+                if r["verb"] == "job_read"
+                and (_read_payload(r) or {}).get("str", {}).get("state") == "done"]
+
+    def test_prf03_one_terminal_page_start_shifted_to_pass_warmup_fails(self):
+        """H4(b): moving the LAST terminal page's start 100 ms earlier would make a
+        29.9 s warmup look like 30.0 s. The cross-terminal discrepancy must fail it;
+        dropping that comparison leaves the last page (shifted) as the core start and
+        the run passes."""
+        core_start = 166238.0
+        rows0 = core_start + 29900.0
+        _cs, recs = self._short_warmup_run(rows0)
+        terminals = self._terminals(recs)
+        self.assertTrue(terminals)
+        last_r, last_n = terminals[-1]
+        last_n["num"]["start_tick_ms"] = core_start - 100.0
+        _rewrite_read(last_r, last_n)
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(recs, td, "shift_last_to_pass")
+            self.assertEqual(_chk(v, "PRF-03"), "fail", v["reasons"][:8])
+
+    def test_prf03_all_terminal_pages_start_shifted_fails_against_core_interval(self):
+        """H3: a 29.9 s warmup cannot be accredited by moving every terminal page's
+        start 100 ms earlier: the core seal and the running polls keep the true start."""
+        core_start = 166238.0
+        _cs, recs = self._short_warmup_run(core_start + 29900.0)
+        terminals = self._terminals(recs)
+        self.assertGreaterEqual(len(terminals), 2)
+        for r, n in terminals:
+            n["num"]["start_tick_ms"] = core_start - 100.0
+            _rewrite_read(r, n)
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(recs, td, "shift_all_to_pass")
+            self.assertEqual(_chk(v, "PRF-03"), "fail", v["reasons"][:8])
+
+    def test_prf03_empty_page0_after_row0_is_not_a_witness(self):
+        """H3(c): an empty page-0 poll read AFTER row 0 was already seen proves nothing
+        about row 0 not existing before the warmup end. The fixture keeps a valid
+        cadence chain (the pre-row0 witnesses are demoted, not removed), so the ORDER
+        guard is the only thing rejecting the late witness: removing it makes the run
+        pass, which is what this test bites."""
+        core_start = 166238.0
+        recs = self._page_run(8, 1000.0)
+        first_row0 = self._first_row0_h(recs)
+        self.assertIsNotNone(first_row0)
+        demoted = 0
+        for r, n, _nat in self._witness_polls(recs, first_row0):
+            self._demote_running_poll(r, n)
+            demoted += 1
+        self.assertGreater(demoted, 0)
+        # A late empty page-0 poll, after row 0 exists, cannot be the witness.
+        late = _job_read_done(
+            "job-fixture", state="running", rows=[], rows_total_n=61, pages_n=8,
+            page_n=0, end_tick_ms=first_row0 + 1000.0,
+            onjobend_tick_ms=first_row0 + 1000.0, released_tick_ms=first_row0 + 1000.0,
+            start_tick_ms=core_start,
+        )
+        insert_at = next(i for i, r in enumerate(recs) if r["verb"] == "job_free") \
+            if any(r["verb"] == "job_free" for r in recs) else len(recs)
+        recs.insert(insert_at, late)
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(recs, td, "late_empty_witness")
+            self.assertEqual(_chk(v, "PRF-03"), "missing", v["reasons"][:8])
+
+    def test_prf03_core_start_outside_seal_with_aligned_polls_fails(self):
+        """H3(a): moving ALL terminal starts AND every running poll together to
+        core_start-100 keeps the poll-equality rule satisfied; only the core seal
+        bound [core_recv-2, core_done+2] rejects the start used for the warmup."""
+        core_start = 166238.0
+        recs = self._page_run(8, 1000.0)
+        shifted = 0
+        for r in recs:
+            if r["verb"] != "job_read":
+                continue
+            n = _read_payload(r)
+            if n is None or (n.get("str") or {}).get("state") not in ("done", "running"):
+                continue
+            n["num"]["start_tick_ms"] = core_start - 100.0
+            _rewrite_read(r, n)
+            shifted += 1
+        self.assertGreater(shifted, 1)
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(recs, td, "start_outside_seal")
+            self.assertEqual(_chk(v, "PRF-03"), "fail", v["reasons"][:8])
+            self.assertIn("seal interval", _chk_detail(v, "PRF-03"))
+
+    def test_prf03_one_running_poll_start_differs_inside_seal_fails(self):
+        """H3(b): the terminal start stays inside the seal; ONE running poll declaring
+        a different (here -1 ms) start is a contradiction on its own."""
+        core_start = 166238.0
+        recs = self._page_run(8, 1000.0)
+        changed = False
+        for r, n in self._running_polls(recs):
+            if not n.get("rows"):
+                continue
+            n["num"]["start_tick_ms"] = core_start - 1.0
+            _rewrite_read(r, n)
+            changed = True
+            break
+        self.assertTrue(changed)
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(recs, td, "poll_start_diff")
+            self.assertEqual(_chk(v, "PRF-03"), "fail", v["reasons"][:8])
+            self.assertIn("running poll start_tick_ms", _chk_detail(v, "PRF-03"))
+
+    def test_prf03_warmup_threshold_alone_inside_seal_fails(self):
+        """Warmup sensitivity (Sol, Para el Auditor): with the core start 3 ms LATER
+        (still inside the seal [recv-2, done+2]) and every poll aligned, ONLY the
+        30000 ms warmup threshold stops the run. Nulling that threshold in memory
+        makes the same run pass, so this case bites the warmup calculation."""
+        core_start = 166238.0
+        new_start = core_start + 3.0
+        recs = self._single_terminal_run(core_start, 196238.0)
+        aligned = 0
+        for r in recs:
+            if r["verb"] != "job_read":
+                continue
+            n = _read_payload(r)
+            if n is None or (n.get("str") or {}).get("state") not in ("done", "running"):
+                continue
+            n["num"]["start_tick_ms"] = new_start
+            _rewrite_read(r, n)
+            aligned += 1
+        self.assertGreater(aligned, 1)
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(recs, td, "warmup_only")
+            self.assertEqual(_chk(v, "PRF-03"), "fail", v["reasons"][:8])
+            self.assertIn("effective warmup", _chk_detail(v, "PRF-03"))
+
+    def test_prf03_valid_rows_enq_every_3s_missing(self):
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(self._page_run(8, 3000.0), td, "enq3s")
+            self.assertEqual(_chk(v, "PRF-03"), "missing", v["reasons"][:6])
+
+    def test_prf03_invalid_rows_enq_every_2s_fail(self):
+        rows = _build_window_rows("fixture")
+        tick = rows[0]["tick_ms"]
+        for i, r in enumerate(rows):
+            if i:
+                tick += 100.0 if i % 2 else 1900.0
+            r["tick_ms"] = tick
+            r["dtsum_ms"] = round(tick - rows[0]["tick_ms"], 1)
+        recs = [_preflight_done()] + _step_segment("fixture", rows=rows, poll_every_ms=2000.0)
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(recs, td, "bad_dt")
+            self.assertEqual(_chk(v, "PRF-03"), "fail", v["reasons"][:6])
+            self.assertIn("sample interval", _chk_detail(v, "PRF-03") + " | " + " | ".join(v["reasons"]))
+
+    def _single_terminal_run(self, core_start: float, row0: float) -> list:
+        rows = _build_window_rows(
+            "fixture",
+            fps_mean=DEFAULT_FPS["fixture"],
+            fps_counter=DEFAULT_FPS["fixture"],
+            start_tick_ms=row0 - SAMPLE_STEP_MS,
+        )
+        self.assertEqual(rows[0]["tick_ms"], row0)
+        return [_preflight_done()] + _step_segment(
+            "fixture",
+            rows=rows,
+            ws_kwargs={"start_tick_ms": core_start},
+            poll_every_ms=1000.0,
+            poll_page_size=8,
+            acts=False,
+            n_snaps=0,
+        )
+
+    def _running_polls(self, recs):
+        out = []
+        for r in recs:
+            if r["verb"] != "job_read":
+                continue
+            n = _read_payload(r)
+            if n is not None and (n.get("str") or {}).get("state") == "running":
+                out.append((r, n))
+        return out
+
+    def test_prf03_post_full_page_polls_require_page0(self):
+        """H1: a running poll that has filled page 0 (>= 8 rows) must still request and
+        deliver page 0 as an exact integer. An absent page_n, 0.25, a discrepant index
+        or page 1 leaves the cadence chain with a gap -> missing."""
+        for mode in ("absent", "fraction", "discrepant", "page1"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as td:
+                recs = self._page_run(8, 1000.0)
+                touched = 0
+                for r in recs:
+                    if r["verb"] != "job_read":
+                        continue
+                    n = _read_payload(r)
+                    if n is None or (n.get("str") or {}).get("state") != "running":
+                        continue
+                    if len(n.get("rows") or []) < 8:
+                        continue
+                    if mode == "absent":
+                        n["num"].pop("page_n", None)
+                        _rewrite_read(r, n)
+                    elif mode == "fraction":
+                        n["num"]["page_n"] = 0.25
+                        _rewrite_read(r, n)
+                    elif mode == "discrepant":
+                        n["num"]["page_n"] = 1.0
+                        _rewrite_read(r, n)
+                    else:
+                        n["num"]["page_n"] = 1.0
+                        _rewrite_read(r, n)
+                        _rewrite_req_page(r, 1)
+                    touched += 1
+                self.assertGreater(touched, 0)
+                v = _eval_records(recs, td, f"postfull_{mode}")
+                self.assertEqual(_chk(v, "PRF-03"), "missing", v["reasons"][:8])
+
+    def test_prf03_terminal_counters_strict_int_and_single_page_pages_n(self):
+        """H2: rows_total_n, pages_n and every seq_n must be present exact integers, and
+        a single terminal page 0 carrying all rows must declare pages_n == 1."""
+        def terminal(r):
+            n = _read_payload(r)
+            return n is not None and (n.get("str") or {}).get("state") == "done"
+
+        with self.subTest(case="single_page_pages_n_8"), tempfile.TemporaryDirectory() as td:
+            recs = self._single_terminal_run(166238.0, 196238.0)
+            for r in recs:
+                if r["verb"] == "job_read" and terminal(r):
+                    n = _read_payload(r)
+                    self.assertEqual(len(n["rows"]), 61)
+                    n["num"]["pages_n"] = 8.0
+                    _rewrite_read(r, n)
+            v = _eval_records(recs, td, "single_p8")
+            self.assertEqual(_chk(v, "PRF-03"), "fail", v["reasons"][:8])
+
+        with self.subTest(case="counters_absent"), tempfile.TemporaryDirectory() as td:
+            recs = self._single_terminal_run(166238.0, 196238.0)
+            for r in recs:
+                if r["verb"] == "job_read" and terminal(r):
+                    n = _read_payload(r)
+                    n["num"].pop("rows_total_n", None)
+                    n["num"].pop("pages_n", None)
+                    _rewrite_read(r, n)
+            v = _eval_records(recs, td, "counters_absent")
+            self.assertEqual(_chk(v, "PRF-03"), "fail", v["reasons"][:8])
+
+        for key, val in (("pages_n", 8.9), ("rows_total_n", 61.9)):
+            with self.subTest(case=f"{key}_{val}"), tempfile.TemporaryDirectory() as td:
+                recs = self._single_terminal_run(166238.0, 196238.0)
+                for r in recs:
+                    if r["verb"] == "job_read" and terminal(r):
+                        n = _read_payload(r)
+                        n["num"][key] = val
+                        _rewrite_read(r, n)
+                v = _eval_records(recs, td, f"{key}_{val}")
+                self.assertEqual(_chk(v, "PRF-03"), "fail", v["reasons"][:8])
+
+        with self.subTest(case="seq_fractional"), tempfile.TemporaryDirectory() as td:
+            recs = self._single_terminal_run(166238.0, 196238.0)
+            for r in recs:
+                if r["verb"] != "job_read":
+                    continue
+                n = _read_payload(r)
+                if n is None or not n.get("rows"):
+                    continue
+                rows = [dict(rr, seq_n=float(rr["seq_n"]) + 0.5) for rr in n["rows"]]
+                _rewrite_read(r, n, rows=rows)
+            v = _eval_records(recs, td, "seq_fraction")
+            self.assertEqual(_chk(v, "PRF-03"), "fail", v["reasons"][:8])
+
+    def test_prf03_terminal_counter_presence_per_counter(self):
+        """H2(a): deleting ONLY rows_total_n or ONLY pages_n must be caught by that
+        counter's own presence check. Removing just that check leaves the run passing,
+        so this test bites the presence guard of each counter independently."""
+        def terminal(r):
+            n = _read_payload(r)
+            return n is not None and (n.get("str") or {}).get("state") == "done"
+
+        for key in ("rows_total_n", "pages_n"):
+            with self.subTest(missing=key), tempfile.TemporaryDirectory() as td:
+                recs = self._single_terminal_run(166238.0, 196238.0)
+                for r in recs:
+                    if r["verb"] == "job_read" and terminal(r):
+                        n = _read_payload(r)
+                        n["num"].pop(key, None)
+                        _rewrite_read(r, n)
+                v = _eval_records(recs, td, f"absent_{key}")
+                self.assertEqual(_chk(v, "PRF-03"), "fail", v["reasons"][:8])
+
+    def test_prf03_pages_n_fraction_on_eight_valid_pages(self):
+        """H2(b): eight VALID terminal pages with pages_n=8.9 must fail only on the
+        exact-integer validation. On the single-page fixture the pages_n != 1 rule
+        would mask it (a truncating int() turns 8.9 into 8 and still fails there)."""
+        recs = self._page_run(8, 1000.0)
+        for r in recs:
+            if r["verb"] != "job_read":
+                continue
+            n = _read_payload(r)
+            if n is None or (n.get("str") or {}).get("state") != "done":
+                continue
+            n["num"]["pages_n"] = 8.9
+            _rewrite_read(r, n)
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(recs, td, "pages89_8p")
+            self.assertEqual(_chk(v, "PRF-03"), "fail", v["reasons"][:8])
+            self.assertIn("pages_n", " | ".join(v["reasons"]))
+
+    def test_prf03_seq_checks_are_independent(self):
+        """H2(c): the delivered-seq check (every delivered seq_n an exact integer)
+        and the terminal-seq check (0..N-1 exactly once) must not mask each other:
+        one isolated subtest per check."""
+        with self.subTest(check="delivered_exact_integers"), tempfile.TemporaryDirectory() as td:
+            recs = self._poll_with_fractional_dummy_seq()
+            v = _eval_records(recs, td, "seq_delivered")
+            self.assertEqual(_chk(v, "PRF-03"), "fail", v["reasons"][:8])
+            self.assertIn("seq_n not contiguous exact integers",
+                          _chk_detail(v, "PRF-03") + " | " + " | ".join(v["reasons"]))
+        with self.subTest(check="terminal_exact_coverage"), tempfile.TemporaryDirectory() as td:
+            recs = self._terminal_coverage_extra_seq()
+            v = _eval_records(recs, td, "seq_terminal")
+            self.assertEqual(_chk(v, "PRF-03"), "fail", v["reasons"][:8])
+            self.assertIn("exactly once",
+                          _chk_detail(v, "PRF-03") + " | " + " | ".join(v["reasons"]))
+
+    def test_prf03_rows_total_1e21_fails_without_overflow(self):
+        """H5: an absurd rows_total_n must yield a verdict, never OverflowError."""
+        recs = self._single_terminal_run(166238.0, 196238.0)
+        for r in recs:
+            if r["verb"] != "job_read":
+                continue
+            n = _read_payload(r)
+            if n is not None and (n.get("str") or {}).get("state") == "done":
+                n["num"]["rows_total_n"] = 1e21
+                _rewrite_read(r, n)
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(recs, td, "rows_1e21")
+            self.assertEqual(_chk(v, "PRF-03"), "fail", v["reasons"][:8])
+
+    def test_prf03_running_poll_start_shift_cannot_widen_core_interval(self):
+        """H3: a 29.9 s warmup made to look like 30.0 s by moving every terminal page
+        -100 ms cannot be rescued by moving ONE running poll too: the core seal bounds
+        the start and the discrepant poll is a contradiction."""
+        core_start, recs = self._short_warmup_run(166238.0 + 29900.0)
+        terminals = self._terminals(recs)
+        self.assertGreaterEqual(len(terminals), 2)
+        for r, n in terminals:
+            n["num"]["start_tick_ms"] = core_start - 100.0
+            _rewrite_read(r, n)
+        shifted = False
+        for r, n in self._running_polls(recs):
+            if not n.get("rows"):
+                continue
+            n["num"]["start_tick_ms"] = core_start - 100.0
+            _rewrite_read(r, n)
+            shifted = True
+            break
+        self.assertTrue(shifted)
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(recs, td, "poll_widen")
+            self.assertEqual(_chk(v, "PRF-03"), "fail", v["reasons"][:8])
+
+    def test_prf03_req_delivered_mismatch_and_1ms_terminal_conflict(self):
+        """H4: the requested page is evidence too -- in the row-0 witness and in the
+        terminal -- and a 1 ms cross-terminal start conflict inside the seal tolerance
+        is still a contradiction."""
+        with self.subTest(case="post_full_poll_req0_delivered1"), tempfile.TemporaryDirectory() as td:
+            # A filled poll whose ORDER asks page 0 but whose REPLY says page 1 is a
+            # request/delivery mismatch: it neither witnesses page 0 nor fills the
+            # cadence chain (P1d's chain accepted it and passed).
+            recs = self._page_run(8, 1000.0)
+            touched = 0
+            for r, n in self._running_polls(recs):
+                if len(n.get("rows") or []) < 8:
+                    continue
+                n["num"]["page_n"] = 1.0
+                _rewrite_read(r, n)
+                touched += 1
+            self.assertGreater(touched, 0)
+            v = _eval_records(recs, td, "poll_req0_del1")
+            self.assertEqual(_chk(v, "PRF-03"), "missing", v["reasons"][:8])
+
+        with self.subTest(case="witness_req_page1"), tempfile.TemporaryDirectory() as td:
+            # The pre-row0 page-0 polls keep filling the cadence chain (demoted on the
+            # core clock), and a companion poll asks page 1 while delivering page 0.
+            # The cadence stays valid (max gap 2000 ms), so the request/delivery
+            # equality IN THE WITNESS is the only reason the run is missing: relaxing
+            # that check alone would let the companion witness the warmup.
+            recs = self._page_run(8, 1000.0)
+            first_row0 = self._first_row0_h(recs)
+            self.assertIsNotNone(first_row0)
+            targets = self._witness_polls(recs, first_row0)
+            self.assertGreater(len(targets), 0)
+            nat_by_id = {id(r): nat for r, _n, nat in targets}
+            target_ids = set(nat_by_id)
+            merged = []
+            for r in recs:
+                merged.append(r)
+                if id(r) in target_ids:
+                    n = _read_payload(r)
+                    self._demote_running_poll(r, n)
+                    merged.append(self._req_page1_clone(nat_by_id[id(r)]))
+            v = _eval_records(merged, td, "witness_req1")
+            self.assertEqual(_chk(v, "PRF-03"), "missing", v["reasons"][:8])
+
+        with self.subTest(case="terminal_req_mismatch"), tempfile.TemporaryDirectory() as td:
+            recs = self._page_run(8, 1000.0)
+            target = None
+            for r, n in self._terminals(recs):
+                if int(n["num"].get("page_n") or 0) == 1:
+                    target = r
+                    break
+            self.assertIsNotNone(target)
+            _rewrite_req_page(target, 0)
+            v = _eval_records(recs, td, "terminal_req0")
+            self.assertEqual(_chk(v, "PRF-03"), "fail", v["reasons"][:8])
+
+        with self.subTest(case="terminal_start_1ms_conflict"), tempfile.TemporaryDirectory() as td:
+            core_start = 166238.0
+            recs = self._page_run(8, 1000.0)
+            terminals = self._terminals(recs)
+            self.assertGreaterEqual(len(terminals), 2)
+            last_r, last_n = terminals[-1]
+            last_n["num"]["start_tick_ms"] = core_start - 1.0
+            _rewrite_read(last_r, last_n)
+            for r, n in self._running_polls(recs):
+                if "start_tick_ms" in n["num"]:
+                    n["num"]["start_tick_ms"] = core_start - 1.0
+                    _rewrite_read(r, n)
+            v = _eval_records(recs, td, "terminal_1ms")
+            self.assertEqual(_chk(v, "PRF-03"), "fail", v["reasons"][:8])
+
+    def test_prf03_warmup_float32_deficit_message_precision(self):
+        """H6: 259622.015625 + 30000 rounds to 289622.0 in float32: the 0.015625 ms
+        deficit must be visible as 29999.984, not rounded to 30000.0."""
+        recs = self._single_terminal_run(259622.015625, 289622.0)
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(recs, td, "float32_deficit")
+            self.assertEqual(_chk(v, "PRF-03"), "fail", v["reasons"][:8])
+            self.assertIn("29999.984", _chk_detail(v, "PRF-03"))
 
 
 class TestWardrobeClassesExistInVanilla(unittest.TestCase):
