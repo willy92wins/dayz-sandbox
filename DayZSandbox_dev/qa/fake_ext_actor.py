@@ -646,6 +646,8 @@ class ActorFakeExt(FakeExt):
         self.reg_tick = 0.0
         self.force_unavailable = False
         self.props_n = 0
+        self.tracked_props = []
+        self.foreign_objects = []
         self.actors = {}
         self.env = {"frozen": 0.0, "hour": 12.0, "minute": 0.0, "fog": 0.0, "overcast": 0.0, "rain": 0.0}
         self.last = {}
@@ -723,6 +725,18 @@ class ActorFakeExt(FakeExt):
             if a["hands_clear_left"] <= 0:
                 a["hands"] = None
                 a.pop("hands_clear_left", None)
+
+    def put_foreign(self, cls, *, inside_crate=False):
+        """Objeto ajeno al registro de la sonda: al lado o en cargo de WoodenCrate."""
+        rec = {"cls": cls, "alive": True, "loc": "world"}
+        if inside_crate:
+            crate = next((p for p in self.tracked_props if p["cls"] == "WoodenCrate"), None)
+            if crate is None:
+                raise AssertionError("no WoodenCrate tracked")
+            rec["loc"] = "cargo"
+            crate["cargo"].append(rec)
+        self.foreign_objects.append(rec)
+        return rec
 
     def attach_ex(self, actor, slot, item):
         """CreateAttachmentEx: en eAI Headgear y Armband fallan (RPT/apply parcial b7da90b)."""
@@ -918,7 +932,11 @@ class ActorFakeExt(FakeExt):
             return self._reject("expansion_unavailable")
         # etapa 3: efectos
         self._first_effect()
-        self.props_n += props_n
+        for i in range(props_n):
+            # Homologo de PropClass(i) en DSBX_QA_X_Actor.c: index 0 = WoodenCrate, resto Barrel_Green.
+            # El decorado nace vacio (cargo []); la sonda no mete cargo al crear.
+            self.tracked_props.append({"cls": "WoodenCrate" if i == 0 else "Barrel_Green", "cargo": []})
+        self.props_n = len(self.tracked_props)
         self.last["props"] += props_n
         self.mutations += props_n
         for key, env_key in (("hour_n", "hour"), ("minute_n", "minute"), ("fog", "fog"),
@@ -969,9 +987,11 @@ class ActorFakeExt(FakeExt):
         for jid in list(self.behs):
             if self.jobs.get_state(jid) == "running":
                 self.jobs.end_job(jid, "stopped", "reset")
-        deleted_actors, deleted_props = len(self.actors), self.props_n
+        deleted_actors, deleted_props = len(self.actors), len(self.tracked_props)
         infected = 1 if self.combat is not None else 0
         self.actors.clear()
+        # Solo las entidades registradas (m_Props). No recorre cargo ni borra self.foreign_objects.
+        self.tracked_props.clear()
         self.props_n = 0
         self.combat = None
         self.force_unavailable = False

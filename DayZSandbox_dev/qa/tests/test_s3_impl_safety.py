@@ -1,11 +1,15 @@
 """Hallazgos de implementación S3: slot vanilla heredado y rechazo de act_behaviour_run."""
 
 from pathlib import Path
+import json
 import os
+import shutil
+import tempfile
 import unittest
 
 import fake_ext_actor
 import fake_peer
+import s3_eval
 import s3_run
 import wire
 
@@ -645,3 +649,100 @@ class TestS3Fix7Partida4c7cb29(unittest.TestCase):
         ext.peer.now = ext.combat_t0 + 900.0
         ext.on_tick(0.05)
         self.assertGreater(req.req_tick, 0.0)
+
+
+class TestS3WoodenCrateResetA3(unittest.TestCase):
+    """Auditor VAL-dsbx-m1-s3-smapa-20261129 pto 2: WoodenCrate vacio y reset #10/A3."""
+
+    def _apply_two_props(self):
+        peer = _StubPeer()
+        jobs = fake_peer.JobMgr(peer)
+        ext = fake_ext_actor.create_ext(peer, jobs)
+        ext.init(peer, jobs)
+        packed = _pack({"cap_mode": "normal"}, {"props_n": 2.0})
+        st, rs, pl = ext.on_start_op(
+            {"verb": "act_scene_apply", "op_id": "scene-crate", "qa_fault": None},
+            wire.unpack_payload(packed), packed)
+        self.assertEqual((st, rs), ("done", ""))
+        au = wire.unpack_payload(pl)
+        self.assertEqual(au["num"].get("created_props_n"), 2.0)
+        return ext
+
+    def test_fake_woodencrate_created_empty_reset_deletes_two_own_props(self):
+        ext = self._apply_two_props()
+        classes = [p["cls"] for p in ext.tracked_props]
+        self.assertEqual(classes, ["WoodenCrate", "Barrel_Green"])
+        crate = ext.tracked_props[0]
+        self.assertEqual(crate["cargo"], [])
+        foreign = ext.put_foreign("SewingKit", inside_crate=False)
+        packed = _pack()
+        st, rs, pl = ext.on_start_op(
+            {"verb": "act_reset", "op_id": "rst-1", "qa_fault": None},
+            wire.unpack_payload(packed), packed)
+        self.assertEqual((st, rs), ("done", ""))
+        au = wire.unpack_payload(pl)
+        self.assertEqual(au["num"].get("deleted_props_n"), 2.0)
+        self.assertEqual(ext.tracked_props, [])
+        self.assertEqual(ext.props_n, 0)
+        self.assertTrue(foreign["alive"])
+        self.assertEqual(len(ext.foreign_objects), 1)
+        self.assertEqual(ext.foreign_objects[0]["cls"], "SewingKit")
+
+    def test_fake_foreign_inside_crate_not_counted_in_deleted_props(self):
+        ext = self._apply_two_props()
+        foreign = ext.put_foreign("StoneKnife", inside_crate=True)
+        self.assertEqual(ext.tracked_props[0]["cargo"][0]["cls"], "StoneKnife")
+        packed = _pack()
+        st, rs, pl = ext.on_start_op(
+            {"verb": "act_reset", "op_id": "rst-cargo", "qa_fault": None},
+            wire.unpack_payload(packed), packed)
+        self.assertEqual((st, rs), ("done", ""))
+        au = wire.unpack_payload(pl)
+        self.assertEqual(au["num"].get("deleted_props_n"), 2.0)
+        self.assertTrue(foreign["alive"], "el fake no borra cargo ajeno (no esta en m_Props)")
+        self.assertEqual(foreign["cls"], "StoneKnife")
+        self.assertIn(foreign, ext.foreign_objects)
+
+    def test_c_spawnprops_creates_crate_without_cargo(self):
+        src = X_ACTOR.read_text(encoding="utf-8")
+        spawn = src[src.find("int SpawnProps("):src.find("void DeleteObjectCounted(")]
+        self.assertIn("CreateObjectEx(PropClass(i)", spawn)
+        self.assertNotIn("CreateInInventory", spawn)
+        self.assertNotIn("CreateEntityInCargo", spawn)
+        self.assertNotIn("GetInventory", spawn)
+        prop = src[src.find("string PropClass("):src.find("vector PropPos(")]
+        self.assertIn('"WoodenCrate"', prop)
+
+    def test_c_doreset_objectdelete_tracked_props_without_cargo_walk(self):
+        src = X_ACTOR.read_text(encoding="utf-8")
+        body = src[src.find("void DoReset("):src.find("void StopActorJobs(")]
+        self.assertIn("g_Game.ObjectDelete(prop)", body)
+        self.assertIn("m_Props.Get(p)", body)
+        self.assertIn("deleted_props_n", body)
+        self.assertNotIn("GetInventory", body)
+        self.assertNotIn("GetCargo", body)
+        self.assertNotIn("HasForeignDescendant", body)
+        self.assertNotIn("retain_on_reset", body)
+
+    def test_s3_10_class_mutant_woodencrate_still_dies(self):
+        fx_dir = QA_DIR / "fixtures"
+        actors = json.loads((fx_dir / "s3_actors_preset.json").read_text(encoding="utf-8"))
+        marks = json.loads((fx_dir / "s3_marks.json").read_text(encoding="utf-8"))
+        emotes = json.loads((fx_dir / "s3_emotes.json").read_text(encoding="utf-8"))
+        combat = json.loads((fx_dir / "s3_combat_qa.json").read_text(encoding="utf-8"))
+        healthy = s3_eval._eval_s3_10(
+            {"actors": actors, "marks": marks, "emotes": emotes, "combat": combat},
+            fx_dir)
+        self.assertEqual(healthy["status"], "pass", healthy)
+        with tempfile.TemporaryDirectory() as tmp:
+            dst = Path(tmp) / "fx"
+            shutil.copytree(fx_dir, dst)
+            mutated = json.loads((dst / "s3_actors_preset.json").read_text(encoding="utf-8"))
+            mutated["props"][0]["class"] = "SeaChest"
+            (dst / "s3_actors_preset.json").write_text(
+                json.dumps(mutated, indent=2) + "\n", encoding="utf-8")
+            chk = s3_eval._eval_s3_10(
+                {"actors": mutated, "marks": marks, "emotes": emotes, "combat": combat},
+                dst)
+        self.assertEqual(chk["status"], "fail", chk)
+        self.assertIn("props_classes", chk["detail"])
