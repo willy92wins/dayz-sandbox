@@ -350,3 +350,36 @@ class TestS3StepS5NoCrash(unittest.TestCase):
 
     def test_no_closing_state_still_returns_last_row(self):
         self.assertEqual(self._run_s5(["en_curso", "en_curso"])[0]["emote_state"], "en_curso")
+
+class TestS3StepS6WaitsForTheFullRoam(unittest.TestCase):
+    """S6 de la partida 3 (29-nov): el ROAM real dura 600 s y el runner esperaba 120 s."""
+
+    def test_s6_waits_longer_than_the_roam_duration(self):
+        waits = []
+        saved = {n: getattr(s3_run, n) for n in
+                 ("_need", "_reset", "_scene", "_observe", "_behaviour", "_wait_terminal", "_finish_job", "_rec", "_pt")}
+
+        class _Out:
+            def __init__(self, n):
+                self.op_id = n
+
+        durations = []
+        s3_run._pt = lambda fx, key: (1.0, 2.0)
+        s3_run._need = lambda out, what: out
+        s3_run._reset = lambda ctx: None
+        s3_run._scene = lambda ctx, fx, **k: None
+        s3_run._observe = lambda ctx: None
+        s3_run._behaviour = lambda ctx, actor, mode, nums=None, **k: (durations.append(nums["duration_ms"]) or _Out(actor))
+        s3_run._wait_terminal = lambda ctx, jid, timeout_s=90.0: waits.append(timeout_s)
+        s3_run._finish_job = lambda ctx, out: (["p"], [{"dist_center_m": 1.0, "out_of_radius_ticks_n": 0,
+                                                       "path_len_m": 1.0, "dest_reached_n": 1}], None)
+        s3_run._rec = lambda ctx, tags, row: None
+        try:
+            s3_run.step_s6(None, {})
+        finally:
+            for n, f in saved.items():
+                setattr(s3_run, n, f)
+        self.assertEqual(durations, [600000.0, 600000.0])
+        self.assertEqual(len(waits), 2)
+        for w in waits:
+            self.assertGreater(w * 1000.0, 600000.0)

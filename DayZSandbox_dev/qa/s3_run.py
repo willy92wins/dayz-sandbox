@@ -656,17 +656,23 @@ def step_s5(ctx, fx, fault=None):
     return {"emote_state": last["emote_state"], "raw_p_canceled_b": last["raw_p_canceled_b"]}
 
 
+ROAM_DURATION_MS = 600000.0
+ROAM_WAIT_S = ROAM_DURATION_MS / 1000.0 + 120.0
+
+
 def step_s6(ctx, fx, fault=None):
     urban, open_c = _pt(fx, "roam_urban_center"), _pt(fx, "roam_open_center")
     _need(_reset(ctx), "S6 reset")
     _need(_scene(ctx, fx, props=2, actors=2, positions={"actor_1": urban, "actor_2": open_c}), "S6 scene")
     # P0 de cada ROAM: lectura real posterior a la escena (D5/D6; el centro se contrasta con la fixture).
     _need(_observe(ctx), "S6 P0")
-    nums = {"radius_m": 15.0, "duration_ms": 600000.0, "sample_step_ms": 5000.0}
+    nums = {"radius_m": 15.0, "duration_ms": ROAM_DURATION_MS, "sample_step_ms": 5000.0}
     a = _behaviour(ctx, "actor_1", "ROAM", nums=nums, fault=fault, wait=False)
     b = _behaviour(ctx, "actor_2", "ROAM", nums=nums, wait=False)
-    _wait_terminal(ctx, a.op_id, 120.0)
-    _wait_terminal(ctx, b.op_id, 120.0)
+    # El ROAM dura 10 min reales (S3-05: dtsum_ms >= 600000): la espera cubre la duracion mas un margen (partida 3 del
+    # 29-nov: 120 s cortaban el job vivo en S6).
+    _wait_terminal(ctx, a.op_id, ROAM_WAIT_S)
+    _wait_terminal(ctx, b.op_id, ROAM_WAIT_S)
     a_pages, a_rows, _ = _finish_job(ctx, a)
     b_pages, _b_rows, _ = _finish_job(ctx, b)
     _rec(ctx, ("S3-05",), {"kind": "roam_urban", "actor_id": "actor_1", "start_op_id": a.op_id,
