@@ -1157,41 +1157,37 @@
         "sha256_coincide": true,
         "filas_coinciden": true,
         "ruta_coincide": true
-      },
-      "run_20261129T012637Z": {
-        "sha256_coincide": true,
-        "filas_coinciden": true,
-        "ruta_coincide": true
       }
     },
     "sesiones_adicionales": [
       "run_20261123T152404Z",
-      "run_20261123T221609Z"
+      "run_20261123T221609Z",
+      "run_20261129T012637Z"
     ],
     "rasgos": {
       "C2": {
         "par": true,
         "roi_px": true,
-        "n_muestras_parche": true,
-        "n_faltan": true,
+        "n_muestras_parche": false,
+        "n_faltan": false,
         "k_star": true,
         "tierra_min_m": true,
         "d1_m": true,
-        "veredicto": true,
+        "veredicto": false,
         "sea_line": true,
-        "recogida_exacta_y_en_orden": true
+        "recogida_exacta_y_en_orden": false
       },
       "V3": {
         "par": true,
         "roi_px": true,
-        "n_muestras_parche": true,
-        "n_faltan": true,
+        "n_muestras_parche": false,
+        "n_faltan": false,
         "k_star": true,
         "tierra_min_m": true,
         "d1_m": true,
-        "veredicto": true,
+        "veredicto": false,
         "sea_line": true,
-        "recogida_exacta_y_en_orden": true
+        "recogida_exacta_y_en_orden": false
       }
     }
   }

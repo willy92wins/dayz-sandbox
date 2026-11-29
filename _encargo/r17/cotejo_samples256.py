@@ -18,6 +18,8 @@ SAMPLES = Path(
 EXPECTED_SAMPLES_SHA = "ebfd0d1ce90a53181f7360150d6b761d42d1e0ec978a7716a8d97568dfcdb4b9"
 FIXTURE = ROOT / "DayZSandbox_dev" / "qa" / "fixtures" / "s_mapa_puntos.json"
 OUT = ROOT / "_encargo" / "r17" / "cotejo_samples256_salida.json"
+SEL = ROOT / "_encargo" / "r7" / "ref" / "seleccion_final.json"
+BRIEF_LUMA = {"y_min_m": -11.17496109008789, "y_max_m": 6.0}
 SEA = 1.0
 STEP_M = 3.75
 WORLD = 15360.0
@@ -89,8 +91,21 @@ def main() -> int:
     doc = json.loads(raw)
     fx = json.loads(FIXTURE.read_text(encoding="utf-8"))
     cert = fx["certifying_capture"]
-    y_min = float(cert["global_luma_range"]["y_min_m"])
-    y_max = float(cert["global_luma_range"]["y_max_m"])
+    sel = json.loads(SEL.read_text(encoding="utf-8"))
+    y_min = float(sel["rango_global"]["y_min_m"])
+    y_max = float(sel["rango_global"]["y_max_m"])
+    fx_range = cert.get("global_luma_range") or {}
+    out["luma_range_brief"] = BRIEF_LUMA
+    out["luma_range_r7"] = {"y_min_m": y_min, "y_max_m": y_max}
+    out["luma_range_fixture"] = fx_range
+    out["luma_range_ok"] = (
+        float(fx_range.get("y_min_m")) == y_min
+        and float(fx_range.get("y_max_m")) == y_max
+        and abs(y_min - BRIEF_LUMA["y_min_m"]) < 1e-12
+        and abs(y_max - BRIEF_LUMA["y_max_m"]) < 1e-12
+    )
+    if not out["luma_range_ok"]:
+        out["ok"] = False
     rows = [s for s in doc["samples"] if s.get("status") == "done"]
     for pid, roi in PATCHES.items():
         grid = cell_grid(roi)
@@ -180,11 +195,12 @@ def main() -> int:
         }
         if not ok_p:
             out["ok"] = False
-    text = json.dumps(out, indent=2, ensure_ascii=False) + "\n"
-    OUT.write_text(text, encoding="utf-8")
-    out["salida_sha256"] = sha256_bytes(text.encode("utf-8"))
-    text2 = json.dumps(out, indent=2, ensure_ascii=False) + "\n"
-    OUT.write_text(text2, encoding="utf-8")
+    payload = {k: v for k, v in out.items() if k != "salida_sha256"}
+    text_wo = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+    payload["salida_sha256"] = sha256_bytes(text_wo.encode("utf-8"))
+    text = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+    OUT.write_text(text, encoding="utf-8", newline="\n")
+    out = payload
     print(json.dumps({"ok": out["ok"], "salida_sha256": out["salida_sha256"], "parches": {k: v["ok"] for k, v in out["parches"].items()}}))
     return 0 if out["ok"] else 1
 

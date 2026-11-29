@@ -175,6 +175,7 @@ def run_part(args, base_dir, argv, part_name):
     ver = _pts_by_id(fixture, "verification_points")
     place = _pts_by_id(fixture, "placement_points")
     mutant = _mutant_name(part_name)
+    luma_early = fixture_luma_range_reason(fixture)
     cert_text = _materialize_fixture(fixture)
     with PartContext(
         base_dir=Path(base_dir),
@@ -186,6 +187,11 @@ def run_part(args, base_dir, argv, part_name):
     ) as ctx:
         if ctx.startup_reason:
             verdict = gate_core.make_verdict(SPIKE_ID, 2, reasons=[ctx.startup_reason])
+            gate_core.write_json(ctx.part_dir / "verdict.json", verdict)
+            return verdict
+        if luma_early is not None:
+            ctx.finalize_manifest()
+            verdict = gate_core.make_verdict(SPIKE_ID, 2, reasons=[luma_early])
             gate_core.write_json(ctx.part_dir / "verdict.json", verdict)
             return verdict
         samples = ctx.samples_dir
@@ -298,6 +304,7 @@ def run_part(args, base_dir, argv, part_name):
                 "world_name": "chernarusplus",
                 "world_size_m": WORLD_SIZE,
                 "sea_level_m": float(fixture.get("sea_level_m", 0.0)),
+                "capture_kind": (fixture.get("certifying_capture") or {}).get("capture_kind"),
                 "source_kind": "mod_relief_plan_b",
                 "image_relpath": "samples/chernarus_local.png",
                 "image_sha256": img_sha,

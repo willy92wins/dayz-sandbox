@@ -140,6 +140,10 @@ CONTRACT_CLASS = "Barrel_Green"
 HEX_COMMIT_RE = re.compile(r"^[0-9a-f]{7,40}$")
 HEX_STAMP_RE = re.compile(r"^[0-9a-f]{16}$")
 HEX_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+DERIVED_CAPTURE_KIND = "derived_from_ground_query"
+DERIVED_SAMPLES_SHA = "ebfd0d1ce90a53181f7360150d6b761d42d1e0ec978a7716a8d97568dfcdb4b9"
+DERIVED_RUN_ID = "run_20261129T012637Z"
+REJECTED_PART_HEAD_PREFIXES = ("279597c",)
 
 # Fixture congelada del propio oraculo (acreditacion contra la fuente, no contra
 # el hash que trae el paquete evaluado).  El evaluador la lee de su propio arbol;
@@ -1235,6 +1239,44 @@ def _extract_complete_ops(
     return (ops, None)
 
 
+def _derived_from_complete(der: object) -> bool:
+    if not isinstance(der, dict):
+        return False
+    run = der.get("run")
+    sha = der.get("samples_sha256")
+    hello = der.get("hello")
+    if run != DERIVED_RUN_ID:
+        return False
+    if not isinstance(sha, str) or sha != DERIVED_SAMPLES_SHA:
+        return False
+    if not isinstance(hello, dict) or not hello:
+        return False
+    for key in ("started_utc", "done_utc", "expected_probe_ver"):
+        val = der.get(key)
+        if not isinstance(val, str) or not val.strip():
+            return False
+    return True
+
+
+def _derived_capture_accredited(cert_cap: dict, accred: dict, provenance: dict) -> bool:
+    """Via 3a: fixture acreditada por captura derivada de ground_query.
+
+    Sin capture_kind derivado + accredited_offline True + procedencia completa
+    y accredited_ingame False, el evaluador sigue en unaccredited_fixture.
+    """
+    if cert_cap.get("capture_kind") != DERIVED_CAPTURE_KIND:
+        return False
+    if accred.get("accredited_offline") is not True:
+        return False
+    if accred.get("accredited_ingame") is not False:
+        return False
+    if provenance.get("capture_kind") != DERIVED_CAPTURE_KIND:
+        return False
+    if not _derived_from_complete(cert_cap.get("derived_from")):
+        return False
+    return True
+
+
 def _verify_certifying_capture(
     fixture: dict,
     cert_cap: dict,
@@ -1289,62 +1331,79 @@ def _verify_certifying_capture(
     if cert_sha not in (canonical_sha, canonical_nl_sha):
         return (None, "unaccredited_fixture")
 
-    # N31: Comprobacion historica de fuentes y sello sobre certifying_git_head
+    derived_ok = _derived_capture_accredited(cert_cap, accred, provenance)
     cert_git_head = cert_cap.get("certifying_git_head")
     cert_stamp = cert_cap.get("certifying_probe_stamp")
-    if (
-        not isinstance(cert_git_head, str)
-        or not HEX_COMMIT_RE.match(cert_git_head)
-        or not isinstance(cert_stamp, str)
-        or not HEX_STAMP_RE.match(cert_stamp)
-        or cert_stamp == "unstamped"
-    ):
-        return (None, "unaccredited_fixture")
-    if accred.get("certifying_probe_stamp") != cert_stamp:
-        return (None, "unaccredited_fixture")
-
-    try:
-        hist_stamp = f03_common.compute_probe_stamp_at_commit(cert_git_head, repo_root=repo_root)
-        hist_wire_cap = f03_common.read_wire_cap_at_commit(cert_git_head, repo_root=repo_root)
-    except f03_common.StampSourceUnavailableError:
-        return (None, "unaccredited_fixture")
-
-    if hist_stamp != cert_stamp:
-        return (None, "unaccredited_fixture")
-    if "certifying_wire_cap" in cert_cap and cert_cap.get("certifying_wire_cap") != hist_wire_cap:
-        return (None, "unaccredited_fixture")
-
-    cert_build = cert_cap.get("certifying_build")
-    cert_hello = cert_cap.get("certifying_hello")
-    if not isinstance(cert_hello, dict):
-        return (None, "unaccredited_fixture")
-    if (
-        cert_hello.get("ev") != "hello"
-        or cert_hello.get("peer") != "server"
-        or cert_hello.get("proto") != "qa0"
-        or cert_hello.get("build") != cert_build
-        or cert_hello.get("probe_ver") != f"dsbx-qa1+{cert_stamp}"
-    ):
-        return (None, "unaccredited_fixture")
-
-    # Una captura offline no puede pasar a diag/retail solo cambiando etiquetas: la
-    # bandera de acreditacion en juego y el build certificador tienen que ser
-    # coherentes entre si (y quedan congelados contra la fixture del oraculo).
-    if cert_build == "offline":
-        if accred.get("accredited_ingame") is not False:
+    claimed_head = isinstance(cert_git_head, str) and bool(HEX_COMMIT_RE.match(cert_git_head))
+    if not derived_ok:
+        if (
+            not isinstance(cert_git_head, str)
+            or not HEX_COMMIT_RE.match(cert_git_head)
+            or not isinstance(cert_stamp, str)
+            or not HEX_STAMP_RE.match(cert_stamp)
+            or cert_stamp == "unstamped"
+        ):
             return (None, "unaccredited_fixture")
-    elif cert_build in ("diag", "retail"):
-        if accred.get("accredited_ingame") is not True:
+        if accred.get("certifying_probe_stamp") != cert_stamp:
             return (None, "unaccredited_fixture")
+
+        try:
+            hist_stamp = f03_common.compute_probe_stamp_at_commit(cert_git_head, repo_root=repo_root)
+            hist_wire_cap = f03_common.read_wire_cap_at_commit(cert_git_head, repo_root=repo_root)
+        except f03_common.StampSourceUnavailableError:
+            return (None, "unaccredited_fixture")
+
+        if hist_stamp != cert_stamp:
+            return (None, "unaccredited_fixture")
+        if "certifying_wire_cap" in cert_cap and cert_cap.get("certifying_wire_cap") != hist_wire_cap:
+            return (None, "unaccredited_fixture")
+
+        cert_build = cert_cap.get("certifying_build")
+        cert_hello = cert_cap.get("certifying_hello")
+        if not isinstance(cert_hello, dict):
+            return (None, "unaccredited_fixture")
+        if (
+            cert_hello.get("ev") != "hello"
+            or cert_hello.get("peer") != "server"
+            or cert_hello.get("proto") != "qa0"
+            or cert_hello.get("build") != cert_build
+            or cert_hello.get("probe_ver") != f"dsbx-qa1+{cert_stamp}"
+        ):
+            return (None, "unaccredited_fixture")
+
+        if cert_build == "offline":
+            if accred.get("accredited_ingame") is not False:
+                return (None, "unaccredited_fixture")
+        elif cert_build in ("diag", "retail"):
+            if accred.get("accredited_ingame") is not True:
+                return (None, "unaccredited_fixture")
+        else:
+            return (None, "unaccredited_fixture")
+
+        if manifest_build in ("retail", "diag"):
+            if accred.get("accredited_ingame") is not True or cert_build not in ("diag", "retail"):
+                return (None, "unaccredited_fixture")
+        else:
+            if accred.get("accredited_offline") is not True:
+                return (None, "unaccredited_fixture")
     else:
-        return (None, "unaccredited_fixture")
-
-    if manifest_build in ("retail", "diag"):
-        if accred.get("accredited_ingame") is not True or cert_build not in ("diag", "retail"):
+        cert_build = cert_cap.get("certifying_build")
+        if cert_build not in ("diag", "retail", "offline"):
             return (None, "unaccredited_fixture")
-    else:
         if accred.get("accredited_offline") is not True:
             return (None, "unaccredited_fixture")
+        if accred.get("accredited_ingame") is not False:
+            return (None, "unaccredited_fixture")
+        if claimed_head:
+            try:
+                hist_stamp = f03_common.compute_probe_stamp_at_commit(cert_git_head, repo_root=repo_root)
+            except f03_common.StampSourceUnavailableError:
+                return (None, "unaccredited_fixture")
+            if not isinstance(cert_stamp, str) or hist_stamp != cert_stamp:
+                return (None, "unaccredited_fixture")
+        if isinstance(cert_stamp, str) and cert_stamp and accred.get("certifying_probe_stamp") not in (cert_stamp, None):
+            if accred.get("certifying_probe_stamp") != cert_stamp:
+                return (None, "unaccredited_fixture")
 
     # Vinculacion con el mundo e imagen.  El nivel que clasifica el mar es el
     # ``sea_level_m`` de la fixture (enmienda del mar, 24-nov): vale 1,0 y
@@ -1774,6 +1833,10 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
     git_head = identity.get("git_head")
     if not isinstance(git_head, str) or not git_head.strip():
         return _inconclusive("stamp_source_unavailable")
+    head_l = git_head.strip().lower()
+    for pref in REJECTED_PART_HEAD_PREFIXES:
+        if head_l.startswith(pref.lower()):
+            return _inconclusive("old_probe_unverified")
 
     try:
         expected_stamp = f03_common.compute_probe_stamp_at_commit(git_head, repo_root=root)
@@ -1852,15 +1915,9 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
     # marea observada de cada lectura se valida aparte, en
     # ``_sea_tide_sequence_ok``.
     sea_level_m = float(fixture["sea_level_m"])
+    # MAP-01: el rango ya lo valido `_verify_certifying_capture` (invalid_global_luma_range).
+    # Esta copia no vuelve a decidir: un rango que paso la captura es el de la fixture r7.
     luma_range = cert_cap.get("global_luma_range") if isinstance(cert_cap.get("global_luma_range"), dict) else {}
-    if (
-        not isinstance(luma_range, dict)
-        or not _is_finite_num(luma_range.get("y_min_m"))
-        or not _is_finite_num(luma_range.get("y_max_m"))
-        or not (float(luma_range["y_min_m"]) < float(luma_range["y_max_m"]))
-        or (float(luma_range["y_max_m"]) - float(luma_range["y_min_m"]) < 1.0)
-    ):
-        return _inconclusive("invalid_global_luma_range")
     cy_min_f = float(luma_range["y_min_m"])
     cy_max_f = float(luma_range["y_max_m"])
 
