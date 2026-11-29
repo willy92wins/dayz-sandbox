@@ -30,9 +30,21 @@ def run_eval(names: list[str]) -> tuple[int, str]:
     return r.returncode, r.stdout + r.stderr
 
 
-def run_impl() -> tuple[int, str]:
-    r = subprocess.run(IMPL_CMD, cwd=str(QA.parent), capture_output=True, text=True, encoding="utf-8", errors="replace")
-    return r.returncode, r.stdout + r.stderr
+def run_impl(names: list[str] | None = None) -> tuple[int, str]:
+    if not names:
+        r = subprocess.run(IMPL_CMD, cwd=str(QA.parent), capture_output=True, text=True, encoding="utf-8", errors="replace")
+        return r.returncode, r.stdout + r.stderr
+    chunks = []
+    rc_any = 0
+    for n in names:
+        cmd = [PY, "-m", "unittest", f"qa.tests.test_s_mapa_impl_r3.SMapaImplR3Tests.{n}", "-v"]
+        r = subprocess.run(cmd, cwd=str(QA.parent), capture_output=True, text=True, encoding="utf-8", errors="replace")
+        out = r.stdout + r.stderr
+        print(f"   variante {n}: rc={r.returncode}")
+        chunks.append(out)
+        if r.returncode != 0:
+            rc_any = r.returncode
+    return rc_any, "\n".join(chunks)
 
 
 def fail_names(out: str) -> list[str]:
@@ -129,8 +141,8 @@ M = [
     (
         "M16i_prom_con_marea_locate",
         FAKE,
-        "                prom = yland - SEA_CLASS_M",
-        "                prom = yland - float(self._tide_m())",
+        "                prom = float(yland) - float(SEA_CLASS_M)",
+        "                prom = float(yland) - float(self._tide_m())",
         "impl",
         [],
         "prom con marea en locate del fake",
@@ -245,11 +257,43 @@ M = [
         True,
         ["test_r19_04_fake_umbral_120_o_marea_nunca_pasa"],
     ),
+    (
+        "M20a_runner_pisa_sello_certificadora",
+        QA / "s_mapa_run.py",
+        "    cert = fixture[\"certifying_capture\"]\n    cert_text = json.dumps(cert, indent=2, sort_keys=True)\n",
+        "    gh = gate_core.git_harness(repo_root=REPO_ROOT)[\"git_head\"]\n"
+        "    stamp = f03_common.compute_probe_stamp_at_commit(gh, repo_root=REPO_ROOT)\n"
+        "    cap = f03_common.read_wire_cap_at_commit(gh, repo_root=REPO_ROOT)\n"
+        "    cert = fixture[\"certifying_capture\"]\n"
+        "    cert[\"certifying_git_head\"] = gh\n"
+        "    cert[\"certifying_probe_stamp\"] = stamp\n"
+        "    cert[\"certifying_wire_cap\"] = cap\n"
+        "    hello = cert.get(\"certifying_hello\")\n"
+        "    if isinstance(hello, dict):\n"
+        "        hello[\"probe_ver\"] = \"dsbx-qa1+\" + stamp\n"
+        "    cert_text = json.dumps(cert, indent=2, sort_keys=True)\n",
+        "eval",
+        ["test_r20_01_runner_no_pisa_sello_certificadora"],
+        "runner pisa sello/HEAD/hello de la certificadora",
+        False,
+        ["test_r20_01_runner_no_pisa_sello_certificadora"],
+    ),
+    (
+        "M20b_quita_rev_parse",
+        EV,
+        "    try:\n        full_head = f03_common.resolve_git_head(git_head, repo_root=root)\n    except f03_common.StampSourceUnavailableError:\n        return _inconclusive(\"stamp_source_unavailable\")\n    if full_head == REJECTED_PART_HEAD_FULL or any(\n        full_head.startswith(pref.lower()) for pref in REJECTED_PART_HEAD_PREFIXES\n    ):\n        return _inconclusive(\"old_probe_unverified\")\n\n    try:\n        expected_stamp = f03_common.compute_probe_stamp_at_commit(full_head, repo_root=root)\n    except f03_common.StampSourceUnavailableError:\n        return _inconclusive(\"stamp_source_unavailable\")\n    stamp_l = expected_stamp.strip().lower() if isinstance(expected_stamp, str) else \"\"\n    if stamp_l in REJECTED_PROBE_STAMPS:\n        return _inconclusive(\"old_probe_unverified\")\n    frozen_for_stamp = _load_frozen_fixture() or {}\n    approved = set()\n    for blob in (\n        (frozen_for_stamp.get(\"accreditation\") or {}),\n        (frozen_for_stamp.get(\"certifying_capture\") or {}),\n    ):\n        s = blob.get(\"certifying_probe_stamp\")\n        if isinstance(s, str) and HEX_STAMP_RE.match(s):\n            approved.add(s.lower())\n    if stamp_l not in approved and not _probe_e9_at_commit(full_head, root):\n        return _inconclusive(\"old_probe_unverified\")\n",
+        "    head_l = git_head.strip().lower()\n    for pref in REJECTED_PART_HEAD_PREFIXES:\n        if head_l.startswith(pref.lower()):\n            return _inconclusive(\"old_probe_unverified\")\n    try:\n        expected_stamp = f03_common.compute_probe_stamp_at_commit(git_head, repo_root=root)\n    except f03_common.StampSourceUnavailableError:\n        return _inconclusive(\"stamp_source_unavailable\")\n",
+        "eval",
+        ["test_r20_02_part_head_279597_short_inconclusive"],
+        "quita rev-parse; prefijo corto 279597 no filtra",
+        False,
+        ["test_r20_02_part_head_279597_short_inconclusive"],
+    ),
 ]
 
 
 def main() -> int:
-    orig = {p: p.read_bytes() for p in {EV, FAKE, PROBE}}
+    orig = {p: p.read_bytes() for p in {EV, FAKE, PROBE, QA / "s_mapa_run.py"}}
     ok = True
     try:
         for row in M:
@@ -271,7 +315,7 @@ def main() -> int:
             if kind == "eval":
                 rc, out = run_eval(names)
             else:
-                rc, out = run_impl()
+                rc, out = run_impl(expect or names)
             fn = fail_names(out)
             syntax = "SyntaxError" in out or "ImportError" in out or "ModuleNotFoundError" in out
             kills = rc != 0 and not syntax and bool(fn)

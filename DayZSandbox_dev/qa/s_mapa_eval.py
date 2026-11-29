@@ -93,6 +93,7 @@ import math
 from pathlib import Path
 import re
 import struct
+import subprocess
 import zlib
 
 import f03_common
@@ -144,24 +145,18 @@ DERIVED_CAPTURE_KIND = "derived_from_ground_query"
 DERIVED_SAMPLES_SHA = "ebfd0d1ce90a53181f7360150d6b761d42d1e0ec978a7716a8d97568dfcdb4b9"
 DERIVED_RUN_ID = "run_20261129T012637Z"
 REJECTED_PART_HEAD_PREFIXES = ("279597c",)
+REJECTED_PROBE_STAMPS = frozenset({"f67e9a732c2d8367"})
+REJECTED_PART_HEAD_FULL = "279597c4be224e7cea21113cdfc9c9920251b218"
 
 # Fixture congelada del propio oraculo (acreditacion contra la fuente, no contra
 # el hash que trae el paquete evaluado).  El evaluador la lee de su propio arbol;
 # no abre ``qa/fixtures/`` de la parte, que sigue siendo solo ``samples/``.
 FROZEN_FIXTURE_PATH = Path(__file__).resolve().parent / "fixtures" / "s_mapa_puntos.json"
 
-# Campos que el runner puede re-sellar al materializar la fixture en samples/:
-# commit y sello de la captura certificadora, y los hashes derivados de ellos.
-_FROZEN_MUTABLE_PATHS = frozenset(
-    {
-        ("accreditation", "certifying_capture_sha256"),
-        ("accreditation", "certifying_probe_stamp"),
-        ("certifying_capture", "certifying_git_head"),
-        ("certifying_capture", "certifying_hello", "probe_ver"),
-        ("certifying_capture", "certifying_probe_stamp"),
-        ("certifying_capture", "certifying_wire_cap"),
-    }
-)
+# Ningun campo de la captura certificadora se re-sella en la corrida actual.
+# HEAD, sello y hello.probe_ver historicos tienen que coincidir byte a byte con
+# la fixture congelada.
+_FROZEN_MUTABLE_PATHS = frozenset()
 
 SAT_ARTIFACT_KEYS = (
     "pbo_source_sha256",
@@ -277,6 +272,41 @@ def _sea_class_exact(y_m: float, sea_b: float, level: float) -> bool:
     return False
 
 
+def _probe_e9_at_commit(git_head: str, repo_root: Path) -> bool:
+    """True si la sonda en ``git_head`` clasifica mar con y<=1,0 (E9)."""
+    paths = (
+        "DayZSandbox_dev/qa/probe/DayZSandbox_QA/scripts/5_Mission/DSBX_QA_X_Map.c",
+        "qa/probe/DayZSandbox_QA/scripts/5_Mission/DSBX_QA_X_Map.c",
+    )
+    text = None
+    for rel in paths:
+        show = subprocess.run(
+            ["git", "show", f"{git_head}:{rel}"],
+            cwd=str(repo_root),
+            capture_output=True,
+            check=False,
+        )
+        if show.returncode == 0 and show.stdout:
+            try:
+                text = show.stdout.decode("utf-8")
+            except UnicodeDecodeError:
+                text = show.stdout.decode("latin-1")
+            break
+    if not text:
+        return False
+    const_m = re.search(
+        r"static\s+const\s+float\s+DSBX_QA_SEA_CLASS_M\s*=\s*([0-9.]+)\s*;",
+        text,
+    )
+    if const_m is None or const_m.group(1) != "1.0":
+        return False
+    if re.search(r"y\s*<=\s*DSBX_QA_SEA_CLASS_M", text) is None:
+        return False
+    if "SurfaceIsSea" in text:
+        return False
+    return True
+
+
 def _load_frozen_fixture() -> dict | None:
     try:
         data = json.loads(FROZEN_FIXTURE_PATH.read_text(encoding="utf-8"))
@@ -288,9 +318,9 @@ def _load_frozen_fixture() -> dict | None:
 def _frozen_mismatches(got: object, exp: object, path: tuple[str, ...] = ()) -> list[tuple[str, ...]]:
     """Lista de rutas donde ``got`` no coincide con la fixture congelada.
 
-    Se toleran solo los campos de ``_FROZEN_MUTABLE_PATHS`` (commit y sello de la
-    captura certificadora, y los hashes que de ellos derivan).  Todo lo demas
-    (puntos, ventanas, muestras, luminancias, superficies y banderas de
+    Se toleran solo los campos de ``_FROZEN_MUTABLE_PATHS`` (vacio: la captura
+    certificadora no se re-sella).  Todo lo demas (HEAD/sello/hello historicos,
+    puntos, ventanas, muestras, luminancias, superficies y banderas de
     acreditacion) queda congelado: el implementador no puede autoacreditar su
     copia en ``samples/``.
     """
@@ -568,7 +598,8 @@ def locate_world_feature_from_patch(
             return None
         k_star = candidates[0]
         y_land = line[k_star - 1][0]
-        step_shore = y_land - sea_level_m
+        y_land_f32 = struct.unpack("<f", struct.pack("<f", float(y_land)))[0]
+        step_shore = float(y_land_f32) - float(sea_level_m)
         if step_shore < 0.20:
             return None
         if feature_kind == "coast_ns":
@@ -1833,15 +1864,33 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
     git_head = identity.get("git_head")
     if not isinstance(git_head, str) or not git_head.strip():
         return _inconclusive("stamp_source_unavailable")
-    head_l = git_head.strip().lower()
-    for pref in REJECTED_PART_HEAD_PREFIXES:
-        if head_l.startswith(pref.lower()):
-            return _inconclusive("old_probe_unverified")
-
     try:
-        expected_stamp = f03_common.compute_probe_stamp_at_commit(git_head, repo_root=root)
+        full_head = f03_common.resolve_git_head(git_head, repo_root=root)
     except f03_common.StampSourceUnavailableError:
         return _inconclusive("stamp_source_unavailable")
+    if full_head == REJECTED_PART_HEAD_FULL or any(
+        full_head.startswith(pref.lower()) for pref in REJECTED_PART_HEAD_PREFIXES
+    ):
+        return _inconclusive("old_probe_unverified")
+
+    try:
+        expected_stamp = f03_common.compute_probe_stamp_at_commit(full_head, repo_root=root)
+    except f03_common.StampSourceUnavailableError:
+        return _inconclusive("stamp_source_unavailable")
+    stamp_l = expected_stamp.strip().lower() if isinstance(expected_stamp, str) else ""
+    if stamp_l in REJECTED_PROBE_STAMPS:
+        return _inconclusive("old_probe_unverified")
+    frozen_for_stamp = _load_frozen_fixture() or {}
+    approved = set()
+    for blob in (
+        (frozen_for_stamp.get("accreditation") or {}),
+        (frozen_for_stamp.get("certifying_capture") or {}),
+    ):
+        s = blob.get("certifying_probe_stamp")
+        if isinstance(s, str) and HEX_STAMP_RE.match(s):
+            approved.add(s.lower())
+    if stamp_l not in approved and not _probe_e9_at_commit(full_head, root):
+        return _inconclusive("old_probe_unverified")
 
     # Verificar hello 200 del servidor en bridge.jsonl
     server_hellos = [

@@ -6,6 +6,7 @@ import json
 import math
 import os
 from pathlib import Path
+import struct
 
 import s_mapa_eval
 import wire
@@ -310,8 +311,8 @@ class MapFakeExt(FakeExt):
             ]
             if len(cands) == 1:
                 kstar = cands[0]
-                yland = line_y[kstar - 1]
-                prom = yland - SEA_CLASS_M
+                yland = struct.unpack("<f", struct.pack("<f", float(line_y[kstar - 1])))[0]
+                prom = float(yland) - float(SEA_CLASS_M)
                 if prom >= 0.20:
                     found = 1.0
                     srv_y = yland

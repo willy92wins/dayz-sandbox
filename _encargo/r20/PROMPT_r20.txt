@@ -1,0 +1,1 @@
+Lee y ejecuta _encargo/r20/ENCARGO_r20_grok.md (raiz C:/tmp/dsbx-sp-s-mapa-int). Entregable: _encargo/r20/RECIBO.md. Sin commits.

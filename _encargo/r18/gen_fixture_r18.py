@@ -279,6 +279,88 @@ def load_y_index(proc: dict) -> dict[tuple[int, int], float]:
     return index
 
 
+def _iter_done_samples(ses: dict):
+    path = SONDA / ses["samples_json"]
+    if not path.is_file():
+        return
+    with open(path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    for i, s in enumerate(data.get("samples") or []):
+        if s.get("status") != "done":
+            continue
+        x = float(s["x"])
+        z = float(s["z"])
+        y = float(s["y"])
+        key = xz_key(x, z)
+        xu = STEP_M * float(key[0])
+        zv = WORLD - STEP_M * float(key[1])
+        if abs(xu - x) > XY_TOL or abs(zv - z) > XY_TOL:
+            continue
+        yield key, i, y, ses
+
+
+def samples_and_fuentes_from_new_run(roi_px, proc: dict) -> tuple[list, list[dict]]:
+    """256 celdas de la ventana vigente: fuente primaria = run nuevo."""
+    new_ses = next(s for s in proc["sesiones"] if s["run"] == NEW_RUN)
+    by_key: dict[tuple[int, int], dict] = {}
+    for key, i, y, ses in _iter_done_samples(new_ses):
+        if key not in by_key:
+            by_key[key] = {
+                "run": ses["run"],
+                "sample_i": i,
+                "sha256": ses["sha256"],
+                "y": y,
+                "r7_mismo_y": [],
+            }
+    for ses in proc["sesiones"]:
+        if ses["run"] == NEW_RUN:
+            continue
+        for key, i, y, ses2 in _iter_done_samples(ses):
+            if key not in by_key:
+                continue
+            if abs(float(y) - float(by_key[key]["y"])) <= 1e-6:
+                by_key[key]["r7_mismo_y"].append(
+                    {"run": ses2["run"], "sample_i": i, "sha256": ses2["sha256"]}
+                )
+    u0, v0, u1, v1 = roi_px
+    samples = []
+    fuentes = []
+    missing = []
+    for r in range(16):
+        for c in range(16):
+            u = u0 + c
+            v = v0 + r
+            x = STEP_M * float(u)
+            z = WORLD - STEP_M * float(v)
+            key = xz_key(x, z)
+            if key not in by_key:
+                missing.append([x, z])
+                continue
+            rec = by_key[key]
+            y = float(rec["y"])
+            samples.append([y, 1.0 if y <= SEA_CLASS_M else 0.0])
+            fuentes.append(
+                {
+                    "r": r,
+                    "c": c,
+                    "u": u,
+                    "v": v,
+                    "x": x,
+                    "z": z,
+                    "y": y,
+                    "run": rec["run"],
+                    "sample_i": rec["sample_i"],
+                    "sha256": rec["sha256"],
+                    "r7_mismo_y": rec["r7_mismo_y"],
+                }
+            )
+    if missing:
+        raise SystemExit(f"parche incompleto {roi_px}: faltan {len(missing)}")
+    if len(samples) != 256:
+        raise SystemExit(f"parche {roi_px} no tiene 256: {len(samples)}")
+    return samples, fuentes
+
+
 def samples_from_index(roi_px, index):
     u0, v0, u1, v1 = roi_px
     samples = []
@@ -377,7 +459,6 @@ def main() -> None:
     proc["c2v3_capture_kind"] = C2V3_CAPTURE_KIND
     proc["c2v3_derived_from"] = derived_from
     proc_out = ROOT / "_encargo" / "r18" / "procedencia_r18.json"
-    proc_out.write_text(json.dumps(proc, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     y_index = load_y_index(proc)
 
     y_min = float(sel["rango_global"]["y_min_m"])
@@ -386,13 +467,15 @@ def main() -> None:
     patches_out: dict[str, dict] = {}
     points_out: dict[str, dict] = {}
     notes: list[str] = []
+    c2v3_fuentes: dict[str, list] = {}
     for p_idx, pid in enumerate(EV.PATCH_IDS):
         if pid in C2V3:
             spec = C2V3[pid]
             roi = [int(v) for v in spec["roi_px"]]
             wroi = world_roi_from_px(roi)
             kind = str(spec["feature_kind"])
-            samples = samples_from_index(roi, y_index)
+            samples, fuentes = samples_and_fuentes_from_new_run(roi, proc)
+            c2v3_fuentes[pid] = fuentes
             cx, cz = spec["certificadas_xz"]
         else:
             src = sel["parches"][pid]
@@ -430,10 +513,10 @@ def main() -> None:
             if cotejo_path.is_file() and verif_out.is_file() and recert_js.is_file():
                 import importlib.util
 
-                spec = importlib.util.spec_from_file_location("cotejo_independiente_C2V3", cotejo_path)
-                cotejo = importlib.util.module_from_spec(spec)
-                assert spec.loader is not None
-                spec.loader.exec_module(cotejo)
+                loc_spec = importlib.util.spec_from_file_location("cotejo_independiente_C2V3", cotejo_path)
+                cotejo = importlib.util.module_from_spec(loc_spec)
+                assert loc_spec.loader is not None
+                loc_spec.loader.exec_module(cotejo)
                 try:
                     ind = cotejo.derive_c2_v3()["rasgos"][pid]
                 except SystemExit as e:
@@ -469,6 +552,32 @@ def main() -> None:
             "patch_row_ops": patch_row_ops(pid, p_idx, roi, samples),
             "feature_locate_op": feature_locate_op(pid, p_idx, roi, wroi, kind, (cx, cz, cu, cv), det),
         }
+        if pid in C2V3:
+            fuentes = c2v3_fuentes[pid]
+            n_r7 = sum(1 for f in fuentes if f["r7_mismo_y"])
+            proc.setdefault("parches", {})[pid] = {
+                "feature_kind": kind,
+                "roi_px": roi,
+                "certificadas_xzuv": [cx, cz, cu, cv],
+                "sesiones": {NEW_RUN: 256},
+                "sin_muestra": 0,
+                "iguales_a_la_seleccion": 256,
+                "fuente_ventana_vigente": {
+                    "run_primario": NEW_RUN,
+                    "sha256": NEW_SHA,
+                    "n_celdas": 256,
+                    "n_celdas_tambien_en_r7_mismo_y": n_r7,
+                },
+                "celdas": fuentes,
+                "procedencia": {
+                    "par": C2V3[pid]["par"],
+                    "transicion_i": C2V3[pid]["transicion"],
+                    "ventana": "vigente_r18",
+                    "nota": "u0,v0 de C2V3 en gen_fixture_r18; 256 del run_20261129T012637Z",
+                },
+                "k_star": int(det.get("k_star")),
+                "diagonal": "a-d",
+            }
 
     head_cert = head_fx["certifying_capture"]
     surfaces = json.loads(json.dumps(head_cert["surfaces"]))
@@ -536,6 +645,7 @@ def main() -> None:
     text = json.dumps(fixture, indent=2, sort_keys=True) + "\n"
     with open(OUT, "w", encoding="utf-8", newline="\n") as f:
         f.write(text)
+    proc_out.write_text(json.dumps(proc, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     print(f"escrito {OUT}")
     print(f"cert_sha={cert_sha}")
     print("P_GROUND copiado de HEAD")

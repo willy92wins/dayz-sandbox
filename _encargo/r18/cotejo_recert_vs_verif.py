@@ -147,10 +147,21 @@ def main() -> int:
             continue
         comparable.append((path, val))
     falsos_comp = [p for p, v in comparable if not v]
+    EXPECTED_N_COMPARABLES = 54
     report["contraste_n_bool"] = len(bools)
     report["contraste_n_bool_comparables"] = len(comparable)
+    report["contraste_n_bool_comparables_esperados"] = EXPECTED_N_COMPARABLES
     report["contraste_excluidos_hits"] = excluded_hits
     report["contraste_all_true"] = bool(comparable) and not falsos_comp
+    if len(comparable) != EXPECTED_N_COMPARABLES:
+        report["ok"] = False
+        report["errores"].append(
+            {
+                "err": "contraste_n_comparables",
+                "n": len(comparable),
+                "esperados": EXPECTED_N_COMPARABLES,
+            }
+        )
     if not comparable or falsos_comp:
         report["ok"] = False
         report["errores"].append(

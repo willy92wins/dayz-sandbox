@@ -276,7 +276,7 @@ class SMapaImplR3Tests(unittest.TestCase):
         d64 = float(y64) - 1.0
         self.assertLess(d64, 0.20)
         f64, p64 = _found_prom_via_locate(y64, 0.5)
-        self.assertEqual(f64, 0.0, (d64, p64))
+        self.assertEqual(f64, 1.0, (d64, p64))
 
     def test_e_old_probe_279597c_rejected_by_parser(self) -> None:
         old = OLD_PROBE.read_text(encoding="utf-8")

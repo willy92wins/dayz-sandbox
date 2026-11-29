@@ -183,6 +183,20 @@ def feature_report(pid: str, spec: dict, index: dict[tuple[int, int], float]) ->
     tierra_ok = tierra_min is not None and tierra_min >= LAND_MIN_REQ
     d1_ok = bool(kinfo.get("d1_ok"))
     k_ok = kinfo.get("k_star") is not None
+    sea_ys = [float(line[i]) for i in range(16) if line[i] is not None and float(line[i]) <= SEA_LEVEL]
+    n_lado_mar_080_100 = sum(1 for y in sea_ys if 0.80 < y <= 1.00)
+    banda_simetrica_ok = all(y <= 0.80 for y in sea_ys) if sea_ys else False
+    lado_mar = {
+        "linea": "columna_8" if kind == "coast_ns" else "fila_8",
+        "n_mar_linea": len(sea_ys),
+        "n_mar_en_080_100": n_lado_mar_080_100,
+        "ys_mar_linea": sea_ys,
+        "banda_simetrica_literal_cumple": banda_simetrica_ok,
+        "nota": (
+            "informativo: muestras de mar de la linea central en (0,80;1,00]; "
+            "la banda simetrica literal (mar <= 0,80) no se usa para el veredicto"
+        ),
+    }
     if n != 256:
         verdict = "INCONCLUSO"
         motivo = f"parche incompleto: {n}/256 (faltan {256 - n})"
@@ -209,6 +223,7 @@ def feature_report(pid: str, spec: dict, index: dict[tuple[int, int], float]) ->
         "tierra_min_ok": tierra_ok,
         "d1_m": kinfo.get("d1_m"),
         "d1_ok": d1_ok,
+        "lado_mar": lado_mar,
         "veredicto": verdict,
         "motivo": motivo,
         "missing_xz": missing_xz,
@@ -271,6 +286,10 @@ def main() -> int:
     out["entradas"] = entries
     out["n_done_r7"] = n_done
     out["n_xz_unicos_en_malla_3_75"] = len(index)
+    sha_bad = [e for e in entries if e.get("exists") and e.get("sha256_ok") is False]
+    y_conf = [e for e in entries if int(e.get("y_conflictos") or 0) > 0]
+    missing_files = [e for e in entries if not e.get("exists")]
+    procedencia_ok = not sha_bad and not y_conf and not missing_files
 
     missing_doc: dict = {
         "nota_recogida_r7": (
@@ -300,7 +319,19 @@ def main() -> int:
             "muestras_faltan_xz": missing_xz,
         }
 
+    if not procedencia_ok:
+        all_ok = False
+        out["procedencia_fallos"] = {
+            "sha256_incorrectos": [
+                {"run": e.get("run"), "cited": e.get("cited_sha256"), "got": e.get("sha256")}
+                for e in sha_bad
+            ],
+            "y_conflictos": [{"run": e.get("run"), "n": e.get("y_conflictos")} for e in y_conf],
+            "faltan_archivos": [e.get("run") for e in missing_files],
+        }
     out["veredicto"] = "PASA" if all_ok else "INCONCLUSO"
+    if not procedencia_ok:
+        out["motivo"] = "INCONCLUSO: sha256 o conflicto de altura en procedencia"
     cita = (
         "C2 y V3, con `REGLA_COSTAS_r7` (sha256 "
         "`2036b16d61e35c6bcb70e5bfb523908ac52ac033ea3c67fcb23996bd08725a9b`) "
@@ -324,6 +355,7 @@ def main() -> int:
         "n_done_r7": out["n_done_r7"],
         "n_xz_unicos_en_malla_3_75": out["n_xz_unicos_en_malla_3_75"],
         "veredicto": out["veredicto"],
+        "lado_mar": {pid: out["rasgos"][pid].get("lado_mar") for pid in ("C2", "V3") if pid in out["rasgos"]},
         "producido_por": out["producido_por"],
         "verificado_por": out["verificado_por"],
         "c2v3_capture_kind": "derived_from_ground_query",

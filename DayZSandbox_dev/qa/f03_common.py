@@ -123,7 +123,8 @@ def _resolve_repo_root(repo_root: Path | None) -> Path:
     return REPO_ROOT
 
 
-def compute_probe_stamp_at_commit(git_head: str, repo_root: Path | None = None) -> str:
+def resolve_git_head(git_head: str, repo_root: Path | None = None) -> str:
+    """SHA completo del commit. Usa ``git rev-parse --verify <ref>^{commit}``."""
     if not isinstance(git_head, str) or not git_head.strip():
         raise StampSourceUnavailableError("stamp_source_unavailable")
     head = git_head.strip()
@@ -138,7 +139,17 @@ def compute_probe_stamp_at_commit(git_head: str, repo_root: Path | None = None) 
         encoding="utf-8",
         check=False,
     )
-    if verify.returncode != 0:
+    if verify.returncode != 0 or not (verify.stdout or "").strip():
+        raise StampSourceUnavailableError("stamp_source_unavailable")
+    return verify.stdout.strip().lower()
+
+
+def compute_probe_stamp_at_commit(git_head: str, repo_root: Path | None = None) -> str:
+    if not isinstance(git_head, str) or not git_head.strip():
+        raise StampSourceUnavailableError("stamp_source_unavailable")
+    head = resolve_git_head(git_head, repo_root=repo_root)
+    toplevel = _git_toplevel(_resolve_repo_root(repo_root))
+    if toplevel is None:
         raise StampSourceUnavailableError("stamp_source_unavailable")
 
     chosen_prefix = None

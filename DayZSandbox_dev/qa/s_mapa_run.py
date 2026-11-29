@@ -74,21 +74,11 @@ def _load_fixture():
 
 
 def _materialize_fixture(fixture):
-    gh = gate_core.git_harness(repo_root=REPO_ROOT)["git_head"]
-    stamp = f03_common.compute_probe_stamp_at_commit(gh, repo_root=REPO_ROOT)
-    cap = f03_common.read_wire_cap_at_commit(gh, repo_root=REPO_ROOT)
+    # La captura certificadora conserva hello/sello/HEAD historicos (run derivado).
+    # No se pisan con la corrida actual; el evaluador exige igualdad con la fixture
+    # congelada en esos campos.
     cert = fixture["certifying_capture"]
-    cert["certifying_git_head"] = gh
-    cert["certifying_probe_stamp"] = stamp
-    cert["certifying_wire_cap"] = cap
-    hello = cert.get("certifying_hello")
-    if isinstance(hello, dict):
-        hello["probe_ver"] = "dsbx-qa1+" + stamp
     cert_text = json.dumps(cert, indent=2, sort_keys=True)
-    cert_sha = hashlib.sha256(cert_text.encode("utf-8")).hexdigest()
-    acc = fixture.setdefault("accreditation", {})
-    acc["certifying_probe_stamp"] = stamp
-    acc["certifying_capture_sha256"] = cert_sha
     live = Path(tempfile.gettempdir()) / "dsbx_s_mapa_live_fixture.json"
     live.write_text(_canonical_json(fixture), encoding="utf-8", newline="\n")
     os.environ["DSBX_QA_MAP_FIXTURE"] = str(live)

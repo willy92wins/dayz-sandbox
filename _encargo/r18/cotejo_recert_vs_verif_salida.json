@@ -2,7 +2,7 @@
   "verif_path": "C:/tmp/dsbx-sp-s-mapa-int/_encargo/r14/verif/recert_verif_r15_salida.json",
   "verif_sha256": "b31e1bc6cc51302890b04bebdd02aecd82dec0410bfdaac286e869a8c763e7ad",
   "recert_path": "C:/tmp/dsbx-sp-s-mapa-int/_encargo/r18/recert_C2V3_r18.json",
-  "recert_sha256": "9bdcb6265fcc7a20866fef853db0fad5931641e456a4fdfe6415ad9485edd628",
+  "recert_sha256": "d5f6f8c8b25d3066dc2f6dfa534dbbdd579d3edc006779d9b158cc8398979f35",
   "ok": true,
   "errores": [],
   "contraste_excluidos": {
@@ -21,6 +21,7 @@
   },
   "contraste_n_bool": 62,
   "contraste_n_bool_comparables": 54,
+  "contraste_n_bool_comparables_esperados": 54,
   "contraste_excluidos_hits": [
     {
       "path": "rasgos.C2.n_muestras_parche",

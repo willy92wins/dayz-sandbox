@@ -1,6 +1,6 @@
 {
   "script": "_encargo/r18/recert_C2V3_r18.py",
-  "script_sha256": "7387d4ccb213038ee89b77bd088c2e0919b523f4b27f920dcec21a5bab845cb8",
+  "script_sha256": "fa94c5881691b963db4657866e5c3f4e09ad9e6f63b3685618718d7029538641",
   "regla_path": "C:/tmp/dsbx-f03b-work/spikes/s-mapa-sonda/REGLA_COSTAS_r7.md",
   "sea_level_m": 1.0,
   "land_min_req_m": 1.2,
@@ -55,6 +55,23 @@
       "tierra_min_ok": true,
       "d1_m": 0.339996337890625,
       "d1_ok": true,
+      "lado_mar": {
+        "linea": "columna_8",
+        "n_mar_linea": 8,
+        "n_mar_en_080_100": 1,
+        "ys_mar_linea": [
+          0.9599573016166687,
+          0.5799572467803955,
+          0.2799353003501892,
+          -0.020064696669578552,
+          -0.3600183129310608,
+          -0.7000182867050171,
+          -0.9649951457977295,
+          -1.2299951314926147
+        ],
+        "banda_simetrica_literal_cumple": false,
+        "nota": "informativo: muestras de mar de la linea central en (0,80;1,00]; la banda simetrica literal (mar <= 0,80) no se usa para el veredicto"
+      },
       "veredicto": "PASA",
       "motivo": "256/256, k* unico, tierra>=1.20, D1>=0.20"
     },
@@ -107,6 +124,23 @@
       "tierra_min_ok": true,
       "d1_m": 0.37989139556884766,
       "d1_ok": true,
+      "lado_mar": {
+        "linea": "fila_8",
+        "n_mar_linea": 8,
+        "n_mar_en_080_100": 1,
+        "ys_mar_linea": [
+          0.8398914337158203,
+          0.29996582865715027,
+          -0.17503416538238525,
+          -0.6500304937362671,
+          -1.1050304174423218,
+          -1.5601550340652466,
+          -2.3001549243927,
+          -3.0401453971862793
+        ],
+        "banda_simetrica_literal_cumple": false,
+        "nota": "informativo: muestras de mar de la linea central en (0,80;1,00]; la banda simetrica literal (mar <= 0,80) no se usa para el veredicto"
+      },
       "veredicto": "PASA",
       "motivo": "256/256, k* unico, tierra>=1.20, D1>=0.20"
     }
@@ -257,16 +291,52 @@
   "regla_sha256_ok": true,
   "procedencia": {
     "path": "_encargo/r18/procedencia_r18.json",
-    "sha256": "c4407b5acc8f4c64d5e0f3a8cab4aa715dda1df21a9766f66caee4f08374fdbb",
+    "sha256": "19bf1081a67be33e22160eb5b4913a7007e0e00bbaa0e7ff137f57bb935dd2d4",
     "n_sesiones": 14
   },
   "n_done_r7": 44647,
   "n_xz_unicos_en_malla_3_75": 19399,
   "veredicto": "PASA",
+  "lado_mar": {
+    "C2": {
+      "linea": "columna_8",
+      "n_mar_linea": 8,
+      "n_mar_en_080_100": 1,
+      "ys_mar_linea": [
+        0.9599573016166687,
+        0.5799572467803955,
+        0.2799353003501892,
+        -0.020064696669578552,
+        -0.3600183129310608,
+        -0.7000182867050171,
+        -0.9649951457977295,
+        -1.2299951314926147
+      ],
+      "banda_simetrica_literal_cumple": false,
+      "nota": "informativo: muestras de mar de la linea central en (0,80;1,00]; la banda simetrica literal (mar <= 0,80) no se usa para el veredicto"
+    },
+    "V3": {
+      "linea": "fila_8",
+      "n_mar_linea": 8,
+      "n_mar_en_080_100": 1,
+      "ys_mar_linea": [
+        0.8398914337158203,
+        0.29996582865715027,
+        -0.17503416538238525,
+        -0.6500304937362671,
+        -1.1050304174423218,
+        -1.5601550340652466,
+        -2.3001549243927,
+        -3.0401453971862793
+      ],
+      "banda_simetrica_literal_cumple": false,
+      "nota": "informativo: muestras de mar de la linea central en (0,80;1,00]; la banda simetrica literal (mar <= 0,80) no se usa para el veredicto"
+    }
+  },
   "producido_por": {
     "script": "_encargo/r18/recert_C2V3_r18.py",
     "productor": "Grok r18",
-    "script_sha256": "7387d4ccb213038ee89b77bd088c2e0919b523f4b27f920dcec21a5bab845cb8"
+    "script_sha256": "fa94c5881691b963db4657866e5c3f4e09ad9e6f63b3685618718d7029538641"
   },
   "verificado_por": {
     "script": "_encargo/r14/verif/verif_recert.py",
