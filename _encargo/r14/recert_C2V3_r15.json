@@ -1,6 +1,6 @@
 {
   "script": "_encargo/r14/recert_C2V3_r15.py",
-  "script_sha256": "f82e563f5a11898fe2fac9c8f88512b94e57f4ebbf8024dcbca7cd90333daab0",
+  "script_sha256": "bc4734aefcf430bb89ebfa29cd987cde401f26a4d73e32e33c78e2fd68284f0b",
   "regla_path": "C:/tmp/dsbx-f03b-work/spikes/s-mapa-sonda/REGLA_COSTAS_r7.md",
   "sea_level_m": 1.0,
   "land_min_req_m": 1.2,
@@ -257,7 +257,7 @@
   "regla_sha256_ok": true,
   "procedencia": {
     "path": "_encargo/r15/procedencia_r15.json",
-    "sha256": "e26ec5fd3bfca0a700a6f813a87348f97ad5b310f5d1d5f75f77ae801fa19a35",
+    "sha256": "36888a2f429bc986a8d0787636e2d8e8534bd2e911d012ed62ea792558a947b3",
     "n_sesiones": 14
   },
   "n_done_r7": 44647,
@@ -266,13 +266,24 @@
   "producido_por": {
     "script": "_encargo/r14/recert_C2V3_r15.py",
     "productor": "Grok r14/r15 + RP",
-    "script_sha256": "f82e563f5a11898fe2fac9c8f88512b94e57f4ebbf8024dcbca7cd90333daab0"
+    "script_sha256": "bc4734aefcf430bb89ebfa29cd987cde401f26a4d73e32e33c78e2fd68284f0b"
   },
   "verificado_por": {
     "script": "_encargo/r14/verif/verif_recert.py",
     "salida": "_encargo/r14/verif/recert_verif_r15_salida.json",
-    "script_sha256": "ffd4ae7d79e09423a02e21084a10e7aa8b9602041e0ccb3534357fc190e2aeb6",
-    "salida_sha256": "6323f6e7b97e55bd6e1a222cefa2d957bffe7c3402117d8065eafd3c4981b08a",
+    "script_sha256": "16c9545192b4ab31d98c34c303e1c5651212c08b8310fdeaa03ab816b6db04ba",
+    "salida_sha256": "25907671b3a349c7ddad642a9f8e6303defa5379c59d929d8e24763e45efe6bd",
     "escritor": "otro modelo (verificador independiente)"
-  }
+  },
+  "c2v3_capture_kind": "derived_from_ground_query",
+  "c2v3_derived_from": {
+    "run": "run_20261129T012637Z",
+    "samples_sha256": "ebfd0d1ce90a53181f7360150d6b761d42d1e0ec978a7716a8d97568dfcdb4b9",
+    "marea_constante_m": 1.0,
+    "stamp_head_hello": "copiados del commit base 4297059"
+  },
+  "regla_tierra_cita_literal": "C2 y V3, con `REGLA_COSTAS_r7` (sha256 `2036b16d61e35c6bcb70e5bfb523908ac52ac033ea3c67fcb23996bd08725a9b`) y la tierra a 1,20 m o mas: se juzgan con los datos de la r7 (15 sesiones, 47 249 puntos). El detector de costa solo mira la linea central del parche, que es la del transecto y ya esta medida.",
+  "regla_tierra_interpretacion": "linea_central",
+  "n_sesiones_r7_citadas": 13,
+  "n_sesiones_procedencia_r15": 14
 }

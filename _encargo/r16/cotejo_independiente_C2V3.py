@@ -10,7 +10,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 VERIF_OUT = ROOT / "_encargo" / "r14" / "verif" / "recert_verif_r15_salida.json"
-ARCHIVE = Path(r"C:/tmp/dsbx-f03b-work/spikes/s-mapa-sonda")
+RECERT = ROOT / "_encargo" / "r14" / "recert_C2V3_r15.json"
+# Los samples crudos de las 256 celdas se cotejan en _encargo/r17/cotejo_samples256.py.
 SEA = 1.0
 STEP_M = 3.75
 WORLD = 15360.0
@@ -45,6 +46,10 @@ def xz_uv(x: float, z: float) -> tuple[float, float]:
 
 
 def derive_from_line(line: list[dict], kind: str) -> dict:
+    for row in line:
+        ys_cell = row.get("y_m") or []
+        if len(ys_cell) != 1:
+            raise SystemExit(f"y_m no unico en k={row.get('k')}: {ys_cell}")
     ys = [float(row["y_m"][0]) for row in line]
     k = k_star_from_ys(ys)
     if k is None:
@@ -81,12 +86,20 @@ def load_verif() -> dict:
 
 def derive_c2_v3() -> dict:
     verif = load_verif()
+    got_verif = sha256_file(VERIF_OUT)
+    recert = json.loads(RECERT.read_text(encoding="utf-8"))
+    declared = (recert.get("verificado_por") or {}).get("salida_sha256")
+    if declared != got_verif:
+        raise SystemExit(
+            f"sha de la salida del verificador {got_verif} != declarado en recert {declared}"
+        )
     out = {
         "verificado_por": {
             "script": "_encargo/r14/verif/verif_recert.py",
             "salida": "_encargo/r14/verif/recert_verif_r15_salida.json",
-            "salida_sha256": sha256_file(VERIF_OUT),
+            "salida_sha256": got_verif,
             "script_sha256": sha256_file(ROOT / "_encargo" / "r14" / "verif" / "verif_recert.py"),
+            "sha_coincide_con_recert": True,
         },
         "nota_plan_b": (
             "u,v salen de x,z por la rejilla 3,75 m. El detector de imagen "

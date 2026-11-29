@@ -1858,6 +1858,7 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
         or not _is_finite_num(luma_range.get("y_min_m"))
         or not _is_finite_num(luma_range.get("y_max_m"))
         or not (float(luma_range["y_min_m"]) < float(luma_range["y_max_m"]))
+        or (float(luma_range["y_max_m"]) - float(luma_range["y_min_m"]) < 1.0)
     ):
         return _inconclusive("invalid_global_luma_range")
     cy_min_f = float(luma_range["y_min_m"])

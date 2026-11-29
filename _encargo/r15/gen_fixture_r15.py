@@ -28,9 +28,9 @@ STEP_M = 3.75
 WORLD = 15360.0
 XY_TOL = 1e-4
 
-CERT_GIT_HEAD = "2ea05564b08a09439be409adcc13d3a869d4968f"
-CERT_PROBE_STAMP = "f041c0eddb6930af"
+BASE_FIXTURE_COMMIT = "4297059"
 CERT_WIRE_CAP = 3500
+C2V3_CAPTURE_KIND = "derived_from_ground_query"
 
 CFG_NAMES = {
     "C1": "Settle_Kamenka",
@@ -301,7 +301,13 @@ def samples_from_index(roi_px, index):
 
 def load_head_fixture() -> dict:
     raw = subprocess.check_output(
-        ["git", "-c", "core.autocrlf=false", "show", "HEAD:DayZSandbox_dev/qa/fixtures/s_mapa_puntos.json"],
+        [
+            "git",
+            "-c",
+            "core.autocrlf=false",
+            "show",
+            f"{BASE_FIXTURE_COMMIT}:DayZSandbox_dev/qa/fixtures/s_mapa_puntos.json",
+        ],
         cwd=str(ROOT),
     )
     return json.loads(raw.decode("utf-8"))
@@ -327,8 +333,23 @@ def main() -> None:
             "build": "diag",
             "probe_ver": "recogida r15 (ground_query, servidor)",
             "done_utc": "20261129T012923Z",
+            "git_head": None,
+            "probe_stamp": None,
+            "sin_stamp_ni_git": True,
+            "nota": (
+                "Sesion nueva: ground_query, no world_read in-game. "
+                "No tiene stamp ni git de sonda. capture_kind="
+                + C2V3_CAPTURE_KIND
+            ),
         }
     )
+    proc["c2v3_capture_kind"] = C2V3_CAPTURE_KIND
+    proc["c2v3_derived_from"] = {
+        "run": NEW_RUN,
+        "samples_sha256": NEW_SHA,
+        "marea_constante_m": SEA_CLASS_M,
+        "stamp_head_hello": "copiados del commit base " + BASE_FIXTURE_COMMIT,
+    }
     proc_out = ROOT / "_encargo" / "r15" / "procedencia_r15.json"
     proc_out.write_text(json.dumps(proc, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     y_index = load_y_index(proc)

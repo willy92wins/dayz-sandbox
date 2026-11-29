@@ -140,7 +140,11 @@
    "done": 512,
    "build": "diag",
    "probe_ver": "recogida r15 (ground_query, servidor)",
-   "done_utc": "20261129T012923Z"
+   "done_utc": "20261129T012923Z",
+   "git_head": null,
+   "probe_stamp": null,
+   "sin_stamp_ni_git": true,
+   "nota": "Sesion nueva: ground_query, no world_read in-game. No tiene stamp ni git de sonda. capture_kind=derived_from_ground_query"
   }
  ],
  "parches": {
@@ -358,5 +362,14 @@
   "y_min_m": -11.17496109008789,
   "y_max_m": 6.0
  },
- "diagonal_unica_global": "a-d"
+ "diagonal_unica_global": "a-d",
+ "c2v3_capture_kind": "derived_from_ground_query",
+ "c2v3_derived_from": {
+  "run": "run_20261129T012637Z",
+  "samples_sha256": "ebfd0d1ce90a53181f7360150d6b761d42d1e0ec978a7716a8d97568dfcdb4b9",
+  "marea_constante_m": 1.0,
+  "stamp_head_hello": "copiados del commit base 4297059"
+ },
+ "regla_tierra_cita_literal": "C2 y V3, con `REGLA_COSTAS_r7` (sha256 `2036b16d61e35c6bcb70e5bfb523908ac52ac033ea3c67fcb23996bd08725a9b`) y la tierra a 1,20 m o mas: se juzgan con los datos de la r7 (15 sesiones, 47 249 puntos). El detector de costa solo mira la linea central del parche, que es la del transecto y ya esta medida.",
+ "regla_tierra_interpretacion": "linea_central"
 }

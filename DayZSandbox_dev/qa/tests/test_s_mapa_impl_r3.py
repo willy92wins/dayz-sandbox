@@ -217,6 +217,75 @@ class SMapaImplR3Tests(unittest.TestCase):
             self.assertEqual(int(v.get("exit_code") or 0), 2, v)
             self.assertIn("invalid_sea_classification", v.get("reasons") or [])
 
+    def test_c2_e9_surface_is_sea_y_gt_1(self) -> None:
+        fx = s_mapa_eval._load_frozen_fixture()
+        import f03_common
+        import gate_core
+        from tests.test_s_mapa_offline import _build_synthetic_part
+
+        head = gate_core.git_harness(repo_root=REPO_ROOT)["git_head"]
+        stamp = f03_common.compute_probe_stamp_at_commit(head, repo_root=REPO_ROOT)
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "e9sis"
+            _build_synthetic_part(
+                pdir,
+                git_head=head,
+                probe_stamp=stamp,
+                custom_fixture=fx,
+            )
+            ext = fake_ext_map.MapFakeExt(legacy_sea=True)
+            ext._surface_is_sea = lambda y: True
+            bridge = pdir / "samples" / "bridge.jsonl"
+            lines_out = []
+            mutated = False
+            for line in bridge.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                row = json.loads(line)
+                res = row.get("result") or {}
+                packed = res.get("read") if isinstance(res, dict) else None
+                if packed and row.get("ev") == "result" and isinstance(packed, dict):
+                    ncol = list(packed.get("ncol") or [])
+                    if "y_m" in ncol and "sea_b" in ncol:
+                        yi = ncol.index("y_m")
+                        si = ncol.index("sea_b")
+                        ncell = packed.get("ncell") or []
+                        nc = len(ncol)
+                        nrows = int(packed.get("rows") or 0)
+                        for ri in range(nrows):
+                            y = float(ncell[ri * nc + yi])
+                            if y > 1.0:
+                                ncell[ri * nc + si] = ext._sea_b(y)
+                                mutated = True
+                        packed["ncell"] = ncell
+                        row["result"]["read"] = packed
+                lines_out.append(json.dumps(row, separators=(",", ":")))
+            bridge.write_text("\n".join(lines_out) + "\n", encoding="utf-8")
+            self.assertTrue(mutated, "no hubo celda con y>1.0")
+            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(int(v.get("exit_code") or 0), 2, v)
+            self.assertIn("invalid_sea_classification", v.get("reasons") or [])
+
+    def test_d_d1_float32_edge(self) -> None:
+        y32 = struct.unpack("<f", struct.pack("<f", 1.2))[0]
+        d32 = y32 - 1.0
+        self.assertGreaterEqual(d32, 0.20)
+        f32, p32 = _found_prom_via_locate(y32, 0.5)
+        self.assertEqual(f32, 1.0, (d32, p32))
+        y64 = 1.2
+        d64 = float(y64) - 1.0
+        self.assertLess(d64, 0.20)
+        f64, p64 = _found_prom_via_locate(y64, 0.5)
+        self.assertEqual(f64, 0.0, (d64, p64))
+
+    def test_e_old_probe_279597c_rejected_by_parser(self) -> None:
+        old = OLD_PROBE.read_text(encoding="utf-8")
+        from tests.test_s_mapa_offline import _probe_c_problems
+
+        problems = _probe_c_problems(old)
+        self.assertTrue(problems)
+        self.assertIn("forbidden_token:SurfaceIsSea", problems)
+
 
 if __name__ == "__main__":
     unittest.main()

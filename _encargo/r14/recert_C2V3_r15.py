@@ -276,14 +276,15 @@ def main() -> int:
 
     missing_doc: dict = {
         "nota_recogida_r7": (
-            "Las 15 sesiones de r7 midieron SurfaceY con ground_query en servidor "
-            "(sonda dsbx-qa1+f041c0eddb6930af, build diag, git 2ea0556). "
-            "Cada muestra es un punto (x, z) de la malla de 3,75 m; samples.json "
-            "en C:/tmp/dsbx-f03b-work/spikes/s-mapa-sonda/<run>/datos/samples.json, "
-            "citados por _encargo/r7/ref/procedencia.json. El detector de costa "
-            "solo mira la linea central del parche (transecto). Para certificar "
-            "hace falta el parche 16x16 completo (256 ground_query), en orden "
-            "fila-mayor (r 0..15, c 0..15) con x=3.75*(u0+c), z=15360-3.75*(v0+r)."
+            "Las 13 sesiones citadas en _encargo/r7/ref/procedencia.json midieron "
+            "SurfaceY con ground_query en servidor (sonda dsbx-qa1+f041c0eddb6930af, "
+            "build diag, git 2ea0556). La sesion 14 es run_20261129T012637Z "
+            "(ground_query, sin stamp ni git de sonda). Cada muestra es un punto "
+            "(x, z) de la malla de 3,75 m; samples.json en "
+            "C:/tmp/dsbx-f03b-work/spikes/s-mapa-sonda/<run>/datos/samples.json. "
+            "El detector de costa solo mira la linea central del parche (transecto). "
+            "Para certificar hace falta el parche 16x16 completo (256 ground_query), "
+            "en orden fila-mayor (r 0..15, c 0..15) con x=3.75*(u0+c), z=15360-3.75*(v0+r)."
         ),
         "parches": {},
     }
@@ -302,8 +303,44 @@ def main() -> int:
         }
 
     out["veredicto"] = "OK" if all_ok else "INCONCLUSO"
+    cita = (
+        "C2 y V3, con `REGLA_COSTAS_r7` (sha256 "
+        "`2036b16d61e35c6bcb70e5bfb523908ac52ac033ea3c67fcb23996bd08725a9b`) "
+        "y la tierra a 1,20 m o mas: se juzgan con los datos de la r7 "
+        "(15 sesiones, 47 249 puntos). El detector de costa solo mira la "
+        "linea central del parche, que es la del transecto y ya esta medida."
+    )
+    ordered = {
+        "script": out["script"],
+        "script_sha256": out["script_sha256"],
+        "regla_path": out["regla_path"],
+        "sea_level_m": out["sea_level_m"],
+        "land_min_req_m": out["land_min_req_m"],
+        "d1_req_m": out["d1_req_m"],
+        "rasgos": out["rasgos"],
+        "entradas": out["entradas"],
+        "regla_sha256": out["regla_sha256"],
+        "regla_sha256_ok": out["regla_sha256_ok"],
+        "procedencia": out["procedencia"],
+        "n_done_r7": out["n_done_r7"],
+        "n_xz_unicos_en_malla_3_75": out["n_xz_unicos_en_malla_3_75"],
+        "veredicto": out["veredicto"],
+        "producido_por": out["producido_por"],
+        "verificado_por": out["verificado_por"],
+        "c2v3_capture_kind": "derived_from_ground_query",
+        "c2v3_derived_from": {
+            "run": "run_20261129T012637Z",
+            "samples_sha256": "ebfd0d1ce90a53181f7360150d6b761d42d1e0ec978a7716a8d97568dfcdb4b9",
+            "marea_constante_m": 1.0,
+            "stamp_head_hello": "copiados del commit base 4297059",
+        },
+        "regla_tierra_cita_literal": cita,
+        "regla_tierra_interpretacion": "linea_central",
+        "n_sesiones_r7_citadas": 13,
+        "n_sesiones_procedencia_r15": out["procedencia"]["n_sesiones"],
+    }
     (HERE / "recert_C2V3_r15.json").write_text(
-        json.dumps(out, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        json.dumps(ordered, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
     if not all_ok:
         (HERE / "recogida_C2V3_r15.json").write_text(

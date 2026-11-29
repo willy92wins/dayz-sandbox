@@ -1,4 +1,4 @@
-﻿{
+{
   "archivo_fuente": "C:/tmp/dsbx-f03b-work/spikes/s-mapa-sonda",
   "regla_sha256": "2036b16d61e35c6bcb70e5bfb523908ac52ac033ea3c67fcb23996bd08725a9b",
   "runs": [
@@ -1087,5 +1087,112 @@
   "cobertura_offline_en_runs": {
     "C2": 0,
     "V3": 0
+  },
+  "contraste": {
+    "sha256_regla_coincide": true,
+    "sha256_procedencia_coincide": true,
+    "mismas_sesiones_citadas": true,
+    "sesiones_citadas": {
+      "run_20261122T133622Z": {
+        "sha256_coincide": true,
+        "filas_coinciden": true,
+        "ruta_coincide": true
+      },
+      "run_20261122T142423Z": {
+        "sha256_coincide": true,
+        "filas_coinciden": true,
+        "ruta_coincide": true
+      },
+      "run_20261122T151203Z": {
+        "sha256_coincide": true,
+        "filas_coinciden": true,
+        "ruta_coincide": true
+      },
+      "run_20261122T195836Z": {
+        "sha256_coincide": true,
+        "filas_coinciden": true,
+        "ruta_coincide": true
+      },
+      "run_20261122T204606Z": {
+        "sha256_coincide": true,
+        "filas_coinciden": true,
+        "ruta_coincide": true
+      },
+      "run_20261122T204844Z": {
+        "sha256_coincide": true,
+        "filas_coinciden": true,
+        "ruta_coincide": true
+      },
+      "run_20261122T205758Z": {
+        "sha256_coincide": true,
+        "filas_coinciden": true,
+        "ruta_coincide": true
+      },
+      "run_20261122T211226Z": {
+        "sha256_coincide": true,
+        "filas_coinciden": true,
+        "ruta_coincide": true
+      },
+      "run_20261122T213158Z": {
+        "sha256_coincide": true,
+        "filas_coinciden": true,
+        "ruta_coincide": true
+      },
+      "run_20261122T215925Z": {
+        "sha256_coincide": true,
+        "filas_coinciden": true,
+        "ruta_coincide": true
+      },
+      "run_20261123T134845Z": {
+        "sha256_coincide": true,
+        "filas_coinciden": true,
+        "ruta_coincide": true
+      },
+      "run_20261123T140807Z": {
+        "sha256_coincide": true,
+        "filas_coinciden": true,
+        "ruta_coincide": true
+      },
+      "run_20261123T142622Z": {
+        "sha256_coincide": true,
+        "filas_coinciden": true,
+        "ruta_coincide": true
+      },
+      "run_20261129T012637Z": {
+        "sha256_coincide": true,
+        "filas_coinciden": true,
+        "ruta_coincide": true
+      }
+    },
+    "sesiones_adicionales": [
+      "run_20261123T152404Z",
+      "run_20261123T221609Z"
+    ],
+    "rasgos": {
+      "C2": {
+        "par": true,
+        "roi_px": true,
+        "n_muestras_parche": true,
+        "n_faltan": true,
+        "k_star": true,
+        "tierra_min_m": true,
+        "d1_m": true,
+        "veredicto": true,
+        "sea_line": true,
+        "recogida_exacta_y_en_orden": true
+      },
+      "V3": {
+        "par": true,
+        "roi_px": true,
+        "n_muestras_parche": true,
+        "n_faltan": true,
+        "k_star": true,
+        "tierra_min_m": true,
+        "d1_m": true,
+        "veredicto": true,
+        "sea_line": true,
+        "recogida_exacta_y_en_orden": true
+      }
+    }
   }
 }

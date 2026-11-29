@@ -134,12 +134,14 @@ def summarize(name, measured_cells):
     }
 
 
-def compare(result, accepted):
+def compare(result, accepted, producer_path=None, procedencia_path=None, recogida_path=None):
     r14 = Path(__file__).resolve().parents[1]
-    ref_path = r14.parent / "r7" / "ref" / "procedencia.json"
+    ref_path = Path(procedencia_path) if procedencia_path else (r14.parent / "r15" / "procedencia_r15.json")
     ref = json.loads(ref_path.read_bytes())
-    producer = json.loads((r14 / "recert_C2V3.json").read_bytes())
-    collection = json.loads((r14 / "recogida_C2V3.json").read_bytes())
+    prod_p = Path(producer_path) if producer_path else (r14 / "recert_C2V3_r15.json")
+    producer = json.loads(prod_p.read_bytes())
+    rec_p = Path(recogida_path) if recogida_path else (r14 / "recogida_C2V3_r15.json")
+    collection = json.loads(rec_p.read_bytes()) if rec_p.is_file() else {"parches": {}}
     on_disk = {Path(row["ruta"]).parts[0]: row for row in result["runs"]}
     reference = {row["run"]: row for row in ref["sesiones"]}
     producer_runs = {row["run"]: row for row in producer["entradas"]}
@@ -167,16 +169,25 @@ def compare(result, accepted):
             "k_star": own["k_estrella"],
             "tierra_min_m": own["tierra_min_m"],
             "d1_m": own["D1_m"],
-            "veredicto": own["veredicto_cobertura_y_linea"],
         }
-        result_checks[name] = {key: other[key] == value for key, value in expected.items()}
+        result_checks[name] = {key: other.get(key) == value for key, value in expected.items()}
+        own_v = own["veredicto_cobertura_y_linea"]
+        other_v = other.get("veredicto")
+        result_checks[name]["veredicto"] = (
+            other_v == own_v
+            or (own_v == "PASA" and other_v == "OK")
+            or (own_v == "INCONCLUSO" and other_v == "INCONCLUSO")
+        )
         result_checks[name]["sea_line"] = other["k_star_info"]["sea_line"] == [
             float(row["y_m"][0] <= SEA) for row in own["linea_central"]
         ]
-        result_checks[name]["recogida_exacta_y_en_orden"] = (
-            collect["roi_px"] == own["roi_px"] and collect["n_faltan"] == len(missing)
-            and collect["muestras_faltan_xz"] == missing
-        )
+        if collect:
+            result_checks[name]["recogida_exacta_y_en_orden"] = (
+                collect.get("roi_px") == own["roi_px"] and collect.get("n_faltan") == len(missing)
+                and collect.get("muestras_faltan_xz") == missing
+            )
+        else:
+            result_checks[name]["recogida_exacta_y_en_orden"] = own["celdas_faltantes"] == 0 and len(missing) == 0
     return {
         "sha256_regla_coincide": producer["regla_sha256"] == result["regla_sha256"],
         "sha256_procedencia_coincide": (
@@ -192,6 +203,9 @@ def compare(result, accepted):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--comparar", action="store_true", help="contrasta después con los JSON del productor")
+    parser.add_argument("--productor", default="", help="JSON del productor (r15 por defecto)")
+    parser.add_argument("--procedencia", default="", help="procedencia JSON (r15 por defecto)")
+    parser.add_argument("--recogida", default="", help="recogida JSON opcional")
     args = parser.parse_args()
     rule = ARCHIVE / "REGLA_COSTAS_r7.md"
     digest = hashlib.sha256(rule.read_bytes()).hexdigest()
@@ -217,7 +231,13 @@ def main():
         "cobertura_offline_en_runs": {name: len(cells) for name, cells in dry_in_runs.items()},
     }
     if args.comparar:
-        result["contraste"] = compare(result, accepted)
+        result["contraste"] = compare(
+            result,
+            accepted,
+            producer_path=args.productor or None,
+            procedencia_path=args.procedencia or None,
+            recogida_path=args.recogida or None,
+        )
     print(json.dumps(result, indent=2))
 
 

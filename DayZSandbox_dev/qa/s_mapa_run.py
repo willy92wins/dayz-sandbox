@@ -51,6 +51,21 @@ def _want(fases, name):
     return fases is None or name in fases
 
 
+def fixture_luma_range_reason(fixture):
+    """None si el rango es valido (ancho >= 1,0); si no, invalid_global_luma_range."""
+    luma_range = (fixture.get("certifying_capture") or {}).get("global_luma_range") or {}
+    y_min_raw = luma_range.get("y_min_m") if isinstance(luma_range, dict) else None
+    y_max_raw = luma_range.get("y_max_m") if isinstance(luma_range, dict) else None
+    if (
+        not s_mapa_eval._is_finite_num(y_min_raw)
+        or not s_mapa_eval._is_finite_num(y_max_raw)
+        or not (float(y_min_raw) < float(y_max_raw))
+        or (float(y_max_raw) - float(y_min_raw) < 1.0)
+    ):
+        return "invalid_global_luma_range"
+    return None
+
+
 def _load_fixture():
     frozen = s_mapa_eval._load_frozen_fixture()
     if isinstance(frozen, dict):
@@ -244,17 +259,15 @@ def run_part(args, base_dir, argv, part_name):
                     patch_samples[(p_idx, r_loc, c0 + k)] = (yv, sb)
                     if sb == 0.0:
                         land.append(yv)
+            luma_err = fixture_luma_range_reason(fixture)
+            if luma_err is not None:
+                ctx.finalize_manifest()
+                verdict = gate_core.make_verdict(SPIKE_ID, 2, reasons=[luma_err])
+                gate_core.write_json(ctx.part_dir / "verdict.json", verdict)
+                return verdict
             luma_range = (fixture.get("certifying_capture") or {}).get("global_luma_range") or {}
-            y_min_raw = luma_range.get("y_min_m") if isinstance(luma_range, dict) else None
-            y_max_raw = luma_range.get("y_max_m") if isinstance(luma_range, dict) else None
-            if (
-                not s_mapa_eval._is_finite_num(y_min_raw)
-                or not s_mapa_eval._is_finite_num(y_max_raw)
-                or not (float(y_min_raw) < float(y_max_raw))
-            ):
-                raise ValueError("invalid_global_luma_range")
-            y_min = float(y_min_raw)
-            y_max = float(y_max_raw)
+            y_min = float(luma_range["y_min_m"])
+            y_max = float(luma_range["y_max_m"])
             bg_line = []
             for r_g in range(32):
                 line = bytearray(PNG_W)
@@ -307,8 +320,6 @@ def run_part(args, base_dir, argv, part_name):
                 "external_domains": domains,
                 "notes": [
                     "Plan B: la imagen es relieve de SurfaceY; u/v no son un satelite independiente.",
-                    "C2/V3 patch_row_ops se reconstruyen de ground_query (run_20261129T012637Z) no de world_read in-game; stamp/head/hello se copian de HEAD.",
-                    "global_luma_range conserva la geometria de imagen de r7 (rango_global), no el contraste vivo.",
                 ],
             }
             (samples / "map_provenance.json").write_text(_canonical_json(provenance), encoding="utf-8", newline="\n")

@@ -2,8 +2,9 @@
   "verificado_por": {
     "script": "_encargo/r14/verif/verif_recert.py",
     "salida": "_encargo/r14/verif/recert_verif_r15_salida.json",
-    "salida_sha256": "6323f6e7b97e55bd6e1a222cefa2d957bffe7c3402117d8065eafd3c4981b08a",
-    "script_sha256": "ffd4ae7d79e09423a02e21084a10e7aa8b9602041e0ccb3534357fc190e2aeb6"
+    "salida_sha256": "25907671b3a349c7ddad642a9f8e6303defa5379c59d929d8e24763e45efe6bd",
+    "script_sha256": "16c9545192b4ab31d98c34c303e1c5651212c08b8310fdeaa03ab816b6db04ba",
+    "sha_coincide_con_recert": true
   },
   "nota_plan_b": "u,v salen de x,z por la rejilla 3,75 m. El detector de imagen del oraculo (luma de SurfaceY, Plan B) no es un satelite independiente.",
   "rasgos": {

@@ -102,10 +102,14 @@ class MapFakeExt(FakeExt):
         t_s = self._tick_ms() / 1000.0
         return TIDE_MEAN_M + TIDE_AMP_M * math.sin(2.0 * math.pi * t_s / TIDE_PERIOD_S)
 
+    def _surface_is_sea(self, y):
+        """Aprox. vanilla: estanque/mar a y<=0. El test E9 puede sustituirlo."""
+        return float(y) <= 0.0
+
     def _sea_b(self, y):
         yv = float(y)
         if self.legacy_sea:
-            surface_is_sea = yv <= 0.0
+            surface_is_sea = bool(self._surface_is_sea(yv))
             return 1.0 if (surface_is_sea or yv <= float(self._tide_m())) else 0.0
         return 1.0 if yv <= SEA_CLASS_M else 0.0
 
