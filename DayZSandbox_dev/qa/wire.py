@@ -89,7 +89,13 @@ def _check_num_list(arr, field_name):
     if not isinstance(arr, list):
         raise ValueError(f"{field_name} must be a list")
     for item in arr:
-        if isinstance(item, bool) or not isinstance(item, (int, float)) or not math.isfinite(item):
+        if isinstance(item, bool) or not isinstance(item, (int, float)):
+            raise ValueError(f"{field_name} values must be finite int or float")
+        try:
+            finite = math.isfinite(item)
+        except (OverflowError, ValueError):
+            finite = isinstance(item, int)
+        if not finite:
             raise ValueError(f"{field_name} values must be finite int or float")
 
 

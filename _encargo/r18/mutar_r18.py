@@ -307,10 +307,10 @@ M = [
         "    if \"veredicto\" not in recert:\n        report[\"ok\"] = False\n        report[\"errores\"].append({\"err\": \"falta_veredicto_global\"})\n    elif recert.get(\"veredicto\") != \"PASA\":\n        report[\"ok\"] = False\n        report[\"errores\"].append({\"err\": \"veredicto_global\", \"got\": recert.get(\"veredicto\")})\n    if \"procedencia_fallos\" not in recert:\n        report[\"ok\"] = False\n        report[\"errores\"].append({\"err\": \"falta_procedencia_fallos\"})\n",
         "    if False:\n        report[\"ok\"] = False\n",
         "eval",
-        ["test_r21_03_cotejo_rejects_inconcluso_or_missing_procedencia"],
+        ["test_r23_m21b_cotejo_inconcluso_con_procedencia_fallos"],
         "cotejo no exige veredicto global ni procedencia_fallos",
         False,
-        ["test_r21_03_cotejo_rejects_inconcluso_or_missing_procedencia"],
+        ["test_r23_m21b_cotejo_inconcluso_con_procedencia_fallos"],
     ),
     (
         "M22a_sonda_umbral_080",
@@ -318,29 +318,25 @@ M = [
         "        return 1.0 if yv <= SEA_CLASS_M else 0.0",
         "        return 1.0 if yv <= 0.80 else 0.0",
         "eval",
-        ["test_r22_fake_umbral_080_c2_v3_siguen_mar", "test_r22_sonda_umbral_080_nunca_pasa"],
+        ["test_r23_m22a_fake_partida_umbral_080_no_pasa"],
         "sea_b = y <= 0,80 en el fake",
         False,
-        ["test_r22_fake_umbral_080_c2_v3_siguen_mar"],
+        ["test_r23_m22a_fake_partida_umbral_080_no_pasa"],
     ),
     (
         "M22b_runner_rango_r7_eval_observado",
         QA / "s_mapa_run.py",
-        "            rng_obs, rel_err = s_mapa_eval.relief_luma_range(land)\n"
-        "            if rel_err is not None or rng_obs is None:\n"
-        "                ctx.finalize_manifest()\n"
-        "                verdict = gate_core.make_verdict(SPIKE_ID, 2, reasons=[rel_err or \"degenerate_relief_range\"])\n"
-        "                gate_core.write_json(ctx.part_dir / \"verdict.json\", verdict)\n"
-        "                return verdict\n"
-        "            y_min, y_max = rng_obs\n",
-        "            luma_range = (fixture.get(\"certifying_capture\") or {}).get(\"global_luma_range\") or {}\n"
-        "            y_min = float(luma_range[\"y_min_m\"])\n"
-        "            y_max = float(luma_range[\"y_max_m\"])\n",
+        "def png_luma_range(land, fixture):\n"
+        "    \"\"\"Rango del PNG de partida: tierra observada, no el global_luma_range r7.\"\"\"\n"
+        "    return s_mapa_eval.relief_luma_range(land)\n",
+        "def png_luma_range(land, fixture):\n"
+        "    luma_range = (fixture.get(\"certifying_capture\") or {}).get(\"global_luma_range\") or {}\n"
+        "    return (float(luma_range[\"y_min_m\"]), float(luma_range[\"y_max_m\"])), None\n",
         "eval",
-        ["test_r20_map01_frozen_range_pending_brief_decision"],
+        ["test_r23_m22b_runner_png_luma_range_observed"],
         "runner usa rango r7; evaluador el observado",
         False,
-        ["test_r20_map01_frozen_range_pending_brief_decision"],
+        ["test_r23_m22b_runner_png_luma_range_observed"],
     ),
     (
         "M22c_eval_rango_r7_runner_observado",
@@ -352,6 +348,62 @@ M = [
         "evaluador usa rango r7; runner el observado",
         True,
         ["test_r22_map01_observed_range_not_r7"],
+    ),
+    (
+        "M23a_e9_acepta_compuesto",
+        EV,
+        "    if re.search(r\"[|&]\", seab) or re.search(r\"DSBX_QA_SEA_CLASS_M\\s*[+\\-]\", seab):\n"
+        "        return False\n"
+        "    if re.search(r\"[+\\-]\\s*DSBX_QA_SEA_CLASS_M\", seab):\n"
+        "        return False\n"
+        "    conds = re.findall(r\"y\\s*<=\\s*([A-Za-z0-9_.]+)\", seab)\n"
+        "    if conds != [\"DSBX_QA_SEA_CLASS_M\"]:\n"
+        "        return False\n"
+        "    if E9_Y_LE_CLASS_RE.search(seab) is None:\n"
+        "        return False\n",
+        "    if E9_Y_LE_CLASS_RE.search(text) is None:\n"
+        "        return False\n",
+        "eval",
+        ["test_r23_e9_structural_rejects_alt_compound_handles"],
+        "E9 acepta condicion compuesta en SeaB",
+        False,
+        ["test_r23_e9_structural_rejects_alt_compound_handles"],
+    ),
+    (
+        "M23b_eval_redondea_float32",
+        EV,
+        "            yv, yerr = normalize_height(rdict.get(\"y_m\"))\n"
+        "            if yerr == \"height_outside_float32\":\n"
+        "                return _inconclusive(\"height_outside_float32\")\n"
+        "            if yv is None or not _is_finite_num(rdict.get(\"sea_b\")):\n"
+        "                return _inconclusive(\"missing_grid_cell_values\")\n",
+        "            yv = _finite_float32(rdict.get(\"y_m\"))\n"
+        "            if yv is None or not _is_finite_num(rdict.get(\"sea_b\")):\n"
+        "                if _is_finite_num(rdict.get(\"y_m\")):\n"
+        "                    return _inconclusive(\"height_outside_float32\")\n"
+        "                return _inconclusive(\"missing_grid_cell_values\")\n",
+        "eval",
+        ["test_r23_map01_roundtrip_non_float32_and_y_just_over_one"],
+        "evaluador redondea altura a float32; 1.00000001+sea_b=1 pasa",
+        False,
+        ["test_r23_map01_roundtrip_non_float32_and_y_just_over_one"],
+    ),
+    (
+        "M23c_acepta_rango_r7_procedencia",
+        EV,
+        "    elif not _same_num(provenance.get(\"y_min_m\"), y_min_obs, 1e-12) or not _same_num(\n"
+        "        provenance.get(\"y_max_m\"), y_max_obs, 1e-12\n"
+        "    ):\n"
+        "        map01_ok = False\n"
+        "        map01_detail = \"provenance_luma_range_mismatch\"\n",
+        "    elif False:\n"
+        "        map01_ok = False\n"
+        "        map01_detail = \"provenance_luma_range_mismatch\"\n",
+        "eval",
+        ["test_r23_provenance_r7_range_fails_map01"],
+        "acepta y_min/y_max r7 en la procedencia",
+        False,
+        ["test_r23_provenance_r7_range_fails_map01"],
     ),
 ]
 

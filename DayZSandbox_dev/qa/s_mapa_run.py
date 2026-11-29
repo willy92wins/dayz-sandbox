@@ -66,6 +66,11 @@ def fixture_luma_range_reason(fixture):
     return None
 
 
+def png_luma_range(land, fixture):
+    """Rango del PNG de partida: tierra observada, no el global_luma_range r7."""
+    return s_mapa_eval.relief_luma_range(land)
+
+
 def _load_fixture():
     frozen = s_mapa_eval._load_frozen_fixture()
     if isinstance(frozen, dict):
@@ -237,7 +242,14 @@ def run_part(args, base_dir, argv, part_name):
                 r_g = idx // 4
                 c0 = (idx % 4) * 8
                 for k, cell in enumerate(u["rows"]):
-                    yv = float(cell["y_m"])
+                    yv, yerr = s_mapa_eval.normalize_height(cell["y_m"])
+                    if yv is None or yerr is not None:
+                        ctx.finalize_manifest()
+                        verdict = gate_core.make_verdict(
+                            SPIKE_ID, 2, reasons=[yerr or "height_outside_float32"]
+                        )
+                        gate_core.write_json(ctx.part_dir / "verdict.json", verdict)
+                        return verdict
                     sb = float(cell["sea_b"])
                     grid_samples[(r_g, c0 + k)] = (yv, sb)
                     if sb == 0.0:
@@ -250,7 +262,14 @@ def run_part(args, base_dir, argv, part_name):
                 r_loc = rem // 2
                 c0 = (rem % 2) * 8
                 for k, cell in enumerate(u["rows"]):
-                    yv = float(cell["y_m"])
+                    yv, yerr = s_mapa_eval.normalize_height(cell["y_m"])
+                    if yv is None or yerr is not None:
+                        ctx.finalize_manifest()
+                        verdict = gate_core.make_verdict(
+                            SPIKE_ID, 2, reasons=[yerr or "height_outside_float32"]
+                        )
+                        gate_core.write_json(ctx.part_dir / "verdict.json", verdict)
+                        return verdict
                     sb = float(cell["sea_b"])
                     patch_samples[(p_idx, r_loc, c0 + k)] = (yv, sb)
                     if sb == 0.0:
@@ -261,7 +280,7 @@ def run_part(args, base_dir, argv, part_name):
                 verdict = gate_core.make_verdict(SPIKE_ID, 2, reasons=[luma_err])
                 gate_core.write_json(ctx.part_dir / "verdict.json", verdict)
                 return verdict
-            rng_obs, rel_err = s_mapa_eval.relief_luma_range(land)
+            rng_obs, rel_err = png_luma_range(land, fixture)
             if rel_err is not None or rng_obs is None:
                 ctx.finalize_manifest()
                 verdict = gate_core.make_verdict(SPIKE_ID, 2, reasons=[rel_err or "degenerate_relief_range"])

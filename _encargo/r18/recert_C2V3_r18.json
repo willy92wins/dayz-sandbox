@@ -1,6 +1,6 @@
 {
   "script": "_encargo/r18/recert_C2V3_r18.py",
-  "script_sha256": "c5b944c9a33bbb44b3aa97ca703f085932dae030c46d270481ac73c80888368b",
+  "script_sha256": "4a1184a7c36c70935bfcd190d3f622f087a2251d1c5f2949a945601127d84846",
   "regla_path": "C:/tmp/dsbx-f03b-work/spikes/s-mapa-sonda/REGLA_COSTAS_r7.md",
   "sea_level_m": 1.0,
   "land_min_req_m": 1.2,
@@ -341,7 +341,7 @@
   "producido_por": {
     "script": "_encargo/r18/recert_C2V3_r18.py",
     "productor": "Grok r18",
-    "script_sha256": "c5b944c9a33bbb44b3aa97ca703f085932dae030c46d270481ac73c80888368b"
+    "script_sha256": "4a1184a7c36c70935bfcd190d3f622f087a2251d1c5f2949a945601127d84846"
   },
   "verificado_por": {
     "script": "_encargo/r14/verif/verif_recert.py",

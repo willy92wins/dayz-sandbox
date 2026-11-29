@@ -169,15 +169,44 @@ SAT_ARTIFACT_KEYS = (
 
 
 def _is_finite_num(val: object) -> bool:
-    return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val))
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return False
+    try:
+        return math.isfinite(float(val))
+    except (OverflowError, ValueError):
+        return False
+
+
+def normalize_height(val: object) -> tuple[float | None, str | None]:
+    """Altura canonica compartida (runner y evaluador).
+
+    Python float (IEEE-754 binary64) finito que ademas cabe en el *rango*
+    de binary32 (``struct.pack('<f', y)``). No sustituye el valor por el
+    redondeo a mantissa float32: la clase de mar es ``y <= 1.0`` sobre este
+    float64. ``1.00000001`` con ``sea_b=1`` no pasa.
+    """
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return None, "missing"
+    try:
+        y = float(val)
+    except (OverflowError, ValueError):
+        return None, "height_outside_float32"
+    if not math.isfinite(y):
+        return None, "missing"
+    try:
+        struct.pack("<f", y)
+    except (OverflowError, struct.error):
+        return None, "height_outside_float32"
+    return y, None
 
 
 def _finite_float32(val: object) -> float | None:
     """float32 finito; None si no es numero finito o no cabe en IEEE-754 binary32."""
-    if not _is_finite_num(val):
+    y, err = normalize_height(val)
+    if y is None:
         return None
     try:
-        packed = struct.pack("<f", float(val))
+        packed = struct.pack("<f", y)
     except (OverflowError, struct.error):
         return None
     return float(struct.unpack("<f", packed)[0])
@@ -285,6 +314,72 @@ def _sea_class_exact(y_m: float, sea_b: float, level: float) -> bool:
     return False
 
 
+def _extract_c_func_body(text: str, sig_re: str) -> str | None:
+    m = re.search(sig_re, text)
+    if not m:
+        return None
+    i = m.end()
+    while i < len(text) and text[i] != "{":
+        i += 1
+    if i >= len(text):
+        return None
+    i += 1
+    start = i
+    depth = 1
+    while i < len(text) and depth:
+        if text[i] == "{":
+            depth += 1
+        elif text[i] == "}":
+            depth -= 1
+        i += 1
+    if depth != 0:
+        return None
+    return text[start : i - 1]
+
+
+def _probe_e9_source(text: str) -> bool:
+    """E9 estructural sobre el blob C: SeaB y Handles, no menciones sueltas."""
+    if not text:
+        return False
+    if "SurfaceIsSea" in text:
+        return False
+    defs = list(
+        re.finditer(
+            r"static\s+const\s+float\s+DSBX_QA_SEA_CLASS_M\s*=\s*([0-9.]+)\s*;",
+            text,
+        )
+    )
+    if len(defs) != 1 or defs[0].group(1) != "1.0":
+        return False
+    for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", text):
+        if tok != "DSBX_QA_SEA_CLASS_M" and "DSBX_QA_SEA_CLASS_M" in tok:
+            return False
+    seab = _extract_c_func_body(text, r"float\s+SeaB\s*\(\s*float\s+y\s*\)")
+    if seab is None:
+        return False
+    if re.search(r"[|&]", seab) or re.search(r"DSBX_QA_SEA_CLASS_M\s*[+\-]", seab):
+        return False
+    if re.search(r"[+\-]\s*DSBX_QA_SEA_CLASS_M", seab):
+        return False
+    conds = re.findall(r"y\s*<=\s*([A-Za-z0-9_.]+)", seab)
+    if conds != ["DSBX_QA_SEA_CLASS_M"]:
+        return False
+    if E9_Y_LE_CLASS_RE.search(seab) is None:
+        return False
+    handles = _extract_c_func_body(
+        text,
+        r"override\s+bool\s+Handles\s*\(\s*string\s+verb\s*,\s*string\s+role\s*\)",
+    )
+    if handles is None:
+        return False
+    if re.fullmatch(r"\s*return\s+false\s*;\s*", handles):
+        return False
+    for verb in ("map_world_read", "map_feature_locate", "map_place_ground"):
+        if not re.search(rf'verb\s*==\s*"{verb}"', handles):
+            return False
+    return True
+
+
 def _probe_e9_at_commit(git_head: str, repo_root: Path) -> bool:
     """True si la sonda en ``git_head`` clasifica mar con y<=1,0 (E9)."""
     paths = (
@@ -307,26 +402,7 @@ def _probe_e9_at_commit(git_head: str, repo_root: Path) -> bool:
             break
     if not text:
         return False
-    const_m = re.search(
-        r"static\s+const\s+float\s+DSBX_QA_SEA_CLASS_M\s*=\s*([0-9.]+)\s*;",
-        text,
-    )
-    if const_m is None or const_m.group(1) != "1.0":
-        return False
-    # Token bounds: no admite `y <= DSBX_QA_SEA_CLASS_M + 0.20`.
-    if E9_Y_LE_CLASS_RE.search(text) is None:
-        return False
-    if "SurfaceIsSea" in text:
-        return False
-    if re.search(
-        r"override\s+bool\s+Handles\s*\(\s*string\s+verb\s*,\s*string\s+role\s*\)",
-        text,
-    ) is None:
-        return False
-    for verb in ("map_world_read", "map_feature_locate", "map_place_ground"):
-        if not re.search(rf'verb\s*==\s*"{verb}"', text):
-            return False
-    return True
+    return _probe_e9_source(text)
 
 
 def _load_frozen_fixture() -> dict | None:
@@ -582,10 +658,9 @@ def locate_world_feature_from_patch(
             if not isinstance(cell, (list, tuple)) or len(cell) != 2:
                 return None
             y_val, sea_val = cell[0], cell[1]
-            y_f32 = _finite_float32(y_val)
-            if y_f32 is None or not _is_finite_num(sea_val):
+            y_f, y_err = normalize_height(y_val)
+            if y_f is None or y_err is not None or not _is_finite_num(sea_val):
                 return None
-            y_f = y_f32
             sea_f = float(sea_val)
             if sea_f not in (0.0, 1.0):
                 return None
@@ -643,10 +718,10 @@ def locate_world_feature_from_patch(
             return None
         k_star = candidates[0]
         y_land = line[k_star - 1][0]
-        y_land_f32 = _finite_float32(y_land)
-        if y_land_f32 is None:
+        y_land_n, y_land_err = normalize_height(y_land)
+        if y_land_n is None or y_land_err is not None:
             return None
-        step_shore = float(y_land_f32) - float(sea_level_m)
+        step_shore = float(y_land_n) - float(sea_level_m)
         if step_shore < 0.20:
             return None
         if feature_kind == "coast_ns":
@@ -1281,7 +1356,7 @@ def _extract_complete_ops(
                 continue
             try:
                 unpacked_read = wire.unpack_payload(read_obj)
-            except ValueError:
+            except (ValueError, OverflowError):
                 unpacked_read = None
         else:
             unpacked_read = {"str": {}, "num": {}, "rows": [], "ncol": [], "scol": []}
@@ -2216,12 +2291,11 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
                 return _inconclusive("grid_read_coordinates_mismatch")
 
         for k_col, rdict in enumerate(u_read["rows"]):
-            yv32 = _finite_float32(rdict.get("y_m"))
-            if yv32 is None or not _is_finite_num(rdict.get("sea_b")):
-                if _is_finite_num(rdict.get("y_m")):
-                    return _inconclusive("height_outside_float32")
+            yv, yerr = normalize_height(rdict.get("y_m"))
+            if yerr == "height_outside_float32":
+                return _inconclusive("height_outside_float32")
+            if yv is None or not _is_finite_num(rdict.get("sea_b")):
                 return _inconclusive("missing_grid_cell_values")
-            yv = yv32
             sb = float(rdict["sea_b"])
             if not _sea_class_exact(yv, sb, sea_level_m):
                 return _inconclusive("invalid_sea_classification")
@@ -2274,12 +2348,11 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
                 return _inconclusive("patch_read_coordinates_mismatch")
 
         for k_col, rdict in enumerate(u_read["rows"]):
-            yv32 = _finite_float32(rdict.get("y_m"))
-            if yv32 is None or not _is_finite_num(rdict.get("sea_b")):
-                if _is_finite_num(rdict.get("y_m")):
-                    return _inconclusive("height_outside_float32")
+            yv, yerr = normalize_height(rdict.get("y_m"))
+            if yerr == "height_outside_float32":
+                return _inconclusive("height_outside_float32")
+            if yv is None or not _is_finite_num(rdict.get("sea_b")):
                 return _inconclusive("missing_patch_cell_values")
-            yv = yv32
             sb = float(rdict["sea_b"])
             if not _sea_class_exact(yv, sb, sea_level_m):
                 return _inconclusive("invalid_sea_classification")
@@ -2489,6 +2562,11 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
     elif source_kind not in ("mod_relief_plan_b", "dayz_tools_sat"):
         map01_ok = False
         map01_detail = "invalid_source_kind"
+    elif not _same_num(provenance.get("y_min_m"), y_min_obs, 1e-12) or not _same_num(
+        provenance.get("y_max_m"), y_max_obs, 1e-12
+    ):
+        map01_ok = False
+        map01_detail = "provenance_luma_range_mismatch"
     else:
         # Calcular sigma_luma y reconstruccion completa 4096x4096 en Plan B
         total_px = 4096 * 4096

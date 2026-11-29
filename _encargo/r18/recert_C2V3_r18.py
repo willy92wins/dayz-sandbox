@@ -401,7 +401,7 @@ def main() -> int:
     print("veredicto", out["veredicto"])
     for pid, r in out["rasgos"].items():
         print(pid, r["n_muestras_parche"], "k*", r["k_star"], "tierra", r["tierra_min_m"], "d1", r["d1_m"], r["veredicto"])
-    return 0
+    return 0 if all_ok else 1
 
 
 if __name__ == "__main__":

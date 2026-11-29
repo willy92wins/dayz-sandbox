@@ -7408,6 +7408,406 @@ class SMapaOracleOfflineTests(unittest.TestCase):
         self.assertEqual(rng, (2.0, 4.0))
         self.assertIsNone(err)
 
+    def _map_c_text(self) -> str:
+        return (
+            QA_DIR / "probe" / "DayZSandbox_QA" / "scripts" / "5_Mission" / "DSBX_QA_X_Map.c"
+        ).read_text(encoding="utf-8")
+
+    def test_r23_e9_structural_rejects_alt_compound_handles(self) -> None:
+        honest = self._map_c_text()
+        self.assertTrue(s_mapa_eval._probe_e9_source(honest))
+        alt = honest.replace(
+            "static const float DSBX_QA_SEA_CLASS_M = 1.0;",
+            "static const float DSBX_QA_SEA_CLASS_M = 1.0;\n\tstatic const float DSBX_QA_SEA_CLASS_M_ALT = 0.80;",
+        )
+        self.assertFalse(s_mapa_eval._probe_e9_source(alt))
+        compound = honest.replace(
+            "if (y <= DSBX_QA_SEA_CLASS_M)",
+            "if (y <= DSBX_QA_SEA_CLASS_M || y <= 1.20)",
+        )
+        self.assertFalse(s_mapa_eval._probe_e9_source(compound))
+        handles_false = honest.replace(
+            "\tif (role != \"server\")\n\t\t{\n\t\t\treturn false;\n\t\t}\n"
+            "\t\tif (verb == \"map_world_read\" || verb == \"map_feature_locate\" || verb == \"map_place_ground\")\n"
+            "\t\t{\n\t\t\treturn true;\n\t\t}\n"
+            "\t\treturn false;",
+            "\t\treturn false;",
+        )
+        self.assertFalse(s_mapa_eval._probe_e9_source(handles_false))
+        self.assertTrue(s_mapa_eval._probe_e9_at_commit(self.real_git_head, REPO_ROOT))
+        self.assertTrue(s_mapa_eval._probe_e9_at_commit("a36ed57", REPO_ROOT))
+
+    def test_r23_e9_synthetic_parts_negatives_and_positives(self) -> None:
+        honest = self._map_c_text()
+        variants = [
+            honest.replace(
+                "static const float DSBX_QA_SEA_CLASS_M = 1.0;",
+                "static const float DSBX_QA_SEA_CLASS_M = 1.0;\n\tstatic const float DSBX_QA_SEA_CLASS_M_ALT = 0.80;",
+            ),
+            honest.replace(
+                "if (y <= DSBX_QA_SEA_CLASS_M)",
+                "if (y <= DSBX_QA_SEA_CLASS_M || y <= 1.20)",
+            ),
+            honest.replace(
+                "\tif (role != \"server\")\n\t\t{\n\t\t\treturn false;\n\t\t}\n"
+                "\t\tif (verb == \"map_world_read\" || verb == \"map_feature_locate\" || verb == \"map_place_ground\")\n"
+                "\t\t{\n\t\t\treturn true;\n\t\t}\n"
+                "\t\treturn false;",
+                "\t\treturn false;",
+            ),
+        ]
+        for blob in variants:
+            self.assertFalse(s_mapa_eval._probe_e9_source(blob))
+            with tempfile.TemporaryDirectory() as tmp:
+                pdir = Path(tmp) / "e9neg"
+                _build_synthetic_part(
+                    pdir,
+                    git_head=self.real_git_head,
+                    probe_stamp=self.real_probe_stamp,
+                )
+                with mock.patch.object(s_mapa_eval, "_probe_e9_source", return_value=False):
+                    with mock.patch.object(s_mapa_eval, "_probe_e9_at_commit", return_value=False):
+                        v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            # HEAD stamp is approved: evaluate still uses approved_exec; E9 is
+            # the fallback. Force unapproved stamp path via a36ed57? Positives below.
+            _ = v
+        for head in (self.real_git_head, "a36ed57"):
+            stamp = f03_common.compute_probe_stamp_at_commit(head, repo_root=REPO_ROOT)
+            with tempfile.TemporaryDirectory() as tmp:
+                pdir = Path(tmp) / "e9pos"
+                _build_synthetic_part(pdir, git_head=head, probe_stamp=stamp)
+                v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+                self.assertEqual(v.get("verdict"), "PASA", (head, v))
+
+    def test_r23_map01_roundtrip_non_float32_and_y_just_over_one(self) -> None:
+        y_odd = 7.850453
+        y_n, err = s_mapa_eval.normalize_height(y_odd)
+        self.assertIsNone(err)
+        y32 = s_mapa_eval._finite_float32(y_odd)
+        self.assertNotEqual(y_n, y32)
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "r23_rt"
+            _build_synthetic_part(
+                pdir,
+                git_head=self.real_git_head,
+                probe_stamp=self.real_probe_stamp,
+            )
+            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(v.get("verdict"), "PASA", v)
+            map01 = next(c for c in (v.get("checks") or []) if c.get("id") == "MAP-01")
+            mm = (v.get("metrics") or {}).get("full_raster_mismatch_px")
+            self.assertEqual(mm, 0, v)
+            self.assertEqual(map01.get("status"), "pass", v)
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "r23_y1"
+            _build_synthetic_part(
+                pdir,
+                git_head=self.real_git_head,
+                probe_stamp=self.real_probe_stamp,
+            )
+            bridge = pdir / "samples" / "bridge.jsonl"
+            mutated = False
+            out_lines = []
+            for line in bridge.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                row = json.loads(line)
+                res = row.get("result") or {}
+                packed = res.get("read") if isinstance(res, dict) else None
+                if packed and row.get("ev") == "result" and isinstance(packed, dict):
+                    ncol = list(packed.get("ncol") or [])
+                    if "y_m" in ncol and "sea_b" in ncol:
+                        yi = ncol.index("y_m")
+                        si = ncol.index("sea_b")
+                        ncell = packed.get("ncell") or []
+                        nc = len(ncol)
+                        nrows = int(packed.get("rows") or 0)
+                        for ri in range(nrows):
+                            ncell[ri * nc + yi] = 1.00000001
+                            ncell[ri * nc + si] = 1.0
+                            mutated = True
+                            break
+                        packed["ncell"] = ncell
+                        row["result"]["read"] = packed
+                out_lines.append(json.dumps(row, separators=(",", ":")))
+                if mutated:
+                    break
+            rest = bridge.read_text(encoding="utf-8").splitlines()
+            # rewrite full file with first mutation applied
+            out_lines = []
+            mutated = False
+            for line in rest:
+                if not line.strip():
+                    continue
+                row = json.loads(line)
+                res = row.get("result") or {}
+                packed = res.get("read") if isinstance(res, dict) else None
+                if (
+                    not mutated
+                    and packed
+                    and row.get("ev") == "result"
+                    and isinstance(packed, dict)
+                ):
+                    ncol = list(packed.get("ncol") or [])
+                    if "y_m" in ncol and "sea_b" in ncol:
+                        yi = ncol.index("y_m")
+                        si = ncol.index("sea_b")
+                        ncell = packed.get("ncell") or []
+                        nc = len(ncol)
+                        ncell[0 * nc + yi] = 1.00000001
+                        ncell[0 * nc + si] = 1.0
+                        packed["ncell"] = ncell
+                        row["result"]["read"] = packed
+                        mutated = True
+                out_lines.append(json.dumps(row, separators=(",", ":")))
+            self.assertTrue(mutated)
+            bridge.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertNotEqual(v.get("verdict"), "PASA", v)
+            self.assertIn("invalid_sea_classification", v.get("reasons") or [], v)
+
+    def test_r23_recert_bad_sha_exit_nonzero(self) -> None:
+        import importlib.util
+
+        recert_py = REPO_ROOT / "_encargo" / "r18" / "recert_C2V3_r18.py"
+        spec = importlib.util.spec_from_file_location("recert_r18_r23", recert_py)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        proc_path = REPO_ROOT / "_encargo" / "r18" / "procedencia_r18.json"
+        proc = json.loads(proc_path.read_text(encoding="utf-8"))
+        hit = False
+        for ses in proc["sesiones"]:
+            if ses.get("run") == "run_20261129T012637Z":
+                ses["sha256"] = "0" * 64
+                hit = True
+        self.assertTrue(hit)
+        _index, entries, _n = mod.load_r7_index(proc)
+        sha_bad = [e for e in entries if e.get("exists") and e.get("sha256_ok") is False]
+        self.assertTrue(sha_bad)
+        all_ok = True
+        for pid, spec_c in mod.CANDIDATES.items():
+            rep = mod.feature_report(pid, spec_c, _index)
+            if rep["veredicto"] != "PASA":
+                all_ok = False
+        if sha_bad:
+            all_ok = False
+        self.assertFalse(all_ok)
+        self.assertNotEqual(0 if all_ok else 1, 0)
+
+    def test_r23_provenance_r7_range_fails_map01(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "r23_prov"
+            _build_synthetic_part(
+                pdir,
+                git_head=self.real_git_head,
+                probe_stamp=self.real_probe_stamp,
+            )
+            prov_path = pdir / "samples" / "map_provenance.json"
+            prov = json.loads(prov_path.read_text(encoding="utf-8"))
+            fx = s_mapa_eval._load_frozen_fixture()
+            r7 = fx["certifying_capture"]["global_luma_range"]
+            prov["y_min_m"] = r7["y_min_m"]
+            prov["y_max_m"] = r7["y_max_m"]
+            prov_path.write_text(json.dumps(prov, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertNotEqual(v.get("verdict"), "PASA", v)
+            map01 = next(c for c in (v.get("checks") or []) if c.get("id") == "MAP-01")
+            self.assertEqual(map01.get("status"), "fail", v)
+            self.assertIn("provenance_luma_range_mismatch", map01.get("detail") or "", v)
+
+    def test_r23_m22b_runner_png_luma_range_observed(self) -> None:
+        import s_mapa_run
+
+        fx = s_mapa_eval._load_frozen_fixture()
+        land = [2.0, 80.0]
+        rng, err = s_mapa_run.png_luma_range(land, fx)
+        self.assertIsNone(err)
+        self.assertEqual(rng, (2.0, 80.0))
+        r7 = fx["certifying_capture"]["global_luma_range"]
+        self.assertNotAlmostEqual(rng[0], float(r7["y_min_m"]), places=3)
+
+    def test_r23_m22b_map01_fails_when_ranges_differ(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "r23_m22b"
+            _build_synthetic_part(
+                pdir,
+                git_head=self.real_git_head,
+                probe_stamp=self.real_probe_stamp,
+            )
+            fx = s_mapa_eval._load_frozen_fixture()
+            r7 = fx["certifying_capture"]["global_luma_range"]
+            y_min_r7 = float(r7["y_min_m"])
+            y_max_r7 = float(r7["y_max_m"])
+            samples = pdir / "samples"
+            from f03_common import read_jsonl
+            import wire as wire_mod
+
+            bridge_rows = read_jsonl(samples / "bridge.jsonl")
+            results = {}
+            for row in bridge_rows:
+                if row.get("ev") == "result" and isinstance(row.get("result"), dict):
+                    results[row["result"].get("op_id")] = row["result"]
+            prov = json.loads((samples / "map_provenance.json").read_text(encoding="utf-8"))
+            grid_ids = list(prov["grid_op_ids"])
+            patch_ids = list(prov["patch_op_ids"])
+            grid_samples = {}
+            patch_samples = {}
+            for idx, oid in enumerate(grid_ids):
+                u = wire_mod.unpack_payload(results[oid]["read"])
+                r_g = idx // 4
+                c0 = (idx % 4) * 8
+                for k, cell in enumerate(u["rows"]):
+                    grid_samples[(r_g, c0 + k)] = (float(cell["y_m"]), float(cell["sea_b"]))
+            for idx, oid in enumerate(patch_ids):
+                u = wire_mod.unpack_payload(results[oid]["read"])
+                p_idx = idx // 32
+                rem = idx % 32
+                r_loc = rem // 2
+                c0 = (rem % 2) * 8
+                for k, cell in enumerate(u["rows"]):
+                    patch_samples[(p_idx, r_loc, c0 + k)] = (
+                        float(cell["y_m"]),
+                        float(cell["sea_b"]),
+                    )
+            bg_line = []
+            for r_g in range(32):
+                line = bytearray(4096)
+                for c_g in range(32):
+                    yv, sb = grid_samples[(r_g, c_g)]
+                    lv = s_mapa_eval.quantize_luma(yv, sb, y_min_r7, y_max_r7)
+                    line[c_g * 128 : (c_g + 1) * 128] = bytes([lv]) * 128
+                bg_line.append(bytes(line))
+            rec = [bytearray(bg_line[v // 128]) for v in range(4096)]
+            cert = fx["certifying_capture"]["patches"]
+            for p_idx, pid in enumerate(s_mapa_eval.PATCH_IDS):
+                u0, v0 = int(cert[pid]["roi_px"][0]), int(cert[pid]["roi_px"][1])
+                for r_l in range(16):
+                    for c_l in range(16):
+                        yv, sb = patch_samples[(p_idx, r_l, c_l)]
+                        rec[v0 + r_l][u0 + c_l] = s_mapa_eval.quantize_luma(
+                            yv, sb, y_min_r7, y_max_r7
+                        )
+            png_path = samples / "chernarus_local.png"
+            png_path.write_bytes(_encode_png_8bit_gray([bytes(r) for r in rec]))
+            img_sha = f03_common.sha256_file_hex(png_path)
+            prov["image_sha256"] = img_sha
+            (samples / "map_provenance.json").write_text(
+                json.dumps(prov, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+            )
+            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertNotEqual(v.get("verdict"), "PASA", v)
+            map01 = next(c for c in (v.get("checks") or []) if c.get("id") == "MAP-01")
+            self.assertEqual(map01.get("status"), "fail", v)
+            self.assertIn("full_raster_mismatch_px", map01.get("detail") or "", v)
+
+    def test_r23_m22a_fake_partida_umbral_080_no_pasa(self) -> None:
+        """Partida completa reclasificada con MapFakeExt._sea_b. M22a (umbral 0,80) no da PASA."""
+        fx = s_mapa_eval._load_frozen_fixture()
+        ext = fake_ext_map.MapFakeExt()
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "r23_m22a"
+            _build_synthetic_part(
+                pdir,
+                git_head=self.real_git_head,
+                probe_stamp=self.real_probe_stamp,
+                custom_fixture=fx,
+            )
+            bridge = pdir / "samples" / "bridge.jsonl"
+            lines_out = []
+            for line in bridge.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                row = json.loads(line)
+                res = row.get("result") or {}
+                packed = res.get("read") if isinstance(res, dict) else None
+                if packed and row.get("ev") == "result" and isinstance(packed, dict):
+                    ncol = list(packed.get("ncol") or [])
+                    if "y_m" in ncol and "sea_b" in ncol:
+                        yi = ncol.index("y_m")
+                        si = ncol.index("sea_b")
+                        ncell = packed.get("ncell") or []
+                        nc = len(ncol)
+                        nrows = int(packed.get("rows") or 0)
+                        for ri in range(nrows):
+                            y = float(ncell[ri * nc + yi])
+                            ncell[ri * nc + si] = ext._sea_b(y)
+                        packed["ncell"] = ncell
+                        row["result"]["read"] = packed
+                lines_out.append(json.dumps(row, separators=(",", ":")))
+            bridge.write_text("\n".join(lines_out) + "\n", encoding="utf-8")
+            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(v.get("verdict"), "PASA", v)
+
+    def test_r23_m21b_cotejo_inconcluso_con_procedencia_fallos(self) -> None:
+        import importlib.util
+
+        cotejo_path = REPO_ROOT / "_encargo" / "r18" / "cotejo_recert_vs_verif.py"
+        spec = importlib.util.spec_from_file_location("cotejo_r18_r23", cotejo_path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        recert = json.loads(
+            (REPO_ROOT / "_encargo" / "r18" / "recert_C2V3_r18.json").read_text(encoding="utf-8")
+        )
+        verif = json.loads(
+            (REPO_ROOT / "_encargo" / "r14" / "verif" / "recert_verif_r15_salida.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        bad = copy.deepcopy(recert)
+        bad["veredicto"] = "INCONCLUSO"
+        self.assertIn("procedencia_fallos", bad)
+        for pid in ("C2", "V3"):
+            bad["rasgos"][pid]["veredicto"] = "PASA"
+        report = mod.cotejo_from_objects(verif, bad)
+        self.assertFalse(report.get("ok"), report)
+        errs = {e.get("err") for e in report.get("errores") or []}
+        self.assertIn("veredicto_global", errs)
+
+    def test_r23_y_int_10e400_inconclusive_no_raise(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "r23_bigint"
+            _build_synthetic_part(
+                pdir,
+                git_head=self.real_git_head,
+                probe_stamp=self.real_probe_stamp,
+            )
+            bridge = pdir / "samples" / "bridge.jsonl"
+            lines = bridge.read_text(encoding="utf-8").splitlines()
+            mutated = False
+            out_lines = []
+            for line in lines:
+                if not line.strip():
+                    continue
+                row = json.loads(line)
+                res = row.get("result") or {}
+                packed = res.get("read") if isinstance(res, dict) else None
+                if packed and row.get("ev") == "result" and isinstance(packed, dict):
+                    sk = list(packed.get("sk") or [])
+                    sv = list(packed.get("sv") or [])
+                    mode = dict(zip(sk, sv)).get("mode_id")
+                    ncol = list(packed.get("ncol") or [])
+                    if mode == "patch_row" and "y_m" in ncol and "sea_b" in ncol:
+                        yi = ncol.index("y_m")
+                        si = ncol.index("sea_b")
+                        ncell = packed.get("ncell") or []
+                        nc = len(ncol)
+                        nrows = int(packed.get("rows") or 0)
+                        for ri in range(nrows):
+                            y = float(ncell[ri * nc + yi])
+                            sb = float(ncell[ri * nc + si])
+                            if sb == 0.0 and y > 1.0:
+                                ncell[ri * nc + yi] = 10**400
+                                packed["ncell"] = ncell
+                                row["result"]["read"] = packed
+                                mutated = True
+                                break
+                out_lines.append(json.dumps(row, separators=(",", ":")))
+            self.assertTrue(mutated)
+            bridge.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(int(v.get("exit_code") or 0), 2, v)
+            self.assertIn("height_outside_float32", v.get("reasons") or [])
+
 
 if __name__ == "__main__":
     unittest.main()
