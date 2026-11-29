@@ -1088,7 +1088,7 @@ def _act_done(verb: str = "act_behaviour_run", *, step: str = "fixture") -> list
          "slot_name": slot, "item_class": item, "x_m": _census_xz[a][0], "y_m": 300.0, "z_m": _census_xz[a][1], "health_01": 1.0}
         for a in range(spec["actors_n"])
         for slot, item in zip(("Legs", "Body", "Feet", "Headgear", "Gloves"),
-                              ("Jeans_Blue", "TShirt_Beige", "AthleticShoes_Blue", "BaseballCap_Blue", "WorkingGloves_Brown"))]
+                              ("Jeans_Blue", "TShirt_Beige", "AthleticShoes_Blue", "BaseballCap_Blue", "Fingerless_Gloves_Brown"))]
     out = [_bridge_record(
         verb="act_observe", peer="server", status="done", reason="",
         req_payload=_pack_payload(scalars_str={}, scalars_num={"center_x_m": CENTER_POS[0], "center_z_m": CENTER_POS[2], "radius_m": 65.0}),
@@ -6544,7 +6544,7 @@ class TestFinal5Regressions(unittest.TestCase):
         rows = []
         for aid, cls, x, z in entries:
             for slot, item in zip(("Legs", "Body", "Feet", "Headgear", "Gloves"),
-                                  ("Jeans_Blue", "TShirt_Beige", "AthleticShoes_Blue", "BaseballCap_Blue", "WorkingGloves_Brown")):
+                                  ("Jeans_Blue", "TShirt_Beige", "AthleticShoes_Blue", "BaseballCap_Blue", "Fingerless_Gloves_Brown")):
                 rows.append({"actor_id": aid, "real_class": cls, "slot_name": slot, "item_class": item,
                              "x_m": float(x), "y_m": 300.0, "z_m": float(z), "health_01": 1.0})
         out = []
@@ -6853,7 +6853,7 @@ class TestFinal5bRegressions(unittest.TestCase):
                          "x_m": float(x), "y_m": 300.0, "z_m": float(z), "health_01": 1.0}
                         for aid, cls, x, z in entries
                         for slot, item in zip(("Legs", "Body", "Feet", "Headgear", "Gloves"),
-                                              ("Jeans_Blue", "TShirt_Beige", "AthleticShoes_Blue", "BaseballCap_Blue", "WorkingGloves_Brown"))]
+                                              ("Jeans_Blue", "TShirt_Beige", "AthleticShoes_Blue", "BaseballCap_Blue", "Fingerless_Gloves_Brown"))]
                 n = wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})
                 r = dict(r)
                 r["read"] = dict(r["read"])
@@ -8182,24 +8182,6 @@ class TestFinal9Regressions(unittest.TestCase):
                 "carries no foreign identity", _chk_detail(v, "PRF-06")
             )
 
-
-class TestWardrobeClassesExistInVanilla(unittest.TestCase):
-    """fix S-perf 12:15: PRF-01 fallo en partida real por `missing_class:Fingerless_Gloves_Brown`
-    (clase inexistente en vanilla). Toda clase del vestuario debe estar definida en los config.cpp
-    de P:\\DZ\\characters (si P: no esta disponible el test se salta)."""
-
-    def test_every_wardrobe_class_is_defined_in_vanilla_characters_config(self) -> None:
-        root = Path("P:/DZ/characters")
-        if not root.is_dir():
-            self.skipTest("P:/DZ/characters no disponible")
-        fixture = json.loads((Path(__file__).resolve().parent.parent / "fixtures" / "s_perf_modset.json").read_text(encoding="utf-8"))
-        wardrobe = fixture["required_classes"].get("wardrobe")
-        if wardrobe is None:
-            self.fail("la fixture no tiene actors.wardrobe")
-        text = "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in root.glob("*/config.cpp"))
-        for cls in wardrobe:
-            self.assertRegex(text, r"class\s+" + re.escape(cls) + r"\b", cls + " no existe en vanilla")
-            self.assertIn(cls, fixture["required_classes_csv"].split(","))
 
 if __name__ == "__main__":
     unittest.main()

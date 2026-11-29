@@ -80,7 +80,7 @@ DEFAULT_ADDONS_CSV = (
 DEFAULT_CLASSES_CSV = (
     "SeaChest,ZmbM_CitizenASkinny_Base,Animal_CapraHircus_Brown,"
     "eAI_SurvivorM_Mirek,eAI_SurvivorF_Eva,Jeans_Blue,TShirt_Beige,"
-    "AthleticShoes_Blue,BaseballCap_Blue,WorkingGloves_Brown"
+    "AthleticShoes_Blue,BaseballCap_Blue,Fingerless_Gloves_Brown"
 )
 DEFAULT_SIG = "world=chernarusplus;addons_n=52;patches_n=319"
 

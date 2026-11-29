@@ -932,7 +932,7 @@ class DSBX_QA_X_Perf : DSBX_QA_Ext
 		classes.Insert("TShirt_Beige");
 		classes.Insert("AthleticShoes_Blue");
 		classes.Insert("BaseballCap_Blue");
-		classes.Insert("WorkingGloves_Brown");
+		classes.Insert("Fingerless_Gloves_Brown");
 		vector actorPos = actor.GetPosition();
 		int i = 0;
 		while (i < classes.Count() && i < count)

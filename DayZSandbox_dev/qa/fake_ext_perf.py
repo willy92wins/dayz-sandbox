@@ -165,7 +165,7 @@ _DEFAULT_CLASSES = frozenset(
         "TShirt_Beige",
         "AthleticShoes_Blue",
         "BaseballCap_Blue",
-        "WorkingGloves_Brown",
+        "Fingerless_Gloves_Brown",
     }
 )
 

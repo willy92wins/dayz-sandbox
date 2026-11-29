@@ -84,10 +84,10 @@
       "TShirt_Beige",
       "AthleticShoes_Blue",
       "BaseballCap_Blue",
-      "WorkingGloves_Brown"
+      "Fingerless_Gloves_Brown"
     ]
   },
-  "required_classes_csv": "SeaChest,ZmbM_CitizenASkinny_Base,Animal_CapraHircus_Brown,eAI_SurvivorM_Mirek,eAI_SurvivorF_Eva,Jeans_Blue,TShirt_Beige,AthleticShoes_Blue,BaseballCap_Blue,WorkingGloves_Brown",
+  "required_classes_csv": "SeaChest,ZmbM_CitizenASkinny_Base,Animal_CapraHircus_Brown,eAI_SurvivorM_Mirek,eAI_SurvivorF_Eva,Jeans_Blue,TShirt_Beige,AthleticShoes_Blue,BaseballCap_Blue,Fingerless_Gloves_Brown",
   "steps": {
     "base": {
       "k": 0,
