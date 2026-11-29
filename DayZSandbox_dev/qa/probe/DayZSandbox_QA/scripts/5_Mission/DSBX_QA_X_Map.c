@@ -3,6 +3,8 @@ class DSBX_QA_X_Map : DSBX_QA_Ext
 	int m_SpawnSeqN;
 	int m_NextRefN;
 	int m_CensusIdsB;
+	// Adenda 24-nov: sea_b clasifica con umbral fijo 1,0 m; la marea solo se publica.
+	static const float DSBX_QA_SEA_CLASS_M = 1.0;
 	ref array<Object> m_LiveObjs;
 	ref array<int> m_LiveRefs;
 	ref array<Object> m_SeenObjs;
@@ -133,9 +135,9 @@ class DSBX_QA_X_Map : DSBX_QA_Ext
 		read.has.Insert("payload");
 	}
 
-	float SeaB(float x, float z, float y, float seaLevel)
+	float SeaB(float y)
 	{
-		if (g_Game.SurfaceIsSea(x, z) || y <= seaLevel)
+		if (y <= DSBX_QA_SEA_CLASS_M)
 		{
 			return 1.0;
 		}
@@ -303,7 +305,7 @@ class DSBX_QA_X_Map : DSBX_QA_Ext
 		{
 			float x = x0 + ((float)c) * stepM;
 			float y = g_Game.SurfaceY(x, z0);
-			float sb = SeaB(x, z0, y, seaLevel);
+			float sb = SeaB(y);
 			res.read.ncell.Insert(y);
 			res.read.ncell.Insert(sb);
 			res.read.rows = res.read.rows + 1;
@@ -313,12 +315,12 @@ class DSBX_QA_X_Map : DSBX_QA_Ext
 		res.reason = "";
 	}
 
-	void SampleCell(float xmin, float zmax, int r, int c, out float sx, out float sz, out float y, out float sb, float seaLevel)
+	void SampleCell(float xmin, float zmax, int r, int c, out float sx, out float sz, out float y, out float sb)
 	{
 		sx = xmin + 3.75 * ((float)c);
 		sz = zmax - 3.75 * ((float)r);
 		y = g_Game.SurfaceY(sx, sz);
-		sb = SeaB(sx, sz, y, seaLevel);
+		sb = SeaB(y);
 	}
 
 	void DoFeatureLocate(DSBX_QA_Args args, DSBX_QA_Result res)
@@ -372,7 +374,6 @@ class DSBX_QA_X_Map : DSBX_QA_Ext
 			return;
 		}
 		float worldSize = world.GetWorldSize();
-		float seaLevel = g_Game.SurfaceGetSeaLevel();
 		float ygrid[256];
 		float sgrid[256];
 		int r = 0;
@@ -386,7 +387,7 @@ class DSBX_QA_X_Map : DSBX_QA_Ext
 				float sz;
 				float y;
 				float sb;
-				SampleCell(xmin, zmax, r, c, sx, sz, y, sb, seaLevel);
+				SampleCell(xmin, zmax, r, c, sx, sz, y, sb);
 				ygrid[r * 16 + c] = y;
 				sgrid[r * 16 + c] = sb;
 				c = c + 1;
@@ -482,7 +483,7 @@ class DSBX_QA_X_Map : DSBX_QA_Ext
 					}
 					r = r + 1;
 				}
-				SampleCell(xmin, zmax, br, bc, a0x, a0z, a0y, a0s, seaLevel);
+				SampleCell(xmin, zmax, br, bc, a0x, a0z, a0y, a0s);
 				float imax = -1000000.0;
 				int ir = 1;
 				int ic = 1;
@@ -502,7 +503,7 @@ class DSBX_QA_X_Map : DSBX_QA_Ext
 					}
 					r = r + 1;
 				}
-				SampleCell(xmin, zmax, ir, ic, a1x, a1z, a1y, a1s, seaLevel);
+				SampleCell(xmin, zmax, ir, ic, a1x, a1z, a1y, a1s);
 			}
 		}
 		else
@@ -568,7 +569,7 @@ class DSBX_QA_X_Map : DSBX_QA_Ext
 				{
 					yland = ygrid[8 * 16 + (kstar - 1)];
 				}
-				prom = yland - seaLevel;
+				prom = yland - DSBX_QA_SEA_CLASS_M;
 				if (prom >= 0.20)
 				{
 					found = 1.0;
@@ -577,15 +578,15 @@ class DSBX_QA_X_Map : DSBX_QA_Ext
 					{
 						srvX = xmin + 30.0;
 						srvZ = zmax - (((float)kstar) - 0.5) * 3.75;
-						SampleCell(xmin, zmax, kstar - 1, 8, a0x, a0z, a0y, a0s, seaLevel);
-						SampleCell(xmin, zmax, kstar, 8, a1x, a1z, a1y, a1s, seaLevel);
+						SampleCell(xmin, zmax, kstar - 1, 8, a0x, a0z, a0y, a0s);
+						SampleCell(xmin, zmax, kstar, 8, a1x, a1z, a1y, a1s);
 					}
 					else
 					{
 						srvX = xmin + (((float)kstar) - 0.5) * 3.75;
 						srvZ = zmax - 30.0;
-						SampleCell(xmin, zmax, 8, kstar - 1, a0x, a0z, a0y, a0s, seaLevel);
-						SampleCell(xmin, zmax, 8, kstar, a1x, a1z, a1y, a1s, seaLevel);
+						SampleCell(xmin, zmax, 8, kstar - 1, a0x, a0z, a0y, a0s);
+						SampleCell(xmin, zmax, 8, kstar, a1x, a1z, a1y, a1s);
 					}
 				}
 			}

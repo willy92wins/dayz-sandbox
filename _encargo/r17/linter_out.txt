@@ -1,0 +1,33 @@
+{
+  "addon_root": "C:\\tmp\\dsbx-sp-s-mapa-int\\DayZSandbox_dev\\qa\\probe\\DayZSandbox_QA",
+  "status": "WARN",
+  "errors": [],
+  "warnings": [
+    {
+      "check": "ES-EMPTY-IFDEF-UNSUPPORTED-PATTERN",
+      "file": "scripts\\5_Mission\\DSBX_QA_Probe.c",
+      "line": 397,
+      "message": "[WARN] scripts\\5_Mission\\DSBX_QA_Probe.c line 397: unsupported preprocessor pattern for ES-EMPTY-IFDEF. Phase 1 supports only '#ifdef <macro>'/'#ifndef <macro>' paired with '#endif'; #if/#elif/#else and complex conditions are not analyzed.",
+      "severity": "WARN",
+      "rule_id": "ES-EMPTY-IFDEF-UNSUPPORTED-PATTERN"
+    }
+  ],
+  "info": {
+    "files_scanned": 16,
+    "elapsed_ms": 20116,
+    "vanilla_index": {
+      "index": "C:\\Users\\guill\\DayZ-Modding-Knowledge-Pack\\tools\\dayz-script-validator\\scripts\\shared\\vanilla_index.json",
+      "index_tree": "C:\\Users\\guill\\OneDrive\\Documentos\\DayZ Projects\\scripts",
+      "index_files": 3056,
+      "index_bytes": 13952124,
+      "tree_files": 3056,
+      "tree_bytes": 13952124,
+      "compared": [
+        "file_count",
+        "total_bytes"
+      ],
+      "matches": true
+    }
+  }
+}
+

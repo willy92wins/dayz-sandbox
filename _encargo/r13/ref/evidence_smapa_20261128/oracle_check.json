@@ -1,0 +1,37 @@
+{
+  "commit": "eebb2d6f6e3f6abd44df605f590117705a67a26b",
+  "files": [
+    {
+      "blob_sha": "10dfec81f8cf830ed2b16ae95a687acedcd75b0d",
+      "path": "DayZSandbox_dev/qa/s_mapa_eval.py",
+      "status": "ok"
+    },
+    {
+      "blob_sha": "ad661981c66cf94d33db36b8476b9adc14cd4ff7",
+      "path": "DayZSandbox_dev/qa/s_mapa_mutants.py",
+      "status": "ok"
+    },
+    {
+      "blob_sha": "c636000275ed5582ae3c294570b2b1d1d256c075",
+      "path": "DayZSandbox_dev/qa/tests/test_s_mapa_offline.py",
+      "status": "ok"
+    },
+    {
+      "blob_sha": "877f6cd9025d8a43ecaa24ff7f2c844a6d818742",
+      "path": "DayZSandbox_dev/qa/fixtures/s_mapa_puntos.json",
+      "status": "ok"
+    },
+    {
+      "blob_sha": "487e32d5becdff01d51ca3250226adac6955c2c5",
+      "path": "DayZSandbox_dev/qa/fixtures/s_mapa_valores_medidos_r8.json",
+      "status": "ok"
+    },
+    {
+      "blob_sha": "eeff7d69c28ac0612cbdeaec8fb8d4f3a959c820",
+      "path": "DayZSandbox_dev/qa/fixtures/s_mapa_valores_medidos_r9.json",
+      "status": "ok"
+    }
+  ],
+  "ok": true,
+  "problems": []
+}

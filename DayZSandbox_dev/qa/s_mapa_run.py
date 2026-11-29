@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import struct
 import tempfile
@@ -18,6 +19,33 @@ import s_mapa_mutants
 import wire
 
 SPIKE_ID = "S-mapa"
+
+
+def raster_cell_or_reason(cell: dict) -> tuple[tuple[float, float] | None, str | None]:
+    """Altura/sea_b de una celda raster; error -> (None, motivo) sin lanzar."""
+    try:
+        yv, yerr = s_mapa_eval.normalize_height(cell.get("y_m"))
+    except (OverflowError, ValueError, TypeError):
+        return None, "height_outside_float32"
+    if yv is None or yerr is not None:
+        return None, yerr or "height_outside_float32"
+    sb_raw = cell.get("sea_b")
+    if isinstance(sb_raw, bool) or not isinstance(sb_raw, (int, float)):
+        return None, "height_outside_float32"
+    try:
+        sb = float(sb_raw)
+    except (OverflowError, ValueError):
+        return None, "height_outside_float32"
+    if not math.isfinite(sb):
+        return None, "height_outside_float32"
+    return (yv, sb), None
+
+
+def unpack_raster_payload(raw) -> tuple[dict | None, str | None]:
+    try:
+        return wire.unpack_payload(raw), None
+    except (ValueError, OverflowError, TypeError, KeyError):
+        return None, "height_outside_float32"
 QA_DIR = Path(__file__).resolve().parent
 REPO_ROOT = QA_DIR.parent.parent
 FIXTURE_PATH = QA_DIR / "fixtures" / "s_mapa_puntos.json"
@@ -51,6 +79,26 @@ def _want(fases, name):
     return fases is None or name in fases
 
 
+def fixture_luma_range_reason(fixture):
+    """None si el rango es valido (ancho >= 1,0); si no, invalid_global_luma_range."""
+    luma_range = (fixture.get("certifying_capture") or {}).get("global_luma_range") or {}
+    y_min_raw = luma_range.get("y_min_m") if isinstance(luma_range, dict) else None
+    y_max_raw = luma_range.get("y_max_m") if isinstance(luma_range, dict) else None
+    if (
+        not s_mapa_eval._is_finite_num(y_min_raw)
+        or not s_mapa_eval._is_finite_num(y_max_raw)
+        or not (float(y_min_raw) < float(y_max_raw))
+        or (float(y_max_raw) - float(y_min_raw) < 1.0)
+    ):
+        return "invalid_global_luma_range"
+    return None
+
+
+def png_luma_range(land, fixture):
+    """Rango del PNG de partida: tierra observada, no el global_luma_range r7."""
+    return s_mapa_eval.relief_luma_range(land)
+
+
 def _load_fixture():
     frozen = s_mapa_eval._load_frozen_fixture()
     if isinstance(frozen, dict):
@@ -59,21 +107,11 @@ def _load_fixture():
 
 
 def _materialize_fixture(fixture):
-    gh = gate_core.git_harness(repo_root=REPO_ROOT)["git_head"]
-    stamp = f03_common.compute_probe_stamp_at_commit(gh, repo_root=REPO_ROOT)
-    cap = f03_common.read_wire_cap_at_commit(gh, repo_root=REPO_ROOT)
+    # La captura certificadora conserva hello/sello/HEAD historicos (run derivado).
+    # No se pisan con la corrida actual; el evaluador exige igualdad con la fixture
+    # congelada en esos campos.
     cert = fixture["certifying_capture"]
-    cert["certifying_git_head"] = gh
-    cert["certifying_probe_stamp"] = stamp
-    cert["certifying_wire_cap"] = cap
-    hello = cert.get("certifying_hello")
-    if isinstance(hello, dict):
-        hello["probe_ver"] = "dsbx-qa1+" + stamp
     cert_text = json.dumps(cert, indent=2, sort_keys=True)
-    cert_sha = hashlib.sha256(cert_text.encode("utf-8")).hexdigest()
-    acc = fixture.setdefault("accreditation", {})
-    acc["certifying_probe_stamp"] = stamp
-    acc["certifying_capture_sha256"] = cert_sha
     live = Path(tempfile.gettempdir()) / "dsbx_s_mapa_live_fixture.json"
     live.write_text(_canonical_json(fixture), encoding="utf-8", newline="\n")
     os.environ["DSBX_QA_MAP_FIXTURE"] = str(live)
@@ -160,6 +198,7 @@ def run_part(args, base_dir, argv, part_name):
     ver = _pts_by_id(fixture, "verification_points")
     place = _pts_by_id(fixture, "placement_points")
     mutant = _mutant_name(part_name)
+    luma_early = fixture_luma_range_reason(fixture)
     cert_text = _materialize_fixture(fixture)
     with PartContext(
         base_dir=Path(base_dir),
@@ -171,6 +210,11 @@ def run_part(args, base_dir, argv, part_name):
     ) as ctx:
         if ctx.startup_reason:
             verdict = gate_core.make_verdict(SPIKE_ID, 2, reasons=[ctx.startup_reason])
+            gate_core.write_json(ctx.part_dir / "verdict.json", verdict)
+            return verdict
+        if luma_early is not None:
+            ctx.finalize_manifest()
+            verdict = gate_core.make_verdict(SPIKE_ID, 2, reasons=[luma_early])
             gate_core.write_json(ctx.part_dir / "verdict.json", verdict)
             return verdict
         samples = ctx.samples_dir
@@ -188,12 +232,26 @@ def run_part(args, base_dir, argv, part_name):
         grid_ids = []
         patch_ids = []
         if _want(fases, "world_and_relief_read"):
+            def _raster_inconclusive(reason: str):
+                ctx.finalize_manifest()
+                verdict = gate_core.make_verdict(SPIKE_ID, 2, reasons=[reason])
+                gate_core.write_json(ctx.part_dir / "verdict.json", verdict)
+                return verdict
+
+            def _issue_raster(*a, **k):
+                try:
+                    return issue_one(*a, **k), None
+                except (OverflowError, ValueError, TypeError):
+                    return None, "height_outside_float32"
+
             t0 = ctx.bridge.now_ms()
             for r in range(32):
                 z0 = WORLD_SIZE - 480.0 * r
                 for k in range(4):
                     x0 = 480.0 * (k * 8)
-                    out = issue_one(ctx, "server", "map_world_read", _pack_world("grid_row", x0, z0, 480.0, r))
+                    out, rerr = _issue_raster(ctx, "server", "map_world_read", _pack_world("grid_row", x0, z0, 480.0, r))
+                    if out is None:
+                        return _raster_inconclusive(rerr or "height_outside_float32")
                     grid_ids.append(out.op_id)
             for p_idx, pid in enumerate(PATCH_IDS):
                 pt = cal.get(pid) or ver[pid]
@@ -203,9 +261,11 @@ def run_part(args, base_dir, argv, part_name):
                     row_n = p_idx * 16 + r
                     for half in (0, 8):
                         x0 = STEP_PX * (roi[0] + half)
-                        out = issue_one(
+                        out, rerr = _issue_raster(
                             ctx, "server", "map_world_read", _pack_world("patch_row", x0, z0, STEP_PX, row_n)
                         )
+                        if out is None:
+                            return _raster_inconclusive(rerr or "height_outside_float32")
                         patch_ids.append(out.op_id)
             land = []
             grid_samples = {}
@@ -215,37 +275,60 @@ def run_part(args, base_dir, argv, part_name):
                 pass
             from f03_common import read_jsonl
 
-            bridge_rows = read_jsonl(samples / "bridge.jsonl")
+            try:
+                bridge_rows = read_jsonl(samples / "bridge.jsonl")
+            except (OverflowError, ValueError, TypeError):
+                return _raster_inconclusive("height_outside_float32")
             results = {}
             for row in bridge_rows:
                 if row.get("ev") == "result" and isinstance(row.get("result"), dict):
                     results[row["result"].get("op_id")] = row["result"]
+
             for idx, oid in enumerate(grid_ids):
                 res = results[oid]
-                u = wire.unpack_payload(res["read"])
+                u, uerr = unpack_raster_payload(res["read"])
+                if u is None:
+                    return _raster_inconclusive(uerr or "height_outside_float32")
                 r_g = idx // 4
                 c0 = (idx % 4) * 8
                 for k, cell in enumerate(u["rows"]):
-                    yv = float(cell["y_m"])
-                    sb = float(cell["sea_b"])
+                    pair, err = raster_cell_or_reason(cell)
+                    if pair is None:
+                        return _raster_inconclusive(err or "height_outside_float32")
+                    yv, sb = pair
                     grid_samples[(r_g, c0 + k)] = (yv, sb)
                     if sb == 0.0:
                         land.append(yv)
             for idx, oid in enumerate(patch_ids):
                 res = results[oid]
-                u = wire.unpack_payload(res["read"])
+                u, uerr = unpack_raster_payload(res["read"])
+                if u is None:
+                    return _raster_inconclusive(uerr or "height_outside_float32")
                 p_idx = idx // 32
                 rem = idx % 32
                 r_loc = rem // 2
                 c0 = (rem % 2) * 8
                 for k, cell in enumerate(u["rows"]):
-                    yv = float(cell["y_m"])
-                    sb = float(cell["sea_b"])
+                    pair, err = raster_cell_or_reason(cell)
+                    if pair is None:
+                        return _raster_inconclusive(err or "height_outside_float32")
+                    yv, sb = pair
                     patch_samples[(p_idx, r_loc, c0 + k)] = (yv, sb)
                     if sb == 0.0:
                         land.append(yv)
-            y_min = min(land)
-            y_max = max(land)
+            luma_err = fixture_luma_range_reason(fixture)
+            if luma_err is not None:
+                ctx.finalize_manifest()
+                verdict = gate_core.make_verdict(SPIKE_ID, 2, reasons=[luma_err])
+                gate_core.write_json(ctx.part_dir / "verdict.json", verdict)
+                return verdict
+            rng_obs, rel_err = png_luma_range(land, fixture)
+            if rel_err is not None or rng_obs is None:
+                ctx.finalize_manifest()
+                verdict = gate_core.make_verdict(SPIKE_ID, 2, reasons=[rel_err or "degenerate_relief_range"])
+                gate_core.write_json(ctx.part_dir / "verdict.json", verdict)
+                return verdict
+            y_min, y_max = rng_obs
             bg_line = []
             for r_g in range(32):
                 line = bytearray(PNG_W)
@@ -276,6 +359,7 @@ def run_part(args, base_dir, argv, part_name):
                 "world_name": "chernarusplus",
                 "world_size_m": WORLD_SIZE,
                 "sea_level_m": float(fixture.get("sea_level_m", 0.0)),
+                "capture_kind": (fixture.get("certifying_capture") or {}).get("capture_kind"),
                 "source_kind": "mod_relief_plan_b",
                 "image_relpath": "samples/chernarus_local.png",
                 "image_sha256": img_sha,
@@ -296,6 +380,9 @@ def run_part(args, base_dir, argv, part_name):
                 "crs": "CRS.Simple",
                 "tile_urls": tile_urls,
                 "external_domains": domains,
+                "notes": [
+                    "Plan B: la imagen es relieve de SurfaceY; u/v no son un satelite independiente.",
+                ],
             }
             (samples / "map_provenance.json").write_text(_canonical_json(provenance), encoding="utf-8", newline="\n")
             _record_step(ctx, "world_and_relief_read", grid_ids + patch_ids, t0)

@@ -1,0 +1,55 @@
+{
+  "samples_path": "C:/tmp/dsbx-f03b-work/spikes/s-mapa-sonda/run_20261129T012637Z/datos/samples.json",
+  "samples_sha256": "ebfd0d1ce90a53181f7360150d6b761d42d1e0ec978a7716a8d97568dfcdb4b9",
+  "samples_sha256_ok": true,
+  "fixture_path": "DayZSandbox_dev/qa/fixtures/s_mapa_puntos.json",
+  "fixture_sha256": "8290783a7b3b021100b6fb452bcbdc749d266db5019dcf935d8f3c6113fd8a02",
+  "sea_class_m": 1.0,
+  "parches": {
+    "C2": {
+      "roi_px": [
+        3960,
+        545,
+        3975,
+        560
+      ],
+      "celdas": 256,
+      "n_ym_not_unique": 0,
+      "n_y_sea_mismatch": 0,
+      "n_luma_mismatch": 0,
+      "n_ops_mismatch": 0,
+      "ok": true,
+      "detalle": []
+    },
+    "V3": {
+      "roi_px": [
+        3533,
+        1272,
+        3548,
+        1287
+      ],
+      "celdas": 256,
+      "n_ym_not_unique": 0,
+      "n_y_sea_mismatch": 0,
+      "n_luma_mismatch": 0,
+      "n_ops_mismatch": 0,
+      "ok": true,
+      "detalle": []
+    }
+  },
+  "ok": true,
+  "luma_range_brief": {
+    "y_min_m": -11.17496109008789,
+    "y_max_m": 6.0
+  },
+  "luma_range_r7": {
+    "y_min_m": -11.17496109008789,
+    "y_max_m": 6.0
+  },
+  "luma_range_fixture": {
+    "y_max_m": 6.0,
+    "y_min_m": -11.17496109008789
+  },
+  "luma_range_ok": true,
+  "salida_sha256": "ec2eeb448ffd8dbf47fce50b87b81be0c1bdc7fc0a430583bb56ca7547e71265"
+}

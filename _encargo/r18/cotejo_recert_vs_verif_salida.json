@@ -1,0 +1,74 @@
+{
+  "ok": true,
+  "errores": [],
+  "contraste_excluidos": {
+    "n_muestras_parche": {
+      "motivo": "contraste los compara con recert r14 (C2/V3 n_muestras_parche=16, solo linea central). verif propio y recert r18 tienen 256. r14 recert_C2V3.json no incluye run_20261129T012637Z."
+    },
+    "n_faltan": {
+      "motivo": "contraste vs recert r14 n_faltan=240. verif propio y recert r18: 0. Misma causa: productor r14 sin la sesion del 29-nov (512 done)."
+    },
+    "veredicto": {
+      "motivo": "contraste vs recert r14 veredicto=INCONCLUSO (parche 16/256). verif propio y recert r18 emiten PASA. No es vocabulario: es el productor r14 distinto. El cotejo de rasgos r18 vs verif si exige PASA==PASA."
+    },
+    "recogida_exacta_y_en_orden": {
+      "motivo": "contraste usa _encargo/r14/recogida_C2V3.json (n_faltan=240, lista de xz de la linea). verif cuenta faltantes sobre TODAS las sesiones en disco (16 runs, 0 faltan). La recogida r14 no es la de r18."
+    }
+  },
+  "contraste_n_bool": 62,
+  "contraste_n_bool_comparables": 54,
+  "contraste_n_bool_comparables_esperados": 54,
+  "contraste_excluidos_hits": [
+    {
+      "path": "rasgos.C2.n_muestras_parche",
+      "valor": false
+    },
+    {
+      "path": "rasgos.C2.n_faltan",
+      "valor": false
+    },
+    {
+      "path": "rasgos.C2.veredicto",
+      "valor": false
+    },
+    {
+      "path": "rasgos.C2.recogida_exacta_y_en_orden",
+      "valor": false
+    },
+    {
+      "path": "rasgos.V3.n_muestras_parche",
+      "valor": false
+    },
+    {
+      "path": "rasgos.V3.n_faltan",
+      "valor": false
+    },
+    {
+      "path": "rasgos.V3.veredicto",
+      "valor": false
+    },
+    {
+      "path": "rasgos.V3.recogida_exacta_y_en_orden",
+      "valor": false
+    }
+  ],
+  "contraste_all_true": true,
+  "veredicto_lado_a_lado": {
+    "C2": {
+      "verif": "PASA",
+      "recert": "PASA"
+    },
+    "V3": {
+      "verif": "PASA",
+      "recert": "PASA"
+    }
+  },
+  "rasgos_errs": {
+    "C2": [],
+    "V3": []
+  },
+  "verif_path": "C:/tmp/dsbx-sp-s-mapa-int/_encargo/r14/verif/recert_verif_r15_salida.json",
+  "verif_sha256": "b31e1bc6cc51302890b04bebdd02aecd82dec0410bfdaac286e869a8c763e7ad",
+  "recert_path": "C:/tmp/dsbx-sp-s-mapa-int/_encargo/r18/recert_C2V3_r18.json",
+  "recert_sha256": "471768fd7f76a7e168fccc48d2bb824d438c068149d6fba17b938917316b01c7"
+}

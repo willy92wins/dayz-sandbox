@@ -1,0 +1,48 @@
+{
+  "checks": [
+    {
+      "detail": "world_geometry_mismatch",
+      "id": "MAP-01",
+      "status": "missing"
+    },
+    {
+      "detail": "world_geometry_mismatch",
+      "id": "MAP-02",
+      "status": "missing"
+    },
+    {
+      "detail": "world_geometry_mismatch",
+      "id": "MAP-03",
+      "status": "missing"
+    },
+    {
+      "detail": "world_geometry_mismatch",
+      "id": "MAP-04",
+      "status": "missing"
+    },
+    {
+      "detail": "world_geometry_mismatch",
+      "id": "MAP-05",
+      "status": "missing"
+    },
+    {
+      "detail": "world_geometry_mismatch",
+      "id": "MAP-06",
+      "status": "missing"
+    },
+    {
+      "detail": "world_geometry_mismatch",
+      "id": "MAP-07",
+      "status": "missing"
+    }
+  ],
+  "error": null,
+  "exit_code": 2,
+  "id": "S-mapa",
+  "metrics": {},
+  "reasons": [
+    "world_geometry_mismatch"
+  ],
+  "schema": "dsbx-qa-verdict/1",
+  "verdict": "INCONCLUSO"
+}

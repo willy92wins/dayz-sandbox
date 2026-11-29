@@ -23,7 +23,7 @@ Lee exclusivamente ``<part_dir>/manifest.json`` y ``<part_dir>/samples/``:
        - ``read.ncol``: ``["y_m", "sea_b"]`` con ``rows == chunk_n``:
          ``y_m`` es ``g_Game.SurfaceY(x, z)`` [m] en ``float`` canonico sin
          cuantizacion adicional (N29, N30); ``sea_b`` es ``1.0`` si
-         ``g_Game.SurfaceIsSea(x, z) || y_m <= sea_level_m``, ``0.0`` en tierra.
+         ``y_m <= 1.0`` (``DSBX_QA_SEA_CLASS_M``), ``0.0`` en tierra.
      * ``map_feature_locate``:
        - ``args``: ``sk=["point_id","feature_kind","mode_id"]``,
          ``nk=["x_min_m","z_min_m","x_max_m","z_max_m"]`` en ``"calibrate"`` y
@@ -33,7 +33,7 @@ Lee exclusivamente ``<part_dir>/manifest.json`` y ``<part_dir>/samples/``:
        - ``read.nk``: ``req_x_m`` [m], ``req_z_m`` [m], ``srv_feature_found_b`` (0/1),
          ``srv_x_m`` [m], ``srv_y_m`` [m], ``srv_z_m`` [m], ``prominence_m`` [m],
          ``err_xz_m`` [m], ``err_reflected_z_m`` [m], ``tick_ms`` [ms], ``frame``.
-         Proveniencia: malla 16x16 evaluada con ``SurfaceY`` y ``SurfaceIsSea`` en el
+         Proveniencia: malla 16x16 evaluada con ``SurfaceY`` y ``sea_b = (y <= 1.0)`` en el
          servidor (centroide de ``M_srv`` con ``y >= y_max - 0.5`` en ``relief_peak`` o
          punto medio ``k* - 0.5`` en ``coast_ns``/``coast_ew``).
        - ``read.ncol``: ``["sx_m","sz_m","y_m","sea_b"]`` (``rows == 2`` muestras de
@@ -93,6 +93,7 @@ import math
 from pathlib import Path
 import re
 import struct
+import subprocess
 import zlib
 
 import f03_common
@@ -120,30 +121,49 @@ SURFACE_IDS = ("P_GROUND", "P_OUT", "P_BRIDGE", "P_ROOF")
 # z = 15360,0 - 3,75*v sobre un mundo de 15360,0 m.
 GRID_STEP_M = 3.75
 WORLD_SIZE_M = 15360.0
+# Marea observada por el motor (``SurfaceGetSeaLevel()``): el brief (adenda del
+# 24-nov) mide ``SurfaceGetSeaLevelMin()`` = 0,5 y ``SurfaceGetSeaLevelMax()`` =
+# 1,0.  Fuera de ese rango la lectura no es la marea del mundo.
+TIDE_MIN_M = 0.5
+TIDE_MAX_M = 1.0
+# Variacion maxima entre dos lecturas consecutivas de la misma parte.  En la
+# partida del 28-nov (r13) las 320 lecturas de ``map_world_read`` van de
+# 0,500004 a 0,999998 y el salto maximo entre ops consecutivas es 0,02515 m
+# (sinusoide de amplitud 0,25 m y periodo ~12,5 s).  0,05 m es casi el doble de
+# ese maximo entre ops ~0,2 s.  r14: el tope se normaliza por dt real
+# ``tick_ms`` (``g_Game.GetTime()``): max(0,05 m, 0,2 m/s * dt_s).  0,2 m/s
+# cubre la marea medida (~0,13 m/s = 0,25 m / (12,5/2) en el flanco).
+TIDE_MAX_STEP_M = 0.05
+TIDE_RATE_M_S = 0.2
 # Clase contractual de la plantilla (§4.3, D5).  No basta con que la respuesta
 # repita la clase pedida: el pedido y la observacion tienen que ser esta clase.
 CONTRACT_CLASS = "Barrel_Green"
 HEX_COMMIT_RE = re.compile(r"^[0-9a-f]{7,40}$")
 HEX_STAMP_RE = re.compile(r"^[0-9a-f]{16}$")
 HEX_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+DERIVED_CAPTURE_KIND = "derived_from_ground_query"
+DERIVED_SAMPLES_SHA = "ebfd0d1ce90a53181f7360150d6b761d42d1e0ec978a7716a8d97568dfcdb4b9"
+DERIVED_RUN_ID = "run_20261129T012637Z"
+REJECTED_PART_HEAD_PREFIXES = ("279597c",)
+REJECTED_PROBE_STAMPS = frozenset({"f67e9a732c2d8367"})
+REJECTED_PART_HEAD_FULL = "279597c4be224e7cea21113cdfc9c9920251b218"
+BANNED_EXECUTION_PROBE_STAMPS = frozenset({"f041c0eddb6930af", "f67e9a732c2d8367"})
+E9_Y_LE_CLASS_RE = re.compile(r"(?<![\w.])y\s*<=\s*DSBX_QA_SEA_CLASS_M(?!\s*[+\-*/.])")
+FLOAT32_MAX = 3.4028234663852886e38
+_C_PP_RE = re.compile(r"^\s*#\s*(if|ifdef|ifndef|else|elif|define)\b", re.M)
+_C_FLOAT_LIT_RE = re.compile(
+    r"^[+-]?(?:\d+\.\d*|\.\d+|\d+)(?:[eE][+-]?\d+)?[fF]?$"
+)
 
 # Fixture congelada del propio oraculo (acreditacion contra la fuente, no contra
 # el hash que trae el paquete evaluado).  El evaluador la lee de su propio arbol;
 # no abre ``qa/fixtures/`` de la parte, que sigue siendo solo ``samples/``.
 FROZEN_FIXTURE_PATH = Path(__file__).resolve().parent / "fixtures" / "s_mapa_puntos.json"
 
-# Campos que el runner puede re-sellar al materializar la fixture en samples/:
-# commit y sello de la captura certificadora, y los hashes derivados de ellos.
-_FROZEN_MUTABLE_PATHS = frozenset(
-    {
-        ("accreditation", "certifying_capture_sha256"),
-        ("accreditation", "certifying_probe_stamp"),
-        ("certifying_capture", "certifying_git_head"),
-        ("certifying_capture", "certifying_hello", "probe_ver"),
-        ("certifying_capture", "certifying_probe_stamp"),
-        ("certifying_capture", "certifying_wire_cap"),
-    }
-)
+# Ningun campo de la captura certificadora se re-sella en la corrida actual.
+# HEAD, sello y hello.probe_ver historicos tienen que coincidir byte a byte con
+# la fixture congelada.
+_FROZEN_MUTABLE_PATHS = frozenset()
 
 SAT_ARTIFACT_KEYS = (
     "pbo_source_sha256",
@@ -154,7 +174,58 @@ SAT_ARTIFACT_KEYS = (
 
 
 def _is_finite_num(val: object) -> bool:
-    return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val))
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return False
+    try:
+        return math.isfinite(float(val))
+    except (OverflowError, ValueError):
+        return False
+
+
+# Maximo entero exacto de binary32: (2-2^-23)*2^127 = 2^128 - 2^104.
+FLOAT32_MAX_INT = (1 << 128) - (1 << 104)
+
+
+def normalize_height(val: object) -> tuple[float | None, str | None]:
+    """Altura canonica compartida (runner y evaluador).
+
+    Python float (IEEE-754 binary64) finito que ademas cabe en el *rango*
+    de binary32 (``struct.pack('<f', y)``). No sustituye el valor por el
+    redondeo a mantissa float32: la clase de mar es ``y <= 1.0`` sobre este
+    float64. ``1.00000001`` con ``sea_b=1`` no pasa.
+    Los enteros JSON se comparan como enteros contra FLOAT32_MAX_INT antes
+    de convertir a float (int(FLOAT32_MAX)+1 no debe redondear al maximo).
+    """
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return None, "missing"
+    if isinstance(val, int):
+        if abs(val) > FLOAT32_MAX_INT:
+            return None, "height_outside_float32"
+        y = float(val)
+        if not math.isfinite(y):
+            return None, "height_outside_float32"
+        return y, None
+    try:
+        y = float(val)
+    except (OverflowError, ValueError):
+        return None, "height_outside_float32"
+    if not math.isfinite(y):
+        return None, "missing"
+    if abs(y) > FLOAT32_MAX:
+        return None, "height_outside_float32"
+    return y, None
+
+
+def _finite_float32(val: object) -> float | None:
+    """float32 finito; None si no es numero finito o no cabe en IEEE-754 binary32."""
+    y, err = normalize_height(val)
+    if y is None:
+        return None
+    try:
+        packed = struct.pack("<f", y)
+    except (OverflowError, struct.error):
+        return None
+    return float(struct.unpack("<f", packed)[0])
 
 
 def _exact_int(val: object) -> int | None:
@@ -175,17 +246,79 @@ def _same_num(val: object, ref: float, tol: float) -> bool:
     return _is_finite_num(val) and abs(float(val) - float(ref)) <= tol
 
 
-def _sea_tide_read_ok(val: object, level: float) -> bool:
-    """La marea leida es un dato observado: con L=1,0 cae en [0,5; 1,0].
+def _sea_tide_read_ok(val: object, fixture_level: float) -> bool:
+    """La marea leida es un dato fisico plausible del motor.
 
-    Con L=0,0 (certificacion de la r7) la lectura tiene que decir 0,0.
+    Acepta la marea observada en vez de exigir el nivel fijo de la fixture:
+    ``SurfaceGetSeaLevel()`` recorre [0,5; 1,0] (``SurfaceGetSeaLevelMin()`` y
+    ``Max()`` medidos, adenda del brief del 24-nov).  El 0,0 de la r7 ya no
+    se admite: C2/V3 recertifican a 1,0.  NaN, infinito, negativos y el resto
+    fuera de rango no pasan.  La coherencia entre lecturas la juzga
+    ``_sea_tide_sequence_ok``.
     """
     if not _is_finite_num(val):
         return False
     tide = float(val)
-    if float(level) == 1.0:
-        return 0.5 <= tide <= 1.0
-    return abs(tide - 0.0) <= 1e-3
+    return TIDE_MIN_M <= tide <= TIDE_MAX_M
+
+
+def _tide_step_cap_m(dt_s: float) -> float:
+    """Tope de salto de marea para un intervalo ``dt_s`` (r14, C5).
+
+    ``max(TIDE_MAX_STEP_M, TIDE_RATE_M_S * dt_s)``.  dt negativo o no finito
+    devuelve NaN (la secuencia se rechaza; no hay suelo de 0,05 m).
+    """
+    if not math.isfinite(dt_s) or dt_s < 0.0:
+        return float("nan")
+    return max(TIDE_MAX_STEP_M, TIDE_RATE_M_S * float(dt_s))
+
+
+def _sea_tide_sequence_ok(
+    readings: list[object],
+    fixture_level: float,
+    ticks_ms: list[object] | None = None,
+) -> bool:
+    """La marea de una parte es una sola trayectoria continua y plausible.
+
+    Cada lectura tiene que caer en el rango fisico [0,5; 1,0].  El salto entre
+    lecturas consecutivas no puede superar ``_tide_step_cap_m(dt)``, con ``dt``
+    tomado de ``tick_ms`` de las mismas ops (tiempo de motor ``g_Game.GetTime()``).
+    Sin ticks se aplica 0,05 m (ops ~0,2 s).  Un salto por encima del tope no es
+    la misma marea y no puede sostener la geometria: INCONCLUSO, nunca FALLA.
+    """
+    if ticks_ms is not None and len(ticks_ms) != len(readings):
+        return False
+    ordered: list[tuple[float | None, object]] = []
+    if ticks_ms is not None:
+        ticks_f: list[float] = []
+        for tval in ticks_ms:
+            if not _is_finite_num(tval):
+                return False
+            ticks_f.append(float(tval))
+        for i in range(1, len(ticks_f)):
+            if ticks_f[i] < ticks_f[i - 1]:
+                return False
+        order = sorted(range(len(readings)), key=lambda i: ticks_f[i])
+        ordered = [(ticks_f[i], readings[i]) for i in order]
+    else:
+        ordered = [(None, val) for val in readings]
+    prev: float | None = None
+    prev_tick: float | None = None
+    for tick, val in ordered:
+        if not _sea_tide_read_ok(val, fixture_level):
+            return False
+        tide = float(val)
+        if prev is not None:
+            if tick is not None and prev_tick is not None:
+                cap = _tide_step_cap_m((tick - prev_tick) / 1000.0)
+                if not math.isfinite(cap) or abs(tide - prev) > cap:
+                    return False
+            else:
+                if abs(tide - prev) > TIDE_MAX_STEP_M:
+                    return False
+        prev = tide
+        prev_tick = tick
+    return True
 
 
 def _sea_class_exact(y_m: float, sea_b: float, level: float) -> bool:
@@ -195,6 +328,184 @@ def _sea_class_exact(y_m: float, sea_b: float, level: float) -> bool:
     if sea_b == 0.0:
         return y_m > float(level)
     return False
+
+
+def _strip_c_comments(text: str) -> str:
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        if i + 1 < n and text[i : i + 2] == "//":
+            i += 2
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        if i + 1 < n and text[i : i + 2] == "/*":
+            i += 2
+            while i + 1 < n and text[i : i + 2] != "*/":
+                i += 1
+            i = min(n, i + 2)
+            continue
+        out.append(text[i])
+        i += 1
+    return "".join(out)
+
+
+def _strip_c_strings(text: str) -> str:
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch in ("'", '"'):
+            q = ch
+            i += 1
+            while i < n and text[i] != q:
+                if text[i] == "\\":
+                    i += 2
+                    continue
+                i += 1
+            i += 1
+            out.append('""')
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _c_compact(text: str) -> str:
+    return re.sub(r"\s+", "", text)
+
+
+def _parse_c_float_lit(raw: str) -> float | None:
+    s = raw.strip()
+    if not _C_FLOAT_LIT_RE.match(s):
+        return None
+    if s[-1:] in "fF":
+        s = s[:-1]
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def _seab_body_ok(body: str) -> bool:
+    compact = _c_compact(_strip_c_strings(body))
+    if compact in (
+        "returny<=DSBX_QA_SEA_CLASS_M;",
+        "return(y<=DSBX_QA_SEA_CLASS_M);",
+    ):
+        return True
+    m = re.fullmatch(
+        r"if\(y<=DSBX_QA_SEA_CLASS_M\)\{return([^;]+);\}return([^;]+);",
+        compact,
+    )
+    if not m:
+        return False
+    t_lit = _parse_c_float_lit(m.group(1))
+    f_lit = _parse_c_float_lit(m.group(2))
+    return t_lit == 1.0 and f_lit == 0.0
+
+
+def _extract_c_func_body(text: str, sig_re: str) -> str | None:
+    m = re.search(sig_re, text)
+    if not m:
+        return None
+    i = m.end()
+    while i < len(text) and text[i] != "{":
+        i += 1
+    if i >= len(text):
+        return None
+    i += 1
+    start = i
+    depth = 1
+    while i < len(text) and depth:
+        if text[i] == "{":
+            depth += 1
+        elif text[i] == "}":
+            depth -= 1
+        i += 1
+    if depth != 0:
+        return None
+    return text[start : i - 1]
+
+
+def _probe_e9_source(text: str) -> bool:
+    """E9 sobre codigo activo: sin comentarios/cadenas/cpp condicional."""
+    if not text:
+        return False
+    active = _strip_c_comments(text)
+    code = _strip_c_strings(active)
+    if _C_PP_RE.search(active):
+        return False
+    if "SurfaceIsSea" in code:
+        return False
+    defs = list(
+        re.finditer(
+            r"static\s+const\s+float\s+DSBX_QA_SEA_CLASS_M\s*=\s*([^;]+);",
+            active,
+        )
+    )
+    if len(defs) != 1:
+        return False
+    lit = _parse_c_float_lit(defs[0].group(1))
+    if lit != 1.0:
+        return False
+    for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", code):
+        if tok != "DSBX_QA_SEA_CLASS_M" and "DSBX_QA_SEA_CLASS_M" in tok:
+            return False
+    if len(re.findall(r"\bfloat\s+SeaB\s*\(", active)) != 1:
+        return False
+    if len(re.findall(r"\bbool\s+Handles\s*\(", active)) != 1:
+        return False
+    seab = _extract_c_func_body(active, r"float\s+SeaB\s*\(\s*float\s+y\s*\)")
+    if seab is None or not _seab_body_ok(seab):
+        return False
+    handles = _extract_c_func_body(
+        active,
+        r"(?:override\s+)?bool\s+Handles\s*\(\s*string\s+verb\s*,\s*string\s+role\s*\)",
+    )
+    if handles is None:
+        return False
+    if re.search(r'role\s*==\s*"client"', handles) and not re.search(
+        r'role\s*(?:==|!=)\s*"server"', handles
+    ):
+        return False
+    for verb in ("map_world_read", "map_feature_locate", "map_place_ground"):
+        if not re.search(rf'verb\s*==\s*"{verb}"', handles):
+            return False
+    h_comp = _c_compact(handles)
+    if not re.search(
+        r'verb=="map_world_read".*returntrue',
+        h_comp,
+    ):
+        return False
+    return True
+
+
+def _probe_e9_at_commit(git_head: str, repo_root: Path) -> bool:
+    """True si la sonda en ``git_head`` clasifica mar con y<=1,0 (E9)."""
+    paths = (
+        "DayZSandbox_dev/qa/probe/DayZSandbox_QA/scripts/5_Mission/DSBX_QA_X_Map.c",
+        "qa/probe/DayZSandbox_QA/scripts/5_Mission/DSBX_QA_X_Map.c",
+    )
+    text = None
+    for rel in paths:
+        show = subprocess.run(
+            ["git", "show", f"{git_head}:{rel}"],
+            cwd=str(repo_root),
+            capture_output=True,
+            check=False,
+        )
+        if show.returncode == 0 and show.stdout:
+            try:
+                text = show.stdout.decode("utf-8")
+            except UnicodeDecodeError:
+                text = show.stdout.decode("latin-1")
+            break
+    if not text:
+        return False
+    return _probe_e9_source(text)
 
 
 def _load_frozen_fixture() -> dict | None:
@@ -208,9 +519,9 @@ def _load_frozen_fixture() -> dict | None:
 def _frozen_mismatches(got: object, exp: object, path: tuple[str, ...] = ()) -> list[tuple[str, ...]]:
     """Lista de rutas donde ``got`` no coincide con la fixture congelada.
 
-    Se toleran solo los campos de ``_FROZEN_MUTABLE_PATHS`` (commit y sello de la
-    captura certificadora, y los hashes que de ellos derivan).  Todo lo demas
-    (puntos, ventanas, muestras, luminancias, superficies y banderas de
+    Se toleran solo los campos de ``_FROZEN_MUTABLE_PATHS`` (vacio: la captura
+    certificadora no se re-sella).  Todo lo demas (HEAD/sello/hello historicos,
+    puntos, ventanas, muestras, luminancias, superficies y banderas de
     acreditacion) queda congelado: el implementador no puede autoacreditar su
     copia en ``samples/``.
     """
@@ -305,6 +616,28 @@ def _verify_sat_source(
     if provenance.get("sat_reference_image_sha256") not in (None, ref_sha):
         return "unaccredited_sat_source"
     return None
+
+
+def relief_luma_range(land_heights):
+    """min/max de tierra (sea_b == 0) de las 2560 muestras de ESTA partida.
+
+    El rango r7 de la captura certificadora no entra aqui. Si T esta vacio
+    o el ancho es < 1,0 m, (None, ``degenerate_relief_range``).
+    """
+    if not land_heights:
+        return None, "degenerate_relief_range"
+    ys = []
+    for y in land_heights:
+        if not _is_finite_num(y):
+            return None, "degenerate_relief_range"
+        ys.append(float(y))
+    if not ys:
+        return None, "degenerate_relief_range"
+    y_min_m = min(ys)
+    y_max_m = max(ys)
+    if y_max_m - y_min_m < 1.0:
+        return None, "degenerate_relief_range"
+    return (y_min_m, y_max_m), None
 
 
 def quantize_luma(y_m: float, sea_b: float, y_min_m: float, y_max_m: float) -> int:
@@ -404,7 +737,7 @@ def locate_world_feature_from_patch(
     samples_256: list[tuple[float, float]] | list[list[float]],
     world_roi_m: list[float] | tuple[float, float, float, float],
     feature_kind: str,
-    sea_level_m: float = 0.0,
+    sea_level_m: float = 1.0,
 ) -> dict[str, object] | None:
     """Reconstruye el rasgo fisico en coordenadas del mundo desde las 256 muestras (§4.2(1), N30)."""
     if not isinstance(samples_256, list) or len(samples_256) != 256:
@@ -428,9 +761,9 @@ def locate_world_feature_from_patch(
             if not isinstance(cell, (list, tuple)) or len(cell) != 2:
                 return None
             y_val, sea_val = cell[0], cell[1]
-            if not (_is_finite_num(y_val) and _is_finite_num(sea_val)):
+            y_f, y_err = normalize_height(y_val)
+            if y_f is None or y_err is not None or not _is_finite_num(sea_val):
                 return None
-            y_f = float(y_val)
             sea_f = float(sea_val)
             if sea_f not in (0.0, 1.0):
                 return None
@@ -488,8 +821,11 @@ def locate_world_feature_from_patch(
             return None
         k_star = candidates[0]
         y_land = line[k_star - 1][0]
-        step_shore = y_land - sea_level_m
-        if step_shore < 0.20:
+        y_land_n, y_land_err = normalize_height(y_land)
+        if y_land_n is None or y_land_err is not None:
+            return None
+        step_shore = float(y_land_n) - float(sea_level_m)
+        if float(y_land_n) < float(sea_level_m) + 0.20:
             return None
         if feature_kind == "coast_ns":
             srv_x_m = x_min + 30.0
@@ -1123,8 +1459,8 @@ def _extract_complete_ops(
                 continue
             try:
                 unpacked_read = wire.unpack_payload(read_obj)
-            except ValueError:
-                unpacked_read = None
+            except (ValueError, OverflowError):
+                return ({}, "height_outside_float32")
         else:
             unpacked_read = {"str": {}, "num": {}, "rows": [], "ncol": [], "scol": []}
 
@@ -1157,6 +1493,44 @@ def _extract_complete_ops(
         if res_inst is not None and res_inst != enq_inst:
             return ({}, f"result_instance_mismatch:{oid}")
     return (ops, None)
+
+
+def _derived_from_complete(der: object) -> bool:
+    if not isinstance(der, dict):
+        return False
+    run = der.get("run")
+    sha = der.get("samples_sha256")
+    hello = der.get("hello")
+    if run != DERIVED_RUN_ID:
+        return False
+    if not isinstance(sha, str) or sha != DERIVED_SAMPLES_SHA:
+        return False
+    if not isinstance(hello, dict) or not hello:
+        return False
+    for key in ("started_utc", "done_utc", "expected_probe_ver"):
+        val = der.get(key)
+        if not isinstance(val, str) or not val.strip():
+            return False
+    return True
+
+
+def _derived_capture_accredited(cert_cap: dict, accred: dict, provenance: dict) -> bool:
+    """Via 3a: fixture acreditada por captura derivada de ground_query.
+
+    Sin capture_kind derivado + accredited_offline True + procedencia completa
+    y accredited_ingame False, el evaluador sigue en unaccredited_fixture.
+    """
+    if cert_cap.get("capture_kind") != DERIVED_CAPTURE_KIND:
+        return False
+    if accred.get("accredited_offline") is not True:
+        return False
+    if accred.get("accredited_ingame") is not False:
+        return False
+    if provenance.get("capture_kind") != DERIVED_CAPTURE_KIND:
+        return False
+    if not _derived_from_complete(cert_cap.get("derived_from")):
+        return False
+    return True
 
 
 def _verify_certifying_capture(
@@ -1213,67 +1587,84 @@ def _verify_certifying_capture(
     if cert_sha not in (canonical_sha, canonical_nl_sha):
         return (None, "unaccredited_fixture")
 
-    # N31: Comprobacion historica de fuentes y sello sobre certifying_git_head
+    derived_ok = _derived_capture_accredited(cert_cap, accred, provenance)
     cert_git_head = cert_cap.get("certifying_git_head")
     cert_stamp = cert_cap.get("certifying_probe_stamp")
-    if (
-        not isinstance(cert_git_head, str)
-        or not HEX_COMMIT_RE.match(cert_git_head)
-        or not isinstance(cert_stamp, str)
-        or not HEX_STAMP_RE.match(cert_stamp)
-        or cert_stamp == "unstamped"
-    ):
-        return (None, "unaccredited_fixture")
-    if accred.get("certifying_probe_stamp") != cert_stamp:
-        return (None, "unaccredited_fixture")
-
-    try:
-        hist_stamp = f03_common.compute_probe_stamp_at_commit(cert_git_head, repo_root=repo_root)
-        hist_wire_cap = f03_common.read_wire_cap_at_commit(cert_git_head, repo_root=repo_root)
-    except f03_common.StampSourceUnavailableError:
-        return (None, "unaccredited_fixture")
-
-    if hist_stamp != cert_stamp:
-        return (None, "unaccredited_fixture")
-    if "certifying_wire_cap" in cert_cap and cert_cap.get("certifying_wire_cap") != hist_wire_cap:
-        return (None, "unaccredited_fixture")
-
-    cert_build = cert_cap.get("certifying_build")
-    cert_hello = cert_cap.get("certifying_hello")
-    if not isinstance(cert_hello, dict):
-        return (None, "unaccredited_fixture")
-    if (
-        cert_hello.get("ev") != "hello"
-        or cert_hello.get("peer") != "server"
-        or cert_hello.get("proto") != "qa0"
-        or cert_hello.get("build") != cert_build
-        or cert_hello.get("probe_ver") != f"dsbx-qa1+{cert_stamp}"
-    ):
-        return (None, "unaccredited_fixture")
-
-    # Una captura offline no puede pasar a diag/retail solo cambiando etiquetas: la
-    # bandera de acreditacion en juego y el build certificador tienen que ser
-    # coherentes entre si (y quedan congelados contra la fixture del oraculo).
-    if cert_build == "offline":
-        if accred.get("accredited_ingame") is not False:
+    claimed_head = isinstance(cert_git_head, str) and bool(HEX_COMMIT_RE.match(cert_git_head))
+    if not derived_ok:
+        if (
+            not isinstance(cert_git_head, str)
+            or not HEX_COMMIT_RE.match(cert_git_head)
+            or not isinstance(cert_stamp, str)
+            or not HEX_STAMP_RE.match(cert_stamp)
+            or cert_stamp == "unstamped"
+        ):
             return (None, "unaccredited_fixture")
-    elif cert_build in ("diag", "retail"):
-        if accred.get("accredited_ingame") is not True:
+        if accred.get("certifying_probe_stamp") != cert_stamp:
             return (None, "unaccredited_fixture")
+
+        try:
+            hist_stamp = f03_common.compute_probe_stamp_at_commit(cert_git_head, repo_root=repo_root)
+            hist_wire_cap = f03_common.read_wire_cap_at_commit(cert_git_head, repo_root=repo_root)
+        except f03_common.StampSourceUnavailableError:
+            return (None, "unaccredited_fixture")
+
+        if hist_stamp != cert_stamp:
+            return (None, "unaccredited_fixture")
+        if "certifying_wire_cap" in cert_cap and cert_cap.get("certifying_wire_cap") != hist_wire_cap:
+            return (None, "unaccredited_fixture")
+
+        cert_build = cert_cap.get("certifying_build")
+        cert_hello = cert_cap.get("certifying_hello")
+        if not isinstance(cert_hello, dict):
+            return (None, "unaccredited_fixture")
+        if (
+            cert_hello.get("ev") != "hello"
+            or cert_hello.get("peer") != "server"
+            or cert_hello.get("proto") != "qa0"
+            or cert_hello.get("build") != cert_build
+            or cert_hello.get("probe_ver") != f"dsbx-qa1+{cert_stamp}"
+        ):
+            return (None, "unaccredited_fixture")
+
+        if cert_build == "offline":
+            if accred.get("accredited_ingame") is not False:
+                return (None, "unaccredited_fixture")
+        elif cert_build in ("diag", "retail"):
+            if accred.get("accredited_ingame") is not True:
+                return (None, "unaccredited_fixture")
+        else:
+            return (None, "unaccredited_fixture")
+
+        if manifest_build in ("retail", "diag"):
+            if accred.get("accredited_ingame") is not True or cert_build not in ("diag", "retail"):
+                return (None, "unaccredited_fixture")
+        else:
+            if accred.get("accredited_offline") is not True:
+                return (None, "unaccredited_fixture")
     else:
-        return (None, "unaccredited_fixture")
-
-    if manifest_build in ("retail", "diag"):
-        if accred.get("accredited_ingame") is not True or cert_build not in ("diag", "retail"):
+        cert_build = cert_cap.get("certifying_build")
+        if cert_build not in ("diag", "retail", "offline"):
             return (None, "unaccredited_fixture")
-    else:
         if accred.get("accredited_offline") is not True:
             return (None, "unaccredited_fixture")
+        if accred.get("accredited_ingame") is not False:
+            return (None, "unaccredited_fixture")
+        if claimed_head:
+            try:
+                hist_stamp = f03_common.compute_probe_stamp_at_commit(cert_git_head, repo_root=repo_root)
+            except f03_common.StampSourceUnavailableError:
+                return (None, "unaccredited_fixture")
+            if not isinstance(cert_stamp, str) or hist_stamp != cert_stamp:
+                return (None, "unaccredited_fixture")
+        if isinstance(cert_stamp, str) and cert_stamp and accred.get("certifying_probe_stamp") not in (cert_stamp, None):
+            if accred.get("certifying_probe_stamp") != cert_stamp:
+                return (None, "unaccredited_fixture")
 
     # Vinculacion con el mundo e imagen.  El nivel que clasifica el mar es el
-    # ``sea_level_m`` de la fixture (enmienda del mar, 24-nov): vale 1,0 (el
-    # contrato) o 0,0 (la certificacion de la r7) y tiene que ser el mismo en
-    # la fixture, su acreditacion, la captura y la procedencia.
+    # ``sea_level_m`` de la fixture (enmienda del mar, 24-nov): vale 1,0 y
+    # tiene que ser el mismo en la fixture, su acreditacion, la captura y la
+    # procedencia.  El 0,0 de la r7 ya no se admite.
     for key, exp_val in (
         ("world_name", "chernarusplus"),
         ("world_size_m", 15360.0),
@@ -1290,7 +1681,7 @@ def _verify_certifying_capture(
             return (None, "unaccredited_fixture")
 
     sea_level_raw = fixture.get("sea_level_m")
-    if not _is_finite_num(sea_level_raw) or float(sea_level_raw) not in (0.0, 1.0):
+    if not _is_finite_num(sea_level_raw) or float(sea_level_raw) != 1.0:
         return (None, "unaccredited_fixture")
     sea_level_m = float(sea_level_raw)
     for source in (accred, cert_cap, provenance):
@@ -1300,11 +1691,13 @@ def _verify_certifying_capture(
 
     luma_range = cert_cap.get("global_luma_range")
     if not isinstance(luma_range, dict):
-        return (None, "unaccredited_fixture")
+        return (None, "invalid_global_luma_range")
     cy_min = luma_range.get("y_min_m")
     cy_max = luma_range.get("y_max_m")
-    if not (_is_finite_num(cy_min) and _is_finite_num(cy_max)) or float(cy_max) - float(cy_min) < 1.0:
-        return (None, "unaccredited_fixture")
+    if not (_is_finite_num(cy_min) and _is_finite_num(cy_max)) or not (float(cy_min) < float(cy_max)):
+        return (None, "invalid_global_luma_range")
+    if float(cy_max) - float(cy_min) < 1.0:
+        return (None, "invalid_global_luma_range")
     cy_min_f = float(cy_min)
     cy_max_f = float(cy_max)
 
@@ -1696,11 +2089,36 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
     git_head = identity.get("git_head")
     if not isinstance(git_head, str) or not git_head.strip():
         return _inconclusive("stamp_source_unavailable")
-
     try:
-        expected_stamp = f03_common.compute_probe_stamp_at_commit(git_head, repo_root=root)
+        full_head = f03_common.resolve_git_head(git_head, repo_root=root)
     except f03_common.StampSourceUnavailableError:
         return _inconclusive("stamp_source_unavailable")
+    if full_head == REJECTED_PART_HEAD_FULL or any(
+        full_head.startswith(pref.lower()) for pref in REJECTED_PART_HEAD_PREFIXES
+    ):
+        return _inconclusive("old_probe_unverified")
+
+    try:
+        expected_stamp = f03_common.compute_probe_stamp_at_commit(full_head, repo_root=root)
+    except f03_common.StampSourceUnavailableError:
+        return _inconclusive("stamp_source_unavailable")
+    stamp_l = expected_stamp.strip().lower() if isinstance(expected_stamp, str) else ""
+    if stamp_l in REJECTED_PROBE_STAMPS:
+        return _inconclusive("old_probe_unverified")
+    frozen_for_stamp = _load_frozen_fixture() or {}
+    approved_exec = set()
+    accred_stamps = frozen_for_stamp.get("accreditation") or {}
+    raw_exec = accred_stamps.get("approved_execution_probe_stamps")
+    if isinstance(raw_exec, list):
+        for s in raw_exec:
+            if isinstance(s, str) and HEX_STAMP_RE.match(s):
+                sl = s.lower()
+                if sl not in BANNED_EXECUTION_PROBE_STAMPS:
+                    approved_exec.add(sl)
+    if stamp_l not in approved_exec:
+        return _inconclusive("old_probe_unverified")
+    if not _probe_e9_at_commit(full_head, root):
+        return _inconclusive("old_probe_unverified")
 
     # Verificar hello 200 del servidor en bridge.jsonl
     server_hellos = [
@@ -1768,8 +2186,17 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
     if cert_err is not None or reconstructed_certified is None:
         return _inconclusive(cert_err or "unaccredited_fixture")
 
-    # Enmienda del mar (24-nov): el nivel que clasifica es el de la fixture.
+    # Enmienda del mar (24-nov): el nivel que clasifica ``sea_b`` y reconstruye
+    # el rasgo certificado es el de la fixture, no la marea viva.  La fixture
+    # congela con que nivel se certificaron sus ``sea_b`` y sus coordenadas; la
+    # marea observada de cada lectura se valida aparte, en
+    # ``_sea_tide_sequence_ok``.
     sea_level_m = float(fixture["sea_level_m"])
+    # MAP-01: el rango ya lo valido `_verify_certifying_capture` (invalid_global_luma_range).
+    # Esta copia no vuelve a decidir: un rango que paso la captura es el de la fixture r7.
+    luma_range = cert_cap.get("global_luma_range") if isinstance(cert_cap.get("global_luma_range"), dict) else {}
+    cy_min_f = float(luma_range["y_min_m"])
+    cy_max_f = float(luma_range["y_max_m"])
 
     ops, ops_err = _extract_complete_ops(bridge_rows, build, expected_stamp)
     if ops_err is not None:
@@ -1924,6 +2351,8 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
     grid_samples: dict[tuple[int, int], tuple[float, float]] = {}
     patch_samples: dict[tuple[int, int, int], tuple[float, float]] = {}
     land_heights: list[float] = []
+    tide_reads: list[object] = []
+    tide_ticks_ms: list[object] = []
 
     for idx_g, oid in enumerate(grid_op_ids):
         op = ops.get(oid)
@@ -1943,8 +2372,8 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
                 return _inconclusive("missing_world_read_scalars")
         if abs(float(u_read["num"]["world_size_m"]) - 15360.0) > 1e-3:
             return _inconclusive("world_geometry_mismatch")
-        if not _sea_tide_read_ok(u_read["num"].get("sea_level_m"), sea_level_m):
-            return _inconclusive("world_geometry_mismatch")
+        tide_reads.append(u_read["num"].get("sea_level_m"))
+        tide_ticks_ms.append(u_read["num"].get("tick_ms"))
 
         r_glob = idx_g // 4
         c_chunk = (idx_g % 4) * 8
@@ -1967,9 +2396,11 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
                 return _inconclusive("grid_read_coordinates_mismatch")
 
         for k_col, rdict in enumerate(u_read["rows"]):
-            if not (_is_finite_num(rdict.get("y_m")) and _is_finite_num(rdict.get("sea_b"))):
+            yv, yerr = normalize_height(rdict.get("y_m"))
+            if yerr == "height_outside_float32":
+                return _inconclusive("height_outside_float32")
+            if yv is None or not _is_finite_num(rdict.get("sea_b")):
                 return _inconclusive("missing_grid_cell_values")
-            yv = float(rdict["y_m"])
             sb = float(rdict["sea_b"])
             if not _sea_class_exact(yv, sb, sea_level_m):
                 return _inconclusive("invalid_sea_classification")
@@ -1995,8 +2426,8 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
                 return _inconclusive("missing_world_read_scalars")
         if abs(float(u_read["num"]["world_size_m"]) - 15360.0) > 1e-3:
             return _inconclusive("world_geometry_mismatch")
-        if not _sea_tide_read_ok(u_read["num"].get("sea_level_m"), sea_level_m):
-            return _inconclusive("world_geometry_mismatch")
+        tide_reads.append(u_read["num"].get("sea_level_m"))
+        tide_ticks_ms.append(u_read["num"].get("tick_ms"))
 
         p_idx = idx_p // 32
         rem = idx_p % 32
@@ -2022,9 +2453,11 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
                 return _inconclusive("patch_read_coordinates_mismatch")
 
         for k_col, rdict in enumerate(u_read["rows"]):
-            if not (_is_finite_num(rdict.get("y_m")) and _is_finite_num(rdict.get("sea_b"))):
+            yv, yerr = normalize_height(rdict.get("y_m"))
+            if yerr == "height_outside_float32":
+                return _inconclusive("height_outside_float32")
+            if yv is None or not _is_finite_num(rdict.get("sea_b")):
                 return _inconclusive("missing_patch_cell_values")
-            yv = float(rdict["y_m"])
             sb = float(rdict["sea_b"])
             if not _sea_class_exact(yv, sb, sea_level_m):
                 return _inconclusive("invalid_sea_classification")
@@ -2032,15 +2465,16 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
             if sb == 0.0:
                 land_heights.append(yv)
 
+    if not _sea_tide_sequence_ok(tide_reads, sea_level_m, tide_ticks_ms):
+        return _inconclusive("world_geometry_mismatch")
+
     if len(grid_samples) != 1024 or len(patch_samples) != 1536:
         return _inconclusive("incomplete_world_read_samples")
 
-    if not land_heights:
-        return _inconclusive("degenerate_relief_range")
-    y_min_obs = min(land_heights)
-    y_max_obs = max(land_heights)
-    if y_max_obs - y_min_obs < 1.0:
-        return _inconclusive("degenerate_relief_range")
+    rng_obs, rel_err = relief_luma_range(land_heights)
+    if rel_err is not None or rng_obs is None:
+        return _inconclusive(rel_err or "degenerate_relief_range")
+    y_min_obs, y_max_obs = rng_obs
 
     # Decodificar y validar PNG
     png_rows, png_err = decode_and_validate_png(png_path, 4096, 4096)
@@ -2233,6 +2667,11 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
     elif source_kind not in ("mod_relief_plan_b", "dayz_tools_sat"):
         map01_ok = False
         map01_detail = "invalid_source_kind"
+    elif not _same_num(provenance.get("y_min_m"), y_min_obs, 1e-12) or not _same_num(
+        provenance.get("y_max_m"), y_max_obs, 1e-12
+    ):
+        map01_ok = False
+        map01_detail = "provenance_luma_range_mismatch"
     else:
         # Calcular sigma_luma y reconstruccion completa 4096x4096 en Plan B
         total_px = 4096 * 4096

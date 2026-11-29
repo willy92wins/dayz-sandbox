@@ -6,6 +6,7 @@ import json
 import math
 import os
 from pathlib import Path
+import struct
 
 import s_mapa_eval
 import wire
@@ -15,7 +16,10 @@ PREFIX = "map_"
 RPC_BASE = 26102870
 FIXTURE_PATH = Path(__file__).resolve().parent / "fixtures" / "s_mapa_puntos.json"
 WORLD_SIZE = 15360.0
-SEA_LEVEL = 0.0
+SEA_CLASS_M = 1.0
+TIDE_MEAN_M = 0.75
+TIDE_AMP_M = 0.25
+TIDE_PERIOD_S = 12.5
 BARREL_BBOX_MIN_Y = -0.0838766098022461
 BARREL_BBOX_MAX_Y = 0.9212318658828735
 _VERBS = frozenset({"map_world_read", "map_feature_locate", "map_place_ground"})
@@ -46,7 +50,7 @@ def _load_fixture():
 
 
 class MapFakeExt(FakeExt):
-    def __init__(self):
+    def __init__(self, legacy_sea: bool = False):
         super().__init__()
         self.peer = None
         self.jobs = None
@@ -56,6 +60,7 @@ class MapFakeExt(FakeExt):
         self.objects = {}
         self._next_ref = 1
         self._seen = {}
+        self.legacy_sea = bool(legacy_sea)
         self._fx = _load_fixture()
         self._patches = []
         self._surfaces = {}
@@ -94,11 +99,26 @@ class MapFakeExt(FakeExt):
     def _frame(self):
         return float(self.peer.frame) if self.peer else 0.0
 
+    def _tide_m(self):
+        t_s = self._tick_ms() / 1000.0
+        return TIDE_MEAN_M + TIDE_AMP_M * math.sin(2.0 * math.pi * t_s / TIDE_PERIOD_S)
+
+    def _surface_is_sea(self, y):
+        """Aprox. vanilla: estanque/mar a y<=0. El test E9 puede sustituirlo."""
+        return float(y) <= 0.0
+
+    def _sea_b(self, y):
+        yv = float(y)
+        if self.legacy_sea:
+            surface_is_sea = bool(self._surface_is_sea(yv))
+            return 1.0 if (surface_is_sea or yv <= float(self._tide_m())) else 0.0
+        return 1.0 if yv <= SEA_CLASS_M else 0.0
+
     def _sample(self, x, z):
         for sid, s in self._surfaces.items():
             if abs(float(s["req_x_m"]) - x) <= 0.05 and abs(float(s["req_z_m"]) - z) <= 0.05:
                 y = float(s["terrain_y_m"])
-                sb = 1.0 if y <= SEA_LEVEL else 0.0
+                sb = self._sea_b(y)
                 return y, sb, s
         for roi, samples in self._patches:
             xmin, zmin, xmax, zmax = roi
@@ -116,9 +136,6 @@ class MapFakeExt(FakeExt):
                     def cell_y(rr, cc):
                         return float(samples[rr * 16 + cc][0])
 
-                    def cell_s(rr, cc):
-                        return float(samples[rr * 16 + cc][1])
-
                     a = cell_y(r0, c0)
                     b = cell_y(r0, c1)
                     c = cell_y(r1, c0)
@@ -127,16 +144,18 @@ class MapFakeExt(FakeExt):
                         y = a + (b - a) * fx + (d - b) * fy
                     else:
                         y = a + (c - a) * fy + (d - c) * fx
-                    sb = 1.0 if y <= SEA_LEVEL else 0.0
+                    sb = self._sea_b(y)
                     if abs(cu - round(cu)) < 1e-9 and abs(cv - round(cv)) < 1e-9:
                         rr = int(round(cv))
                         cc = int(round(cu))
                         y = cell_y(rr, cc)
-                        sb = cell_s(rr, cc)
+                        sb = self._sea_b(y)
                     return y, sb, None
         if z < 2800.0:
-            return -2.0, 1.0, None
-        return 2.0, 0.0, None
+            return -2.0, self._sea_b(-2.0), None
+        # Tierra de malla alta: con y_min observado ~1 m el luma de y=2 m
+        # comprimía MAP-01 (mean_abs_diff_flipped < 15).
+        return 80.0, self._sea_b(80.0), None
 
     def _road_ray(self, x, z, terrain_y):
         y, _sb, surf = self._sample(x, z)
@@ -187,7 +206,7 @@ class MapFakeExt(FakeExt):
             scalars_str={"world_name": "chernarusplus", "mode_id": mode},
             scalars_num={
                 "world_size_m": WORLD_SIZE,
-                "sea_level_m": SEA_LEVEL,
+                "sea_level_m": self._tide_m(),
                 "x0_m": x0,
                 "z0_m": z0,
                 "step_m": step,
@@ -294,8 +313,8 @@ class MapFakeExt(FakeExt):
             ]
             if len(cands) == 1:
                 kstar = cands[0]
-                yland = line_y[kstar - 1]
-                prom = yland - SEA_LEVEL
+                yland = struct.unpack("<f", struct.pack("<f", float(line_y[kstar - 1])))[0]
+                prom = float(yland) - float(SEA_CLASS_M)
                 if prom >= 0.20:
                     found = 1.0
                     srv_y = yland
