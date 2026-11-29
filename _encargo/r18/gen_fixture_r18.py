@@ -484,16 +484,14 @@ def main() -> None:
     patches_out: dict[str, dict] = {}
     points_out: dict[str, dict] = {}
     notes: list[str] = []
-    head_full = subprocess.run(
-        ["git", "rev-parse", "HEAD"],
-        cwd=str(ROOT),
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.strip()
+    # Referencias FIJAS (no HEAD): la lista blanca no puede depender del commit en que se regenera.
+    approved_refs = (
+        "70bba559e7ed75b1b115253faead5df15ef65f63",
+        "a36ed578ad5fe8e5510a5b16178979b5a199f5f3",
+    )
     exec_stamps: list[str] = []
     exec_from: list[str] = []
-    for ref in (head_full, "a36ed57"):
+    for ref in approved_refs:
         st = f03_common.compute_probe_stamp_at_commit(ref, repo_root=ROOT).strip().lower()
         if st in BANNED_EXEC_STAMPS:
             raise SystemExit(f"sello de ejecucion prohibido para {ref}: {st}")
@@ -502,7 +500,7 @@ def main() -> None:
             exec_from.append(ref)
     notes.append(
         "accreditation.approved_execution_probe_stamps: lista blanca de sellos de "
-        "sonda de EJECUCION (compute_probe_stamp_at_commit de HEAD y a36ed57); "
+        "sonda de EJECUCION (compute_probe_stamp_at_commit de 70bba559 y a36ed578, referencias fijas); "
         "no incluye f041c0eddb6930af ni f67e9a732c2d8367"
     )
     proc["accreditation_approved_execution_probe_stamps"] = {

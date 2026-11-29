@@ -1,6 +1,6 @@
 {
   "script": "_encargo/r18/recert_C2V3_r18.py",
-  "script_sha256": "4a1184a7c36c70935bfcd190d3f622f087a2251d1c5f2949a945601127d84846",
+  "script_sha256": "64864bff766fc004e6e2badddbf3c24a120ef077b2406496be3156bc46ace82b",
   "regla_path": "C:/tmp/dsbx-f03b-work/spikes/s-mapa-sonda/REGLA_COSTAS_r7.md",
   "sea_level_m": 1.0,
   "land_min_req_m": 1.2,
@@ -291,7 +291,7 @@
   "regla_sha256_ok": true,
   "procedencia": {
     "path": "_encargo/r18/procedencia_r18.json",
-    "sha256": "f8d5c5091de651ea546a693406a210bb19e162654737e0f326e1dffe3a944607",
+    "sha256": "ee03008ad5029ae5bfe4b674d1a8e6c782c1e8737423428a8e41355bd989066c",
     "n_sesiones": 14
   },
   "n_done_r7": 44647,
@@ -341,7 +341,7 @@
   "producido_por": {
     "script": "_encargo/r18/recert_C2V3_r18.py",
     "productor": "Grok r18",
-    "script_sha256": "4a1184a7c36c70935bfcd190d3f622f087a2251d1c5f2949a945601127d84846"
+    "script_sha256": "64864bff766fc004e6e2badddbf3c24a120ef077b2406496be3156bc46ace82b"
   },
   "verificado_por": {
     "script": "_encargo/r14/verif/verif_recert.py",
