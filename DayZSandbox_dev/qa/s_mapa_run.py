@@ -232,12 +232,26 @@ def run_part(args, base_dir, argv, part_name):
         grid_ids = []
         patch_ids = []
         if _want(fases, "world_and_relief_read"):
+            def _raster_inconclusive(reason: str):
+                ctx.finalize_manifest()
+                verdict = gate_core.make_verdict(SPIKE_ID, 2, reasons=[reason])
+                gate_core.write_json(ctx.part_dir / "verdict.json", verdict)
+                return verdict
+
+            def _issue_raster(*a, **k):
+                try:
+                    return issue_one(*a, **k), None
+                except (OverflowError, ValueError, TypeError):
+                    return None, "height_outside_float32"
+
             t0 = ctx.bridge.now_ms()
             for r in range(32):
                 z0 = WORLD_SIZE - 480.0 * r
                 for k in range(4):
                     x0 = 480.0 * (k * 8)
-                    out = issue_one(ctx, "server", "map_world_read", _pack_world("grid_row", x0, z0, 480.0, r))
+                    out, rerr = _issue_raster(ctx, "server", "map_world_read", _pack_world("grid_row", x0, z0, 480.0, r))
+                    if out is None:
+                        return _raster_inconclusive(rerr or "height_outside_float32")
                     grid_ids.append(out.op_id)
             for p_idx, pid in enumerate(PATCH_IDS):
                 pt = cal.get(pid) or ver[pid]
@@ -247,9 +261,11 @@ def run_part(args, base_dir, argv, part_name):
                     row_n = p_idx * 16 + r
                     for half in (0, 8):
                         x0 = STEP_PX * (roi[0] + half)
-                        out = issue_one(
+                        out, rerr = _issue_raster(
                             ctx, "server", "map_world_read", _pack_world("patch_row", x0, z0, STEP_PX, row_n)
                         )
+                        if out is None:
+                            return _raster_inconclusive(rerr or "height_outside_float32")
                         patch_ids.append(out.op_id)
             land = []
             grid_samples = {}
@@ -259,16 +275,14 @@ def run_part(args, base_dir, argv, part_name):
                 pass
             from f03_common import read_jsonl
 
-            bridge_rows = read_jsonl(samples / "bridge.jsonl")
+            try:
+                bridge_rows = read_jsonl(samples / "bridge.jsonl")
+            except (OverflowError, ValueError, TypeError):
+                return _raster_inconclusive("height_outside_float32")
             results = {}
             for row in bridge_rows:
                 if row.get("ev") == "result" and isinstance(row.get("result"), dict):
                     results[row["result"].get("op_id")] = row["result"]
-            def _raster_inconclusive(reason: str):
-                ctx.finalize_manifest()
-                verdict = gate_core.make_verdict(SPIKE_ID, 2, reasons=[reason])
-                gate_core.write_json(ctx.part_dir / "verdict.json", verdict)
-                return verdict
 
             for idx, oid in enumerate(grid_ids):
                 res = results[oid]

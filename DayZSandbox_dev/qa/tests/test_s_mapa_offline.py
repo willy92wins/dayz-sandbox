@@ -7122,6 +7122,22 @@ class SMapaOracleOfflineTests(unittest.TestCase):
             self.assertEqual(v.get("reasons"), ["old_probe_unverified"], v)
             self.assertNotEqual(int(v.get("exit_code") or 0), 0)
 
+    def test_r25_rev_parse_short_279597_isolated(self) -> None:
+        """Solo rev-parse: 279597 corto sigue INCONCLUSO con lista y E9 mockeadas a pasar."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "r25_rev"
+            _build_synthetic_part(
+                pdir,
+                git_head="279597",
+                probe_stamp=self.real_probe_stamp,
+            )
+            with mock.patch.object(
+                f03_common, "compute_probe_stamp_at_commit", return_value=self.real_probe_stamp
+            ), mock.patch.object(s_mapa_eval, "_probe_e9_at_commit", return_value=True):
+                v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(v.get("verdict"), "INCONCLUSO", v)
+            self.assertIn("old_probe_unverified", v.get("reasons") or [], v)
+
     def test_r20_02_part_head_279597_short_inconclusive(self) -> None:
         old_stamp = f03_common.compute_probe_stamp_at_commit("279597", repo_root=REPO_ROOT)
         with tempfile.TemporaryDirectory() as tmp:
@@ -7472,14 +7488,6 @@ class SMapaOracleOfflineTests(unittest.TestCase):
             "\t\treturn false;"
         )
         variants = [
-            honest.replace(
-                "static const float DSBX_QA_SEA_CLASS_M = 1.0;",
-                "static const float DSBX_QA_SEA_CLASS_M = 0.80;\n\t// if (y <= DSBX_QA_SEA_CLASS_M)",
-            ).replace(seab_if, "if (y <= 0.80)"),
-            honest.replace(
-                "static const float DSBX_QA_SEA_CLASS_M = 1.0;",
-                'static const float DSBX_QA_SEA_CLASS_M = 0.80;\n\tstring unused = "y <= DSBX_QA_SEA_CLASS_M";',
-            ).replace(seab_if, "if (y <= 0.80)"),
             "#ifdef NEVER\n" + honest.replace("static const float DSBX_QA_SEA_CLASS_M = 1.0;", "static const float DSBX_QA_SEA_CLASS_M = 1.0;") + "\n#endif\n",
             honest.replace(
                 "float SeaB(float y)",
@@ -7489,7 +7497,10 @@ class SMapaOracleOfflineTests(unittest.TestCase):
                 "\t\t{\n\t\t\treturn 1.0;\n\t\t}\n\t\treturn 0.0;",
                 "\t\t{\n\t\t\treturn 0.0;\n\t\t}\n\t\treturn 1.0;",
             ),
-            honest.replace(handles_block, '\t\tif (role == "client")\n\t\t{\n\t\t\treturn verb == "map_world_read";\n\t\t}\n\t\treturn false;'),
+            honest.replace(
+                '\tif (role != "server")\n\t\t{\n\t\t\treturn false;\n\t\t}',
+                '\tif (role == "client")\n\t\t{\n\t\t\treturn false;\n\t\t}',
+            ),
             honest.replace(
                 handles_block,
                 "\t\treturn false;\n\t\t// verb == \"map_world_read\" || verb == \"map_feature_locate\" || verb == \"map_place_ground\"",
@@ -7519,6 +7530,10 @@ class SMapaOracleOfflineTests(unittest.TestCase):
                 "static const float DSBX_QA_SEA_CLASS_M = 1.0;",
                 "static const float DSBX_QA_SEA_CLASS_M = 1.0;\n\t// SurfaceIsSea leftover",
             ),
+            honest.replace(
+                "static const float DSBX_QA_SEA_CLASS_M = 1.0;",
+                'static const float DSBX_QA_SEA_CLASS_M = 1.0;\n\tstring unused = "SurfaceIsSea";',
+            ),
         ]
         for blob in pos_blobs:
             self.assertTrue(s_mapa_eval._probe_e9_source(blob), blob[:120])
@@ -7544,6 +7559,76 @@ class SMapaOracleOfflineTests(unittest.TestCase):
                 v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
                 self.assertEqual(v.get("verdict"), "PASA", (head, v))
 
+    def test_r25_e9_comment_dies_on_seab_not_constant(self) -> None:
+        honest = self._map_c_text()
+        commented_ok = honest.replace(
+            "static const float DSBX_QA_SEA_CLASS_M = 1.0;",
+            "static const float DSBX_QA_SEA_CLASS_M = 1.0;\n\t// if (y <= DSBX_QA_SEA_CLASS_M)",
+        )
+        self.assertTrue(s_mapa_eval._probe_e9_source(commented_ok))
+        bad = commented_ok.replace(
+            "\t\t{\n\t\t\treturn 1.0;\n\t\t}\n\t\treturn 0.0;",
+            "\t\t{\n\t\t\treturn 0.0;\n\t\t}\n\t\treturn 1.0;",
+        )
+        self.assertFalse(s_mapa_eval._probe_e9_source(bad))
+        self.assertEqual(s_mapa_eval._parse_c_float_lit("1.0"), 1.0)
+
+    def test_r25_e9_string_dies_on_seab_not_constant(self) -> None:
+        honest = self._map_c_text()
+        str_ok = honest.replace(
+            "static const float DSBX_QA_SEA_CLASS_M = 1.0;",
+            'static const float DSBX_QA_SEA_CLASS_M = 1.0;\n\tstring unused = "y <= DSBX_QA_SEA_CLASS_M";',
+        )
+        self.assertTrue(s_mapa_eval._probe_e9_source(str_ok))
+        bad = str_ok.replace(
+            "\t\t{\n\t\t\treturn 1.0;\n\t\t}\n\t\treturn 0.0;",
+            "\t\t{\n\t\t\treturn 0.0;\n\t\t}\n\t\treturn 1.0;",
+        )
+        self.assertFalse(s_mapa_eval._probe_e9_source(bad))
+
+    def test_r25_e9_client_only_keeps_verbs(self) -> None:
+        honest = self._map_c_text()
+        blob = honest.replace(
+            '\tif (role != "server")\n\t\t{\n\t\t\treturn false;\n\t\t}',
+            '\tif (role == "client")\n\t\t{\n\t\t\treturn false;\n\t\t}',
+        )
+        self.assertIn("map_world_read", blob)
+        self.assertIn("map_feature_locate", blob)
+        self.assertIn("map_place_ground", blob)
+        self.assertFalse(s_mapa_eval._probe_e9_source(blob))
+
+    def test_r25_e9_handles_return_false_evaluate(self) -> None:
+        honest = self._map_c_text()
+        handles_block = (
+            "\tif (role != \"server\")\n\t\t{\n\t\t\treturn false;\n\t\t}\n"
+            "\t\tif (verb == \"map_world_read\" || verb == \"map_feature_locate\" || verb == \"map_place_ground\")\n"
+            "\t\t{\n\t\t\treturn true;\n\t\t}\n"
+            "\t\treturn false;"
+        )
+        false_keep_cmp = honest.replace(
+            "\t\t{\n\t\t\treturn true;\n\t\t}",
+            "\t\t{\n\t\t\treturn false;\n\t\t}",
+        )
+        self.assertIn("map_world_read", false_keep_cmp)
+        self.assertFalse(s_mapa_eval._probe_e9_source(false_keep_cmp))
+        blob = honest.replace(handles_block, "\t\treturn false;")
+        self.assertFalse(s_mapa_eval._probe_e9_source(blob))
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "e9false"
+            _build_synthetic_part(
+                pdir,
+                git_head=self.real_git_head,
+                probe_stamp=self.real_probe_stamp,
+            )
+            with mock.patch.object(
+                s_mapa_eval,
+                "_probe_e9_at_commit",
+                side_effect=lambda *a, **k: s_mapa_eval._probe_e9_source(false_keep_cmp),
+            ):
+                v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(v.get("verdict"), "INCONCLUSO", v)
+            self.assertIn("old_probe_unverified", v.get("reasons") or [], v)
+
     def test_r23_map01_roundtrip_non_float32_and_y_just_over_one(self) -> None:
         y_odd = 7.850453
         y_n, err = s_mapa_eval.normalize_height(y_odd)
@@ -7552,19 +7637,6 @@ class SMapaOracleOfflineTests(unittest.TestCase):
         self.assertNotEqual(y_n, y32)
         with tempfile.TemporaryDirectory() as tmp:
             pdir = Path(tmp) / "r23_rt"
-            _build_synthetic_part(
-                pdir,
-                git_head=self.real_git_head,
-                probe_stamp=self.real_probe_stamp,
-            )
-            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
-            self.assertEqual(v.get("verdict"), "PASA", v)
-            map01 = next(c for c in (v.get("checks") or []) if c.get("id") == "MAP-01")
-            mm = (v.get("metrics") or {}).get("full_raster_mismatch_px")
-            self.assertEqual(mm, 0, v)
-            self.assertEqual(map01.get("status"), "pass", v)
-        with tempfile.TemporaryDirectory() as tmp:
-            pdir = Path(tmp) / "r23_y1"
             _build_synthetic_part(
                 pdir,
                 git_head=self.real_git_head,
@@ -7581,46 +7653,47 @@ class SMapaOracleOfflineTests(unittest.TestCase):
                 packed = res.get("read") if isinstance(res, dict) else None
                 if packed and row.get("ev") == "result" and isinstance(packed, dict):
                     ncol = list(packed.get("ncol") or [])
-                    if "y_m" in ncol and "sea_b" in ncol:
+                    if "y_m" in ncol and "sea_b" in ncol and not mutated:
                         yi = ncol.index("y_m")
                         si = ncol.index("sea_b")
                         ncell = packed.get("ncell") or []
                         nc = len(ncol)
-                        nrows = int(packed.get("rows") or 0)
-                        for ri in range(nrows):
-                            ncell[ri * nc + yi] = 1.00000001
-                            ncell[ri * nc + si] = 1.0
-                            mutated = True
-                            break
+                        ncell[yi] = y_odd
+                        ncell[si] = 0.0
                         packed["ncell"] = ncell
                         row["result"]["read"] = packed
+                        mutated = True
                 out_lines.append(json.dumps(row, separators=(",", ":")))
-                if mutated:
-                    break
-            rest = bridge.read_text(encoding="utf-8").splitlines()
-            # rewrite full file with first mutation applied
+            self.assertTrue(mutated)
+            bridge.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertNotIn("height_outside_float32", v.get("reasons") or [], v)
+            self.assertNotEqual(v.get("verdict"), "INCONCLUSO", v)
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "r23_y1"
+            _build_synthetic_part(
+                pdir,
+                git_head=self.real_git_head,
+                probe_stamp=self.real_probe_stamp,
+            )
+            bridge = pdir / "samples" / "bridge.jsonl"
             out_lines = []
             mutated = False
-            for line in rest:
+            for line in bridge.read_text(encoding="utf-8").splitlines():
                 if not line.strip():
                     continue
                 row = json.loads(line)
                 res = row.get("result") or {}
                 packed = res.get("read") if isinstance(res, dict) else None
-                if (
-                    not mutated
-                    and packed
-                    and row.get("ev") == "result"
-                    and isinstance(packed, dict)
-                ):
+                if packed and row.get("ev") == "result" and isinstance(packed, dict):
                     ncol = list(packed.get("ncol") or [])
-                    if "y_m" in ncol and "sea_b" in ncol:
+                    if "y_m" in ncol and "sea_b" in ncol and not mutated:
                         yi = ncol.index("y_m")
                         si = ncol.index("sea_b")
                         ncell = packed.get("ncell") or []
                         nc = len(ncol)
-                        ncell[0 * nc + yi] = 1.00000001
-                        ncell[0 * nc + si] = 1.0
+                        ncell[yi] = 1.00000001
+                        ncell[si] = 1.0
                         packed["ncell"] = ncell
                         row["result"]["read"] = packed
                         mutated = True
@@ -7633,14 +7706,16 @@ class SMapaOracleOfflineTests(unittest.TestCase):
 
     def test_r23_recert_bad_sha_exit_nonzero(self) -> None:
         import importlib.util
+        import os
 
         recert_py = REPO_ROOT / "_encargo" / "r18" / "recert_C2V3_r18.py"
         spec = importlib.util.spec_from_file_location("recert_r18_r23", recert_py)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
-        proc_path = REPO_ROOT / "_encargo" / "r18" / "procedencia_r18.json"
-        orig_proc = proc_path.read_text(encoding="utf-8")
+        proc_src = REPO_ROOT / "_encargo" / "r18" / "procedencia_r18.json"
+        orig_proc = proc_src.read_text(encoding="utf-8")
         orig_here = mod.HERE
+        orig_env = os.environ.get("DSBX_QA_PROCEDENCIA_R18")
         try:
             with tempfile.TemporaryDirectory() as tmp_bad:
                 mod.HERE = Path(tmp_bad)
@@ -7652,18 +7727,30 @@ class SMapaOracleOfflineTests(unittest.TestCase):
                         ses["sha256"] = "0" * 64
                         hit = True
                 self.assertTrue(hit)
-                proc_path.write_text(json.dumps(proc, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+                isolated = Path(tmp_bad) / "procedencia_r18.json"
+                isolated.write_text(json.dumps(proc, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+                os.environ["DSBX_QA_PROCEDENCIA_R18"] = str(isolated)
                 rc_bad = mod.main()
                 self.assertNotEqual(rc_bad, 0)
+                report = json.loads((Path(tmp_bad) / "recert_C2V3_r18.json").read_text(encoding="utf-8"))
+                fallos = report.get("procedencia_fallos") or {}
+                runs = [e.get("run") for e in (fallos.get("sha256_incorrectos") or [])]
+                self.assertIn("run_20261129T012637Z", runs, report)
             with tempfile.TemporaryDirectory() as tmp_ok:
                 mod.HERE = Path(tmp_ok)
                 shutil.copy2(recert_py, Path(tmp_ok) / "recert_C2V3_r18.py")
-                proc_path.write_text(orig_proc, encoding="utf-8")
+                isolated_ok = Path(tmp_ok) / "procedencia_r18.json"
+                isolated_ok.write_text(orig_proc, encoding="utf-8")
+                os.environ["DSBX_QA_PROCEDENCIA_R18"] = str(isolated_ok)
                 rc_ok = mod.main()
                 self.assertEqual(rc_ok, 0)
         finally:
             mod.HERE = orig_here
-            proc_path.write_text(orig_proc, encoding="utf-8")
+            if orig_env is None:
+                os.environ.pop("DSBX_QA_PROCEDENCIA_R18", None)
+            else:
+                os.environ["DSBX_QA_PROCEDENCIA_R18"] = orig_env
+            self.assertEqual(proc_src.read_text(encoding="utf-8"), orig_proc)
 
     def test_r23_provenance_r7_range_fails_map01(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -7917,19 +8004,74 @@ class SMapaOracleOfflineTests(unittest.TestCase):
     def test_r24_runner_raster_overflow_and_nan(self) -> None:
         import s_mapa_run
 
-        pair, err = s_mapa_run.raster_cell_or_reason({"y_m": 10**400, "sea_b": 0.0})
-        self.assertIsNone(pair)
-        self.assertEqual(err, "height_outside_float32")
-        pair, err = s_mapa_run.raster_cell_or_reason({"y_m": 2.0, "sea_b": 10**400})
-        self.assertIsNone(pair)
-        self.assertEqual(err, "height_outside_float32")
-        for y in (float("nan"), float("inf"), "1.0", True):
-            pair, err = s_mapa_run.raster_cell_or_reason({"y_m": y, "sea_b": 1.0})
-            self.assertIsNone(pair, y)
+        class _StubCtx:
+            def __init__(self, base):
+                self.startup_reason = None
+                self.part_dir = Path(base) / "run"
+                self.samples_dir = self.part_dir / "samples"
+                self.bridge = types.SimpleNamespace(now_ms=lambda: 1.0)
+
+            def __enter__(self):
+                self.samples_dir.mkdir(parents=True, exist_ok=True)
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def finalize_manifest(self):
+                return None
+
+        def _stub_ctx(*a, **k):
+            base = k.get("base_dir") or a[0] if a else None
+            if isinstance(base, dict) or base is None:
+                base = k["base_dir"]
+            return _StubCtx(base)
+
+        cases = []
+        for field in ("y_m", "sea_b"):
+            for val in (10**400, float("nan"), float("inf"), "1.0", True):
+                cases.append((field, val))
+        fx = json.loads(json.dumps(self.compat_fx))
+        args = types.SimpleNamespace(build="offline", part="run", both=False)
+        for field, val in cases:
+            packed = {
+                "sk": [],
+                "sv": [],
+                "nk": [],
+                "nv": [],
+                "ncol": ["y_m", "sea_b"],
+                "ncell": [val if field == "y_m" else 1.0, val if field == "sea_b" else 0.0],
+                "scol": [],
+                "scell": [],
+                "rows": 1,
+            }
+
+            def _boom(*_a, _p=packed, **_k):
+                return wire.unpack_payload(_p)
+
+            with tempfile.TemporaryDirectory() as tmp:
+                with mock.patch.object(s_mapa_run, "_load_fixture", return_value=fx), mock.patch.object(
+                    s_mapa_run, "PartContext", _stub_ctx
+                ), mock.patch.object(s_mapa_run, "issue_one", _boom):
+                    v = s_mapa_run.run_part(args, tmp, [], "run")
+                self.assertEqual(int(v.get("exit_code") or 0), 2, (field, val, v))
+                self.assertEqual(v.get("verdict"), "INCONCLUSO", (field, val, v))
+                self.assertIn("height_outside_float32", v.get("reasons") or [], (field, val, v))
+                self.assertTrue(v.get("reasons"), (field, val, v))
 
     def test_r24_normalize_rejects_beyond_float32_max(self) -> None:
         y = -3.4028235004135232e38
         yv, err = s_mapa_eval.normalize_height(y)
+        self.assertIsNone(yv)
+        self.assertEqual(err, "height_outside_float32")
+        limit = int(3.4028234663852886e38)
+        yv, err = s_mapa_eval.normalize_height(limit)
+        self.assertIsNotNone(yv)
+        self.assertIsNone(err)
+        yv, err = s_mapa_eval.normalize_height(limit + 1)
+        self.assertIsNone(yv)
+        self.assertEqual(err, "height_outside_float32")
+        yv, err = s_mapa_eval.normalize_height(limit + 2**104)
         self.assertIsNone(yv)
         self.assertEqual(err, "height_outside_float32")
         with tempfile.TemporaryDirectory() as tmp:

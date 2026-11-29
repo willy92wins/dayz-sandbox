@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -259,12 +260,20 @@ def main() -> int:
         print(json.dumps(out, indent=2, ensure_ascii=False))
         return 1
 
-    proc_path = ROOT / "_encargo" / "r18" / "procedencia_r18.json"
-    if not proc_path.is_file():
-        proc_path = ROOT / "_encargo" / "r15" / "procedencia_r15.json"
+    env_proc = (os.environ.get("DSBX_QA_PROCEDENCIA_R18") or "").strip()
+    if env_proc:
+        proc_path = Path(env_proc)
+    else:
+        proc_path = ROOT / "_encargo" / "r18" / "procedencia_r18.json"
+        if not proc_path.is_file():
+            proc_path = ROOT / "_encargo" / "r15" / "procedencia_r15.json"
     proc = json.loads(proc_path.read_text(encoding="utf-8"))
+    try:
+        proc_rel = proc_path.resolve().relative_to(ROOT.resolve()).as_posix()
+    except ValueError:
+        proc_rel = str(proc_path)
     out["procedencia"] = {
-        "path": proc_path.relative_to(ROOT).as_posix(),
+        "path": proc_rel,
         "sha256": sha256_file(proc_path),
         "n_sesiones": len(proc["sesiones"]),
     }

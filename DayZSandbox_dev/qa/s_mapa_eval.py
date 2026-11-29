@@ -182,6 +182,10 @@ def _is_finite_num(val: object) -> bool:
         return False
 
 
+# Maximo entero exacto de binary32: (2-2^-23)*2^127 = 2^128 - 2^104.
+FLOAT32_MAX_INT = (1 << 128) - (1 << 104)
+
+
 def normalize_height(val: object) -> tuple[float | None, str | None]:
     """Altura canonica compartida (runner y evaluador).
 
@@ -189,9 +193,18 @@ def normalize_height(val: object) -> tuple[float | None, str | None]:
     de binary32 (``struct.pack('<f', y)``). No sustituye el valor por el
     redondeo a mantissa float32: la clase de mar es ``y <= 1.0`` sobre este
     float64. ``1.00000001`` con ``sea_b=1`` no pasa.
+    Los enteros JSON se comparan como enteros contra FLOAT32_MAX_INT antes
+    de convertir a float (int(FLOAT32_MAX)+1 no debe redondear al maximo).
     """
     if isinstance(val, bool) or not isinstance(val, (int, float)):
         return None, "missing"
+    if isinstance(val, int):
+        if abs(val) > FLOAT32_MAX_INT:
+            return None, "height_outside_float32"
+        y = float(val)
+        if not math.isfinite(y):
+            return None, "height_outside_float32"
+        return y, None
     try:
         y = float(val)
     except (OverflowError, ValueError):
@@ -422,9 +435,10 @@ def _probe_e9_source(text: str) -> bool:
     if not text:
         return False
     active = _strip_c_comments(text)
+    code = _strip_c_strings(active)
     if _C_PP_RE.search(active):
         return False
-    if "SurfaceIsSea" in active:
+    if "SurfaceIsSea" in code:
         return False
     defs = list(
         re.finditer(
@@ -437,7 +451,7 @@ def _probe_e9_source(text: str) -> bool:
     lit = _parse_c_float_lit(defs[0].group(1))
     if lit != 1.0:
         return False
-    for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", active):
+    for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", code):
         if tok != "DSBX_QA_SEA_CLASS_M" and "DSBX_QA_SEA_CLASS_M" in tok:
             return False
     if len(re.findall(r"\bfloat\s+SeaB\s*\(", active)) != 1:
@@ -460,6 +474,12 @@ def _probe_e9_source(text: str) -> bool:
     for verb in ("map_world_read", "map_feature_locate", "map_place_ground"):
         if not re.search(rf'verb\s*==\s*"{verb}"', handles):
             return False
+    h_comp = _c_compact(handles)
+    if not re.search(
+        r'verb=="map_world_read".*returntrue',
+        h_comp,
+    ):
+        return False
     return True
 
 

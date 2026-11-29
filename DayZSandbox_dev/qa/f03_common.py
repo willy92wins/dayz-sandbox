@@ -156,16 +156,16 @@ def compute_probe_stamp_at_commit(git_head: str, repo_root: Path | None = None) 
     tree_paths = []
     for prefix in _PROBE_PREFIXES:
         ls = subprocess.run(
-            ["git", "ls-tree", "-r", "--name-only", head, "--", prefix],
+            ["git", "ls-tree", "-z", "-r", "--name-only", head, "--", prefix],
             cwd=toplevel,
             capture_output=True,
             text=True,
             encoding="utf-8",
             check=False,
         )
-        if ls.returncode == 0 and ls.stdout.strip():
+        if ls.returncode == 0 and (ls.stdout or "").replace("\0", "").strip():
             chosen_prefix = prefix
-            tree_paths = [line.strip() for line in ls.stdout.splitlines() if line.strip()]
+            tree_paths = [p for p in (ls.stdout or "").split("\0") if p]
             break
 
     if chosen_prefix is None or not tree_paths:
