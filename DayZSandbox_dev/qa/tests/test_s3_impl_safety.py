@@ -446,7 +446,15 @@ class TestS3Fix5PartidaB7da90b(unittest.TestCase):
     def test_c_clap_ends_additive_after_1800(self):
         src = X_ACTOR.read_text(encoding="utf-8")
         self.assertIn("StickyAdditiveKey", src)
-        self.assertIn('key == "clap" || key == "move"', src)
+        fn = src[src.find("bool StickyAdditiveKey("):src.find("int EmoteIdByKey(")]
+        self.assertIn('key == "clap"', fn)
+        self.assertIn('key == "move"', fn)
+        self.assertIn('key == "down"', fn)
+        self.assertIn('key == "come"', fn)
+        self.assertIn('key == "tauntthink"', fn)
+        self.assertNotIn('key == "nod"', fn)
+        self.assertNotIn('key == "shake"', fn)
+        self.assertNotIn('key == "shrug"', fn)
         self.assertIn("EndStickyEmote", src)
         w = (QA_DIR / "probe" / "DayZSandbox_QA" / "scripts" / "4_World" / "DSBX_QA_W_Actor.c").read_text(encoding="utf-8")
         self.assertIn("DsbxEndAdditive", w)
@@ -563,6 +571,9 @@ class TestS3Fix7Partida4c7cb29(unittest.TestCase):
         fn = src[src.find("bool StickyAdditiveKey("):src.find("int EmoteIdByKey(")]
         self.assertIn('key == "clap"', fn)
         self.assertIn('key == "move"', fn)
+        self.assertIn('key == "down"', fn)
+        self.assertIn('key == "come"', fn)
+        self.assertIn('key == "tauntthink"', fn)
         do = src[src.find("void DoEmoteRun("):src.find("bool NeedsStickyWait(")]
         self.assertIn("NeedsStickyWait", do)
         self.assertIn("ClearStickyLeftover", do)
@@ -725,7 +736,9 @@ class TestS3Fix10Partida6ca6300(unittest.TestCase):
 
         cas = self._start(ext, "clap", "cancel_after_start", "seq-cas")
         self.assertEqual(cas.playing, 0)
-        ext.peer.now = cas.t_req + fake_ext_actor.EMOTE_START_DELAY_MS + 1.0
+        ext.peer.now = cas.t_req + fake_ext_actor.INV_BUSY_MS + 1.0
+        ext.on_tick(0.05)
+        ext.peer.now = cas.req_tick + fake_ext_actor.EMOTE_START_DELAY_MS + 1.0
         ext.on_tick(0.05)
         self.assertGreater(cas.start_tick, 0.0)
         self.assertEqual(cas.state, "en_curso")
@@ -811,6 +824,111 @@ class TestS3Fix11Partida53bb478(unittest.TestCase):
         ext.on_tick(0.05)
         self.assertGreaterEqual(len(ext.sticky_logs), 1)
         self.assertTrue(any("sticky_finish" in x for x in ext.sticky_logs))
+
+
+class TestS3Fix12PartidaE621238(unittest.TestCase):
+    """fix12: sticky down/come/tauntthink, can_play_false, espera IsProcessing."""
+
+    def test_c_sticky_includes_additive_loopers_not_finites(self):
+        src = X_ACTOR.read_text(encoding="utf-8")
+        fn = src[src.find("bool StickyAdditiveKey("):src.find("int EmoteIdByKey(")]
+        for k in ("clap", "move", "down", "come", "tauntthink"):
+            self.assertIn('key == "%s"' % k, fn)
+        for k in ("nod", "shake", "shrug"):
+            self.assertNotIn('key == "%s"' % k, fn)
+        self.assertIn("DSBX_QA_ACT_STICKY_RETRY_MS = 500.0", src)
+
+    def test_c_can_play_false_diag_and_inv_wait(self):
+        src = X_ACTOR.read_text(encoding="utf-8")
+        self.assertIn('Print("[DSBX_QA] can_play_false', src)
+        self.assertIn("void PrintCanPlayFalse(", src)
+        self.assertIn("InventoryBusy", src)
+        self.assertIn("IsProcessing()", src)
+        self.assertIn("void TickWaitInv(", src)
+        self.assertIn("cmd_action=", src)
+        self.assertIn("proc=", src)
+        self.assertIn("DSBX_QA_ACT_INV_WAIT_MS", src)
+        act = src[src.find("void TickActive("):src.find("void TickCancelling(")]
+        self.assertIn("PrintCanPlayFalse", act)
+        cancel = src[src.find("void TickCancelling("):src.find("void SettleAfterCleanup(")]
+        self.assertIn("m_CleanupTick = now", cancel)
+
+    def test_fake_down_come_tauntthink_get_finish_nod_does_not(self):
+        ext = _ext_with_actors()
+        for key in ("down", "come", "tauntthink"):
+            packed = _pack(
+                {"actor_id": "actor_1", "emote_key": key, "test_case": "normal"},
+                {"start_timeout_ms": 5000.0, "finish_timeout_ms": 15000.0, "sample_step_ms": 250.0},
+            )
+            st, rs, _pl = ext.on_start_op(
+                {"verb": "act_emote_run", "op_id": key + "-1", "qa_fault": None},
+                wire.unpack_payload(packed), packed)
+            self.assertEqual((st, rs), ("done", ""))
+            req = ext.actor_reqs["actor_1"]
+            ext.peer.now = req.t_req + fake_ext_actor.EMOTE_START_DELAY_MS + 1.0
+            ext.on_tick(0.05)
+            self.assertEqual(req.on_finish, 0)
+            ext.peer.now = req.start_tick + 1801.0
+            ext.on_tick(0.05)
+            self.assertEqual(req.on_finish, 1)
+            self.assertTrue(any(key in x for x in ext.sticky_logs))
+            ext.jobs.end_job(key + "-1", "done", "")
+            ext.sticky_logs = []
+        packed = _pack(
+            {"actor_id": "actor_1", "emote_key": "nod", "test_case": "normal"},
+            {"start_timeout_ms": 5000.0, "finish_timeout_ms": 15000.0, "sample_step_ms": 250.0},
+        )
+        st, rs, _pl = ext.on_start_op(
+            {"verb": "act_emote_run", "op_id": "nod-1", "qa_fault": None},
+            wire.unpack_payload(packed), packed)
+        self.assertEqual((st, rs), ("done", ""))
+        nod = ext.actor_reqs["actor_1"]
+        ext.peer.now = nod.t_req + fake_ext_actor.EMOTE_START_DELAY_MS + 1.0
+        ext.on_tick(0.05)
+        ext.peer.now = nod.start_tick + fake_ext_actor.EMOTE_PLAY_MS + 1.0
+        ext.on_tick(0.05)
+        self.assertEqual(nod.on_finish, 1)
+        self.assertFalse(any("key=nod" in x for x in ext.sticky_logs))
+
+    def test_fake_inv_busy_delays_cancel_after_start_and_diag(self):
+        ext = _ext_with_actors()
+        packed = _pack(
+            {"actor_id": "actor_1", "emote_key": "nod", "test_case": "never_starts"},
+            {"start_timeout_ms": 5000.0, "finish_timeout_ms": 15000.0, "sample_step_ms": 250.0,
+             "post_watch_ms": 3000.0},
+        )
+        st, rs, _pl = ext.on_start_op(
+            {"verb": "act_emote_run", "op_id": "ns-1", "qa_fault": None},
+            wire.unpack_payload(packed), packed)
+        self.assertEqual((st, rs), ("done", ""))
+        never = ext.actor_reqs["actor_1"]
+        for i in range(1, 8):
+            ext.peer.now = never.t_req + i * 50.0
+            ext.on_tick(0.05)
+        ext.peer.now = never.t_req + never.start_timeout + 1.0
+        ext.on_tick(0.05)
+        self.assertGreater(never.cancel_tick, 0.0)
+        self.assertGreater(never.cleanup_tick, 0.0)
+        ext.jobs.end_job("ns-1", "done", "")
+        packed2 = _pack(
+            {"actor_id": "actor_1", "emote_key": "clap", "test_case": "cancel_after_start"},
+            {"start_timeout_ms": 5000.0, "finish_timeout_ms": 15000.0, "sample_step_ms": 250.0},
+        )
+        st, rs, _pl = ext.on_start_op(
+            {"verb": "act_emote_run", "op_id": "cas-1", "qa_fault": None},
+            wire.unpack_payload(packed2), packed2)
+        self.assertEqual((st, rs), ("done", ""))
+        cas = ext.actor_reqs["actor_1"]
+        self.assertTrue(cas.wait_inv)
+        ext.peer.now = cas.t_req + 50.0
+        ext.on_tick(0.05)
+        self.assertEqual(cas.start_tick, 0.0)
+        ext.peer.now = cas.t_req + fake_ext_actor.INV_BUSY_MS + 1.0
+        ext.on_tick(0.05)
+        ext.peer.now = cas.req_tick + fake_ext_actor.EMOTE_START_DELAY_MS + 1.0
+        ext.on_tick(0.05)
+        self.assertGreater(cas.start_tick, 0.0)
+        self.assertTrue(any("can_play_false" in x for x in ext.canplay_logs))
 
 
 class TestS3WoodenCrateResetA3(unittest.TestCase):

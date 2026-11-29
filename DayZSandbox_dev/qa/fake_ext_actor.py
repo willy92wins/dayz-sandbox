@@ -92,6 +92,11 @@ WAIT_CLEAR_MS = 2500.0
 STICKY_FINISH_MS = 1800.0
 STICKY_RETRY_MS = 500.0
 STICKY_UNTIL_MS = 8000.0
+INV_WAIT_MS = 2000.0
+INV_BUSY_MS = 400.0
+CANPLAY_DIAG_MS = 1000.0
+STICKY_KEYS = frozenset({"clap", "move", "down", "come", "tauntthink"})
+FINITE_KEYS = frozenset({"nod", "shake", "shrug"})
 
 CHARACTERS = frozenset(
     ["SurvivorM_" + n for n in (
@@ -413,12 +418,19 @@ class Req:
         self.canceled_label = ""
         self.wait_hands = False
         self.wait_clear = False
+        self.wait_inv = False
         self.hold_deadline = 0.0
         self.last_sticky_ms = 0.0
+        self.last_canplay_diag = 0.0
+        self.inv_deadline = 0.0
 
     # ------------------------------------------------------------------ lectura
     def can_play(self):
-        return 0 if self.blocked else 1
+        if self.blocked:
+            return 0
+        if self.ext.inv_busy(self.actor_id):
+            return 0
+        return 1
 
     def row(self, kind, now):
         self.row_seq += 1
@@ -507,7 +519,7 @@ class Req:
             self.pending = 0
         if self.blocked:
             self.blocked = False
-            self.ext.clear_hands(self.actor_id)
+            self.ext.clear_hands(self.actor_id, processing=True)
         self.canceled_label = "agotado" if cause == "timeout" else "cancelado"
         if self.cb_present:
             self.drain_due = now + self.drain_ms
@@ -572,6 +584,15 @@ class Req:
                 return
             self.wait_hands = False
             self.emit("event", now)
+        if self.wait_inv:
+            if ext.inv_busy(self.actor_id) and now < self.inv_deadline:
+                return
+            self.wait_inv = False
+            if self.case != "require_combat":
+                self.req_tick = now
+                self.start_due = now + EMOTE_START_DELAY_MS
+                self.emit("event", now)
+            return
         if self.old_due is not None and now >= self.old_due:
             self.old_due = None
             self.foreign += 1
@@ -600,7 +621,7 @@ class Req:
             # Igual que el motor: un gesto one-shot (p.ej. nod) termina solo; cancel_after_start
             # tambien puede acabar antes del job_stop del runner.
             if self.case in ("normal", "cancel_after_start"):
-                if self.key in ("clap", "move"):
+                if self.key in STICKY_KEYS:
                     self.sticky_due = now + STICKY_FINISH_MS
                 else:
                     self.finish_due = now + EMOTE_PLAY_MS
@@ -610,13 +631,16 @@ class Req:
             self.finish_due = now + EMOTE_PLAY_MS
         if self.sticky_due is not None and now >= self.sticky_due and self.on_finish == 0:
             age = now - self.start_tick
-            ext.sticky_logs.append(
-                "sticky_finish key=%s rel=%s playing=%s fight=0" % (self.key, age, self.playing))
-            self.last_sticky_ms = now
-            self.sticky_due = None
-            if not self.cancel_requested:
-                self.finish_normal(now)
-                self.done_at = now + 100.0
+            if age <= STICKY_UNTIL_MS:
+                ext.sticky_logs.append(
+                    "sticky_finish key=%s rel=%s playing=%s fight=0" % (self.key, age, self.playing))
+                self.last_sticky_ms = now
+                self.sticky_due = now + STICKY_RETRY_MS
+                if not self.cancel_requested:
+                    self.finish_normal(now)
+                    self.done_at = now + 100.0
+            else:
+                self.sticky_due = None
         if self.finish_due is not None and now >= self.finish_due:
             self.finish_due = None
             if self.cancel_requested:
@@ -626,6 +650,12 @@ class Req:
             else:
                 self.finish_normal(now)
                 self.done_at = now + 100.0
+        if self.start_tick <= 0.0 and self.req_tick > 0.0 and not self.cancel_requested and self.can_play() == 0:
+            if self.last_canplay_diag <= 0.0 or now - self.last_canplay_diag >= CANPLAY_DIAG_MS:
+                proc = 1 if ext.inv_busy(self.actor_id) else 0
+                ext.canplay_logs.append(
+                    "can_play_false key=%s case=%s proc=%s" % (self.key, self.case, proc))
+                self.last_canplay_diag = now
         if self.case == "never_starts" and not self.cancel_requested and now >= self.t_req + self.start_timeout:
             self.cancel(now, "timeout")
         if self.interrupt_due is not None and now >= self.interrupt_due:
@@ -693,6 +723,7 @@ class ActorFakeExt(FakeExt):
         self.leftover_never_clears = False
         self.sticky_logs = []
         self.wait_clear_logs = []
+        self.canplay_logs = []
 
     def _clear_last(self, op_id):
         self.last = {
@@ -737,13 +768,22 @@ class ActorFakeExt(FakeExt):
             return None
         return a.get("hands")
 
-    def clear_hands(self, aid):
+    def inv_busy(self, aid):
+        a = self.actors.get(aid)
+        if a is None:
+            return False
+        until = a.get("inv_busy_until", 0.0)
+        return until > 0.0 and self._now() < until
+
+    def clear_hands(self, aid, processing=False):
         """El borrado no es inmediato: el slot sigue ocupado HANDS_CLEAR_DELAY_TICKS ticks."""
         a = self.actors.get(aid)
         if a is None:
             return
         if a.get("hands"):
             a["hands_clear_left"] = HANDS_CLEAR_DELAY_TICKS
+        if processing:
+            a["inv_busy_until"] = self._now() + INV_BUSY_MS
 
     def _advance_hands_clear(self):
         for a in self.actors.values():
@@ -1177,6 +1217,10 @@ class ActorFakeExt(FakeExt):
             req.old_due = now + 500.0
         if leftover_cb:
             req.wait_clear = True
+        if case not in HOLD_CASES and case != "require_combat" and case != "post_stop_watch" and self.inv_busy(aid):
+            req.wait_inv = True
+            req.inv_deadline = now + INV_WAIT_MS
+            req.start_due = None
         if case in HOLD_CASES and not leftover_cb:
             req.wait_hands = True
             req.hold_deadline = now + HOLD_CLEAR_MS

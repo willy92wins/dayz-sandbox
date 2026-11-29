@@ -12,6 +12,8 @@ const float DSBX_QA_ACT_WAIT_CLEAR_MS = 2500.0;
 const float DSBX_QA_ACT_STICKY_FINISH_MS = 1800.0;
 const float DSBX_QA_ACT_STICKY_RETRY_MS = 500.0;
 const float DSBX_QA_ACT_STICKY_UNTIL_MS = 8000.0;
+const float DSBX_QA_ACT_INV_WAIT_MS = 2000.0;
+const float DSBX_QA_ACT_CANPLAY_DIAG_MS = 1000.0;
 
 class DSBX_QA_ActorRec : Managed
 {
@@ -211,6 +213,8 @@ class DSBX_QA_EmoReq : Managed
 	float m_CombatObsTick;
 	float m_HoldDeadlineMs;
 	float m_LastStickyFinishMs;
+	float m_LastCanPlayDiagMs;
+	float m_InvDeadlineMs;
 
 	void DSBX_QA_EmoReq()
 	{
@@ -273,6 +277,8 @@ class DSBX_QA_EmoReq : Managed
 		m_CombatObsTick = 0.0;
 		m_HoldDeadlineMs = 0.0;
 		m_LastStickyFinishMs = 0.0;
+		m_LastCanPlayDiagMs = 0.0;
+		m_InvDeadlineMs = 0.0;
 	}
 }
 
@@ -2270,10 +2276,11 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 
 	// ---------------------------------------------------------------- act_emote_run: tablas y arranque
 
-	// clap/move additive (emoteclasses.c CMD_GESTUREMOD_*): OnFinish no llega solo; FINISH a 1800 ms.
+	// Additive CMD_GESTUREMOD_* que en partida no llaman OnFinish solos (clap/move/down;
+	// come leftover wait_clear; tauntthink misma familia). nod/shake/shrug sí cierran cb_normal.
 	bool StickyAdditiveKey(string key)
 	{
-		return key == "clap" || key == "move";
+		return key == "clap" || key == "move" || key == "down" || key == "come" || key == "tauntthink";
 	}
 
 	int EmoteIdByKey(string key)
@@ -2418,6 +2425,102 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 		}
 		req.m_Heavy = null;
 		req.m_Holding = false;
+		req.m_InvDeadlineMs = NowMs() + DSBX_QA_ACT_INV_WAIT_MS;
+	}
+
+	bool InventoryBusy(PlayerBase ent)
+	{
+		if (!ent)
+		{
+			return false;
+		}
+		DayZPlayerInventory inv = ent.GetDayZPlayerInventory();
+		if (!inv)
+		{
+			return false;
+		}
+		return inv.IsProcessing();
+	}
+
+	bool HandsAndInvReady(PlayerBase ent)
+	{
+		if (!ent)
+		{
+			return false;
+		}
+		if (ent.GetItemInHands() != null)
+		{
+			return false;
+		}
+		return !InventoryBusy(ent);
+	}
+
+	int Bool01(bool v)
+	{
+		if (v)
+		{
+			return 1;
+		}
+		return 0;
+	}
+
+	void PrintCanPlayFalse(DSBX_QA_EmoReq req)
+	{
+		PlayerBase a = req.m_Actor;
+		int cmdA = 0;
+		int cmdM = 0;
+		int thr = 0;
+		int wpn = 0;
+		int act = 0;
+		int raised = 0;
+		int fight = 0;
+		int fall = 0;
+		int proc = 0;
+		int surr = 0;
+		int mapped = 0;
+		int cond = 0;
+		if (a)
+		{
+			cmdA = Bool01(a.GetCommand_Action() != null);
+			cmdM = Bool01(a.GetCommandModifier_Action() != null);
+			if (a.GetThrowing() && a.GetThrowing().IsThrowingModeEnabled())
+			{
+				thr = 1;
+			}
+			if (a.GetWeaponManager() && a.GetWeaponManager().IsRunning())
+			{
+				wpn = 1;
+			}
+			if (a.GetActionManager() && a.GetActionManager().GetRunningAction())
+			{
+				act = 1;
+			}
+			if (a.GetInputController() && a.GetInputController().IsWeaponRaised())
+			{
+				raised = 1;
+			}
+			fight = Bool01(a.IsFighting());
+			fall = Bool01(a.IsFalling());
+			proc = Bool01(InventoryBusy(a));
+			surr = Bool01(a.IsSurrendered());
+			EmoteManager em = a.GetEmoteManager();
+			if (em)
+			{
+				EmoteBase emote;
+				if (em.GetNameEmoteMap().Find(req.m_ExpEmoteId, emote) && emote)
+				{
+					mapped = 1;
+					int callbackId = 0;
+					int stanceMask = 0;
+					bool fullBody = false;
+					if (em.DetermineEmoteData(emote, callbackId, stanceMask, fullBody) && emote.EmoteCondition(stanceMask))
+					{
+						cond = 1;
+					}
+				}
+			}
+		}
+		Print("[DSBX_QA] can_play_false key=" + req.m_EmoteKey + " case=" + req.m_TestCase + " cmd_action=" + cmdA.ToString() + " cmd_mod=" + cmdM.ToString() + " throw=" + thr.ToString() + " wpn_run=" + wpn.ToString() + " act_run=" + act.ToString() + " raised=" + raised.ToString() + " fight=" + fight.ToString() + " fall=" + fall.ToString() + " proc=" + proc.ToString() + " surrender=" + surr.ToString() + " map=" + mapped.ToString() + " cond=" + cond.ToString());
 	}
 
 	void DoEmoteRun(DSBX_QA_Op op, DSBX_QA_Args args, DSBX_QA_Result res)
@@ -2580,6 +2683,13 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 			// Un callback previo (anterior a la petición) que termina durante ella: no se le atribuye nada.
 			em.PlayEmote(EmoteConstants.ID_EMOTE_GREETING);
 		}
+		if (InventoryBusy(ent) && testCase != "require_combat")
+		{
+			req.m_Phase = "wait_inv";
+			req.m_InvDeadlineMs = now + DSBX_QA_ACT_INV_WAIT_MS;
+			m_Jobs.FillStartRead(res.read, op.op_id, "actor:" + actorId);
+			return;
+		}
 		req.m_MaxCbAtReq = EmoteCB.DsbxCbCounter();
 		if (testCase == "require_combat")
 		{
@@ -2692,6 +2802,12 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 			IssueRequest(req, now, false);
 			return;
 		}
+		if (InventoryBusy(req.m_Actor) && req.m_TestCase != "require_combat")
+		{
+			req.m_Phase = "wait_inv";
+			req.m_InvDeadlineMs = now + DSBX_QA_ACT_INV_WAIT_MS;
+			return;
+		}
 		req.m_MaxCbAtReq = EmoteCB.DsbxCbCounter();
 		if (req.m_TestCase == "require_combat")
 		{
@@ -2699,6 +2815,21 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 			return;
 		}
 		IssueRequest(req, now, true);
+	}
+
+	void TickWaitInv(DSBX_QA_EmoReq req, float now)
+	{
+		if (InventoryBusy(req.m_Actor) && now < req.m_InvDeadlineMs)
+		{
+			return;
+		}
+		req.m_MaxCbAtReq = EmoteCB.DsbxCbCounter();
+		if (req.m_TestCase == "require_combat")
+		{
+			req.m_Phase = "wait_combat";
+			return;
+		}
+		IssueRequest(req, now, req.m_TestCase != "stale_callback_isolation");
 	}
 
 	void TickWaitClear(DSBX_QA_EmoReq req, float now)
@@ -3173,6 +3304,14 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 		{
 			return false;
 		}
+		if (InventoryBusy(a) && (req.m_InvDeadlineMs <= 0.0 || NowMs() < req.m_InvDeadlineMs))
+		{
+			return false;
+		}
+		if (req.m_CbInst == 0)
+		{
+			return true;
+		}
 		return em.CanPlayEmote(req.m_ExpEmoteId);
 	}
 
@@ -3218,6 +3357,11 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 		if (req.m_Phase == "wait_hands")
 		{
 			TickWaitHands(req, now);
+			return;
+		}
+		if (req.m_Phase == "wait_inv")
+		{
+			TickWaitInv(req, now);
 			return;
 		}
 		if (req.m_Phase == "wait_combat")
@@ -3282,7 +3426,7 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 			return;
 		}
 		ClearHands(ent);
-		if (ent.GetItemInHands() != null)
+		if (ent.GetItemInHands() != null || (InventoryBusy(ent) && now < req.m_HoldDeadlineMs))
 		{
 			if (now >= req.m_HoldDeadlineMs)
 			{
@@ -3419,6 +3563,15 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 		}
 		if (req.m_StartTick <= 0.0)
 		{
+			EmoteManager emPlay = req.m_Actor.GetEmoteManager();
+			if (emPlay && !emPlay.CanPlayEmote(req.m_ExpEmoteId))
+			{
+				if (req.m_LastCanPlayDiagMs <= 0.0 || now - req.m_LastCanPlayDiagMs >= DSBX_QA_ACT_CANPLAY_DIAG_MS)
+				{
+					PrintCanPlayFalse(req);
+					req.m_LastCanPlayDiagMs = now;
+				}
+			}
 			if (now - req.m_ReqTick >= req.m_StartTimeoutMs)
 			{
 				BeginCancel(req, now, "agotado", "timeout");
@@ -3488,9 +3641,13 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 				}
 				if (now - req.m_CancelReqTick >= 1000.0 + req.m_PostWatchMs)
 				{
-					// La limpieza no llegó a completarse: se aborta la vigilancia (el evaluador lo verá).
-					req.m_Phase = "settled";
-					req.m_SettleTick = now - req.m_PostWatchMs;
+					if (!req.m_CleanupRowDone)
+					{
+						req.m_CleanupTick = now;
+						req.m_CleanupRowDone = true;
+						EmitEmoRow(req, "event", now);
+					}
+					SettleAfterCleanup(req, now);
 				}
 			}
 		}
