@@ -289,17 +289,17 @@ modded class EmoteManager
 
 	void DsbxEndAdditive()
 	{
-		if (m_Callback)
+		if (!m_Callback)
 		{
-			// clap ONETIME: INTERRUPT cierra con OnFinish(false) (p12).
-			// move/down/come/tauntthink: INTERRUPT cierra con pCanceled=true y deja el
-			// comando en un estado que no acepta el siguiente PlayEmote (p12 S3-04/08/05).
-			if (m_CurrentGestureID == EmoteConstants.ID_EMOTE_CLAP)
-			{
-				m_Callback.InternalCommand(DayZPlayerConstants.CMD_ACTIONINT_INTERRUPT);
-			}
-			m_Callback.InternalCommand(DayZPlayerConstants.CMD_ACTIONINT_END);
-			m_Callback.InternalCommand(DayZPlayerConstants.CMD_ACTIONINT_FINISH);
+			return;
+		}
+		// clap ONETIME: INTERRUPT cierra con OnFinish(false) (p12).
+		// Resto ONETIME: END solo, la via normal de vanilla (EndCallbackCommand,
+		// emotemanager.c:848-858). FINISH no existe en estos grafos y, tras END,
+		// deja el cierre a medias (p13 S3-04 move never_finished).
+		if (m_CurrentGestureID == EmoteConstants.ID_EMOTE_CLAP)
+		{
+			m_Callback.InternalCommand(DayZPlayerConstants.CMD_ACTIONINT_INTERRUPT);
 		}
 		EndCallbackCommand();
 	}

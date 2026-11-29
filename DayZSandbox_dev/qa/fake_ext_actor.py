@@ -145,6 +145,28 @@ def _load_catalog():
     return cat
 
 
+def _probe_end_additive_has_finish():
+    """p13: END+FINISH en DsbxEndAdditive deja move en_curso hasta el timeout.
+
+    El fake lee la sonda real para que su default reproduzca el fallo de 2503e55 y deje de
+    reproducirlo en cuanto el FINISH desaparece del cierre. No es una etiqueta del oraculo:
+    es la misma firma que se midio en el servidor (sticky_finish move rel=1800..7800).
+    """
+    override = os.environ.get("DSBX_QA_W_ACTOR", "").strip()
+    path = (Path(override) if override else
+            Path(__file__).resolve().parent / "probe" / "DayZSandbox_QA" / "scripts"
+            / "4_World" / "DSBX_QA_W_Actor.c")
+    try:
+        src = path.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    start = src.find("void DsbxEndAdditive(")
+    end = src.find("override protected void CreateEmoteCallback(", start)
+    if start < 0 or end < 0:
+        return False
+    return "CMD_ACTIONINT_FINISH" in src[start:end]
+
+
 def _inside_obstacle(x, z):
     return OBSTACLE[0] <= x <= OBSTACLE[1] and OBSTACLE[2] <= z <= OBSTACLE[3]
 
@@ -377,6 +399,7 @@ class Req:
         self.t_req = now
         self.step = float(args.get("sample_step_ms", 250.0))
         self.start_timeout = float(args.get("start_timeout_ms", 5000.0))
+        self.finish_timeout = float(args.get("finish_timeout_ms", 15000.0))
         self.post_watch = float(args.get("post_watch_ms", 3000.0))
         self.row_seq = 0
         self.periodic_seq = 0
@@ -410,6 +433,7 @@ class Req:
             self.start_due = None
         self.finish_due = None
         self.sticky_due = None
+        self.stuck_move_timeout_due = None
         self.drain_due = None
         self.cleanup_due = None
         self.late_due = None
@@ -676,8 +700,13 @@ class Req:
                 self.last_sticky_ms = now
                 self.sticky_due = now + STICKY_RETRY_MS
                 if not self.cancel_requested:
+                    if ext.p13_move_end_finish_stuck and self.key == "move":
+                        # p13: END+FINISH no cierra move; sigue en_curso hasta finish_timeout
+                        # y alli cae en cb_canceled (fila agotado -> cancelado).
+                        if self.stuck_move_timeout_due is None:
+                            self.stuck_move_timeout_due = self.start_tick + self.finish_timeout
                     # p12: INTERRUPT en move da OnFinish(true). clap INTERRUPT da cb_normal.
-                    if ext.additive_interrupt_nonclap and self.key != "clap":
+                    elif ext.additive_interrupt_nonclap and self.key != "clap":
                         self.on_finish_canceled(now)
                         ext.graph_poisoned.add(self.actor_id)
                         a = ext.actors.get(self.actor_id)
@@ -688,6 +717,14 @@ class Req:
                         self.done_at = now + 100.0
             else:
                 self.sticky_due = None
+        if (self.stuck_move_timeout_due is not None and self.on_finish == 0
+                and not self.cancel_requested and now >= self.stuck_move_timeout_due):
+            self.stuck_move_timeout_due = None
+            self.state = "agotado"
+            self.emit("event", now)
+            self.canceled_label = "cancelado"
+            self.on_finish_canceled(now)
+            self.done_at = now + 100.0
         if self.finite_due is not None and now >= self.finite_due and self.on_finish == 0:
             age = now - self.start_tick
             if age >= FINITE_FINISH_MS and age <= STICKY_UNTIL_MS:
@@ -810,6 +847,7 @@ class ActorFakeExt(FakeExt):
         self.cleanup_logs = []
         self.job_stop_idle_logs = []
         self.additive_interrupt_nonclap = False
+        self.p13_move_end_finish_stuck = _probe_end_additive_has_finish()
         self.graph_poisoned = set()
 
     def _clear_last(self, op_id):
@@ -1164,6 +1202,8 @@ class ActorFakeExt(FakeExt):
         deleted_actors, deleted_props = len(self.actors), len(self.tracked_props)
         infected = 1 if self.combat is not None else 0
         self.actors.clear()
+        # p13: act_reset recrea el mundo; el grafo envenenado del actor anterior no sobrevive al reset.
+        self.graph_poisoned.clear()
         # Solo las entidades registradas (m_Props). No recorre cargo ni borra self.foreign_objects.
         self.tracked_props.clear()
         self.props_n = 0

@@ -473,9 +473,11 @@ class TestS3Fix5PartidaB7da90b(unittest.TestCase):
         self.assertNotIn('key == "shrug"', fn)
         self.assertIn("EndStickyEmote", src)
         w = (QA_DIR / "probe" / "DayZSandbox_QA" / "scripts" / "4_World" / "DSBX_QA_W_Actor.c").read_text(encoding="utf-8")
+        add = w[w.find("void DsbxEndAdditive("):w.find("override protected void CreateEmoteCallback(")]
         self.assertIn("DsbxEndAdditive", w)
-        self.assertIn("CMD_ACTIONINT_FINISH", w)
-        self.assertIn("EndCallbackCommand", w)
+        self.assertIn("EndCallbackCommand", add)
+        # p13: END+FINISH no cierra move (never_finished); el FINISH sobra tras END.
+        self.assertNotIn("CMD_ACTIONINT_FINISH", add)
 
     def test_fake_clap_finishes_after_sticky_delay(self):
         ext = _ext_with_actors()
@@ -1226,7 +1228,9 @@ class TestS3Fix17P12InterruptPoisonQuiet(unittest.TestCase):
         add = w[w.find("void DsbxEndAdditive("):w.find("override protected void CreateEmoteCallback(")]
         self.assertIn("ID_EMOTE_CLAP", add)
         self.assertIn("CMD_ACTIONINT_INTERRUPT", add)
-        self.assertIn("CMD_ACTIONINT_END", add)
+        self.assertIn("EndCallbackCommand", add)
+        self.assertNotIn("CMD_ACTIONINT_FINISH", add)
+        self.assertIn("if (!m_Callback)", add)
         interrupt_idx = add.find("CMD_ACTIONINT_INTERRUPT")
         clap_idx = add.find("ID_EMOTE_CLAP")
         self.assertLess(clap_idx, interrupt_idx)
@@ -1316,3 +1320,116 @@ class TestS3Fix17P12InterruptPoisonQuiet(unittest.TestCase):
         ti = ncol.index("tick_ms")
         last_tick = job["ncell"][(job["rows_total"] - 1) * n + ti]
         self.assertGreaterEqual(last_tick - req.cleanup_tick, 3000.0)
+
+class TestS3Fix18MoveEndOnly(unittest.TestCase):
+    """p13 S3-04 move: END+FINISH no cierra; la via vanilla es END solo."""
+
+    def _move(self, ext, op_id="move-fix18"):
+        packed = _pack(
+            {"actor_id": "actor_1", "emote_key": "move", "test_case": "normal"},
+            {"start_timeout_ms": 5000.0, "finish_timeout_ms": 15000.0, "sample_step_ms": 250.0},
+        )
+        st, rs, _pl = ext.on_start_op(
+            {"verb": "act_emote_run", "op_id": op_id, "qa_fault": None},
+            wire.unpack_payload(packed), packed)
+        self.assertEqual((st, rs), ("done", ""))
+        req = ext.actor_reqs["actor_1"]
+        ext.peer.now = req.t_req + fake_ext_actor.EMOTE_START_DELAY_MS + 1.0
+        ext.on_tick(0.05)
+        return req
+
+    def test_fake_p13_end_finish_stuck_until_finish_timeout(self):
+        ext = _ext_with_actors()
+        ext.p13_move_end_finish_stuck = True
+        req = self._move(ext)
+        self.assertEqual(req.state, "en_curso")
+        ext.peer.now = req.start_tick + 1801.0
+        ext.on_tick(0.05)
+        self.assertEqual(req.on_finish, 0, "p13: END+FINISH no debe cerrar move")
+        ext.peer.now = req.start_tick + 15001.0
+        ext.on_tick(0.05)
+        self.assertEqual(req.on_finish, 1)
+        self.assertEqual(req.raw_p, 1)
+        self.assertEqual(req.cause, "cb_canceled")
+        self.assertEqual(req.state, "cancelado")
+
+    def test_fake_end_only_move_finishes_cb_normal(self):
+        ext = _ext_with_actors()
+        ext.p13_move_end_finish_stuck = False
+        req = self._move(ext, "move-end-only")
+        ext.peer.now = req.start_tick + 1801.0
+        ext.on_tick(0.05)
+        self.assertEqual(req.on_finish, 1)
+        self.assertEqual(req.raw_p, 0)
+        self.assertEqual(req.cause, "cb_normal")
+        self.assertEqual(req.state, "terminado")
+
+    def test_c_default_fake_flag_matches_probe_fix(self):
+        w = (QA_DIR / "probe" / "DayZSandbox_QA" / "scripts" / "4_World" / "DSBX_QA_W_Actor.c").read_text(
+            encoding="utf-8")
+        add = w[w.find("void DsbxEndAdditive("):w.find("override protected void CreateEmoteCallback(")]
+        self.assertNotIn("CMD_ACTIONINT_FINISH", add)
+        ext = _ext_with_actors()
+        self.assertFalse(ext.p13_move_end_finish_stuck)
+
+class TestS3Fix18S4Isolation(unittest.TestCase):
+    """p13: el positivo sucio no debe envenenar los negativos de S4."""
+
+    def _run(self, clean):
+        calls = []
+        saved = {n: getattr(s3_run, n) for n in
+                 ("step_s4_positive", "step_s4_negatives", "_reset", "_scene", "_need")}
+        class _Out:
+            op_id = "op"
+        s3_run._need = lambda out, what: out
+        s3_run._reset = lambda ctx: (calls.append("reset") or _Out())
+        s3_run._scene = lambda ctx, fx, **kw: (calls.append("scene") or _Out())
+        s3_run.step_s4_positive = lambda ctx, fx: (None, {"clean": clean})
+        s3_run.step_s4_negatives = lambda ctx, fx, tags, faults: calls.append("neg")
+        try:
+            s3_run._step_s4(None, {})
+        finally:
+            for n, f in saved.items():
+                setattr(s3_run, n, f)
+        return calls
+
+    def test_dirty_positive_resets_and_reapplies_scene_before_negatives(self):
+        calls = self._run(False)
+        self.assertEqual(calls, ["reset", "scene", "neg"])
+
+    def test_clean_positive_does_not_reset(self):
+        calls = self._run(True)
+        self.assertEqual(calls, ["neg"])
+
+class TestS3Fix18MiniProbePhases(unittest.TestCase):
+    """T5: S0,S1,S4,S5 es el minimo que deja S3-04/07/08/09 evaluables."""
+
+    def test_s0_s1_s4_s5_runs_in_order(self):
+        calls = []
+        saved = {n: getattr(s3_run, n) for n in
+                 ("step_s0", "step_s1", "step_s2_positive", "step_s2_negatives", "step_s3",
+                  "step_s4_positive", "step_s4_negatives", "_step_s4", "step_s5", "step_s6",
+                  "step_s7", "step_s8", "step_s9")}
+        old = os.environ.get("DSBX_QA_FASES")
+        os.environ["DSBX_QA_FASES"] = "S0,S1,S4,S5"
+        s3_run.step_s0 = lambda ctx: calls.append("S0")
+        s3_run.step_s1 = lambda ctx, fx: calls.append("S1")
+        s3_run.step_s2_positive = lambda ctx, fx: calls.append("S2p")
+        s3_run.step_s2_negatives = lambda ctx, fx: calls.append("S2n")
+        s3_run.step_s3 = lambda ctx, fx: calls.append("S3")
+        s3_run._step_s4 = lambda ctx, fx: calls.append("S4")
+        s3_run.step_s5 = lambda ctx, fx: calls.append("S5")
+        s3_run.step_s6 = lambda ctx, fx: calls.append("S6")
+        s3_run.step_s7 = lambda ctx, fx: calls.append("S7")
+        s3_run.step_s8 = lambda ctx, fx: calls.append("S8")
+        s3_run.step_s9 = lambda ctx: calls.append("S9")
+        try:
+            s3_run._run_main(None, {})
+        finally:
+            for n, f in saved.items():
+                setattr(s3_run, n, f)
+            if old is None:
+                os.environ.pop("DSBX_QA_FASES", None)
+            else:
+                os.environ["DSBX_QA_FASES"] = old
+        self.assertEqual(calls, ["S0", "S1", "S4", "S5"])

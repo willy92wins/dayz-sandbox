@@ -501,17 +501,35 @@ def step_s4_positive(ctx, fx, fault=None):
     # r3: el rechazo de un gesto desconocido lo juzga S3-08 (fila ``unknown_emote`` de step_s4_negatives); aqui seria
     # un arranque act_emote_run que ninguna fila nombra y que nadie lee, asi que no se lanza.
     unknown = None
-    info = {}
+    info = {"clean": True}
     for key in EMOTE_KEYS:
         out = _need(_emote(ctx, key, "normal", fault=(fault if key == "nod" else None)), f"emote {key}")
         _wait_terminal(ctx, out.op_id, 60.0)
         pages, rows, _ = _finish_job(ctx, out)
         _rec(ctx, ("S3-04",), {"kind": "emote", "emote_key": key, "actor_id": "actor_1",
                                "start_op_id": out.op_id, "page_op_ids": pages})
-        if key == "nod":
-            info = {"expected_emote_id": rows[-1]["expected_emote_id"],
-                    "observed_emote_id": rows[-1]["observed_emote_id"]}
+        # p13: move termino en cancelado (o agotado) y dejo el comando sin ligar el siguiente
+        # PlayEmote; down/come/tauntthink quedaron pedido->agotado y cancel_after_start sin stop.
+        if (not rows or rows[-1].get("emote_state") != "terminado"
+                or rows[-1].get("raw_p_canceled_b") != 0):
+            info["clean"] = False
+        if key == "nod" and rows:
+            info["expected_emote_id"] = rows[-1]["expected_emote_id"]
+            info["observed_emote_id"] = rows[-1]["observed_emote_id"]
     return unknown, info
+
+
+def _step_s4(ctx, fx):
+    """S4 positivo -> (si el actor quedo sucio) reset+escena -> S4 negativo.
+
+    p13: move:never_finished dejo cmd_mod/callback vivos y S3-08/S3-09 heredaron
+    pedido->agotado (stop_no_enq). No se fuerza un stop falso: se aisla el actor.
+    """
+    _unknown, info = step_s4_positive(ctx, fx)
+    if not info.get("clean", True):
+        _need(_reset(ctx), "S4 isolation reset")
+        _need(_scene(ctx, fx, props=2, actors=2), "S4 isolation scene")
+    step_s4_negatives(ctx, fx, ALL_CHECK_TAGS, {})
 
 
 def _stop_and_read(ctx, out):
@@ -742,7 +760,7 @@ def _run_main(ctx, fx):
         ("S1", lambda: step_s1(ctx, fx)),
         ("S2", lambda: (step_s2_positive(ctx, fx), step_s2_negatives(ctx, fx))),
         ("S3", lambda: step_s3(ctx, fx)),
-        ("S4", lambda: (step_s4_positive(ctx, fx), step_s4_negatives(ctx, fx, ALL_CHECK_TAGS, {}))),
+        ("S4", lambda: _step_s4(ctx, fx)),
         ("S5", lambda: step_s5(ctx, fx)),
         ("S6", lambda: step_s6(ctx, fx)),
         ("S7", lambda: step_s7(ctx, fx)),
