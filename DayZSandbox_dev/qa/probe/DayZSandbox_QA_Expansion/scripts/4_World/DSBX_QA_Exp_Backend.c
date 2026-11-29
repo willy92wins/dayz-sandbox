@@ -281,5 +281,22 @@ class DSBX_QA_ExpansionBackend : DSBX_QA_ActorBackend
 			em.DsbxEndAdditive();
 		}
 	}
+
+	override void ClearFighting(PlayerBase actor)
+	{
+		eAIBase ai = eAIBase.Cast(actor);
+		if (!ai)
+		{
+			return;
+		}
+		ai.m_eAI_IsFightingFSM = false;
+		eAIGroup g = ai.GetGroup();
+		if (g)
+		{
+			g.ClearWaypoints();
+			eAIFaction passive = new eAIFactionPassive();
+			g.SetFaction(passive);
+		}
+	}
 }
 #endif

@@ -88,6 +88,10 @@ SELF_CLOSE_CASES = frozenset({"never_starts", "interrupt_between_samples", "stal
 HOLD_CASES = frozenset({"never_starts", "cancel_before_start", "interrupt_between_samples"})
 HANDS_CLEAR_DELAY_TICKS = 2
 HOLD_CLEAR_MS = 1000.0
+WAIT_CLEAR_MS = 2500.0
+STICKY_FINISH_MS = 1800.0
+STICKY_RETRY_MS = 500.0
+STICKY_UNTIL_MS = 8000.0
 
 CHARACTERS = frozenset(
     ["SurvivorM_" + n for n in (
@@ -410,6 +414,7 @@ class Req:
         self.wait_hands = False
         self.wait_clear = False
         self.hold_deadline = 0.0
+        self.last_sticky_ms = 0.0
 
     # ------------------------------------------------------------------ lectura
     def can_play(self):
@@ -538,6 +543,12 @@ class Req:
                 self.req_tick = now
                 self.emit("event", now)
         if self.wait_clear:
+            stuck = ext.leftover_never_clears and (now - self.t_req) < WAIT_CLEAR_MS
+            if stuck:
+                return
+            if ext.leftover_never_clears:
+                ext.wait_clear_logs.append(
+                    "wait_clear timeout key=%s cb=1 playing=1" % self.key)
             self.playing = 0
             self.cb_present = 0
             self.wait_clear = False
@@ -590,7 +601,7 @@ class Req:
             # tambien puede acabar antes del job_stop del runner.
             if self.case in ("normal", "cancel_after_start"):
                 if self.key in ("clap", "move"):
-                    self.sticky_due = now + 1800.0
+                    self.sticky_due = now + STICKY_FINISH_MS
                 else:
                     self.finish_due = now + EMOTE_PLAY_MS
         if self.late_due is not None and now >= self.late_due:
@@ -598,6 +609,10 @@ class Req:
             self.bind_callback(now)
             self.finish_due = now + EMOTE_PLAY_MS
         if self.sticky_due is not None and now >= self.sticky_due and self.on_finish == 0:
+            age = now - self.start_tick
+            ext.sticky_logs.append(
+                "sticky_finish key=%s rel=%s playing=%s fight=0" % (self.key, age, self.playing))
+            self.last_sticky_ms = now
             self.sticky_due = None
             if not self.cancel_requested:
                 self.finish_normal(now)
@@ -675,6 +690,9 @@ class ActorFakeExt(FakeExt):
         self._exp_cache = None
         self._flag_path = None
         self._ticks_n = 0
+        self.leftover_never_clears = False
+        self.sticky_logs = []
+        self.wait_clear_logs = []
 
     def _clear_last(self, op_id):
         self.last = {
@@ -1135,10 +1153,12 @@ class ActorFakeExt(FakeExt):
             return ("rejected", "bad_args", wire.empty_payload())
         prev_req = self.actor_reqs.get(aid)
         leftover_cb = prev_req is not None and prev_req.playing and prev_req.on_finish == 0
-        if leftover_cb:
+        if leftover_cb and not self.leftover_never_clears:
             # EndStickyEmote only (FINISH). No ServerRequestEmoteCancel: that juncture
             # would interrupt the next clap after it binds.
             prev_req.finish_normal(now)
+        if case != "require_combat" and self.combat and self.combat.get("actor_id") == aid:
+            self.combat = None
         err = self.jobs.start_job(self, jid, resource, list(E_NCOLS), list(E_SCOLS), 4, 4096, 900000.0, "stop")
         if err:
             return ("rejected", err, wire.empty_payload())

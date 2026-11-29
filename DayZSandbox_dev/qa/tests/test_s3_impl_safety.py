@@ -731,6 +731,88 @@ class TestS3Fix10Partida6ca6300(unittest.TestCase):
         self.assertEqual(cas.state, "en_curso")
 
 
+class TestS3Fix11Partida53bb478(unittest.TestCase):
+    """fix11: wait_clear acotado, sticky_finish reintento, ClearFighting."""
+
+    def test_c_wait_clear_has_hard_timeout(self):
+        src = X_ACTOR.read_text(encoding="utf-8")
+        self.assertIn("DSBX_QA_ACT_WAIT_CLEAR_MS = 2500.0", src)
+        tick = src[src.find("void TickWaitClear("):src.find("int ExpectedCmd(")]
+        self.assertIn("PrintWaitClearTimeout", tick)
+        self.assertIn("ForceClearSticky", tick)
+        self.assertNotIn("ServerRequestEmoteCancel", tick)
+        self.assertIn("wait_clear timeout", src)
+        force = src[src.find("void ForceClearSticky("):src.find("void PrintWaitClearTimeout(")]
+        self.assertIn("EndCallbackCommand", force)
+        self.assertIn("m_bEmoteIsPlaying = false", force)
+        self.assertIn("m_Callback = null", force)
+
+    def test_c_sticky_finish_retries(self):
+        src = X_ACTOR.read_text(encoding="utf-8")
+        self.assertIn("DSBX_QA_ACT_STICKY_RETRY_MS = 500.0", src)
+        self.assertIn("DSBX_QA_ACT_STICKY_UNTIL_MS = 8000.0", src)
+        act = src[src.find("void TickActive("):src.find("void TickCancelling(")]
+        self.assertIn("PrintStickyFinish", act)
+        self.assertIn("m_LastStickyFinishMs", act)
+        self.assertIn("sticky_finish", src)
+
+    def test_c_clear_fighting_after_combat_and_reset(self):
+        wsrc = (QA_DIR / "probe" / "DayZSandbox_QA" / "scripts" / "4_World" / "DSBX_QA_W_Actor.c").read_text(encoding="utf-8")
+        self.assertIn("void ClearFighting(", wsrc)
+        exp = (QA_DIR / "probe" / "DayZSandbox_QA_Expansion" / "scripts" / "4_World" / "DSBX_QA_Exp_Backend.c").read_text(encoding="utf-8")
+        clr = exp[exp.find("override void ClearFighting("):]
+        self.assertIn("m_eAI_IsFightingFSM = false", clr)
+        xsrc = X_ACTOR.read_text(encoding="utf-8")
+        do = xsrc[xsrc.find("void DoEmoteRun("):xsrc.find("bool NeedsStickyWait(")]
+        self.assertIn("ClearFighting", do)
+        rst = xsrc[xsrc.find("void DoReset("):xsrc.find("void StopActorJobs(")]
+        self.assertIn("ClearFighting", rst)
+
+    def test_fake_leftover_never_clears_still_emits_rows(self):
+        ext = _ext_with_actors()
+        ext.leftover_never_clears = True
+        packed = _pack(
+            {"actor_id": "actor_1", "emote_key": "clap", "test_case": "normal"},
+            {"start_timeout_ms": 5000.0, "finish_timeout_ms": 15000.0, "sample_step_ms": 250.0},
+        )
+        st, rs, _pl = ext.on_start_op(
+            {"verb": "act_emote_run", "op_id": "clap-stuck", "qa_fault": None},
+            wire.unpack_payload(packed), packed)
+        self.assertEqual((st, rs), ("done", ""))
+        req = ext.actor_reqs["actor_1"]
+        ext.peer.now = req.t_req + fake_ext_actor.EMOTE_START_DELAY_MS + 1.0
+        ext.on_tick(0.05)
+        self.assertEqual(req.playing, 1)
+        self.assertEqual(req.on_finish, 0)
+        ext.jobs.end_job("clap-stuck", "done", "")
+        packed2 = _pack(
+            {"actor_id": "actor_1", "emote_key": "move", "test_case": "normal"},
+            {"start_timeout_ms": 5000.0, "finish_timeout_ms": 15000.0, "sample_step_ms": 250.0},
+        )
+        st, rs, _pl = ext.on_start_op(
+            {"verb": "act_emote_run", "op_id": "move-after-stuck", "qa_fault": None},
+            wire.unpack_payload(packed2), packed2)
+        self.assertEqual((st, rs), ("done", ""))
+        move = ext.actor_reqs["actor_1"]
+        self.assertTrue(move.wait_clear)
+        self.assertEqual(ext.jobs.jobs_by_id["move-after-stuck"]["rows_total"], 0)
+        ext.peer.now = move.t_req + 2000.0
+        ext.on_tick(0.05)
+        self.assertTrue(move.wait_clear)
+        self.assertEqual(ext.jobs.jobs_by_id["move-after-stuck"]["rows_total"], 0)
+        ext.peer.now = move.t_req + fake_ext_actor.WAIT_CLEAR_MS + 1.0
+        ext.on_tick(0.05)
+        self.assertFalse(move.wait_clear)
+        self.assertGreater(ext.jobs.jobs_by_id["move-after-stuck"]["rows_total"], 0)
+        self.assertTrue(any("wait_clear timeout" in x for x in ext.wait_clear_logs))
+        ext.peer.now = move.t_req + fake_ext_actor.WAIT_CLEAR_MS + fake_ext_actor.EMOTE_START_DELAY_MS + 50.0
+        ext.on_tick(0.05)
+        ext.peer.now = move.start_tick + 1801.0
+        ext.on_tick(0.05)
+        self.assertGreaterEqual(len(ext.sticky_logs), 1)
+        self.assertTrue(any("sticky_finish" in x for x in ext.sticky_logs))
+
+
 class TestS3WoodenCrateResetA3(unittest.TestCase):
     """Auditor VAL-dsbx-m1-s3-smapa-20261129 pto 2: WoodenCrate vacio y reset #10/A3."""
 

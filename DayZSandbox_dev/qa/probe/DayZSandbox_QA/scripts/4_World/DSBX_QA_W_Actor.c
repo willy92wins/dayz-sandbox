@@ -103,6 +103,10 @@ class DSBX_QA_ActorBackend : Managed
 	void EndStickyEmote(PlayerBase actor)
 	{
 	}
+
+	void ClearFighting(PlayerBase actor)
+	{
+	}
 }
 
 class DSBX_QA_ActorRegistry
