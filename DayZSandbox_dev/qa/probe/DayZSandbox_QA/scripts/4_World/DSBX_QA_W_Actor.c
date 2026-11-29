@@ -80,6 +80,20 @@ class DSBX_QA_ActorBackend : Managed
 	{
 		return 0;
 	}
+
+	bool EngageThreat(PlayerBase actor, Object inf)
+	{
+		return false;
+	}
+
+	bool CombatActive(PlayerBase actor, Object inf)
+	{
+		return false;
+	}
+
+	void EndStickyEmote(PlayerBase actor)
+	{
+	}
 }
 
 class DSBX_QA_ActorRegistry
@@ -258,6 +272,14 @@ modded class EmoteManager
 	int DsbxGetCurrentGestureID()
 	{
 		return m_CurrentGestureID;
+	}
+
+	void DsbxEndAdditive()
+	{
+		if (m_Callback)
+		{
+			m_Callback.InternalCommand(DayZPlayerConstants.CMD_ACTIONINT_END);
+		}
 	}
 
 	override protected void CreateEmoteCallback(typename callbacktype, int id, int mask, bool fullbody)

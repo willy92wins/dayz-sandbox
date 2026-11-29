@@ -78,6 +78,9 @@ class DSBX_QA_BehRun : Managed
 	bool m_HasArrival;
 	vector m_LastArrival;
 	bool m_DestArrived;
+	bool m_DestReported;
+	int m_LoopIdx;
+	bool m_LoopReported;
 	bool m_RequireThreat;
 
 	void DSBX_QA_BehRun()
@@ -121,6 +124,9 @@ class DSBX_QA_BehRun : Managed
 		m_HasArrival = false;
 		m_LastArrival = vector.Zero;
 		m_DestArrived = false;
+		m_DestReported = false;
+		m_LoopIdx = 0;
+		m_LoopReported = false;
 		m_RequireThreat = false;
 	}
 }
@@ -484,6 +490,12 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 		return Math.Sqrt(dx * dx + dz * dz);
 	}
 
+	float Dist3P0Y(vector pos, vector xz, vector p0)
+	{
+		vector refp = Vector(xz[0], p0[1], xz[2]);
+		return vector.Distance(pos, refp);
+	}
+
 	float AbsF(float v)
 	{
 		if (v < 0.0)
@@ -738,7 +750,7 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 	{
 		if (index == 0)
 		{
-			return "Land_Chair_1";
+			return "WoodenCrate";
 		}
 		return "Barrel_Green";
 	}
@@ -1197,10 +1209,8 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 			GameInventory inv = ent.GetInventory();
 			if (seedPre)
 			{
-				int seedSlot = InventorySlots.GetSlotIdFromString(DSBX_QA_ACT_SEED_SLOT);
-				if (seedSlot >= 0 && inv.CreateAttachmentEx(DSBX_QA_ACT_SEED_CLASS, seedSlot))
+				if (DressItem(ent, DSBX_QA_ACT_SEED_SLOT, DSBX_QA_ACT_SEED_CLASS))
 				{
-					NoteEffect();
 					seeded = seeded + 1;
 				}
 			}
@@ -1276,22 +1286,28 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 	bool DressItem(PlayerBase ent, string slotName, string itemClass)
 	{
 		int slotId = InventorySlots.GetSlotIdFromString(slotName);
-		if (slotId < 0)
+		if (slotId == InventorySlots.INVALID)
 		{
 			return false;
 		}
 		GameInventory inv = ent.GetInventory();
-		if (!inv.HasAttachmentSlot(slotId))
-		{
-			return false;
-		}
 		NoteEffect();
 		EntityAI made = inv.CreateAttachmentEx(itemClass, slotId);
 		if (!made)
 		{
-			return false;
+			// CreateAttachmentEx falla en eAI para Headgear/Armband (partida b7da90b: failed_item Headgear).
+			vector p = ent.GetPosition();
+			made = EntityAI.Cast(g_Game.CreateObjectEx(itemClass, p, ECE_PLACE_ON_SURFACE | ECE_NOLIFETIME | ECE_NOPERSISTENCY_WORLD));
+			if (!made)
+			{
+				return false;
+			}
+			if (!ent.LocalTakeEntityAsAttachmentEx(made, slotId))
+			{
+				g_Game.ObjectDelete(made);
+				return false;
+			}
 		}
-		// Lectura de vuelta: la prenda tiene que estar en esa ranura con esa clase.
 		EntityAI back = inv.FindAttachment(slotId);
 		if (!back)
 		{
@@ -1632,6 +1648,7 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 		m_InfSeq = m_InfSeq + 1;
 		rec.m_InfId = "inf_" + m_InfSeq;
 		rec.m_Inf = inf;
+		backend.EngageThreat(rec.m_Ent, inf);
 		rec.m_Inf0 = inf.GetPosition();
 		rec.m_ActorHealth0 = ActorHealth(rec);
 		rec.m_InfHealth0 = InfHealth(rec);
@@ -1910,6 +1927,7 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 		run.m_DestIdx = run.m_DestIdx + 1;
 		run.m_DestTick = now;
 		run.m_DestArrived = false;
+		run.m_DestReported = false;
 		backend.ClearWaypoints(run.m_Rec.m_Ent);
 		// ROAM manda cada destino como ONCE con dos marcas: P (posición actual del actor) y M (el destino).
 		backend.AddWaypoint(run.m_Rec.m_Ent, run.m_Rec.m_Ent.GetPosition());
@@ -1961,6 +1979,10 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 		s.Insert(backend.FactionClass(ent));
 		s.Insert(rec.m_InfId);
 		run.m_Seq = run.m_Seq + 1;
+		if (run.m_DestArrived)
+		{
+			run.m_DestReported = true;
+		}
 		return m_Jobs.AppendRow(run.m_JobId, n, s);
 	}
 
@@ -2058,18 +2080,29 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 			}
 			if (run.m_Mode == "LOOP")
 			{
-				vector cur = backend.CurrentWaypoint(ent);
-				if (cur != vector.Zero)
+				if (run.m_Marks.Count() > 0)
 				{
-					run.m_Wp = cur;
+					run.m_Wp = run.m_Marks.Get(run.m_LoopIdx);
 				}
-				if (Dist2(pos, run.m_Wp) < DSBX_QA_ACT_ARRIVE_M)
+				float dMark = Dist3P0Y(pos, run.m_Wp, run.m_P0);
+				if (dMark < DSBX_QA_ACT_ARRIVE_M)
 				{
-					if (!run.m_HasArrival || Dist2(run.m_LastArrival, run.m_Wp) > 0.5)
+					if (!run.m_LoopReported)
 					{
 						run.m_Legs = run.m_Legs + 1;
 						run.m_HasArrival = true;
 						run.m_LastArrival = run.m_Wp;
+						run.m_LoopReported = true;
+						forceRow = true;
+					}
+				}
+				else
+				{
+					if (run.m_LoopReported && run.m_Marks.Count() > 0)
+					{
+						run.m_LoopIdx = (run.m_LoopIdx + 1) % run.m_Marks.Count();
+						run.m_Wp = run.m_Marks.Get(run.m_LoopIdx);
+						run.m_LoopReported = false;
 					}
 				}
 				if (run.m_DtsumMs >= run.m_DurationMs)
@@ -2081,12 +2114,13 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 			{
 				if (run.m_Fault != "roam_stand_still")
 				{
-					if (!run.m_DestArrived && Dist2(pos, run.m_Wp) < DSBX_QA_ACT_ARRIVE_M)
+					if (!run.m_DestArrived && Dist3P0Y(pos, run.m_Wp, run.m_P0) < DSBX_QA_ACT_ARRIVE_M)
 					{
 						run.m_DestArrived = true;
 						run.m_DestReached = run.m_DestReached + 1;
+						forceRow = true;
 					}
-					if (run.m_DestArrived || now - run.m_DestTick >= 90000.0)
+					if ((run.m_DestArrived && run.m_DestReported) || now - run.m_DestTick >= 90000.0)
 					{
 						SendRoamDest(run, now);
 					}
@@ -2123,6 +2157,11 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 					m = m + 1;
 				}
 				backend.SetBehaviour(ent, "LOOP");
+				run.m_LoopIdx = 0;
+				if (run.m_Marks.Count() > 0)
+				{
+					run.m_Wp = run.m_Marks.Get(0);
+				}
 			}
 			if (run.m_Mode == "ROAM")
 			{
@@ -2859,6 +2898,10 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 		{
 			return false;
 		}
+		if (DSBX_QA_ActorRegistry.Get().CombatActive(a, rec.m_Inf))
+		{
+			return true;
+		}
 		if (a.IsFighting())
 		{
 			return true;
@@ -3200,6 +3243,10 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 				BeginCancel(req, now, "agotado", "timeout");
 			}
 			return;
+		}
+		if (req.m_OnFinish == 0 && now - req.m_StartTick >= 1800.0 && req.m_EmoteKey == "clap")
+		{
+			DSBX_QA_ActorRegistry.Get().EndStickyEmote(req.m_Actor);
 		}
 		if (req.m_OnFinish == 0 && now - req.m_StartTick >= req.m_FinishTimeoutMs)
 		{

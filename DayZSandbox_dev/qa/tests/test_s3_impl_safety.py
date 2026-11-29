@@ -351,6 +351,139 @@ class TestS3StepS5NoCrash(unittest.TestCase):
     def test_no_closing_state_still_returns_last_row(self):
         self.assertEqual(self._run_s5(["en_curso", "en_curso"])[0]["emote_state"], "en_curso")
 
+
+class TestS3Fix5PartidaB7da90b(unittest.TestCase):
+    """Repro de la partida b7da90b (S3-01/03/04/05/07/08/11) y el arreglo minimo."""
+
+    def test_attach_ex_fails_headgear_and_armband_like_engine(self):
+        ext = _ext_with_actors()
+        a = {"items": []}
+        self.assertFalse(ext.attach_ex(a, "Headgear", "RadarCap_Black"))
+        self.assertFalse(ext.attach_ex(a, "Armband", "Armband_Red"))
+        self.assertEqual(a["items"], [])
+        self.assertTrue(ext.attach_ex(a, "Body", "HikingJacket_Black"))
+        self.assertEqual(a["items"], [("Body", "HikingJacket_Black")])
+
+    def test_attach_world_recovers_headgear_after_attach_ex_fail(self):
+        ext = _ext_with_actors()
+        a = {"items": []}
+        self.assertFalse(ext.attach_ex(a, "Headgear", "RadarCap_Black"))
+        self.assertTrue(ext.attach_world(a, "Headgear", "RadarCap_Black"))
+        self.assertEqual(a["items"], [("Headgear", "RadarCap_Black")])
+
+    def test_scene_apply_headgear_is_observado_with_seed_via_fallback(self):
+        peer = _StubPeer()
+        jobs = fake_peer.JobMgr(peer)
+        ext = fake_ext_actor.create_ext(peer, jobs)
+        ext.init(peer, jobs)
+        spec = (
+            "Headgear:RadarCap_Black;Body:HikingJacket_Black;Legs:CargoPants_Black;"
+            "Feet:AthleticShoes_Black;Back:AssaultBag_Black"
+        )
+        packed = _pack(
+            {"cap_mode": "normal"}, {"props_n": 2.0, "seed_pre_gear_b": 1.0},
+            ["x_m", "z_m"], ["actor_id", "character", "wardrobe_spec"],
+            [{"actor_id": "actor_1", "character": "SurvivorM_Mirek", "wardrobe_spec": spec,
+              "x_m": 4520.0, "z_m": 10320.0},
+             {"actor_id": "actor_2", "character": "SurvivorF_Eva", "wardrobe_spec": spec,
+              "x_m": 4524.0, "z_m": 10324.0}],
+        )
+        st, rs, pl = ext.on_start_op(
+            {"verb": "act_scene_apply", "op_id": "scene-head", "qa_fault": None},
+            wire.unpack_payload(packed), packed)
+        self.assertEqual((st, rs), ("done", ""))
+        au = wire.unpack_payload(pl)
+        self.assertEqual(au["str"].get("apply_state"), "observado")
+        self.assertEqual(au["str"].get("failed_item"), "")
+        self.assertEqual(au["num"].get("pre_gear_seeded_n"), 2.0)
+        self.assertEqual(au["num"].get("created_props_n"), 2.0)
+        slots1 = {slot for slot, _item in ext.actors["actor_1"]["items"]}
+        self.assertIn("Headgear", slots1)
+
+    def test_c_dressitem_falls_back_to_createobject_and_take(self):
+        src = X_ACTOR.read_text(encoding="utf-8")
+        body = src[src.find("bool DressItem("):src.find("void DoReset(")]
+        self.assertIn("CreateAttachmentEx", body)
+        self.assertIn("CreateObjectEx", body)
+        self.assertIn("LocalTakeEntityAsAttachmentEx", body)
+
+    def test_propclass_and_fixture_use_woodencrate_not_chair(self):
+        src = X_ACTOR.read_text(encoding="utf-8")
+        body = src[src.find("string PropClass("):src.find("vector PropPos(")]
+        self.assertIn('"WoodenCrate"', body)
+        self.assertNotIn("Land_Chair_1", body)
+        fixture = (QA_DIR / "fixtures" / "s3_actors_preset.json").read_text(encoding="utf-8")
+        self.assertIn("WoodenCrate", fixture)
+        self.assertNotIn("Land_Chair_1", fixture)
+        eval_src = (QA_DIR / "s3_eval.py").read_text(encoding="utf-8")
+        self.assertIn('{"WoodenCrate", "Barrel_Green"}', eval_src)
+
+    def test_c_loop_uses_own_idx_and_dist3_p0y(self):
+        src = X_ACTOR.read_text(encoding="utf-8")
+        self.assertIn("float Dist3P0Y(", src)
+        body = src[src.find('if (run.m_Mode == "LOOP")'):src.find('if (run.m_Mode == "ROAM")')]
+        self.assertIn("m_LoopIdx", body)
+        self.assertIn("m_LoopReported", body)
+        self.assertIn("Dist3P0Y", body)
+        self.assertIn("forceRow = true", body)
+
+    def test_c_roam_holds_dest_until_row_after_arrive(self):
+        src = X_ACTOR.read_text(encoding="utf-8")
+        start = src.find('if (run.m_Mode == "ROAM")')
+        self.assertGreater(start, 0)
+        body = src[start:start + 1200]
+        self.assertIn("m_DestReported", body)
+        self.assertIn("Dist3P0Y", body)
+        self.assertIn("SendRoamDest", body)
+        send = src[src.find("void SendRoamDest("):src.find("bool AppendBehRow(")]
+        self.assertIn("m_DestReported = false", send)
+
+    def test_c_clap_ends_additive_after_1800(self):
+        src = X_ACTOR.read_text(encoding="utf-8")
+        self.assertIn('req.m_EmoteKey == "clap"', src)
+        self.assertIn("EndStickyEmote", src)
+        w = (QA_DIR / "probe" / "DayZSandbox_QA" / "scripts" / "4_World" / "DSBX_QA_W_Actor.c").read_text(encoding="utf-8")
+        self.assertIn("DsbxEndAdditive", w)
+        self.assertIn("CMD_ACTIONINT_END", w)
+
+    def test_fake_clap_finishes_after_sticky_delay(self):
+        ext = _ext_with_actors()
+        packed = _pack(
+            {"actor_id": "actor_1", "emote_key": "clap", "test_case": "normal"},
+            {"start_timeout_ms": 5000.0, "finish_timeout_ms": 15000.0, "sample_step_ms": 250.0},
+        )
+        st, rs, _pl = ext.on_start_op(
+            {"verb": "act_emote_run", "op_id": "clap-1", "qa_fault": None},
+            wire.unpack_payload(packed), packed)
+        self.assertEqual((st, rs), ("done", ""))
+        req = ext.actor_reqs["actor_1"]
+        ext.peer.now = req.t_req + fake_ext_actor.EMOTE_START_DELAY_MS + 1.0
+        ext.on_tick(0.05)
+        self.assertEqual(req.state, "en_curso")
+        self.assertEqual(req.on_finish, 0)
+        ext.peer.now = req.start_tick + 500.0
+        ext.on_tick(0.05)
+        self.assertEqual(req.on_finish, 0)
+        ext.peer.now = req.start_tick + 1801.0
+        ext.on_tick(0.05)
+        self.assertEqual(req.on_finish, 1)
+        self.assertEqual(req.state, "terminado")
+
+    def test_runner_cancel_after_start_uses_clap(self):
+        src = (QA_DIR / "s3_run.py").read_text(encoding="utf-8")
+        self.assertIn('cancel_after_key = "clap"', src)
+
+    def test_c_combat_engages_threat_and_reads_target(self):
+        src = X_ACTOR.read_text(encoding="utf-8")
+        combat = src[src.find("void DoCombatStage("):src.find("int CountBuildings(")]
+        self.assertIn("EngageThreat", combat)
+        active = src[src.find("bool ActiveCombatNow("):src.find("void TickWaitHands(")]
+        self.assertIn("CombatActive", active)
+        exp = (QA_DIR / "probe" / "DayZSandbox_QA_Expansion" / "scripts" / "4_World" / "DSBX_QA_Exp_Backend.c").read_text(encoding="utf-8")
+        self.assertIn("AddTarget", exp)
+        self.assertIn("GetTarget()", exp)
+
+
 class TestS3StepS6WaitsForTheFullRoam(unittest.TestCase):
     """S6 de la partida 3 (29-nov): el ROAM real dura 600 s y el runner esperaba 120 s."""
 

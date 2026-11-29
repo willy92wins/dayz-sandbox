@@ -209,5 +209,55 @@ class DSBX_QA_ExpansionBackend : DSBX_QA_ActorBackend
 		}
 		return ai.DsbxGetPendingEmoteID();
 	}
+
+	override bool EngageThreat(PlayerBase actor, Object inf)
+	{
+		eAIBase ai = eAIBase.Cast(actor);
+		if (!ai || !ai.GetGroup() || !inf)
+		{
+			return false;
+		}
+		EntityAI ent = EntityAI.Cast(inf);
+		if (!ent)
+		{
+			return false;
+		}
+		eAITargetInformation info = eAITargetInformation.GetTargetInformation(ent);
+		if (!info)
+		{
+			return false;
+		}
+		ai.GetGroup().AddTarget(ai, info, 120000, true, 1.0);
+		return true;
+	}
+
+	override bool CombatActive(PlayerBase actor, Object inf)
+	{
+		eAIBase ai = eAIBase.Cast(actor);
+		if (!ai || !inf)
+		{
+			return false;
+		}
+		eAITarget t = ai.GetTarget();
+		if (!t)
+		{
+			return false;
+		}
+		EntityAI tgt = t.GetEntity();
+		return tgt && tgt == inf;
+	}
+
+	override void EndStickyEmote(PlayerBase actor)
+	{
+		if (!actor)
+		{
+			return;
+		}
+		EmoteManager em = actor.GetEmoteManager();
+		if (em)
+		{
+			em.DsbxEndAdditive();
+		}
+	}
 }
 #endif

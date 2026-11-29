@@ -386,6 +386,7 @@ class Req:
         if case == "interrupt_between_samples":
             self.start_due = None
         self.finish_due = None
+        self.sticky_due = None
         self.drain_due = None
         self.cleanup_due = None
         self.late_due = None
@@ -566,11 +567,19 @@ class Req:
             # Igual que el motor: un gesto one-shot (p.ej. nod) termina solo; cancel_after_start
             # tambien puede acabar antes del job_stop del runner.
             if self.case in ("normal", "cancel_after_start"):
-                self.finish_due = now + EMOTE_PLAY_MS
+                if self.key == "clap":
+                    self.sticky_due = now + 1800.0
+                else:
+                    self.finish_due = now + EMOTE_PLAY_MS
         if self.late_due is not None and now >= self.late_due:
             self.late_due = None
             self.bind_callback(now)
             self.finish_due = now + EMOTE_PLAY_MS
+        if self.sticky_due is not None and now >= self.sticky_due and self.on_finish == 0:
+            self.sticky_due = None
+            if not self.cancel_requested:
+                self.finish_normal(now)
+                self.done_at = now + 100.0
         if self.finish_due is not None and now >= self.finish_due:
             self.finish_due = None
             if self.cancel_requested:
@@ -703,6 +712,18 @@ class ActorFakeExt(FakeExt):
             if a["hands_clear_left"] <= 0:
                 a["hands"] = None
                 a.pop("hands_clear_left", None)
+
+    def attach_ex(self, actor, slot, item):
+        """CreateAttachmentEx: en eAI Headgear y Armband fallan (RPT/apply parcial b7da90b)."""
+        if slot in ("Headgear", "Armband"):
+            return False
+        actor["items"].append((slot, item))
+        return True
+
+    def attach_world(self, actor, slot, item):
+        """CreateObjectEx + LocalTakeEntityAsAttachmentEx."""
+        actor["items"].append((slot, item))
+        return True
 
     def create_in_hands(self, aid):
         """Replica CreateInHands: null si el slot sigue ocupado (C viejo sin espera)."""
@@ -901,8 +922,8 @@ class ActorFakeExt(FakeExt):
             a = {"x": float(row.get("x_m", 0.0)), "z": float(row.get("z_m", 0.0)), "real_class": "eAI_" + char,
                  "items": list(DEFAULT_GEAR), "hands": None}
             if seed:
-                a["items"].append(("Armband", "Armband_Red"))
-                seeded += 1
+                if self.attach_ex(a, "Armband", "Armband_Red") or self.attach_world(a, "Armband", "Armband_Red"):
+                    seeded += 1
             total += len(a["items"])
             if fault != "extra_default_gear":  # el defecto omite el barrido y deja el equipo previo
                 cleared += len(a["items"])
@@ -911,7 +932,10 @@ class ActorFakeExt(FakeExt):
                 if fail_slot and slot == fail_slot and state == "observado":
                     state, failed = "parcial", f"{aid}:{slot}:{item}"
                     continue
-                a["items"].append((slot, item))
+                if not self.attach_ex(a, slot, item) and not self.attach_world(a, slot, item):
+                    if state == "observado":
+                        state, failed = "parcial", f"{aid}:{slot}:{item}"
+                    continue
             self.actors[aid] = a
             self.last["actors"] += 1
             self.mutations += 1

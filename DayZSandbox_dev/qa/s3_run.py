@@ -570,6 +570,7 @@ def step_s4_negatives(ctx, fx, tags, faults, full=True):
             raise RuntimeError(f"unknown emote: {unknown.status}/{unknown.reason}")
     key = "nod"
     obs = {}
+    cancel_after_key = "clap"
 
     # never_starts: el objeto pesado bloquea las manos; vence start_timeout_ms, la sonda retira la peticion, vigila
     # post_watch_ms desde la limpieza y cierra el trabajo sola en "done". Sin job_stop y sin post_stop_watch: la sonda
@@ -590,7 +591,7 @@ def step_s4_negatives(ctx, fx, tags, faults, full=True):
 
     # cancel_after_start: stop en cuanto hay fila en curso (no esperar a OnFinish ni a un plazo fijo).
     # Si el gesto one-shot ya termino, no se aborta con bad_args: se registra y el oraculo dice missing/fail.
-    out = _need(_emote(ctx, key, "cancel_after_start", fault=faults.get("cancel_after_start")),
+    out = _need(_emote(ctx, cancel_after_key, "cancel_after_start", fault=faults.get("cancel_after_start")),
                 "cancel_after_start")
     playing = _poll_rows(ctx, out.op_id, _playing, 10.0)
     if playing is None:

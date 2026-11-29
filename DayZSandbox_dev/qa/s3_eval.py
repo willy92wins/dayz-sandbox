@@ -3363,7 +3363,7 @@ def _eval_s3_10(fixtures, fixtures_dir):
     actor_list = actors.get("actors") or []
     if len(props) != 2 or len(actor_list) != 2:
         return _fail("S3-10", "actors_preset_counts")
-    if {p.get("class") for p in props} != {"Land_Chair_1", "Barrel_Green"}:
+    if {p.get("class") for p in props} != {"WoodenCrate", "Barrel_Green"}:
         return _fail("S3-10", "props_classes")
     chars = [a.get("character") for a in actor_list]
     if set(chars) != {"SurvivorM_Mirek", "SurvivorF_Eva"}:
