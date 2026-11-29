@@ -408,6 +408,7 @@ class Req:
         self.interrupt_due = None
         self.canceled_label = ""
         self.wait_hands = False
+        self.wait_clear = False
         self.hold_deadline = 0.0
 
     # ------------------------------------------------------------------ lectura
@@ -536,6 +537,16 @@ class Req:
             if ext.combat_cols(self.actor_id, elapsed, now)["fighting"] == 1.0:
                 self.req_tick = now
                 self.emit("event", now)
+        if self.wait_clear:
+            self.playing = 0
+            self.cb_present = 0
+            self.wait_clear = False
+            if self.case in HOLD_CASES:
+                self.wait_hands = True
+                self.hold_deadline = now + HOLD_CLEAR_MS
+                return
+            self.emit("event", now)
+            return
         if self.wait_hands:
             held = ext.hands_item(self.actor_id)
             if held is not None:
@@ -1123,7 +1134,10 @@ class ActorFakeExt(FakeExt):
         if case == "require_combat" and (self.combat is None or self.combat["actor_id"] != aid):
             return ("rejected", "bad_args", wire.empty_payload())
         prev_req = self.actor_reqs.get(aid)
-        if prev_req is not None and prev_req.playing and prev_req.on_finish == 0:
+        leftover_cb = prev_req is not None and prev_req.playing and prev_req.on_finish == 0
+        if leftover_cb:
+            # EndStickyEmote only (FINISH). No ServerRequestEmoteCancel: that juncture
+            # would interrupt the next clap after it binds.
             prev_req.finish_normal(now)
         err = self.jobs.start_job(self, jid, resource, list(E_NCOLS), list(E_SCOLS), 4, 4096, 900000.0, "stop")
         if err:
@@ -1141,13 +1155,15 @@ class ActorFakeExt(FakeExt):
             req.old_cb = self.cb_counter
             req.cb_max = self.cb_counter
             req.old_due = now + 500.0
-        if case in HOLD_CASES:
+        if leftover_cb:
+            req.wait_clear = True
+        if case in HOLD_CASES and not leftover_cb:
             req.wait_hands = True
             req.hold_deadline = now + HOLD_CLEAR_MS
         self.reqs[req.seq] = req
         self.actor_reqs[aid] = req
         self.job_reqs[jid] = req
-        if not req.wait_hands:
+        if not req.wait_hands and not req.wait_clear:
             req.emit("event", now)
         return ("done", "", self.jobs.fill_start_read(jid, resource))
 

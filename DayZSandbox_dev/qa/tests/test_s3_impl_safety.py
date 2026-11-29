@@ -563,7 +563,10 @@ class TestS3Fix7Partida4c7cb29(unittest.TestCase):
         fn = src[src.find("bool StickyAdditiveKey("):src.find("int EmoteIdByKey(")]
         self.assertIn('key == "clap"', fn)
         self.assertIn('key == "move"', fn)
-        self.assertIn("EndStickyEmote(ent)", src[src.find("void DoEmoteRun("):src.find("void IssueRequest(")])
+        do = src[src.find("void DoEmoteRun("):src.find("bool NeedsStickyWait(")]
+        self.assertIn("NeedsStickyWait", do)
+        self.assertIn("ClearStickyLeftover", do)
+        self.assertNotIn("ServerRequestEmoteCancel", do)
 
     def test_fake_move_finishes_after_sticky_delay(self):
         ext = _ext_with_actors()
@@ -649,6 +652,83 @@ class TestS3Fix7Partida4c7cb29(unittest.TestCase):
         ext.peer.now = ext.combat_t0 + 900.0
         ext.on_tick(0.05)
         self.assertGreater(req.req_tick, 0.0)
+
+
+class TestS3Fix10Partida6ca6300(unittest.TestCase):
+    """fix10: no ServerRequestEmoteCancel al arrancar el job; secuencia shrug→clap→hold."""
+
+    def _start(self, ext, key, case, op_id):
+        packed = _pack(
+            {"actor_id": "actor_1", "emote_key": key, "test_case": case},
+            {"start_timeout_ms": 5000.0, "finish_timeout_ms": 15000.0, "sample_step_ms": 250.0},
+        )
+        st, rs, _pl = ext.on_start_op(
+            {"verb": "act_emote_run", "op_id": op_id, "qa_fault": None},
+            wire.unpack_payload(packed), packed)
+        self.assertEqual((st, rs), ("done", ""))
+        return ext.actor_reqs["actor_1"]
+
+    def test_c_doemoterun_does_not_interrupt_before_startjob(self):
+        src = X_ACTOR.read_text(encoding="utf-8")
+        do = src[src.find("void DoEmoteRun("):src.find("bool NeedsStickyWait(")]
+        self.assertNotIn("ServerRequestEmoteCancel", do)
+        self.assertNotIn("m_Callback.Cancel()", do)
+        self.assertNotIn("em.m_Callback || em.m_bEmoteIsPlaying", do)
+        self.assertIn("NeedsStickyWait", do)
+        sticky = src[src.find("void ClearStickyLeftover("):src.find("void ProceedAfterClear(")]
+        self.assertIn("EndStickyEmote", sticky)
+        self.assertNotIn("ServerRequestEmoteCancel", sticky)
+
+    def test_fake_shrug_clap_move_never_starts_cancel_after_start(self):
+        ext = _ext_with_actors()
+        shrug = self._start(ext, "shrug", "normal", "seq-shrug")
+        ext.peer.now = shrug.t_req + fake_ext_actor.EMOTE_START_DELAY_MS + 1.0
+        ext.on_tick(0.05)
+        ext.peer.now = shrug.start_tick + fake_ext_actor.EMOTE_PLAY_MS + 1.0
+        ext.on_tick(0.05)
+        self.assertEqual(shrug.state, "terminado")
+        self.assertEqual(shrug.playing, 0)
+        ext.jobs.end_job("seq-shrug", "done", "")
+
+        clap = self._start(ext, "clap", "normal", "seq-clap")
+        self.assertEqual(clap.playing, 0)
+        ext.peer.now = clap.t_req + fake_ext_actor.EMOTE_START_DELAY_MS + 1.0
+        ext.on_tick(0.05)
+        self.assertEqual(clap.state, "en_curso")
+        ext.peer.now = clap.start_tick + 1801.0
+        ext.on_tick(0.05)
+        self.assertEqual(clap.on_finish, 1)
+        self.assertEqual(clap.state, "terminado")
+        ext.jobs.end_job("seq-clap", "done", "")
+
+        move = self._start(ext, "move", "normal", "seq-move")
+        ext.peer.now = move.t_req + fake_ext_actor.EMOTE_START_DELAY_MS + 1.0
+        ext.on_tick(0.05)
+        ext.peer.now = move.start_tick + 1801.0
+        ext.on_tick(0.05)
+        self.assertEqual(move.on_finish, 1)
+        ext.jobs.end_job("seq-move", "done", "")
+
+        never = self._start(ext, "nod", "never_starts", "seq-never")
+        t0 = never.t_req
+        for i in range(1, 8):
+            ext.peer.now = t0 + i * 50.0
+            ext.on_tick(0.05)
+        self.assertEqual(never.playing, 0)
+        self.assertEqual(never.can_play(), 0)
+        self.assertIsNotNone(ext.hands_item("actor_1"))
+        ext.peer.now = t0 + never.start_timeout + 1.0
+        ext.on_tick(0.05)
+        self.assertGreater(never.cancel_tick, 0.0)
+        self.assertGreater(never.cleanup_tick, 0.0)
+        ext.jobs.end_job("seq-never", "done", "")
+
+        cas = self._start(ext, "clap", "cancel_after_start", "seq-cas")
+        self.assertEqual(cas.playing, 0)
+        ext.peer.now = cas.t_req + fake_ext_actor.EMOTE_START_DELAY_MS + 1.0
+        ext.on_tick(0.05)
+        self.assertGreater(cas.start_tick, 0.0)
+        self.assertEqual(cas.state, "en_curso")
 
 
 class TestS3WoodenCrateResetA3(unittest.TestCase):

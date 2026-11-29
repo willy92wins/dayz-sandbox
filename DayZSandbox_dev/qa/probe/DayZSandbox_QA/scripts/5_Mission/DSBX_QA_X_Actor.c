@@ -2503,16 +2503,6 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 			Fail(res, "no_emote_manager");
 			return;
 		}
-		// Additive leftover (move/clap sin OnFinish) deja m_bEmoteIsPlaying=1 y el job nuevo no arranca.
-		if (em.m_Callback || em.m_bEmoteIsPlaying)
-		{
-			DSBX_QA_ActorRegistry.Get().EndStickyEmote(ent);
-			if (em.m_Callback)
-			{
-				em.m_Callback.Cancel();
-			}
-			em.ServerRequestEmoteCancel();
-		}
 		string err = m_Jobs.StartJob(this, op.op_id, "actor:" + actorId, m_EmoNcol, m_EmoScol, 4, 4096, startTimeoutF + finishTimeoutF + combatWaitF + 60000.0, "stop");
 		if (err != "")
 		{
@@ -2555,6 +2545,16 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 		float now = NowMs();
 		req.m_WaitStartTick = now;
 		m_Reqs.Insert(req);
+		// Leftover additive: FINISH (EndStickyEmote) y un tick. No se pide interrupt
+		// diferido al motor: Update lo aplicaria al callback nuevo y el FINISH a 1800 ms
+		// del clap no llega a OnFinish (emotemanager.c Update + SJ_GESTURE_REQUEST).
+		if (NeedsStickyWait(em))
+		{
+			ClearStickyLeftover(ent, em);
+			req.m_Phase = "wait_clear";
+			m_Jobs.FillStartRead(res.read, op.op_id, "actor:" + actorId);
+			return;
+		}
 		bool hold = testCase == "cancel_before_start" || testCase == "never_starts" || testCase == "interrupt_between_samples";
 		if (hold)
 		{
@@ -2579,6 +2579,69 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 			IssueRequest(req, now, testCase != "stale_callback_isolation");
 		}
 		m_Jobs.FillStartRead(res.read, op.op_id, "actor:" + actorId);
+	}
+
+	bool NeedsStickyWait(EmoteManager em)
+	{
+		if (!em)
+		{
+			return false;
+		}
+		return em.m_Callback != null || em.m_bEmoteIsPlaying;
+	}
+
+	void ClearStickyLeftover(PlayerBase ent, EmoteManager em)
+	{
+		if (!ent || !em || !em.m_Callback)
+		{
+			return;
+		}
+		DSBX_QA_ActorRegistry.Get().EndStickyEmote(ent);
+	}
+
+	void ProceedAfterClear(DSBX_QA_EmoReq req, float now)
+	{
+		bool hold = req.m_TestCase == "cancel_before_start" || req.m_TestCase == "never_starts" || req.m_TestCase == "interrupt_between_samples";
+		if (hold)
+		{
+			ClearHands(req.m_Actor);
+			req.m_Phase = "wait_hands";
+			req.m_HoldDeadlineMs = now + DSBX_QA_ACT_HOLD_CLEAR_MS;
+			return;
+		}
+		if (req.m_TestCase == "stale_callback_isolation")
+		{
+			EmoteManager emStale = req.m_Actor.GetEmoteManager();
+			if (emStale)
+			{
+				emStale.PlayEmote(EmoteConstants.ID_EMOTE_GREETING);
+			}
+			req.m_MaxCbAtReq = EmoteCB.DsbxCbCounter();
+			req.m_Phase = "active";
+			IssueRequest(req, now, false);
+			return;
+		}
+		req.m_MaxCbAtReq = EmoteCB.DsbxCbCounter();
+		if (req.m_TestCase == "require_combat")
+		{
+			req.m_Phase = "wait_combat";
+			return;
+		}
+		IssueRequest(req, now, true);
+	}
+
+	void TickWaitClear(DSBX_QA_EmoReq req, float now)
+	{
+		EmoteManager em = req.m_Actor.GetEmoteManager();
+		if (em && em.m_Callback)
+		{
+			ClearStickyLeftover(req.m_Actor, em);
+		}
+		if (em && (em.m_Callback || em.m_bEmoteIsPlaying))
+		{
+			return;
+		}
+		ProceedAfterClear(req, now);
 	}
 
 	// cmd esperado: lo que EmoteManager decide para ese gesto con la postura actual (no se copia de la fixture).
@@ -3064,6 +3127,11 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 		}
 		if (req.m_Phase == "done")
 		{
+			return;
+		}
+		if (req.m_Phase == "wait_clear")
+		{
+			TickWaitClear(req, now);
 			return;
 		}
 		if (req.m_Phase == "wait_hands")
