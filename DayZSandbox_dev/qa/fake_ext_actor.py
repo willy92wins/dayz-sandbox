@@ -586,7 +586,7 @@ class Req:
                 ext.wait_clear_logs.append(
                     "wait_clear timeout key=%s cb=1 playing=1 cmd_action=0 cmd_mod=%s"
                     % (self.key, cmd_m))
-            ext.release_cmd_mod(self.actor_id)
+            ext.release_cmd_mod(self.actor_id, force=True)
             self.playing = 0
             self.cb_present = 0
             self.wait_clear = False
@@ -711,15 +711,19 @@ class Req:
             self.cleanup_due = None
             self.cleanup(now)
         if self.cancel_requested and not self.cleanup_row_done:
-            ext.release_cmd_mod(self.actor_id)
+            ext.release_cmd_mod(self.actor_id, force=True)
             if not self.cb_present and self._cleanup_ready():
                 self.cleanup_tick = self.cancel_tick
                 self.cleanup_row_done = True
                 self.emit("event", now)
             elif now - self.cancel_tick >= 1000.0 + self.post_watch:
+                cmd_m = 1 if ext.cmd_mod(self.actor_id) else 0
                 ext.cleanup_logs.append(
                     "cleanup key=%s cmd_action=0 cmd_mod=%s"
-                    % (self.key, 1 if ext.cmd_mod(self.actor_id) else 0))
+                    % (self.key, cmd_m))
+                if cmd_m:
+                    self.cause = "cmd_mod_stuck"
+                    ext.cleanup_logs.append("cmd_mod_stuck key=%s cmd_mod=1" % self.key)
                 if self._cleanup_ready():
                     self.cleanup_tick = now
                 self.cleanup_row_done = True
@@ -778,12 +782,14 @@ class ActorFakeExt(FakeExt):
         self._ticks_n = 0
         self.leftover_never_clears = False
         self.leftover_cmd_mod_never_clears = False
+        self.leftover_cmd_mod_delete_fails = False
         self.finite_never_finishes = False
         self.sticky_logs = []
         self.finite_logs = []
         self.wait_clear_logs = []
         self.canplay_logs = []
         self.cleanup_logs = []
+        self.job_stop_idle_logs = []
 
     def _clear_last(self, op_id):
         self.last = {
@@ -841,8 +847,12 @@ class ActorFakeExt(FakeExt):
             return False
         return bool(a.get("cmd_mod"))
 
-    def release_cmd_mod(self, aid):
-        if self.leftover_cmd_mod_never_clears:
+    def release_cmd_mod(self, aid, force=False):
+        # leftover_cmd_mod_never_clears: FINISH/END/Cancel no sueltan (clap ONETIME).
+        # force=True = DeleteCommandModifier_Action.
+        if self.leftover_cmd_mod_delete_fails:
+            return
+        if self.leftover_cmd_mod_never_clears and not force:
             return
         a = self.actors.get(aid)
         if a is None:
@@ -1372,8 +1382,12 @@ class ActorFakeExt(FakeExt):
         req = self.job_reqs.get(job_id)
         if req is None or job_id != req.job:
             return
-        # parada o fallo: la limpieza de seguridad corre siempre (retira la peticion y el objeto pesado)
-        if state in ("stopped", "failed", "expired") and not req.cancel_requested:
+        # parada o fallo: no re-cancela un job ya parado/limpiado (S3-08 cancel_in_stopped_job).
+        if state in ("stopped", "failed", "expired"):
+            if req.cancel_requested or req.cleanup_row_done or req.cleanup_tick > 0.0:
+                self.job_stop_idle_logs.append(
+                    "job_stop_already_idle key=%s case=%s" % (req.key, req.case))
+                return
             req.cancel(self._now(), "stop")
 
     def on_rpc(self, rpc_type, payload):

@@ -2755,9 +2755,15 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 		{
 			return;
 		}
-		cmd.InternalCommand(DayZPlayerConstants.CMD_ACTIONINT_FINISH);
+		// clap (CMD_GESTUREMOD_CLAP, TYPE_MOD_GESTURE_ONETIME) no tiene FINISH en el grafo
+		// (dayzplayer.c: CMD_ACTIONINT_FINISH = secondary ending, not all actions).
+		// Vanilla: InterruptCallbackCommand usa INTERRUPT; Human.DeleteCommandModifier_Action
+		// (human.c) fuerza el retiro del modificador si END/Cancel no lo sueltan.
+		cmd.InternalCommand(DayZPlayerConstants.CMD_ACTIONINT_INTERRUPT);
 		cmd.InternalCommand(DayZPlayerConstants.CMD_ACTIONINT_END);
+		cmd.InternalCommand(DayZPlayerConstants.CMD_ACTIONINT_FINISH);
 		cmd.Cancel();
+		ent.DeleteCommandModifier_Action(cmd);
 	}
 
 	bool NeedsStickyWait(PlayerBase ent, EmoteManager em)
@@ -2791,8 +2797,9 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 		ClearStickyLeftover(ent, em);
 		if (em.m_Callback)
 		{
-			em.m_Callback.InternalCommand(DayZPlayerConstants.CMD_ACTIONINT_FINISH);
+			em.InterruptCallbackCommand();
 			em.EndCallbackCommand();
+			em.m_Callback.Cancel();
 		}
 		em.OnEmoteEnd();
 		em.m_bEmoteIsPlaying = false;
@@ -2832,6 +2839,10 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 			cmdM = Bool01(req.m_Actor.GetCommandModifier_Action() != null);
 		}
 		Print("[DSBX_QA] cleanup key=" + req.m_EmoteKey + " cmd_action=" + cmdA.ToString() + " cmd_mod=" + cmdM.ToString());
+		if (cmdM == 1)
+		{
+			Print("[DSBX_QA] cmd_mod_stuck key=" + req.m_EmoteKey + " cmd_action=" + cmdA.ToString() + " cmd_mod=1");
+		}
 	}
 
 	void PrintFiniteFinish(DSBX_QA_EmoReq req, EmoteManager em, float now)
@@ -3774,7 +3785,12 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 					if (!req.m_CleanupRowDone)
 					{
 						// cleanup_tick solo con manos vacías, inv libre y cmd_mod muerto.
+						ForceClearSticky(req.m_Actor, em2);
 						PrintCleanupDiag(req);
+						if (CommandModifierAlive(req.m_Actor))
+						{
+							req.m_EndCause = "cmd_mod_stuck";
+						}
 						if (req.m_Actor && req.m_Actor.GetItemInHands() == null && !InventoryBusy(req.m_Actor) && !CommandModifierAlive(req.m_Actor))
 						{
 							req.m_CleanupTick = now;
@@ -3855,6 +3871,7 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 			{
 				em.m_Callback.Cancel();
 			}
+			ForceClearSticky(req.m_Actor, em);
 			ReleaseCommandModifier(req.m_Actor);
 		}
 		req.m_Phase = "done";
@@ -3892,6 +3909,11 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 		{
 			// job_stop: el gesto pendiente o en curso se cancela; las filas siguientes quedan retenidas en el actor
 			// (nunca se escribe en el trabajo detenido) para el trabajo post_stop_watch.
+			if (req.m_CancelRequested == 1 || req.m_Phase == "cancelling" || req.m_Phase == "settled" || req.m_Phase == "done")
+			{
+				Print("[DSBX_QA] job_stop_already_idle key=" + req.m_EmoteKey + " case=" + req.m_TestCase + " phase=" + req.m_Phase);
+				return;
+			}
 			if (req.m_Phase == "active" || req.m_Phase == "wait_combat")
 			{
 				if (req.m_ReqTick > 0.0)

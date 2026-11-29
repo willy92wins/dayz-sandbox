@@ -291,7 +291,9 @@ modded class EmoteManager
 	{
 		if (m_Callback)
 		{
-			// FINISH cierra el bucle additive con OnFinish(false); END solo para el blend (dayzplayer.c).
+			// INTERRUPT: blend inmediato (emotemanager.c InterruptCallbackCommand).
+			// FINISH no existe en clap ONETIME (CMD_GESTUREMOD_CLAP).
+			m_Callback.InternalCommand(DayZPlayerConstants.CMD_ACTIONINT_INTERRUPT);
 			m_Callback.InternalCommand(DayZPlayerConstants.CMD_ACTIONINT_FINISH);
 		}
 		EndCallbackCommand();

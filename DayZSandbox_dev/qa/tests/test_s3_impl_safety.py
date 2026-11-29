@@ -996,14 +996,14 @@ class TestS3Fix14CmdModAndFinite(unittest.TestCase):
             ext.peer.now = never.t_req + i * 50.0
             ext.on_tick(0.05)
         ext.actors["actor_1"]["cmd_mod"] = 1
-        ext.leftover_cmd_mod_never_clears = True
+        ext.leftover_cmd_mod_delete_fails = True
         ext.peer.now = never.t_req + never.start_timeout + 1.0
         ext.on_tick(0.05)
         self.assertGreater(never.cancel_tick, 0.0)
         ext.peer.now = never.cancel_tick + fake_ext_actor.INV_BUSY_MS + 1.0
         ext.on_tick(0.05)
         self.assertEqual(never.cleanup_tick, 0.0)
-        ext.leftover_cmd_mod_never_clears = False
+        ext.leftover_cmd_mod_delete_fails = False
         ext.peer.now = never.cancel_tick + 1001.0
         ext.on_tick(0.05)
         self.assertEqual(ext.cmd_mod("actor_1"), False)
@@ -1034,6 +1034,89 @@ class TestS3Fix14CmdModAndFinite(unittest.TestCase):
         self.assertTrue(any("finite_finish" in x and "key=shrug" in x for x in ext.finite_logs))
         self.assertTrue(all("rel=" in x and float(x.split("rel=")[1].split()[0]) >= 4000.0
                             for x in ext.finite_logs))
+
+
+class TestS3Fix16ClapCmdModAndHarness(unittest.TestCase):
+    """fix16: clap ONETIME (FINISH no basta) + job_stop en job ya parado + cierre forzado del arnes."""
+
+    def test_c_delete_command_modifier_and_interrupt(self):
+        src = X_ACTOR.read_text(encoding="utf-8")
+        rel = src[src.find("void ReleaseCommandModifier("):src.find("bool NeedsStickyWait(")]
+        self.assertIn("DeleteCommandModifier_Action", rel)
+        self.assertIn("CMD_ACTIONINT_INTERRUPT", rel)
+        force = src[src.find("void ForceClearSticky("):src.find("void PrintWaitClearTimeout(")]
+        self.assertIn("InterruptCallbackCommand", force)
+        self.assertIn("ReleaseCommandModifier", force)
+        self.assertIn("cmd_mod_stuck", src)
+        self.assertIn("job_stop_already_idle", src)
+        w = (QA_DIR / "probe" / "DayZSandbox_QA" / "scripts" / "4_World" / "DSBX_QA_W_Actor.c").read_text(encoding="utf-8")
+        add = w[w.find("void DsbxEndAdditive("):w.find("override protected void CreateEmoteCallback(")]
+        self.assertIn("CMD_ACTIONINT_INTERRUPT", add)
+
+    def test_fake_clap_finish_does_not_clear_until_delete(self):
+        ext = _ext_with_actors()
+        packed = _pack(
+            {"actor_id": "actor_1", "emote_key": "clap", "test_case": "never_starts"},
+            {"start_timeout_ms": 5000.0, "finish_timeout_ms": 15000.0, "sample_step_ms": 250.0,
+             "post_watch_ms": 3000.0},
+        )
+        st, rs, _pl = ext.on_start_op(
+            {"verb": "act_emote_run", "op_id": "clap-mod", "qa_fault": None},
+            wire.unpack_payload(packed), packed)
+        self.assertEqual((st, rs), ("done", ""))
+        never = ext.actor_reqs["actor_1"]
+        for i in range(1, 8):
+            ext.peer.now = never.t_req + i * 50.0
+            ext.on_tick(0.05)
+        ext.actors["actor_1"]["cmd_mod"] = 1
+        ext.leftover_cmd_mod_never_clears = True
+        ext.release_cmd_mod("actor_1", force=False)
+        self.assertEqual(ext.cmd_mod("actor_1"), True)
+        ext.peer.now = never.t_req + never.start_timeout + 1.0
+        ext.on_tick(0.05)
+        self.assertGreater(never.cancel_tick, 0.0)
+        ext.peer.now = never.cancel_tick + 500.0
+        ext.on_tick(0.05)
+        self.assertEqual(never.cleanup_tick, 0.0)
+        ext.leftover_cmd_mod_never_clears = False
+        ext.release_cmd_mod("actor_1", force=True)
+        ext.peer.now = never.cancel_tick + 1001.0
+        ext.on_tick(0.05)
+        self.assertEqual(ext.cmd_mod("actor_1"), False)
+        self.assertGreater(never.cleanup_tick, 0.0)
+
+    def test_fake_job_stop_on_already_idle_is_diagnosed(self):
+        ext = _ext_with_actors()
+        packed = _pack(
+            {"actor_id": "actor_1", "emote_key": "nod", "test_case": "never_starts"},
+            {"start_timeout_ms": 500.0, "finish_timeout_ms": 15000.0, "sample_step_ms": 250.0,
+             "post_watch_ms": 100.0},
+        )
+        st, rs, _pl = ext.on_start_op(
+            {"verb": "act_emote_run", "op_id": "idle-stop", "qa_fault": None},
+            wire.unpack_payload(packed), packed)
+        self.assertEqual((st, rs), ("done", ""))
+        req = ext.actor_reqs["actor_1"]
+        ext.peer.now = req.t_req + 501.0
+        ext.on_tick(0.05)
+        self.assertGreater(req.cancel_tick, 0.0)
+        ext.peer.now = req.cancel_tick + 1001.0 + req.post_watch
+        ext.on_tick(0.05)
+        self.assertTrue(req.cleanup_row_done)
+        before = req.cancel_tick
+        ext.on_job_end("idle-stop", "stopped", "")
+        self.assertEqual(req.cancel_tick, before)
+        self.assertTrue(any("job_stop_already_idle" in x for x in ext.job_stop_idle_logs))
+
+    def test_ps1_forced_close_string(self):
+        root = QA_DIR.parents[1]
+        ps1 = (root / "_encargo" / "fix16" / "run_s3_partida_portatil.ps1").read_text(encoding="utf-8")
+        self.assertIn("cierre_forzado_pid=", ps1)
+        self.assertIn("motivo=sin_respuesta_wm_close", ps1)
+        self.assertIn("espera_s=", ps1)
+        self.assertIn("Stop-Process -Id", ps1)
+        self.assertIn("DayZDiag_x64", ps1)
+        self.assertIn("CloseMainWindow", ps1)
 
 
 class TestS3WoodenCrateResetA3(unittest.TestCase):
