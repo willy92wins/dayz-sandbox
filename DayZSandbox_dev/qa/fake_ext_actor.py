@@ -378,7 +378,9 @@ class Req:
         self.pending = self.eid
         self.post_cb = 0
         self.foreign = 0
-        self.req_tick = now
+        # require_combat: como la sonda (TickWaitCombat) la peticion solo sale cuando el combate vigente esta acreditado
+        # (FSM de combate activo); hasta entonces req_tick_ms = 0 (partida da90e8c: FSM ~0.8 s tras AddTarget).
+        self.req_tick = 0.0 if case == "require_combat" else now
         self.start_tick = 0.0
         self.cancel_tick = 0.0
         self.end_tick = 0.0
@@ -529,6 +531,11 @@ class Req:
     # ------------------------------------------------------------------ avance
     def tick(self, now):
         ext = self.ext
+        if self.case == "require_combat" and self.req_tick == 0.0 and self.state == "pedido":
+            elapsed = (now - ext.combat_t0) / 1000.0 if ext.combat else 0.0
+            if ext.combat_cols(self.actor_id, elapsed, now)["fighting"] == 1.0:
+                self.req_tick = now
+                self.emit("event", now)
         if self.wait_hands:
             held = ext.hands_item(self.actor_id)
             if held is not None:
@@ -605,7 +612,7 @@ class Req:
         if self.cleanup_due is not None and now >= self.cleanup_due:
             self.cleanup_due = None
             self.cleanup(now)
-        if self.case == "require_combat" and self.state == "pedido" and now >= self.t_req + 300.0:
+        if self.case == "require_combat" and self.state == "pedido" and self.req_tick > 0.0 and now >= self.req_tick + 300.0:
             self.state = "rechazado"
             self.emit("event", now)
             self.done_at = now + 1000.0
