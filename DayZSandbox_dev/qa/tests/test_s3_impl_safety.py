@@ -731,6 +731,9 @@ class TestS3Fix10Partida6ca6300(unittest.TestCase):
         ext.peer.now = t0 + never.start_timeout + 1.0
         ext.on_tick(0.05)
         self.assertGreater(never.cancel_tick, 0.0)
+        ext.peer.now = never.cancel_tick + fake_ext_actor.INV_BUSY_MS + 1.0
+        ext.on_tick(0.05)
+        ext.on_tick(0.05)
         self.assertGreater(never.cleanup_tick, 0.0)
         ext.jobs.end_job("seq-never", "done", "")
 
@@ -908,8 +911,12 @@ class TestS3Fix12PartidaE621238(unittest.TestCase):
         ext.peer.now = never.t_req + never.start_timeout + 1.0
         ext.on_tick(0.05)
         self.assertGreater(never.cancel_tick, 0.0)
+        ext.peer.now = never.cancel_tick + fake_ext_actor.INV_BUSY_MS + 1.0
+        ext.on_tick(0.05)
+        ext.on_tick(0.05)
         self.assertGreater(never.cleanup_tick, 0.0)
         ext.jobs.end_job("ns-1", "done", "")
+        ext.actors["actor_1"]["inv_busy_until"] = ext.peer.now + fake_ext_actor.INV_BUSY_MS
         packed2 = _pack(
             {"actor_id": "actor_1", "emote_key": "clap", "test_case": "cancel_after_start"},
             {"start_timeout_ms": 5000.0, "finish_timeout_ms": 15000.0, "sample_step_ms": 250.0},
@@ -929,6 +936,88 @@ class TestS3Fix12PartidaE621238(unittest.TestCase):
         ext.on_tick(0.05)
         self.assertGreater(cas.start_tick, 0.0)
         self.assertTrue(any("can_play_false" in x for x in ext.canplay_logs))
+
+
+class TestS3Fix14CmdModAndFinite(unittest.TestCase):
+    """fix14: cmd_mod colgado y FINISH de gestos finitos sin OnFinish."""
+
+    def test_c_force_clear_releases_command_modifier(self):
+        src = X_ACTOR.read_text(encoding="utf-8")
+        self.assertIn("void ReleaseCommandModifier(", src)
+        self.assertIn("GetCommandModifier_Action()", src)
+        self.assertIn("CMD_ACTIONINT_FINISH", src)
+        force = src[src.find("void ForceClearSticky("):src.find("void PrintWaitClearTimeout(")]
+        self.assertIn("ReleaseCommandModifier", force)
+        clean = src[src.find("bool CleanupConditions("):src.find("void TickEmote(")]
+        self.assertIn("CommandModifierAlive", clean)
+        cancel = src[src.find("void TickCancelling("):src.find("void SettleAfterCleanup(")]
+        self.assertIn("ReleaseCommandModifier", cancel)
+        self.assertIn("PrintCleanupDiag", cancel)
+        self.assertIn("cmd_mod", src[src.find("void PrintWaitClearTimeout("):src.find("void PrintStickyFinish(")])
+
+    def test_c_finite_finish_after_4000_not_before(self):
+        src = X_ACTOR.read_text(encoding="utf-8")
+        self.assertIn("DSBX_QA_ACT_FINITE_FINISH_MS = 4000.0", src)
+        self.assertIn("finite_finish", src)
+        act = src[src.find("void TickActive("):src.find("void TickCancelling(")]
+        self.assertIn("PrintFiniteFinish", act)
+        self.assertIn("DSBX_QA_ACT_FINITE_FINISH_MS", act)
+        self.assertNotIn("key == \"shrug\"", src[src.find("bool StickyAdditiveKey("):src.find("int EmoteIdByKey(")])
+
+    def test_fake_cmd_mod_blocks_cleanup_until_release(self):
+        ext = _ext_with_actors()
+        packed = _pack(
+            {"actor_id": "actor_1", "emote_key": "nod", "test_case": "never_starts"},
+            {"start_timeout_ms": 5000.0, "finish_timeout_ms": 15000.0, "sample_step_ms": 250.0,
+             "post_watch_ms": 3000.0},
+        )
+        st, rs, _pl = ext.on_start_op(
+            {"verb": "act_emote_run", "op_id": "ns-cmd", "qa_fault": None},
+            wire.unpack_payload(packed), packed)
+        self.assertEqual((st, rs), ("done", ""))
+        never = ext.actor_reqs["actor_1"]
+        for i in range(1, 8):
+            ext.peer.now = never.t_req + i * 50.0
+            ext.on_tick(0.05)
+        ext.actors["actor_1"]["cmd_mod"] = 1
+        ext.leftover_cmd_mod_never_clears = True
+        ext.peer.now = never.t_req + never.start_timeout + 1.0
+        ext.on_tick(0.05)
+        self.assertGreater(never.cancel_tick, 0.0)
+        ext.peer.now = never.cancel_tick + fake_ext_actor.INV_BUSY_MS + 1.0
+        ext.on_tick(0.05)
+        self.assertEqual(never.cleanup_tick, 0.0)
+        ext.leftover_cmd_mod_never_clears = False
+        ext.peer.now = never.cancel_tick + 1001.0
+        ext.on_tick(0.05)
+        self.assertEqual(ext.cmd_mod("actor_1"), False)
+        self.assertGreater(never.cleanup_tick, 0.0)
+
+    def test_fake_finite_finish_at_4000_not_before(self):
+        ext = _ext_with_actors()
+        ext.finite_never_finishes = True
+        packed = _pack(
+            {"actor_id": "actor_1", "emote_key": "shrug", "test_case": "normal"},
+            {"start_timeout_ms": 5000.0, "finish_timeout_ms": 15000.0, "sample_step_ms": 250.0},
+        )
+        st, rs, _pl = ext.on_start_op(
+            {"verb": "act_emote_run", "op_id": "shrug-fin", "qa_fault": None},
+            wire.unpack_payload(packed), packed)
+        self.assertEqual((st, rs), ("done", ""))
+        req = ext.actor_reqs["actor_1"]
+        ext.peer.now = req.t_req + fake_ext_actor.EMOTE_START_DELAY_MS + 1.0
+        ext.on_tick(0.05)
+        self.assertGreater(req.start_tick, 0.0)
+        ext.peer.now = req.start_tick + 3999.0
+        ext.on_tick(0.05)
+        self.assertEqual(req.on_finish, 0)
+        self.assertEqual(ext.finite_logs, [])
+        ext.peer.now = req.start_tick + 4001.0
+        ext.on_tick(0.05)
+        self.assertEqual(req.on_finish, 1)
+        self.assertTrue(any("finite_finish" in x and "key=shrug" in x for x in ext.finite_logs))
+        self.assertTrue(all("rel=" in x and float(x.split("rel=")[1].split()[0]) >= 4000.0
+                            for x in ext.finite_logs))
 
 
 class TestS3WoodenCrateResetA3(unittest.TestCase):

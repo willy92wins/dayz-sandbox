@@ -97,6 +97,7 @@ INV_BUSY_MS = 400.0
 CANPLAY_DIAG_MS = 1000.0
 STICKY_KEYS = frozenset({"clap", "move", "down", "come", "tauntthink"})
 FINITE_KEYS = frozenset({"nod", "shake", "shrug"})
+FINITE_FINISH_MS = 4000.0
 
 CHARACTERS = frozenset(
     ["SurvivorM_" + n for n in (
@@ -421,16 +422,32 @@ class Req:
         self.wait_inv = False
         self.hold_deadline = 0.0
         self.last_sticky_ms = 0.0
+        self.last_finite_ms = 0.0
         self.last_canplay_diag = 0.0
         self.inv_deadline = 0.0
+        self.finite_due = None
+        self.cleanup_row_done = False
 
     # ------------------------------------------------------------------ lectura
     def can_play(self):
         if self.blocked:
             return 0
+        if self.ext.hands_item(self.actor_id) is not None:
+            return 0
         if self.ext.inv_busy(self.actor_id):
             return 0
+        if self.ext.cmd_mod(self.actor_id):
+            return 0
         return 1
+
+    def _cleanup_ready(self):
+        if self.ext.hands_item(self.actor_id) is not None:
+            return False
+        if self.ext.inv_busy(self.actor_id):
+            return False
+        if self.ext.cmd_mod(self.actor_id):
+            return False
+        return True
 
     def row(self, kind, now):
         self.row_seq += 1
@@ -448,7 +465,7 @@ class Req:
             self.row_seq, p_seq, ext.peer.frame, _r3(now), _r3(now - self.t_req), self.seq,
             self.cb, self.cb_max, self.eid, self.obs_id,
             self.cmd, self.anim_cmd, self.anim_state, self.on_finish,
-            raw, self.cancel_requested, 0, 0 if self.blocked else 1,
+            raw, self.cancel_requested, 0, 0 if self.ext.hands_item(self.actor_id) is not None else 1,
             self.can_play(), self.playing, self.cb_present, self.pending,
             self.post_cb, self.foreign, _r3(self.req_tick), _r3(self.start_tick),
             _r3(self.cancel_tick), _r3(self.end_tick), _r3(self.cleanup_tick), comb["fighting"],
@@ -519,6 +536,7 @@ class Req:
             self.pending = 0
         if self.blocked:
             self.blocked = False
+        if self.ext.hands_item(self.actor_id) is not None:
             self.ext.clear_hands(self.actor_id, processing=True)
         self.canceled_label = "agotado" if cause == "timeout" else "cancelado"
         if self.cb_present:
@@ -526,9 +544,11 @@ class Req:
             self.state = "en_curso"
         else:
             self.state = self.canceled_label
-            self.cleanup_tick = now
             if self.pending != 0:
                 self.late_due = now + EMOTE_LATE_START_MS
+            if self._cleanup_ready():
+                self.cleanup_tick = now
+                self.cleanup_row_done = True
         self.emit("event", now)
 
     def on_finish_canceled(self, now):
@@ -543,7 +563,10 @@ class Req:
     def cleanup(self, now):
         self.playing = 0
         self.cb_present = 0
+        if not self._cleanup_ready():
+            return
         self.cleanup_tick = now
+        self.cleanup_row_done = True
         self.emit("event", now)
 
     # ------------------------------------------------------------------ avance
@@ -558,9 +581,12 @@ class Req:
             stuck = ext.leftover_never_clears and (now - self.t_req) < WAIT_CLEAR_MS
             if stuck:
                 return
+            cmd_m = 1 if ext.cmd_mod(self.actor_id) else 0
             if ext.leftover_never_clears:
                 ext.wait_clear_logs.append(
-                    "wait_clear timeout key=%s cb=1 playing=1" % self.key)
+                    "wait_clear timeout key=%s cb=1 playing=1 cmd_action=0 cmd_mod=%s"
+                    % (self.key, cmd_m))
+            ext.release_cmd_mod(self.actor_id)
             self.playing = 0
             self.cb_present = 0
             self.wait_clear = False
@@ -623,6 +649,8 @@ class Req:
             if self.case in ("normal", "cancel_after_start"):
                 if self.key in STICKY_KEYS:
                     self.sticky_due = now + STICKY_FINISH_MS
+                elif ext.finite_never_finishes and self.key in FINITE_KEYS:
+                    self.finite_due = now + FINITE_FINISH_MS
                 else:
                     self.finish_due = now + EMOTE_PLAY_MS
         if self.late_due is not None and now >= self.late_due:
@@ -641,6 +669,18 @@ class Req:
                     self.done_at = now + 100.0
             else:
                 self.sticky_due = None
+        if self.finite_due is not None and now >= self.finite_due and self.on_finish == 0:
+            age = now - self.start_tick
+            if age >= FINITE_FINISH_MS and age <= STICKY_UNTIL_MS:
+                ext.finite_logs.append(
+                    "finite_finish key=%s rel=%s playing=%s" % (self.key, age, self.playing))
+                self.last_finite_ms = now
+                self.finite_due = now + STICKY_RETRY_MS
+                if not self.cancel_requested:
+                    self.finish_normal(now)
+                    self.done_at = now + 100.0
+            else:
+                self.finite_due = None
         if self.finish_due is not None and now >= self.finish_due:
             self.finish_due = None
             if self.cancel_requested:
@@ -653,8 +693,10 @@ class Req:
         if self.start_tick <= 0.0 and self.req_tick > 0.0 and not self.cancel_requested and self.can_play() == 0:
             if self.last_canplay_diag <= 0.0 or now - self.last_canplay_diag >= CANPLAY_DIAG_MS:
                 proc = 1 if ext.inv_busy(self.actor_id) else 0
+                cmd_m = 1 if ext.cmd_mod(self.actor_id) else 0
                 ext.canplay_logs.append(
-                    "can_play_false key=%s case=%s proc=%s" % (self.key, self.case, proc))
+                    "can_play_false key=%s case=%s proc=%s cmd_mod=%s"
+                    % (self.key, self.case, proc, cmd_m))
                 self.last_canplay_diag = now
         if self.case == "never_starts" and not self.cancel_requested and now >= self.t_req + self.start_timeout:
             self.cancel(now, "timeout")
@@ -668,6 +710,20 @@ class Req:
         if self.cleanup_due is not None and now >= self.cleanup_due:
             self.cleanup_due = None
             self.cleanup(now)
+        if self.cancel_requested and not self.cleanup_row_done:
+            ext.release_cmd_mod(self.actor_id)
+            if not self.cb_present and self._cleanup_ready():
+                self.cleanup_tick = self.cancel_tick
+                self.cleanup_row_done = True
+                self.emit("event", now)
+            elif now - self.cancel_tick >= 1000.0 + self.post_watch:
+                ext.cleanup_logs.append(
+                    "cleanup key=%s cmd_action=0 cmd_mod=%s"
+                    % (self.key, 1 if ext.cmd_mod(self.actor_id) else 0))
+                if self._cleanup_ready():
+                    self.cleanup_tick = now
+                self.cleanup_row_done = True
+                self.emit("event", now)
         if self.case == "require_combat" and self.state == "pedido" and self.req_tick > 0.0 and now >= self.req_tick + 300.0:
             self.state = "rechazado"
             self.emit("event", now)
@@ -721,9 +777,13 @@ class ActorFakeExt(FakeExt):
         self._flag_path = None
         self._ticks_n = 0
         self.leftover_never_clears = False
+        self.leftover_cmd_mod_never_clears = False
+        self.finite_never_finishes = False
         self.sticky_logs = []
+        self.finite_logs = []
         self.wait_clear_logs = []
         self.canplay_logs = []
+        self.cleanup_logs = []
 
     def _clear_last(self, op_id):
         self.last = {
@@ -774,6 +834,20 @@ class ActorFakeExt(FakeExt):
             return False
         until = a.get("inv_busy_until", 0.0)
         return until > 0.0 and self._now() < until
+
+    def cmd_mod(self, aid):
+        a = self.actors.get(aid)
+        if a is None:
+            return False
+        return bool(a.get("cmd_mod"))
+
+    def release_cmd_mod(self, aid):
+        if self.leftover_cmd_mod_never_clears:
+            return
+        a = self.actors.get(aid)
+        if a is None:
+            return
+        a["cmd_mod"] = 0
 
     def clear_hands(self, aid, processing=False):
         """El borrado no es inmediato: el slot sigue ocupado HANDS_CLEAR_DELAY_TICKS ticks."""
@@ -1020,7 +1094,7 @@ class ActorFakeExt(FakeExt):
         seed = float(nums.get("seed_pre_gear_b", 0.0)) == 1.0
         for aid, char, row, items in parsed:
             a = {"x": float(row.get("x_m", 0.0)), "z": float(row.get("z_m", 0.0)), "real_class": "eAI_" + char,
-                 "items": list(DEFAULT_GEAR), "hands": None}
+                 "items": list(DEFAULT_GEAR), "hands": None, "cmd_mod": 0}
             if seed:
                 if self.attach_ex(a, "Armband", "Armband_Red") or self.attach_world(a, "Armband", "Armband_Red"):
                     seeded += 1
@@ -1192,7 +1266,14 @@ class ActorFakeExt(FakeExt):
         if case == "require_combat" and (self.combat is None or self.combat["actor_id"] != aid):
             return ("rejected", "bad_args", wire.empty_payload())
         prev_req = self.actor_reqs.get(aid)
-        leftover_cb = prev_req is not None and prev_req.playing and prev_req.on_finish == 0
+        leftover_cb = (
+            (prev_req is not None and prev_req.playing and prev_req.on_finish == 0)
+            or self.cmd_mod(aid)
+        )
+        if leftover_cb and self.leftover_never_clears:
+            a = self.actors.get(aid)
+            if a is not None:
+                a["cmd_mod"] = 1
         if leftover_cb and not self.leftover_never_clears:
             # EndStickyEmote only (FINISH). No ServerRequestEmoteCancel: that juncture
             # would interrupt the next clap after it binds.

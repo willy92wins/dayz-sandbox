@@ -12,6 +12,7 @@ const float DSBX_QA_ACT_WAIT_CLEAR_MS = 2500.0;
 const float DSBX_QA_ACT_STICKY_FINISH_MS = 1800.0;
 const float DSBX_QA_ACT_STICKY_RETRY_MS = 500.0;
 const float DSBX_QA_ACT_STICKY_UNTIL_MS = 8000.0;
+const float DSBX_QA_ACT_FINITE_FINISH_MS = 4000.0;
 const float DSBX_QA_ACT_INV_WAIT_MS = 2000.0;
 const float DSBX_QA_ACT_CANPLAY_DIAG_MS = 1000.0;
 
@@ -213,6 +214,7 @@ class DSBX_QA_EmoReq : Managed
 	float m_CombatObsTick;
 	float m_HoldDeadlineMs;
 	float m_LastStickyFinishMs;
+	float m_LastFiniteFinishMs;
 	float m_LastCanPlayDiagMs;
 	float m_InvDeadlineMs;
 
@@ -277,6 +279,7 @@ class DSBX_QA_EmoReq : Managed
 		m_CombatObsTick = 0.0;
 		m_HoldDeadlineMs = 0.0;
 		m_LastStickyFinishMs = 0.0;
+		m_LastFiniteFinishMs = 0.0;
 		m_LastCanPlayDiagMs = 0.0;
 		m_InvDeadlineMs = 0.0;
 	}
@@ -2662,7 +2665,7 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 		// Leftover additive: FINISH (EndStickyEmote) y un tick. No se pide interrupt
 		// diferido al motor: Update lo aplicaria al callback nuevo y el FINISH a 1800 ms
 		// del clap no llega a OnFinish (emotemanager.c Update + SJ_GESTURE_REQUEST).
-		if (NeedsStickyWait(em))
+		if (NeedsStickyWait(ent, em))
 		{
 			ClearStickyLeftover(ent, em);
 			req.m_Phase = "wait_clear";
@@ -2702,8 +2705,37 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 		m_Jobs.FillStartRead(res.read, op.op_id, "actor:" + actorId);
 	}
 
-	bool NeedsStickyWait(EmoteManager em)
+	bool CommandModifierAlive(PlayerBase ent)
 	{
+		if (!ent)
+		{
+			return false;
+		}
+		return ent.GetCommandModifier_Action() != null;
+	}
+
+	void ReleaseCommandModifier(PlayerBase ent)
+	{
+		if (!ent)
+		{
+			return;
+		}
+		HumanCommandActionCallback cmd = ent.GetCommandModifier_Action();
+		if (!cmd)
+		{
+			return;
+		}
+		cmd.InternalCommand(DayZPlayerConstants.CMD_ACTIONINT_FINISH);
+		cmd.InternalCommand(DayZPlayerConstants.CMD_ACTIONINT_END);
+		cmd.Cancel();
+	}
+
+	bool NeedsStickyWait(PlayerBase ent, EmoteManager em)
+	{
+		if (CommandModifierAlive(ent))
+		{
+			return true;
+		}
 		if (!em)
 		{
 			return false;
@@ -2735,6 +2767,7 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 		em.OnEmoteEnd();
 		em.m_bEmoteIsPlaying = false;
 		em.m_Callback = null;
+		ReleaseCommandModifier(ent);
 	}
 
 	void PrintWaitClearTimeout(DSBX_QA_EmoReq req, EmoteManager em)
@@ -2749,7 +2782,45 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 		{
 			playing = 1;
 		}
-		Print("[DSBX_QA] wait_clear timeout key=" + req.m_EmoteKey + " cb=" + cbOk.ToString() + " playing=" + playing.ToString());
+		int cmdA = 0;
+		int cmdM = 0;
+		if (req.m_Actor)
+		{
+			cmdA = Bool01(req.m_Actor.GetCommand_Action() != null);
+			cmdM = Bool01(req.m_Actor.GetCommandModifier_Action() != null);
+		}
+		Print("[DSBX_QA] wait_clear timeout key=" + req.m_EmoteKey + " cb=" + cbOk.ToString() + " playing=" + playing.ToString() + " cmd_action=" + cmdA.ToString() + " cmd_mod=" + cmdM.ToString());
+	}
+
+	void PrintCleanupDiag(DSBX_QA_EmoReq req)
+	{
+		int cmdA = 0;
+		int cmdM = 0;
+		if (req.m_Actor)
+		{
+			cmdA = Bool01(req.m_Actor.GetCommand_Action() != null);
+			cmdM = Bool01(req.m_Actor.GetCommandModifier_Action() != null);
+		}
+		Print("[DSBX_QA] cleanup key=" + req.m_EmoteKey + " cmd_action=" + cmdA.ToString() + " cmd_mod=" + cmdM.ToString());
+	}
+
+	void PrintFiniteFinish(DSBX_QA_EmoReq req, EmoteManager em, float now)
+	{
+		int cbOk = 0;
+		int playing = 0;
+		if (em)
+		{
+			if (em.m_Callback)
+			{
+				cbOk = 1;
+			}
+			if (em.m_bEmoteIsPlaying)
+			{
+				playing = 1;
+			}
+		}
+		float rel = now - req.m_StartTick;
+		Print("[DSBX_QA] finite_finish key=" + req.m_EmoteKey + " rel=" + rel.ToString() + " cb=" + cbOk.ToString() + " playing=" + playing.ToString());
 	}
 
 	void PrintStickyFinish(DSBX_QA_EmoReq req, EmoteManager em, float now)
@@ -2839,8 +2910,13 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 		{
 			ClearStickyLeftover(req.m_Actor, em);
 		}
+		ReleaseCommandModifier(req.m_Actor);
 		bool leftover = false;
 		if (em && (em.m_Callback || em.m_bEmoteIsPlaying))
+		{
+			leftover = true;
+		}
+		if (CommandModifierAlive(req.m_Actor))
 		{
 			leftover = true;
 		}
@@ -3300,11 +3376,21 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 		{
 			return false;
 		}
+		if (CommandModifierAlive(a))
+		{
+			ReleaseCommandModifier(a);
+			return false;
+		}
 		if (req.m_CbInst != 0 && req.m_OnFinish == 0)
 		{
 			return false;
 		}
-		if (InventoryBusy(a) && (req.m_InvDeadlineMs <= 0.0 || NowMs() < req.m_InvDeadlineMs))
+		if (a.GetItemInHands() != null)
+		{
+			ClearHands(a);
+			return false;
+		}
+		if (InventoryBusy(a))
 		{
 			return false;
 		}
@@ -3591,6 +3677,19 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 				}
 			}
 		}
+		if (req.m_OnFinish == 0 && !StickyAdditiveKey(req.m_EmoteKey))
+		{
+			float fage = now - req.m_StartTick;
+			if (fage >= DSBX_QA_ACT_FINITE_FINISH_MS && fage <= DSBX_QA_ACT_STICKY_UNTIL_MS)
+			{
+				if (req.m_LastFiniteFinishMs <= 0.0 || now - req.m_LastFiniteFinishMs >= DSBX_QA_ACT_STICKY_RETRY_MS)
+				{
+					DSBX_QA_ActorRegistry.Get().EndStickyEmote(req.m_Actor);
+					req.m_LastFiniteFinishMs = now;
+					PrintFiniteFinish(req, req.m_Actor.GetEmoteManager(), now);
+				}
+			}
+		}
 		if (req.m_OnFinish == 0 && now - req.m_StartTick >= req.m_FinishTimeoutMs)
 		{
 			BeginCancel(req, now, "agotado", "timeout");
@@ -3630,6 +3729,7 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 			else
 			{
 				DSBX_QA_ActorRegistry.Get().EndStickyEmote(req.m_Actor);
+				ReleaseCommandModifier(req.m_Actor);
 				EmoteManager em2 = req.m_Actor.GetEmoteManager();
 				if (em2)
 				{
@@ -3643,7 +3743,12 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 				{
 					if (!req.m_CleanupRowDone)
 					{
-						req.m_CleanupTick = now;
+						// cleanup_tick solo con manos vacías, inv libre y cmd_mod muerto.
+						PrintCleanupDiag(req);
+						if (req.m_Actor && req.m_Actor.GetItemInHands() == null && !InventoryBusy(req.m_Actor) && !CommandModifierAlive(req.m_Actor))
+						{
+							req.m_CleanupTick = now;
+						}
 						req.m_CleanupRowDone = true;
 						EmitEmoRow(req, "event", now);
 					}
@@ -3720,6 +3825,7 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 			{
 				em.m_Callback.Cancel();
 			}
+			ReleaseCommandModifier(req.m_Actor);
 		}
 		req.m_Phase = "done";
 	}
