@@ -357,6 +357,7 @@ class CamFakeExt(FakeExt):
         self.fault_hud_forced = False
         self.engine_interp_switched = False
         self.path_hold = False
+        self.path_warmup_left = 0
         self.path_row0_emitted = False
         self.path_emit_frame = 0
 
@@ -375,6 +376,7 @@ class CamFakeExt(FakeExt):
         self.active_sample_job_id = ""
         self.path_fault = ""
         self.path_hold = False
+        self.path_warmup_left = 0
         self.path_row0_emitted = False
         self.path_emit_frame = 0
         self.saved_poses.clear()
@@ -499,8 +501,12 @@ class CamFakeExt(FakeExt):
 
     def on_start_op(self, op, args_unpacked, raw_args):
         verb = op["verb"]
-        if verb != "scam_path_start":
+        nums = args_unpacked.get("num") or {}
+        if "path_hold_b" in nums:
+            self.path_hold = float(nums.get("path_hold_b") or 0.0) >= 0.5
+        elif verb != "scam_path_start":
             self.path_hold = False
+        self.path_warmup_left = 0
         fault = op.get("qa_fault", "")
         if fault == "cam_no_player":
             return ("rejected", "client_not_in_game", wire.empty_payload())
@@ -1178,6 +1184,7 @@ class CamFakeExt(FakeExt):
         self.path_row0_emitted = False
         self.path_emit_frame = int(self.peer.frame)
         self.path_hold = True
+        self.path_warmup_left = 0
         return ("done", "", self.jobs.fill_start_read(op_id, "cam"))
 
     def _emit_sample_row(self, job_id, seq_n, dtsum_ms):
@@ -1346,6 +1353,9 @@ class CamFakeExt(FakeExt):
         if self.jobs.is_deadman_tripped(jid):
             self.jobs.end_job(jid, "failed", "lease_expired")
             return
+        if self.path_warmup_left > 0:
+            self.path_warmup_left -= 1
+            return
         first_row = not self.path_row0_emitted
         if first_row:
             k0 = self.path_keys[0]
@@ -1452,6 +1462,7 @@ class CamFakeExt(FakeExt):
             self.active_cam_job_id = ""
             self.path_fault = ""
             self.path_hold = False
+            self.path_warmup_left = 0
             self.hud_hidden_by_job = False
             self._destroy_cameras(preserve_focus=(pfault == "cam_ignore_focus_keys"))
             if hud_by_job:

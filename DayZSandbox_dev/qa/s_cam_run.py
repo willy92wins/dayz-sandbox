@@ -50,6 +50,21 @@ _DIK_SCANCODES = {
     "KC_NEXT": 0x51,
 }
 _EXTENDED_KEYS = frozenset({"KC_UP", "KC_DOWN", "KC_LEFT", "KC_RIGHT", "KC_PRIOR", "KC_NEXT"})
+_VK_CODES = {
+    "KC_Q": 0x51,
+    "KC_W": 0x57,
+    "KC_E": 0x45,
+    "KC_A": 0x41,
+    "KC_S": 0x53,
+    "KC_D": 0x44,
+    "KC_F": 0x46,
+    "KC_UP": 0x26,
+    "KC_PRIOR": 0x21,
+    "KC_LEFT": 0x25,
+    "KC_RIGHT": 0x27,
+    "KC_DOWN": 0x28,
+    "KC_NEXT": 0x22,
+}
 
 _MUTANT_FAULTS = {
     name: spec["qa_fault"].rstrip("_")
@@ -503,6 +518,21 @@ class _InputDriver:
         inp.union.ki.time = 0
         inp.union.ki.dwExtraInfo = 0
         ctypes.windll.user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_INPUT))
+        vk = _VK_CODES.get(key_name)
+        if vk:
+            inp_vk = _INPUT()
+            inp_vk.type = 1
+            inp_vk.union.ki.wVk = vk
+            inp_vk.union.ki.wScan = sc
+            vk_flags = 0
+            if key_name in _EXTENDED_KEYS:
+                vk_flags |= 0x0001
+            if key_up:
+                vk_flags |= 0x0002
+            inp_vk.union.ki.dwFlags = vk_flags
+            inp_vk.union.ki.time = 0
+            inp_vk.union.ki.dwExtraInfo = 0
+            ctypes.windll.user32.SendInput(1, ctypes.byref(inp_vk), ctypes.sizeof(_INPUT))
 
     def _send_win32_mouse_move(self, dx_px: float) -> None:
         if not hasattr(ctypes, "windll"):
@@ -650,8 +680,17 @@ def _issue_op(
     return out
 
 
-def _read_state(ctx: f03_common.PartContext, phase: str, step: str, record: bool = True):
-    out = f03_common.issue_one(ctx, "client", "scam_state_read", wire.empty_payload())
+def _read_state(
+    ctx: f03_common.PartContext,
+    phase: str,
+    step: str,
+    record: bool = True,
+    path_hold: float | None = None,
+):
+    payload = wire.empty_payload()
+    if path_hold is not None:
+        payload = wire.pack_payload(scalars_num={"path_hold_b": float(path_hold)})
+    out = f03_common.issue_one(ctx, "client", "scam_state_read", payload)
     if record:
         ctx.record_scenario(
             {
@@ -929,8 +968,8 @@ def _run_scam_s0(ctx: f03_common.PartContext, paths_fx: dict, rois: dict) -> flo
                     step=phase,
                     action="confirm_dof_and_windowed",
                     instructions=(
-                        "Confirmar Depth of Field activado en Opciones > Video y ventana "
-                        ">=1280x720 en primer plano creando OPERATOR_DONE"
+                        "Confirmar ventana >=1280x720 en primer plano creando OPERATOR_DONE. "
+                        "El DOF lo activa la sonda (OverrideDOF); no hace falta la opcion de video."
                     ),
                     predicate=None,
                     timeout_s=120.0,
@@ -1668,13 +1707,11 @@ def _run_dof_path_with_phases(
     jid = str(start_out.payload["str"].get("job", ""))
     targets = [(1, 0.0), (2, 1460.0), (3, 2960.0), (4, 5700.0)]
     for k, target_ms in targets:
-        pre_out = _poll_until_dtsum(ctx, jid, target_ms)
+        _poll_until_dtsum(ctx, jid, target_ms)
         pre_step = f"{path_name}_t{k}_pre"
         post_k_step = f"{path_name}_t{k}_post"
-        _record_state_outcome(ctx, phase, pre_step, pre_out)
+        pre_out = _read_state(ctx, phase, pre_step, path_hold=1.0)
         pre_nk = pre_out.payload["num"]
-        post_out = _read_state(ctx, phase, post_k_step)
-        post_nk = post_out.payload["num"]
         cap_h = ctx.now_h_ms()
         bmp_name = f"{prefix}_t{k}.bmp"
         if ctx.build == "offline":
@@ -1684,6 +1721,9 @@ def _run_dof_path_with_phases(
         else:
             hwnd = find_dayz_window()
             win_w, win_h = capture_window(hwnd, ctx.part_dir / "samples" / bmp_name)
+        post_out = _read_state(ctx, phase, post_k_step, path_hold=1.0)
+        post_nk = post_out.payload["num"]
+        _read_state(ctx, phase, f"{path_name}_t{k}_resume", record=False, path_hold=0.0)
         ctx.record_scenario(
             {
                 "capture_h_ms": cap_h,
@@ -2009,6 +2049,7 @@ def _run_scam_s5(
     cam_job_id = str(path_start.payload["str"].get("job", ""))
 
     _poll_until_dtsum(ctx, cam_job_id, 1500.0)
+    _read_state(ctx, phase, "pre_stop_hold", record=False, path_hold=1.0)
 
     stop_out = _issue_op(
         ctx,

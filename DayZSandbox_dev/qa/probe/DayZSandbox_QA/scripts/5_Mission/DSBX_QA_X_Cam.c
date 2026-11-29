@@ -81,6 +81,9 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 	bool m_PathHold;
 	bool m_PathRow0Emitted;
 	int m_PathEmitFrame;
+	int m_PathWarmupLeft;
+	bool m_PendingDestroyCameras;
+	bool m_PendingPreserveFocus;
 	bool m_SlowStopPending;
 	float m_SlowStopRemainingMs;
 
@@ -146,6 +149,9 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 		m_PathHold = false;
 		m_PathRow0Emitted = false;
 		m_PathEmitFrame = 0;
+		m_PathWarmupLeft = 0;
+		m_PendingDestroyCameras = false;
+		m_PendingPreserveFocus = false;
 		m_SlowStopPending = false;
 		m_SlowStopRemainingMs = 0.0;
 
@@ -251,6 +257,9 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 		m_ActiveSampleJobId = "";
 		m_PathFault = "";
 		m_PathHold = false;
+		m_PathWarmupLeft = 0;
+		m_PendingDestroyCameras = false;
+		m_PendingPreserveFocus = false;
 		m_SavedPoses.Clear();
 		m_SavedPoseOrder.Clear();
 		m_FixtureEntities.Clear();
@@ -482,6 +491,17 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 		if (m_Cam)
 		{
 			m_Cam.SetFocus(distM, blur);
+		}
+		if (g_Game)
+		{
+			if (blur > 0.0 || distM > 0.0)
+			{
+				g_Game.OverrideDOF(true, distM, 1.0, 0.5, blur, 0.0);
+			}
+			else
+			{
+				g_Game.OverrideDOF(false, 0.0, 0.0, 0.0, 0.0, 1.0);
+			}
 		}
 		m_SentFocusDistM = distM;
 		m_SentFocusBlur = blur;
@@ -921,6 +941,14 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 		{
 			return true;
 		}
+		if (n.IndexOf("cross") >= 0)
+		{
+			return true;
+		}
+		if (n.IndexOf("aiming") >= 0)
+		{
+			return true;
+		}
 		return false;
 	}
 
@@ -1068,6 +1096,7 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 		IngameHud hud = GetIngameHud();
 		if (hud)
 		{
+			hud.ShowHud(false);
 			IngameHudVisibility vis = hud.GetHudVisibility();
 			if (vis)
 			{
@@ -1160,7 +1189,12 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 	override void OnStartOp(DSBX_QA_Op op, DSBX_QA_Args args, DSBX_QA_Result res)
 	{
 		string verb = op.verb;
-		if (verb != "scam_path_start")
+		float holdB;
+		if (GetNum(args, "path_hold_b", holdB))
+		{
+			m_PathHold = holdB >= 0.5;
+		}
+		else if (verb != "scam_path_start")
 		{
 			m_PathHold = false;
 		}
@@ -2165,6 +2199,7 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 		m_FaultHudForced = false;
 		m_EngineInterpSwitched = false;
 		m_PathHold = true;
+		m_PathWarmupLeft = 32;
 
 		SetPlayerControlDisabled(true);
 		if (hideHud == "1")
@@ -2349,6 +2384,19 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 		{
 			strafe = strafe - 1.0;
 		}
+		if (fwd == 0.0 && strafe == 0.0 && g_Game)
+		{
+			Input inp = g_Game.GetInput();
+			if (inp)
+			{
+				fwd = fwd + inp.LocalValue("UAMoveForward", false);
+				fwd = fwd - inp.LocalValue("UAMoveBack", false);
+				strafe = strafe + inp.LocalValue("UAMoveRight", false);
+				strafe = strafe - inp.LocalValue("UAMoveLeft", false);
+				fwd = Math.Clamp(fwd, -1.0, 1.0);
+				strafe = Math.Clamp(strafe, -1.0, 1.0);
+			}
+		}
 		float upAxis = 0.0;
 		if (KeyState(KeyCode.KC_E) > 0)
 		{
@@ -2411,6 +2459,21 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 		if (m_Jobs.IsDeadmanTripped(m_ActiveCamJobId))
 		{
 			m_Jobs.EndJob(m_ActiveCamJobId, "failed", "lease_expired");
+			return;
+		}
+		if (m_PathWarmupLeft > 0)
+		{
+			m_PathWarmupLeft = m_PathWarmupLeft - 1;
+			DSBX_QA_CamKey kWarm = m_PathKeys.Get(0);
+			if (m_Cam)
+			{
+				vector wrot[3];
+				Math3D.YawPitchRollMatrix(kWarm.m_Ypr, wrot);
+				vector wmat[4];
+				CopyRotToMat4(wrot, kWarm.m_Pos, wmat);
+				m_Cam.SetTransform(wmat);
+				m_Cam.SetFOV(kWarm.m_FovRad);
+			}
 			return;
 		}
 		bool firstRow = false;
@@ -2571,6 +2634,19 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 
 	override void OnTick(float timeslice)
 	{
+		if (m_PendingDestroyCameras)
+		{
+			m_PendingDestroyCameras = false;
+			if (m_PendingPreserveFocus)
+			{
+				DestroyCamerasPreserveFocus();
+			}
+			else
+			{
+				DestroyCameras();
+			}
+			m_PendingPreserveFocus = false;
+		}
 		if (m_SlowStopPending)
 		{
 			m_SlowStopRemainingMs = m_SlowStopRemainingMs - timeslice * 1000.0;
@@ -2601,13 +2677,14 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 			m_PathFault = "";
 			m_PathHold = false;
 			m_HudHiddenByJob = false;
+			m_PendingDestroyCameras = true;
 			if (pathFault == "cam_ignore_focus_keys")
 			{
-				DestroyCamerasPreserveFocus();
+				m_PendingPreserveFocus = true;
 			}
 			else
 			{
-				DestroyCameras();
+				m_PendingPreserveFocus = false;
 			}
 			if (hudByJob)
 			{
