@@ -1961,6 +1961,15 @@ def _eval_s3_04(scen_rows, idx, fixtures):
         end_tick = _num(jrows[finish_pos], "end_tick_ms")
         if None in (req_tick, start_tick, end_tick):
             return _miss("S3-04", f"{key}:missing_ticks")
+        # CX-05: una cancelacion pedida antes (o en el mismo tick) del fin
+        # normal no cuenta como terminado. Solo mira hasta la fila de fin.
+        for row in jrows[:finish_pos + 1]:
+            cancel_b = _num(row, "cancel_requested_b")
+            cancel_tick = _num(row, "cancel_req_tick_ms")
+            if None in (cancel_b, cancel_tick):
+                return _miss("S3-04", f"{key}:missing_columns")
+            if cancel_b != 0.0 or (cancel_tick > 0.0 and cancel_tick <= end_tick):
+                return _fail("S3-04", f"{key}:finished_after_cancel")
         if not (req_tick <= start_tick < end_tick):
             return _fail("S3-04", f"{key}:order")
         if start_tick - req_tick > 5000.0:
