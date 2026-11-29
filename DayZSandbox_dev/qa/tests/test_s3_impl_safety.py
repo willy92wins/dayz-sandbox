@@ -441,7 +441,8 @@ class TestS3Fix5PartidaB7da90b(unittest.TestCase):
 
     def test_c_clap_ends_additive_after_1800(self):
         src = X_ACTOR.read_text(encoding="utf-8")
-        self.assertIn('req.m_EmoteKey == "clap"', src)
+        self.assertIn("StickyAdditiveKey", src)
+        self.assertIn('key == "clap" || key == "move"', src)
         self.assertIn("EndStickyEmote", src)
         w = (QA_DIR / "probe" / "DayZSandbox_QA" / "scripts" / "4_World" / "DSBX_QA_W_Actor.c").read_text(encoding="utf-8")
         self.assertIn("DsbxEndAdditive", w)
@@ -484,6 +485,7 @@ class TestS3Fix5PartidaB7da90b(unittest.TestCase):
         exp = (QA_DIR / "probe" / "DayZSandbox_QA_Expansion" / "scripts" / "4_World" / "DSBX_QA_Exp_Backend.c").read_text(encoding="utf-8")
         self.assertIn("AddTarget", exp)
         self.assertIn("eAI_GetTargetEntity", exp)
+        self.assertIn("m_eAI_IsFightingFSM = true", exp)
         self.assertIn("m_eAI_IsFightingFSM", exp)
         self.assertIn("FightingNow", exp)
         self.assertIn("FightingNow", src[src.find("void BuildEmoRow("):src.find("void TickEmote(")])
@@ -549,3 +551,97 @@ class TestS3Fix6PartidaDa90e8c(unittest.TestCase):
         self.assertIn("last_emit_vt", src)
         xsrc = X_ACTOR.read_text(encoding="utf-8")
         self.assertIn("m_LastEmitDtsum", xsrc)
+
+
+class TestS3Fix7Partida4c7cb29(unittest.TestCase):
+    def test_c_move_is_sticky_additive(self):
+        src = X_ACTOR.read_text(encoding="utf-8")
+        fn = src[src.find("bool StickyAdditiveKey("):src.find("int EmoteIdByKey(")]
+        self.assertIn('key == "clap"', fn)
+        self.assertIn('key == "move"', fn)
+        self.assertIn("EndStickyEmote(ent)", src[src.find("void DoEmoteRun("):src.find("void IssueRequest(")])
+
+    def test_fake_move_finishes_after_sticky_delay(self):
+        ext = _ext_with_actors()
+        packed = _pack(
+            {"actor_id": "actor_1", "emote_key": "move", "test_case": "normal"},
+            {"start_timeout_ms": 5000.0, "finish_timeout_ms": 15000.0, "sample_step_ms": 250.0},
+        )
+        st, rs, _pl = ext.on_start_op(
+            {"verb": "act_emote_run", "op_id": "move-1", "qa_fault": None},
+            wire.unpack_payload(packed), packed)
+        self.assertEqual((st, rs), ("done", ""))
+        req = ext.actor_reqs["actor_1"]
+        ext.peer.now = req.t_req + fake_ext_actor.EMOTE_START_DELAY_MS + 1.0
+        ext.on_tick(0.05)
+        self.assertEqual(req.state, "en_curso")
+        self.assertEqual(req.on_finish, 0)
+        ext.peer.now = req.start_tick + 500.0
+        ext.on_tick(0.05)
+        self.assertEqual(req.on_finish, 0)
+        ext.peer.now = req.start_tick + 1801.0
+        ext.on_tick(0.05)
+        self.assertEqual(req.on_finish, 1)
+        self.assertEqual(req.state, "terminado")
+
+    def test_fake_leftover_move_cleared_before_next_job(self):
+        ext = _ext_with_actors()
+        packed = _pack(
+            {"actor_id": "actor_1", "emote_key": "move", "test_case": "normal"},
+            {"start_timeout_ms": 5000.0, "finish_timeout_ms": 15000.0, "sample_step_ms": 250.0},
+        )
+        st, rs, _pl = ext.on_start_op(
+            {"verb": "act_emote_run", "op_id": "move-left", "qa_fault": None},
+            wire.unpack_payload(packed), packed)
+        self.assertEqual((st, rs), ("done", ""))
+        req = ext.actor_reqs["actor_1"]
+        ext.peer.now = req.t_req + fake_ext_actor.EMOTE_START_DELAY_MS + 1.0
+        ext.on_tick(0.05)
+        self.assertEqual(req.playing, 1)
+        self.assertEqual(req.on_finish, 0)
+        ext.jobs.end_job("move-left", "done", "")
+        packed2 = _pack(
+            {"actor_id": "actor_1", "emote_key": "clap", "test_case": "cancel_after_start"},
+            {"start_timeout_ms": 5000.0, "finish_timeout_ms": 15000.0, "sample_step_ms": 250.0},
+        )
+        st, rs, _pl = ext.on_start_op(
+            {"verb": "act_emote_run", "op_id": "clap-cas", "qa_fault": None},
+            wire.unpack_payload(packed2), packed2)
+        self.assertEqual((st, rs), ("done", ""))
+        self.assertEqual(req.on_finish, 1)
+        new = ext.actor_reqs["actor_1"]
+        self.assertIsNot(new, req)
+        self.assertEqual(new.key, "clap")
+
+    def test_c_engage_forces_fighting_fsm(self):
+        exp = (QA_DIR / "probe" / "DayZSandbox_QA_Expansion" / "scripts" / "4_World" / "DSBX_QA_Exp_Backend.c").read_text(encoding="utf-8")
+        engage = exp[exp.find("override bool EngageThreat("):exp.find("override bool CombatActive(")]
+        self.assertIn("AddTarget", engage)
+        self.assertIn("m_eAI_IsFightingFSM = true", engage)
+
+    def test_fake_require_combat_no_request_until_fsm(self):
+        ext = _ext_with_actors()
+        packed = _pack(
+            {"actor_id": "actor_2", "faction_key": "qa_hostile", "infected_class": "ZmbM_PatrolNormal_A"},
+            {"dist_m": 2.5},
+        )
+        st, rs, _pl = ext.on_start_op(
+            {"verb": "act_combat_stage", "op_id": "c7", "qa_fault": None},
+            wire.unpack_payload(packed), packed)
+        self.assertEqual((st, rs), ("done", ""))
+        emo = _pack(
+            {"actor_id": "actor_2", "emote_key": "nod", "test_case": "require_combat"},
+            {"combat_wait_ms": 5000.0, "start_timeout_ms": 5000.0, "sample_step_ms": 250.0},
+        )
+        st, rs, _pl = ext.on_start_op(
+            {"verb": "act_emote_run", "op_id": "rc-1", "qa_fault": None},
+            wire.unpack_payload(emo), emo)
+        self.assertEqual((st, rs), ("done", ""))
+        req = ext.actor_reqs["actor_2"]
+        self.assertEqual(req.req_tick, 0.0)
+        ext.peer.now = req.t_req + 400.0
+        ext.on_tick(0.05)
+        self.assertEqual(req.req_tick, 0.0)
+        ext.peer.now = ext.combat_t0 + 900.0
+        ext.on_tick(0.05)
+        self.assertGreater(req.req_tick, 0.0)

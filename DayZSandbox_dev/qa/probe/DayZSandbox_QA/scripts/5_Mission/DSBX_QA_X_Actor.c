@@ -2263,6 +2263,12 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 
 	// ---------------------------------------------------------------- act_emote_run: tablas y arranque
 
+	// clap/move additive (emoteclasses.c CMD_GESTUREMOD_*): OnFinish no llega solo; FINISH a 1800 ms.
+	bool StickyAdditiveKey(string key)
+	{
+		return key == "clap" || key == "move";
+	}
+
 	int EmoteIdByKey(string key)
 	{
 		if (key == "nod")
@@ -2496,6 +2502,16 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 		{
 			Fail(res, "no_emote_manager");
 			return;
+		}
+		// Additive leftover (move/clap sin OnFinish) deja m_bEmoteIsPlaying=1 y el job nuevo no arranca.
+		if (em.m_Callback || em.m_bEmoteIsPlaying)
+		{
+			DSBX_QA_ActorRegistry.Get().EndStickyEmote(ent);
+			if (em.m_Callback)
+			{
+				em.m_Callback.Cancel();
+			}
+			em.ServerRequestEmoteCancel();
 		}
 		string err = m_Jobs.StartJob(this, op.op_id, "actor:" + actorId, m_EmoNcol, m_EmoScol, 4, 4096, startTimeoutF + finishTimeoutF + combatWaitF + 60000.0, "stop");
 		if (err != "")
@@ -3260,7 +3276,7 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 			}
 			return;
 		}
-		if (req.m_OnFinish == 0 && now - req.m_StartTick >= 1800.0 && req.m_EmoteKey == "clap")
+		if (req.m_OnFinish == 0 && now - req.m_StartTick >= 1800.0 && StickyAdditiveKey(req.m_EmoteKey))
 		{
 			DSBX_QA_ActorRegistry.Get().EndStickyEmote(req.m_Actor);
 		}

@@ -578,7 +578,7 @@ class Req:
             # Igual que el motor: un gesto one-shot (p.ej. nod) termina solo; cancel_after_start
             # tambien puede acabar antes del job_stop del runner.
             if self.case in ("normal", "cancel_after_start"):
-                if self.key == "clap":
+                if self.key in ("clap", "move"):
                     self.sticky_due = now + 1800.0
                 else:
                     self.finish_due = now + EMOTE_PLAY_MS
@@ -1102,6 +1102,9 @@ class ActorFakeExt(FakeExt):
             return ("done", "", self.jobs.fill_start_read(jid, resource))
         if case == "require_combat" and (self.combat is None or self.combat["actor_id"] != aid):
             return ("rejected", "bad_args", wire.empty_payload())
+        prev_req = self.actor_reqs.get(aid)
+        if prev_req is not None and prev_req.playing and prev_req.on_finish == 0:
+            prev_req.finish_normal(now)
         err = self.jobs.start_job(self, jid, resource, list(E_NCOLS), list(E_SCOLS), 4, 4096, 900000.0, "stop")
         if err:
             return ("rejected", err, wire.empty_payload())

@@ -228,6 +228,9 @@ class DSBX_QA_ExpansionBackend : DSBX_QA_ActorBackend
 			return false;
 		}
 		ai.GetGroup().AddTarget(ai, info, 120000, true, 1.0);
+		// S3-07 4c7cb29: AddTarget + PrioritizeTargets sin SetIsFightingFSM en 5 s (Eva:1043).
+		// El campo es publico (ai_scripts 1.9.84); S3-06 (Eva:1028) si entro al FSM ~0,67 s.
+		ai.m_eAI_IsFightingFSM = true;
 		return true;
 	}
 
