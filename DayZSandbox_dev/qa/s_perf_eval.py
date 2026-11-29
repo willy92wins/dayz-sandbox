@@ -685,6 +685,7 @@ def _merge_core_events(raw: list[Any]) -> tuple[list[dict[str, Any]], list[str]]
                 "verb": ev.get("verb"),
                 "peer": ev.get("peer"),
                 "args": ev.get("args") if isinstance(ev.get("args"), dict) else {},
+                "deliver_args": None,
                 "issued_ms": t_ms,
                 "deliver_ms": None,
                 "result": None,
@@ -701,6 +702,7 @@ def _merge_core_events(raw: list[Any]) -> tuple[list[dict[str, Any]], list[str]]
         if kind == "deliver":
             if rec["deliver_ms"] is None:
                 rec["deliver_ms"] = t_ms
+                rec["deliver_args"] = ev.get("args") if isinstance(ev.get("args"), dict) else {}
                 if ev.get("peer") not in (None, rec["peer"]):
                     viol.append(f"op {op_id}: delivered to {ev.get('peer')!r}, enqueued for {rec['peer']!r}")
         elif kind == "result":
@@ -728,6 +730,7 @@ def _merge_core_events(raw: list[Any]) -> tuple[list[dict[str, Any]], list[str]]
                     "verb": rec["verb"],
                     "peer": rec["peer"],
                     "args": rec["args"],
+                    "deliver_args": rec.get("deliver_args"),
                     "issued_ms": issued,
                     "ack_ms": rec["deliver_ms"],
                     "read_ms": rec["result_ms"],
@@ -748,6 +751,7 @@ def _merge_core_events(raw: list[Any]) -> tuple[list[dict[str, Any]], list[str]]
                     "verb": rec["verb"],
                     "peer": rec["peer"],
                     "args": rec["args"],
+                    "deliver_args": rec.get("deliver_args"),
                     "issued_ms": issued,
                     "ack_ms": rec["deliver_ms"] if rec["deliver_ms"] is not None else issued,
                     "read_ms": t_end,
@@ -1410,6 +1414,47 @@ def _normalize_step_id(raw_step: str) -> str:
     return STEP_ALIASES.get(raw_step.strip(), raw_step.strip())
 
 
+def _class_tokens_from_csv(csv: str | None) -> list[str]:
+    if not csv:
+        return []
+    return [t.strip() for t in str(csv).split(",") if t.strip()]
+
+
+def _flatten_required_classes(rc: Any) -> set[str]:
+    out: set[str] = set()
+    if not isinstance(rc, dict):
+        return out
+    for val in rc.values():
+        if isinstance(val, list):
+            out.update(str(x) for x in val if x)
+        elif val:
+            out.add(str(val))
+    return out
+
+
+def _fixture_required_class_set(modset_fixture: dict[str, Any]) -> set[str]:
+    """Class names the fixture locks. CSV and nested required_classes must already match."""
+    csv = modset_fixture.get("required_classes_csv")
+    if isinstance(csv, str) and csv.strip():
+        return set(_class_tokens_from_csv(csv))
+    return _flatten_required_classes(modset_fixture.get("required_classes") or {})
+
+
+def _measured_classes_from_observed(
+    fixture_rc: Any, observed: set[str]
+) -> dict[str, Any]:
+    """Project fixture required_classes onto names actually present in evidence."""
+    out: dict[str, Any] = {}
+    if not isinstance(fixture_rc, dict):
+        return out
+    for key, val in fixture_rc.items():
+        if isinstance(val, list):
+            out[key] = [x for x in val if x in observed]
+        elif val in observed:
+            out[key] = val
+    return out
+
+
 def _load_modset_fixture(fixture_path: Path | None) -> tuple[dict[str, Any] | None, str | None]:
     path = fixture_path or DEFAULT_MODSET_FIXTURE
     if not path.is_file():
@@ -1423,6 +1468,16 @@ def _load_modset_fixture(fixture_path: Path | None) -> tuple[dict[str, Any] | No
     for req_key in ("world", "loaded_addons_csv", "patches_n", "modset_sig"):
         if req_key not in data:
             return None, f"modset_fixture_missing_key:{req_key}"
+    flat = _flatten_required_classes(data.get("required_classes") or {})
+    csv_raw = data.get("required_classes_csv")
+    csv_set = set(_class_tokens_from_csv(csv_raw if isinstance(csv_raw, str) else ""))
+    if csv_set != flat:
+        return None, (
+            "modset_fixture_required_classes_mismatch:"
+            f"csv={sorted(csv_set)!r};nested={sorted(flat)!r}"
+        )
+    if not csv_set:
+        return None, "modset_fixture_required_classes_empty"
     return data, None
 
 
@@ -2029,6 +2084,7 @@ def evaluate(
     canonical_addons_csv = str(modset_fixture["loaded_addons_csv"])
     canonical_patches_n = int(modset_fixture["patches_n"])
     canonical_modset_sig = str(modset_fixture["modset_sig"])
+    canonical_classes = _fixture_required_class_set(modset_fixture)
 
     # Technical failure report (S-perf brief Â§4.2 N12, Arbitraje N2 & N4)
     tech_path = samples_dir / "technical.json"
@@ -2282,6 +2338,56 @@ def evaluate(
                     prf01_violations.append(
                         f"op {op['op_id']}: preflight expected_addons_csv={req_str['expected_addons_csv']!r} != canonical"
                     )
+                # Lock the runner's required_classes_csv against the fixture (same
+                # convention as expected_world / expected_modset_sig: mismatch on a
+                # done preflight is PRF-01 fail, not missing). The probe only checks
+                # ConfigIsExisting on the CSV it was given; an empty or truncated
+                # list would otherwise pass. Observed names = args of the done
+                # order (the probe does not echo the confirmed list).
+                if "required_classes_csv" not in req_str:
+                    prf01_violations.append(
+                        f"op {op['op_id']}: preflight missing required_classes_csv"
+                    )
+                    sent_classes: set[str] | None = None
+                else:
+                    sent_classes = set(_class_tokens_from_csv(req_str.get("required_classes_csv") or ""))
+                    if sent_classes != canonical_classes:
+                        prf01_violations.append(
+                            f"op {op['op_id']}: required_classes_csv {sorted(sent_classes)!r} != fixture {sorted(canonical_classes)!r}"
+                        )
+                # Bridge records the bytes actually delivered in deliver.args
+                # (enq.args is the order). Empty or truncated deliver CSV must
+                # fail even when the enqueue still carries the fixture list.
+                dargs = (op.get("raw") or {}).get("deliver_args")
+                if dargs is not None:
+                    if not isinstance(dargs, dict):
+                        prf01_violations.append(
+                            f"op {op['op_id']}: preflight deliver.args is not an object"
+                        )
+                    else:
+                        d_unp, d_err = _extract_request_payload({"args": dargs})
+                        if d_err is not None:
+                            prf01_violations.append(
+                                f"op {op['op_id']}: invalid deliver.args ({d_err})"
+                            )
+                        else:
+                            d_csv_present = "required_classes_csv" in d_unp["str"]
+                            if not dargs and not d_csv_present:
+                                d_classes: set[str] = set()
+                            else:
+                                d_classes = set(
+                                    _class_tokens_from_csv(d_unp["str"].get("required_classes_csv") or "")
+                                )
+                            if d_classes != canonical_classes:
+                                prf01_violations.append(
+                                    f"op {op['op_id']}: deliver required_classes_csv "
+                                    f"{sorted(d_classes)!r} != fixture {sorted(canonical_classes)!r}"
+                                )
+                            if sent_classes is not None and d_classes != sent_classes:
+                                prf01_violations.append(
+                                    f"op {op['op_id']}: deliver required_classes_csv "
+                                    f"{sorted(d_classes)!r} != enq {sorted(sent_classes)!r}"
+                                )
 
                 if is_srv != 1:
                     prf01_violations.append(f"op {op['op_id']}: is_server_b={is_srv} != 1")
@@ -2354,6 +2460,22 @@ def evaluate(
                 prf01_violations.append(
                     f"op {rej_op['op_id']}: perf_preflight rejected with {rej_op['reason']!r}"
                 )
+
+    # act_observe real_class / item_class must not contradict the fixture class lock.
+    # Cover of object/infected/animal lives in the preflight CSV: those kinds are not
+    # in act_observe rows. Extra names in observe rows are a contradiction → fail.
+    for op in ops:
+        if op["verb"] != "act_observe" or op["status"] != "done":
+            continue
+        for row in op["payload"].get("rows") or []:
+            if not isinstance(row, dict):
+                continue
+            for key in ("real_class", "item_class"):
+                val = row.get(key)
+                if isinstance(val, str) and val.strip() and val.strip() not in canonical_classes:
+                    prf01_violations.append(
+                        f"op {op['op_id']}: observed {key}={val.strip()!r} not in fixture required_classes"
+                    )
 
     if prf01_violations:
         checks["PRF-01"] = "fail"
@@ -2653,6 +2775,9 @@ def evaluate(
                     "core_frame_done": _r_op.get("core_frame_done"),
                     "h_issued_ms": _r_op.get("issued_ms"),
                     "rows": list(_r_op["payload"]["rows"]),
+                    "page_n": _r_op["payload"]["num"].get("page_n", 0),
+                    "pages_n": _r_op["payload"]["num"].get("pages_n"),
+                    "rows_total_n": _r_op["payload"]["num"].get("rows_total_n"),
                 })
         merged_rows_by_seq: dict[int, dict[str, Any]] = {}
         raw_rows_list: list[dict[str, Any]] = []
@@ -2848,11 +2973,31 @@ def evaluate(
         _poll_tol_ms = 500.0
         _core_start_v = w_info.get("core_start_tick_ms")
         _polls_ok = False
-        if _polls and _is_finite_number(_core_start_v):
+        _term_page0 = [
+            _rc for _rc in w_info.get("reads_core", [])
+            if _rc.get("state") in TERMINAL_STATES
+            and int(_rc.get("page_n") or 0) == 0
+        ]
+        _all_reads = w_info.get("reads_core", [])
+        if _term_page0:
+            _pse = len(_term_page0[-1]["rows"])
+        else:
+            _pse = max((len(_rc["rows"]) for _rc in _all_reads), default=1)
+        _pse = max(1, min(20, int(_pse)))
+        # A 1-row "page" would make the first sample look like a full page.
+        # Require page_size_eff >= 5, or a coherent 61-row window whose
+        # pages_n == ceil(61 / page_size_eff) (real probe: 8 → 8 pages).
+        _tiny_ok = True
+        if _pse < 5:
+            _rt = int(t_num.get("rows_total_n", len(rows)))
+            _pn = int(t_num.get("pages_n") or 0)
+            _need_pages = math.ceil(EXPECTED_WINDOW_ROWS / _pse)
+            _tiny_ok = _rt == EXPECTED_WINDOW_ROWS and _pn == _need_pages
+        if _polls and _is_finite_number(_core_start_v) and _tiny_ok:
             _cs = float(_core_start_v)
             _full = next((_rc for _rc in _polls
-                          if len(_rc["rows"]) >= 20
-                          or any(_is_finite_number(_rr.get("seq_n")) and int(_rr["seq_n"]) >= 19
+                          if len(_rc["rows"]) >= _pse
+                          or any(_is_finite_number(_rr.get("seq_n")) and int(_rr["seq_n"]) >= _pse - 1
                                  for _rr in _rc["rows"])), None)
             if _full is not None:
                 # Emission cadence is judged on the HARNESS clock (r7
@@ -2885,7 +3030,7 @@ def evaluate(
             w_info["warmup_missing"] = True
             w_info["poll_missing_reason"] = (
                 f"PRF-03: step {step_id}: sampler polls are not in place for the warmup anchor "
-                f"(no 2000+{_poll_tol_ms:.0f} ms emission gap chain on the harness clock to the first full page 0, "
+                f"(page_size_eff={_pse}; no 2000+{_poll_tol_ms:.0f} ms emission gap chain on the harness clock to the first full page 0, "
                 f"or no poll without row 0 at/after start + {WARMUP_MIN_MS:.0f} - 2500 ms on the core clock) (missing)")
         first_tick = float(rows[0]["tick_ms"])
         last_tick = float(rows[-1]["tick_ms"])
@@ -3813,7 +3958,15 @@ def evaluate(
                             "director_x_m": DIRECTOR_POS[0],
                             "director_z_m": DIRECTOR_POS[2],
                             "clear_radius_m": CLEAR_RADIUS_M,
-                            "classes": modset_fixture.get("required_classes", {}),
+                            "classes": _measured_classes_from_observed(
+                                modset_fixture.get("required_classes") or {},
+                                set().union(
+                                    *(
+                                        set(_class_tokens_from_csv(pf["req"]["str"].get("required_classes_csv") or ""))
+                                        for pf in preflight_done_ops
+                                    )
+                                ) if preflight_done_ops else set(),
+                            ),
                             "spawn_flags": {
                                 "object_flags": SPAWN_FLAGS_OBJ,
                                 "ai_flags": SPAWN_FLAGS_AI,

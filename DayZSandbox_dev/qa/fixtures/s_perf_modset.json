@@ -73,7 +73,7 @@
   "modset_sig": "world=chernarusplus;addons_n=52;patches_n=319",
   "required_classes": {
     "object": "SeaChest",
-    "infected": "ZmbM_CitizenASkinny_Base",
+    "infected": "ZmbM_CitizenASkinny_Blue",
     "animal": "Animal_CapraHircus_Brown",
     "actors": [
       "eAI_SurvivorM_Mirek",
@@ -87,7 +87,7 @@
       "WorkingGloves_Brown"
     ]
   },
-  "required_classes_csv": "SeaChest,ZmbM_CitizenASkinny_Base,Animal_CapraHircus_Brown,eAI_SurvivorM_Mirek,eAI_SurvivorF_Eva,Jeans_Blue,TShirt_Beige,AthleticShoes_Blue,BaseballCap_Blue,WorkingGloves_Brown",
+  "required_classes_csv": "SeaChest,ZmbM_CitizenASkinny_Blue,Animal_CapraHircus_Brown,eAI_SurvivorM_Mirek,eAI_SurvivorF_Eva,Jeans_Blue,TShirt_Beige,AthleticShoes_Blue,BaseballCap_Blue,WorkingGloves_Brown",
   "steps": {
     "base": {
       "k": 0,

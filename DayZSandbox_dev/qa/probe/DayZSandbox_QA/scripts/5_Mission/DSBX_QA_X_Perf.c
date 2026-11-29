@@ -1261,10 +1261,24 @@ class DSBX_QA_X_Perf : DSBX_QA_Ext
 		while (i < req.Count())
 		{
 			string cls = req.Get(i);
-			if (cls != "" && !g_Game.ConfigIsExisting("CfgVehicles " + cls))
+			if (cls != "")
 			{
-				Reject(res, "missing_class:" + cls);
-				return;
+				if (!g_Game.ConfigIsExisting("CfgVehicles " + cls))
+				{
+					Reject(res, "missing_class:" + cls);
+					return;
+				}
+				// eAI_*: Expansion; ConfigGetInt(scope) no es fiable ahi.
+				// Vanilla: scope<2 (p.ej. ZmbM_CitizenASkinny_Base) no es instanciable.
+				if (cls.Length() < 4 || cls.Substring(0, 4) != "eAI_")
+				{
+					int sc = g_Game.ConfigGetInt("CfgVehicles " + cls + " scope");
+					if (sc < 2)
+					{
+						Reject(res, "missing_class:" + cls);
+						return;
+					}
+				}
 			}
 			i = i + 1;
 		}
@@ -1521,7 +1535,7 @@ class DSBX_QA_X_Perf : DSBX_QA_Ext
 			x = 7520.0 + modI * 4.0;
 			z = 7525.0 + (i / 5) * 4.0;
 			y = g_Game.SurfaceY(x, z);
-			obj = SpawnRoot("ZmbM_CitizenASkinny_Base", x, y, z, FLAGS_AI, 2, 3, i);
+			obj = SpawnRoot("ZmbM_CitizenASkinny_Blue", x, y, z, FLAGS_AI, 2, 3, i);
 			if (!obj)
 			{
 				Reject(res, "spawn_failed:infected:" + i.ToString());

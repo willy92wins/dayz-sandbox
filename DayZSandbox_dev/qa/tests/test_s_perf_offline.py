@@ -3,7 +3,7 @@
 Covers:
 - PRF-01..PRF-06 checks on synthetic evidence per s_perf_eval.py schema
 - E9 anti-fabrication negatives (all must FAIL or INCONCLUSO, never PASS)
-- 11 mutants from EXPECTED_MUTANTS with must_fail_checks in "fail", never "missing"
+- 14 mutants from EXPECTED_MUTANTS with must_fail_checks in "fail", never "missing"
 - §8.1 offline tests: k* derivation, N5 8 subcases, N6, geometry, modset equality
 - test_sol1_NN_* regressions of Sol's round-1 findings (14 BLOQ + 2 MEN; BLOQ 3 is pending the common e2e witness)
 - test_e2e_* tests that fail now (skeleton implementation)
@@ -995,7 +995,8 @@ def _records_to_events(records: list[dict]) -> list[dict]:
         })
         events.append({
             "ev": "deliver", "t_ms": rec["ack_ms"], "op_id": rec["op_id"], "peer": peer,
-            "verb": rec["verb"], "inst": rec.get("target_inst", peer), "args": rec.get("args") or {},
+            "verb": rec["verb"], "inst": rec.get("target_inst", peer),
+            "args": rec.get("deliver_args") if rec.get("deliver_args") is not None else (rec.get("args") or {}),
         })
         _frame = rec.get("frame_done")
         if _frame is None:
@@ -1132,6 +1133,9 @@ def _step_segment(
     h_scale: float = 1.0,
     snap_tick_shift: float = 0.0,
     snap_ticks: list | None = None,
+    poll_every_ms: float = 2000.0,
+    poll_page_size: int | None = None,
+    paged_terminal_size: int | None = None,
 ) -> list[dict]:
     """apply -> actor orders -> window start -> n snapshots over the window -> terminal job_read -> job_free
     (the order of the brief §4.2 run sequence). Every step lives at its own server time (tick_base);
@@ -1165,11 +1169,14 @@ def _step_segment(
         _start_poll = float(ws_kw["start_tick_ms"]) + snap_tick_shift
         _last_poll = float(rows[-1]["tick_ms"]) + snap_tick_shift
         _k = 0
-        while _start_poll + _k * 2000.0 <= _last_poll:
-            _poll_tick = _start_poll + _k * 2000.0
+        while _start_poll + _k * poll_every_ms <= _last_poll:
+            _poll_tick = _start_poll + _k * poll_every_ms
             _keep = [r for r in rows if float(r["tick_ms"]) <= _poll_tick - snap_tick_shift]
+            if poll_page_size is not None:
+                _keep = _keep[:poll_page_size]
+            _pages_n = 4 if poll_page_size is None else max(1, math.ceil(len(rows) / poll_page_size))
             seg.append(_job_read_done(jid, state="running", rows=_keep,
-                                      rows_total_n=len(rows), pages_n=4,
+                                      rows_total_n=len(rows), pages_n=_pages_n,
                                       end_tick_ms=_poll_tick, onjobend_tick_ms=_poll_tick,
                                       released_tick_ms=_poll_tick,
                                       start_tick_ms=ws_kw["start_tick_ms"]))
@@ -1177,7 +1184,19 @@ def _step_segment(
     kw = {"rows": rows, "rows_total_n": len(rows), **_window_marks(rows)}
     kw.update(read_kwargs or {})
     kw.setdefault("start_tick_ms", ws_kw["start_tick_ms"])
-    seg.append(_job_read_done(jid, **kw))
+    if paged_terminal_size:
+        _ps = int(paged_terminal_size)
+        _pages_n = max(1, math.ceil(len(rows) / _ps))
+        _marks = _window_marks(rows)
+        for _p in range(_pages_n):
+            _chunk = rows[_p * _ps : (_p + 1) * _ps]
+            seg.append(_job_read_done(
+                jid, state="done", rows=_chunk, page_n=_p, pages_n=_pages_n,
+                rows_total_n=len(rows), start_tick_ms=ws_kw["start_tick_ms"],
+                **_marks,
+            ))
+    else:
+        seg.append(_job_read_done(jid, **kw))
     if free:
         seg.append(_job_free_done(jid))
     if acts and STEP_SPEC[step]["actors_n"] > 0:
@@ -1361,6 +1380,72 @@ class TestSPerfOffline(unittest.TestCase):
             _write_part(part, bridge)
             verdict = s_perf_eval.evaluate(part)
             self.assertEqual(_chk(verdict, "PRF-01"), "pass")
+
+    def test_prf01_required_classes_csv_empty_fails(self):
+        """Empty required_classes_csv on a done preflight fails PRF-01 (P1a)."""
+        with tempfile.TemporaryDirectory() as td:
+            part = Path(td) / "part"
+            _write_part(part, [_preflight_done(req_required_classes_csv="")])
+            verdict = s_perf_eval.evaluate(part)
+            self.assertEqual(_chk(verdict, "PRF-01"), "fail")
+            self.assertIn("required_classes_csv", _chk_detail(verdict, "PRF-01"))
+
+    def test_prf01_required_classes_csv_truncated_fails(self):
+        """Truncated required_classes_csv fails PRF-01 (P1a)."""
+        tokens = CANONICAL_FIXTURE["required_classes_csv"].split(",")
+        truncated = ",".join(tokens[:-2])
+        with tempfile.TemporaryDirectory() as td:
+            part = Path(td) / "part"
+            _write_part(part, [_preflight_done(req_required_classes_csv=truncated)])
+            verdict = s_perf_eval.evaluate(part)
+            self.assertEqual(_chk(verdict, "PRF-01"), "fail")
+            self.assertIn("required_classes_csv", _chk_detail(verdict, "PRF-01"))
+
+    def test_prf01_deliver_csv_empty_fails_even_if_enq_matches(self):
+        """deliver.args CSV empty while enq still has the fixture list fails PRF-01 (P1b Sol 1)."""
+        rec = _preflight_done()
+        rec["deliver_args"] = _pack_payload(
+            scalars_str={
+                "expected_world": CANONICAL_WORLD,
+                "required_classes_csv": "",
+                "expected_modset_sig": CANONICAL_MODSET_SIG,
+            },
+            scalars_num={
+                "center_x_m": CENTER_POS[0],
+                "center_z_m": CENTER_POS[2],
+                "clear_radius_m": CLEAR_RADIUS_M,
+                "fix_weather_b": 1,
+            },
+        )
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records([rec], td)
+            self.assertEqual(_chk(v, "PRF-01"), "fail")
+            self.assertIn("deliver required_classes_csv", _chk_detail(v, "PRF-01"))
+
+    def test_prf01_fixture_csv_vs_nested_mismatch_is_inconcluso(self):
+        """Loading a fixture whose CSV does not match required_classes is a load error."""
+        with tempfile.TemporaryDirectory() as td:
+            bad = dict(CANONICAL_FIXTURE)
+            bad["required_classes_csv"] = ",".join(
+                t for t in CANONICAL_FIXTURE["required_classes_csv"].split(",") if t != "SeaChest"
+            )
+            path = Path(td) / "bad_modset.json"
+            path.write_text(json.dumps(bad), encoding="utf-8")
+            part = Path(td) / "part"
+            _write_part(part, [_preflight_done()])
+            v = s_perf_eval.evaluate(part, modset_fixture_path=path)
+            self.assertEqual(v["exit_code"], INCONCLUSO)
+            self.assertTrue(any("required_classes_mismatch" in r for r in v["reasons"]))
+
+    def test_prf01_required_classes_csv_extra_class_fails(self):
+        """CSV with a class not in the fixture fails PRF-01 (P1a)."""
+        extra = CANONICAL_FIXTURE["required_classes_csv"] + ",GhillieSuit_Tan"
+        with tempfile.TemporaryDirectory() as td:
+            part = Path(td) / "part"
+            _write_part(part, [_preflight_done(req_required_classes_csv=extra)])
+            verdict = s_perf_eval.evaluate(part)
+            self.assertEqual(_chk(verdict, "PRF-01"), "fail")
+            self.assertIn("required_classes_csv", _chk_detail(verdict, "PRF-01"))
 
     def test_prf01_client_perf_done_fails(self):
         """Any perf_* verb completing as 'done' on client fails PRF-01 (E5)."""
@@ -1956,6 +2041,59 @@ class TestSPerfOffline(unittest.TestCase):
             v = _eval_records([_preflight_done()] + _step_segment("base", fps=30.0), td)
             self.assertEqual(_chk(v, "PRF-05"), "fail")
 
+    def test_prf05_measured_profile_classes_from_observed_preflight(self):
+        """measured_profile.classes is projected from the done preflight CSV (P1b honest)."""
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(_full_run(negatives=False), td)
+            self.assertEqual(_chk(v, "PRF-01"), "pass", v["reasons"])
+            self.assertEqual(_chk(v, "PRF-05"), "pass", v["reasons"])
+            observed = set(CANONICAL_FIXTURE["required_classes_csv"].split(","))
+            projected = s_perf_eval._measured_classes_from_observed(
+                CANONICAL_FIXTURE["required_classes"], observed
+            )
+            self.assertEqual(v["metrics"]["certified_budget"]["measured_profile"]["classes"], projected)
+            self.assertEqual(projected, CANONICAL_FIXTURE["required_classes"])
+            infected = CANONICAL_FIXTURE["required_classes"]["infected"]
+            cut_obs = observed - {infected}
+            cut = s_perf_eval._measured_classes_from_observed(
+                CANONICAL_FIXTURE["required_classes"], cut_obs
+            )
+            self.assertNotIn("infected", cut)
+            self.assertNotEqual(cut, CANONICAL_FIXTURE["required_classes"])
+            calls: list = []
+            real = s_perf_eval._measured_classes_from_observed
+
+            def _wrap(rc, obs):
+                calls.append(set(obs))
+                return real(rc, obs)
+
+            with mock.patch.object(s_perf_eval, "_measured_classes_from_observed", _wrap):
+                v2 = _eval_records(_full_run(negatives=False), td, "proj")
+            self.assertTrue(calls, "projection helper was not used")
+            self.assertEqual(
+                v2["metrics"]["certified_budget"]["measured_profile"]["classes"],
+                real(CANONICAL_FIXTURE["required_classes"], calls[0]),
+            )
+
+    def test_prf01_observed_item_class_not_in_fixture_fails(self):
+        """act_observe item_class outside the fixture class lock fails PRF-01 (P1b)."""
+        recs = [_preflight_done()] + _act_done()
+        for r in recs:
+            if r["verb"] == "act_observe":
+                n = wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})
+                for row in n["rows"]:
+                    if row.get("item_class") == "Jeans_Blue":
+                        row["item_class"] = "GhillieSuit_Tan"
+                r["read"].update(_pack_payload(
+                    scalars_str=n["str"], scalars_num=n["num"],
+                    num_cols=list(n.get("ncol") or []), str_cols=list(n.get("scol") or []),
+                    row_dicts=n["rows"],
+                ))
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(recs, td)
+            self.assertEqual(_chk(v, "PRF-01"), "fail")
+            self.assertIn("not in fixture required_classes", _chk_detail(v, "PRF-01"))
+
     def test_prf05_k_star_derivation_certified_budget(self):
         """k* derivation exports certified_budget metrics when all 4 steps valid (k*=3)."""
         with tempfile.TemporaryDirectory() as td:
@@ -1965,6 +2103,7 @@ class TestSPerfOffline(unittest.TestCase):
             self.assertEqual(cb["certified_step_id"], "inc2")
             self.assertEqual(cb["certified_step_index"], 3)
             self.assertEqual(cb["floor_fps"], 35.0)
+            self.assertEqual(cb["measured_profile"]["classes"], CANONICAL_FIXTURE["required_classes"])
 
     def test_prf05_k_star_2_when_inc1_above_floor(self):
         """k* = 2 when fixture and inc1 > 35.0 but inc2 <= 35.0."""
@@ -2627,13 +2766,43 @@ def _mutant_records(name: str) -> list[dict]:
     if name == "accept_budget_exceeded":
         return [_preflight_done()] + _n5_records("inc2", accept_reason="budget_exceeded:objects")
 
+    if name == "empty_req_classes":
+        return [_preflight_done(req_required_classes_csv="")]
+
+    if name == "obs_class_mismatch":
+        recs = [_preflight_done()] + _act_done()
+        for r in recs:
+            if r["verb"] == "act_observe":
+                n = wire.unpack_payload({k: r["read"][k] for k in wire.PAYLOAD_KEYS})
+                for row in n["rows"]:
+                    if row.get("item_class") == "Jeans_Blue":
+                        row["item_class"] = "GhillieSuit_Tan"
+                r["read"].update(_pack_payload(
+                    scalars_str=n["str"], scalars_num=n["num"],
+                    num_cols=list(n.get("ncol") or []), str_cols=list(n.get("scol") or []),
+                    row_dicts=n["rows"],
+                ))
+        return recs
+
+    if name == "spaced_polls":
+        rows = _build_window_rows("fixture")
+        tick = rows[0]["tick_ms"]
+        for i, r in enumerate(rows):
+            if i:
+                tick += 100.0 if i % 2 else 1900.0
+            r["tick_ms"] = tick
+            r["dtsum_ms"] = round(tick - rows[0]["tick_ms"], 1)
+        return [_preflight_done()] + _step_segment(
+            "fixture", rows=rows, poll_every_ms=3000.0
+        )
+
     raise KeyError(name)
 
 
 class TestMutants(unittest.TestCase):
     def test_every_declared_mutant_has_an_injection_and_a_fault_code(self):
         self.assertEqual(set(s_perf_mutants.EXPECTED_MUTANTS), set(s_perf_mutants.MUTANT_QA_FAULTS))
-        self.assertEqual(len(s_perf_mutants.EXPECTED_MUTANTS), 11)
+        self.assertEqual(len(s_perf_mutants.EXPECTED_MUTANTS), 14)
         for name, spec in s_perf_mutants.EXPECTED_MUTANTS.items():
             self.assertEqual(spec["expected_exit_code"], 1)
             self.assertTrue(spec["must_fail_checks"])
@@ -2670,6 +2839,9 @@ class TestMutants(unittest.TestCase):
             "desync_fps": ("PRF-04", "FPS disagreement"),
             "overload_floor": ("PRF-05", "below floor"),
             "accept_budget_exceeded": ("PRF-06", "was not rejected"),
+            "empty_req_classes": ("PRF-01", "required_classes_csv"),
+            "obs_class_mismatch": ("PRF-01", "not in fixture required_classes"),
+            "spaced_polls": ("PRF-03", "sample interval"),
         }
         self.assertEqual(set(expect), set(s_perf_mutants.EXPECTED_MUTANTS))
         for name, (cid, needle) in expect.items():
@@ -6309,7 +6481,11 @@ class TestE2E(unittest.TestCase):
                    "early_burst_idle": "roam_min_step_m", "burst_per_quarter": "roam_min_step_m",
                    "single_sample": "insufficient_samples", "short_window": "insufficient_samples",
                    "clustered_samples": "sample interval", "desync_fps": "FPS disagreement",
-                   "overload_floor": "below floor", "accept_budget_exceeded": "was not rejected"}
+                   "overload_floor": "below floor", "accept_budget_exceeded": "was not rejected",
+                   "empty_req_classes": "required_classes_csv",
+                   "obs_class_mismatch": "not in fixture required_classes",
+                   "spaced_polls": "sample interval"}
+        self.assertEqual(set(_motive), set(s_perf_mutants.EXPECTED_MUTANTS))
         for name, spec in s_perf_mutants.EXPECTED_MUTANTS.items():
             pdir = self.evidence / f"mut-{name}"
             self.assertTrue(pdir.is_dir(), f"missing part mut-{name}")
@@ -8183,23 +8359,130 @@ class TestFinal9Regressions(unittest.TestCase):
             )
 
 
+class TestPrf03EffectivePageSize(unittest.TestCase):
+    """PRF-03 full page follows the job's page_size (8 in the real probe, 20 in fakes)."""
+
+    def _page_run(self, page_size: int, poll_every_ms: float) -> list:
+        core_start = 166238.0
+        row0 = 196238.0
+        rows = _build_window_rows(
+            "fixture",
+            fps_mean=DEFAULT_FPS["fixture"],
+            fps_counter=DEFAULT_FPS["fixture"],
+            start_tick_ms=row0,
+        )
+        return [_preflight_done()] + _step_segment(
+            "fixture",
+            rows=rows,
+            ws_kwargs={"start_tick_ms": core_start},
+            poll_every_ms=poll_every_ms,
+            poll_page_size=page_size,
+            paged_terminal_size=page_size,
+            acts=False,
+            n_snaps=0,
+        )
+
+    def test_prf03_page8_polls_every_1s_pass(self):
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(self._page_run(8, 1000.0), td, "p8_1s")
+            self.assertEqual(_chk(v, "PRF-03"), "pass", v["reasons"][:6])
+
+    def test_prf03_page8_polls_every_3s_missing(self):
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(self._page_run(8, 3000.0), td, "p8_3s")
+            self.assertEqual(_chk(v, "PRF-03"), "missing", v["reasons"][:6])
+
+    def test_prf03_page20_still_passes(self):
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(self._page_run(20, 2000.0), td, "p20")
+            self.assertEqual(_chk(v, "PRF-03"), "pass", v["reasons"][:6])
+
+    def test_prf03_real_timing_page8_1_02s(self):
+        """Willy 29-nov: page_size=8, polls ~1.02 s from h=166403, row0 tick 196238."""
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_records(self._page_run(8, 1020.0), td, "p8_real")
+            self.assertEqual(_chk(v, "PRF-03"), "pass", v["reasons"][:6])
+
+
 class TestWardrobeClassesExistInVanilla(unittest.TestCase):
-    """fix S-perf 12:15: PRF-01 fallo en partida real por `missing_class:Fingerless_Gloves_Brown`
-    (clase inexistente en vanilla). Toda clase del vestuario debe estar definida en los config.cpp
-    de P:\\DZ\\characters (si P: no esta disponible el test se salta)."""
+    """Vanilla required_classes (object/infected/animal/wardrobe, not eAI_*) exist
+    in P:\\DZ CfgVehicles with effective scope >= 2. Skip if P: is missing."""
+
+    _CFG_TOK = re.compile(r"class\s+(\w+)\s*(?::\s*(\w+))?\s*\{|\{|\}|\bscope\s*=\s*(\d+)\s*;")
+
+    def _vanilla_cfgvehicles(self) -> dict:
+        root = Path("P:/DZ")
+        cls: dict = {}
+        for dirpath, _dirs, files in os.walk(root):
+            if "config.cpp" not in files:
+                continue
+            p = Path(dirpath) / "config.cpp"
+            try:
+                text = p.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if "CfgVehicles" not in text:
+                continue
+            stack: list = []
+            for m in self._CFG_TOK.finditer(text):
+                s = m.group(0)
+                if m.group(1):
+                    stack.append(m.group(1))
+                    if len(stack) == 2 and stack[0] == "CfgVehicles":
+                        cls.setdefault(m.group(1), {"parent": m.group(2), "scope": None})
+                elif s == "{":
+                    stack.append(None)
+                elif s == "}":
+                    if stack:
+                        stack.pop()
+                else:
+                    if (
+                        len(stack) == 2
+                        and stack[0] == "CfgVehicles"
+                        and stack[1] in cls
+                        and cls[stack[1]]["scope"] is None
+                    ):
+                        cls[stack[1]]["scope"] = int(m.group(3))
+        return cls
+
+    def _effective_scope(self, cls: dict, name: str, seen: int = 0) -> int | None:
+        c = cls.get(name)
+        if not c:
+            return None
+        if c["scope"] is not None:
+            return c["scope"]
+        if c["parent"] and seen < 30:
+            return self._effective_scope(cls, c["parent"], seen + 1)
+        return None
 
     def test_every_wardrobe_class_is_defined_in_vanilla_characters_config(self) -> None:
-        root = Path("P:/DZ/characters")
+        root = Path("P:/DZ")
         if not root.is_dir():
-            self.skipTest("P:/DZ/characters no disponible")
-        fixture = json.loads((Path(__file__).resolve().parent.parent / "fixtures" / "s_perf_modset.json").read_text(encoding="utf-8"))
-        wardrobe = fixture["required_classes"].get("wardrobe")
-        if wardrobe is None:
-            self.fail("la fixture no tiene actors.wardrobe")
-        text = "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in root.glob("*/config.cpp"))
-        for cls in wardrobe:
-            self.assertRegex(text, r"class\s+" + re.escape(cls) + r"\b", cls + " no existe en vanilla")
-            self.assertIn(cls, fixture["required_classes_csv"].split(","))
+            self.skipTest("P:/DZ no disponible")
+        fixture = json.loads(
+            (Path(__file__).resolve().parent.parent / "fixtures" / "s_perf_modset.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        rc = fixture["required_classes"]
+        names: list[str] = []
+        for key in ("object", "infected", "animal"):
+            val = rc.get(key)
+            if val:
+                names.append(str(val))
+        for item in rc.get("wardrobe") or []:
+            names.append(str(item))
+        names = [n for n in names if not n.startswith("eAI_")]
+        catalog = self._vanilla_cfgvehicles()
+        scoped = []
+        for cls_name in names:
+            self.assertIn(cls_name, catalog, cls_name + " no existe en CfgVehicles vanilla")
+            sc = self._effective_scope(catalog, cls_name)
+            self.assertIsNotNone(sc, cls_name + " sin scope efectivo")
+            self.assertGreaterEqual(sc, 2, f"{cls_name} scope efectivo {sc} < 2")
+            self.assertIn(cls_name, fixture["required_classes_csv"].split(","))
+            scoped.append((cls_name, sc))
+        self.assertGreaterEqual(len(scoped), 8)
 
 if __name__ == "__main__":
     unittest.main()

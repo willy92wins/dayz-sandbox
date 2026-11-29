@@ -65,10 +65,9 @@ SNAP_NCOL = [
 ]
 
 SNAP_PAGE_SIZE = 15
-# El evaluador exige una pagina 0 con seq_n >= 19 (PRF-03, ancla de warmup),
-# asi que el trabajo debe paginar de 20 en 20; los valores de la fila se
-# redondean para que la pagina quepa en WIRE_CAP tambien en terminal.
-JOB_PAGE_SIZE = 20
+# Sonda DSBX_QA_X_Perf.c StartJob(..., 8, 4096, ...) para perf_sampler.
+# Paginar a 20 reventaria WIRE_CAP=3500 con flotantes largos.
+JOB_PAGE_SIZE = 8
 JOB_MAX_ROWS = 4096
 JOB_MAX_MS = 900000.0
 WARMUP_MS = 30000.0
@@ -157,7 +156,7 @@ _DEFAULT_SIG = "world=chernarusplus;addons_n=52;patches_n=319"
 _DEFAULT_CLASSES = frozenset(
     {
         "SeaChest",
-        "ZmbM_CitizenASkinny_Base",
+        "ZmbM_CitizenASkinny_Blue",
         "Animal_CapraHircus_Brown",
         "eAI_SurvivorM_Mirek",
         "eAI_SurvivorF_Eva",
@@ -168,6 +167,34 @@ _DEFAULT_CLASSES = frozenset(
         "WorkingGloves_Brown",
     }
 )
+
+# Vanilla CfgVehicles scope. Base=0 no se instancia (Willy PRF-02).
+# eAI_* no van aqui: ConfigGetInt(scope) no es fiable para Expansion.
+VANILLA_SCOPE = {
+    "SeaChest": 2,
+    "ZmbM_CitizenASkinny_Base": 0,
+    "ZmbM_CitizenASkinny_Blue": 2,
+    "Animal_CapraHircus_Brown": 2,
+    "Jeans_Blue": 2,
+    "TShirt_Beige": 2,
+    "AthleticShoes_Blue": 2,
+    "BaseballCap_Blue": 2,
+    "WorkingGloves_Brown": 2,
+}
+SCOPE0_INFECTED = "ZmbM_CitizenASkinny_Base"
+SPAWNABLE_INFECTED = "ZmbM_CitizenASkinny_Blue"
+
+
+def _is_eai_class(cls):
+    return str(cls).startswith("eAI_")
+
+
+def _config_exists(cls, known):
+    return str(cls) in known or str(cls) == SCOPE0_INFECTED
+
+
+def _vanilla_scope(cls):
+    return VANILLA_SCOPE.get(str(cls))
 
 
 def _load_fixture():
@@ -289,6 +316,10 @@ class PerfFakeExt(FakeExt):
             self.required_classes = frozenset(known) or _DEFAULT_CLASSES
         else:
             self.required_classes = _DEFAULT_CLASSES
+        inf = None
+        if isinstance(classes, dict):
+            inf = classes.get("infected")
+        self.infected_spawn_class = str(inf or SPAWNABLE_INFECTED)
         self.entities = []
         self.children = []
         self.step_id = ""
@@ -407,8 +438,16 @@ class PerfFakeExt(FakeExt):
             return ("rejected", "modset_mismatch", wire.empty_payload())
         if expected_addons and expected_addons != self.addons_csv:
             return ("rejected", "modset_mismatch", wire.empty_payload())
+        known = set(self.required_classes) | {SCOPE0_INFECTED}
         for cls in [c.strip() for c in classes_csv.split(",") if c.strip()]:
-            if cls not in self.required_classes:
+            if not _config_exists(cls, known):
+                return ("rejected", "missing_class:" + cls, wire.empty_payload())
+            if _is_eai_class(cls):
+                continue
+            sc = _vanilla_scope(cls)
+            if sc is None:
+                sc = 2 if cls in self.required_classes else 0
+            if sc < 2:
                 return ("rejected", "missing_class:" + cls, wire.empty_payload())
         counts = self._scene_counts()
         if counts["roots_alive_n"] + counts["children_alive_n"] > 0:
@@ -522,6 +561,13 @@ class PerfFakeExt(FakeExt):
         self.foreign_chest_container = -1
         self.foreign_garment_container = -1
         self.partial_snaps_after = 0
+        if inf_n > 0:
+            inf_cls = self.infected_spawn_class
+            sc = _vanilla_scope(inf_cls)
+            if sc is not None and sc < 2:
+                return ("rejected", "spawn_failed:infected:0", wire.empty_payload())
+            if inf_cls == SCOPE0_INFECTED:
+                return ("rejected", "spawn_failed:infected:0", wire.empty_payload())
         counts = {"objects_n": obj_n, "infected_n": inf_n, "animals_n": ani_n, "actors_n": act_n}
         self._spawn_scene(counts, ward_n)
         self.scene_t0_ms = float(self.peer.local_ms())

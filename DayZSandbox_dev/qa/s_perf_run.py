@@ -78,7 +78,7 @@ DEFAULT_ADDONS_CSV = (
     "DayZSandbox_QA,DayZSandbox_QA_Expansion,access"
 )
 DEFAULT_CLASSES_CSV = (
-    "SeaChest,ZmbM_CitizenASkinny_Base,Animal_CapraHircus_Brown,"
+    "SeaChest,ZmbM_CitizenASkinny_Blue,Animal_CapraHircus_Brown,"
     "eAI_SurvivorM_Mirek,eAI_SurvivorF_Eva,Jeans_Blue,TShirt_Beige,"
     "AthleticShoes_Blue,BaseballCap_Blue,WorkingGloves_Brown"
 )

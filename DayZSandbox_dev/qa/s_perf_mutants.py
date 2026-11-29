@@ -126,6 +126,38 @@ EXPECTED_MUTANTS = {
             "PRF-05": ["missing"],
         },
     },
+    "empty_req_classes": {
+        "expected_exit_code": 1,
+        "must_fail_checks": ["PRF-01"],
+        "allowed_non_pass": {
+            "PRF-02": ["missing"],
+            "PRF-03": ["missing"],
+            "PRF-04": ["missing"],
+            "PRF-05": ["missing"],
+            "PRF-06": ["missing"],
+        },
+    },
+    "obs_class_mismatch": {
+        "expected_exit_code": 1,
+        "must_fail_checks": ["PRF-01"],
+        "allowed_non_pass": {
+            "PRF-02": ["missing", "fail"],
+            "PRF-03": ["missing"],
+            "PRF-04": ["missing"],
+            "PRF-05": ["missing"],
+            "PRF-06": ["missing"],
+        },
+    },
+    "spaced_polls": {
+        "expected_exit_code": 1,
+        "must_fail_checks": ["PRF-03"],
+        "allowed_non_pass": {
+            "PRF-02": ["missing", "fail"],
+            "PRF-04": ["missing", "fail"],
+            "PRF-05": ["missing"],
+            "PRF-06": ["missing"],
+        },
+    },
 }
 
 EXPECTED_HARNESS_TESTS = {}
@@ -142,4 +174,7 @@ MUTANT_QA_FAULTS = {
     "desync_fps": "desync_fps",
     "overload_floor": "overload_floor",
     "accept_budget_exceeded": "accept_budget_exceeded",
+    "empty_req_classes": "empty_req_classes",
+    "obs_class_mismatch": "obs_class_mismatch",
+    "spaced_polls": "spaced_polls",
 }
