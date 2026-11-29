@@ -108,7 +108,7 @@ ITEM_SLOT = {
 }
 DEFAULT_GEAR = (("Shoulder", "DefaultShoulderStrap"),)  # equipo con el que "nace" un actor (se barre)
 OBSTACLE = (4510.0, 4530.0, 10335.0, 10350.0)  # hangar: x0, x1, z0, z1 (inalcanzable desde el llano)
-URBAN_CENTER = (4600.0, 10300.0)
+URBAN_CENTER = (4400.0, 9800.0)
 FACTIONS = {"qa_hostile": "eAIFactionRaiders"}
 
 
