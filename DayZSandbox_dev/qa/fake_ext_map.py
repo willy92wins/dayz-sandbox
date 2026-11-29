@@ -20,6 +20,7 @@ SEA_CLASS_M = 1.0
 TIDE_MEAN_M = 0.75
 TIDE_AMP_M = 0.25
 TIDE_PERIOD_S = 12.5
+DEL_WAIT_K = 10
 BARREL_BBOX_MIN_Y = -0.0838766098022461
 BARREL_BBOX_MAX_Y = 0.9212318658828735
 _VERBS = frozenset({"map_world_read", "map_feature_locate", "map_place_ground"})
@@ -50,7 +51,12 @@ def _load_fixture():
 
 
 class MapFakeExt(FakeExt):
-    def __init__(self, legacy_sea: bool = False, same_frame_census: bool = False):
+    def __init__(
+        self,
+        legacy_sea: bool = False,
+        same_frame_census: bool = False,
+        delete_lag_frames: int = 1,
+    ):
         super().__init__()
         self.peer = None
         self.jobs = None
@@ -66,6 +72,10 @@ class MapFakeExt(FakeExt):
         # reproduce la sonda b473de4 (censo en el mismo frame y post_frame_n
         # declarado +1) para que el veredicto offline coincida con la partida.
         self.same_frame_census = bool(same_frame_census)
+        # Frames que el indice espacial del motor retiene el objeto borrado
+        # despues de ObjectDelete (0/1/2/11).  Con lag > K la sonda debe emitir
+        # el censo honesto y el oraculo falla cleanup_own_object_remains.
+        self.delete_lag_frames = max(0, int(delete_lag_frames))
         self._pending_del = []
         self._pending_place = None
         self._fx = _load_fixture()
@@ -112,7 +122,7 @@ class MapFakeExt(FakeExt):
         frame = int(self._frame())
         keep = []
         for ref, dframe in self._pending_del:
-            if int(dframe) < frame:
+            if int(dframe) + self.delete_lag_frames <= frame:
                 self.objects.pop(ref, None)
             else:
                 keep.append((ref, dframe))
@@ -504,6 +514,8 @@ class MapFakeExt(FakeExt):
             "census_pre": census_pre,
             "own_ref": own_ref,
             "del_frame": del_frame,
+            "trace": [],
+            "wait_n": 0,
         }
         if spawned and not self.same_frame_census and self.peer is not None:
             # Fiel al motor: ObjectDelete se aplica al cerrar el frame, asi que
@@ -522,12 +534,30 @@ class MapFakeExt(FakeExt):
 
     def on_finish_op(self, op, args_unpacked):
         state = self._pending_place
-        self._pending_place = None
         if state is None or state.get("op_id") != op.get("op_id", ""):
             return ("rejected", "unknown_verb", wire.empty_payload())
+        del_frame = int(state["del_frame"])
+        waited = int(self._frame()) - del_frame
+        if waited < 1:
+            # El motor aun no ha cerrado el frame del borrado.
+            return ("pending", "", wire.empty_payload())
         self._apply_due_deletes()
+        waited = min(waited, DEL_WAIT_K)
+        own_present = state["own_ref"] in self.objects
+        trace = state.setdefault("trace", [])
+        if not trace or trace[-1][0] != waited:
+            trace.append((waited, own_present))
+        state["wait_n"] = waited
+        if own_present and waited < DEL_WAIT_K:
+            # El indice espacial aun retiene el objeto: esperar otro frame.
+            return ("pending", "", wire.empty_payload())
+        self._pending_place = None
         census_post = sorted(self.objects.items())
         return ("done", "", self._place_payload(state, int(self._frame()), census_post))
+
+    def _trace_str(self, state) -> str:
+        parts = ["f%d:%d" % (w, 1 if present else 0) for w, present in state.get("trace", [])]
+        return _clip32(",".join(parts))
 
     def _place_payload(self, state, post_frame, census_post):
         rows = []
@@ -536,39 +566,45 @@ class MapFakeExt(FakeExt):
         for ref, _ent in census_post:
             rows.append({"id_n": float(ref), "ref_n": float(ref), "phase_s": "post"})
         obs_class = state["obs_class"]
+        nums = {
+            "req_x_m": state["req_x"],
+            "req_z_m": state["req_z"],
+            "terrain_y_m": state["terrain_y"],
+            "road_y_m": state["road_y"],
+            "ray_hit_b": state["ray_b"],
+            "hit_y_m": state["hit_y"],
+            "seq_pre_n": float(state["seq_pre"]),
+            "seq_post_n": float(state["seq_post"]),
+            "ent_id_n": float(state["ent_id"]),
+            "obs_x_m": state["obs_x"],
+            "obs_y_m": state["obs_y"],
+            "obs_z_m": state["obs_z"],
+            "bbox_min_y_m": state["bbox_min"] if obs_class else 0.0,
+            "bbox_max_y_m": state["bbox_max"] if obs_class else 0.0,
+            "obs_surf_y_m": state["obs_surf"],
+            "pre_count_n": float(state["pre_count"]),
+            "post_count_n": float(len(census_post)),
+            "tick_ms": state["tick_ms"],
+            "frame": float(state["frame0"]),
+            "own_ref_n": float(state["own_ref"]),
+            "delete_frame_n": float(state["del_frame"]),
+            "post_frame_n": float(post_frame),
+            "census_ids_b": 1.0,
+        }
+        if state.get("trace"):
+            nums["diag_del_wait_n"] = float(state.get("wait_n", 0))
+        strs = {
+            "point_id": _clip32(state["point_id"]),
+            "decision_id": state["decision"],
+            "reject_reason_id": state["reason"],
+            "hit_class_id": _clip32(state["hit_cls"]),
+            "obs_class_id": _clip32(obs_class),
+        }
+        if state.get("trace"):
+            strs["diag_del_trace_s"] = self._trace_str(state)
         payload = wire.pack_payload(
-            scalars_str={
-                "point_id": _clip32(state["point_id"]),
-                "decision_id": state["decision"],
-                "reject_reason_id": state["reason"],
-                "hit_class_id": _clip32(state["hit_cls"]),
-                "obs_class_id": _clip32(obs_class),
-            },
-            scalars_num={
-                "req_x_m": state["req_x"],
-                "req_z_m": state["req_z"],
-                "terrain_y_m": state["terrain_y"],
-                "road_y_m": state["road_y"],
-                "ray_hit_b": state["ray_b"],
-                "hit_y_m": state["hit_y"],
-                "seq_pre_n": float(state["seq_pre"]),
-                "seq_post_n": float(state["seq_post"]),
-                "ent_id_n": float(state["ent_id"]),
-                "obs_x_m": state["obs_x"],
-                "obs_y_m": state["obs_y"],
-                "obs_z_m": state["obs_z"],
-                "bbox_min_y_m": state["bbox_min"] if obs_class else 0.0,
-                "bbox_max_y_m": state["bbox_max"] if obs_class else 0.0,
-                "obs_surf_y_m": state["obs_surf"],
-                "pre_count_n": float(state["pre_count"]),
-                "post_count_n": float(len(census_post)),
-                "tick_ms": state["tick_ms"],
-                "frame": float(state["frame0"]),
-                "own_ref_n": float(state["own_ref"]),
-                "delete_frame_n": float(state["del_frame"]),
-                "post_frame_n": float(post_frame),
-                "census_ids_b": 1.0,
-            },
+            scalars_str=strs,
+            scalars_num=nums,
             num_cols=["id_n", "ref_n"],
             str_cols=["phase_s"],
             row_dicts=rows,

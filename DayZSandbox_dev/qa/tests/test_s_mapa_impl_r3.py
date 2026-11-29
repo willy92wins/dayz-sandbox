@@ -73,8 +73,18 @@ def _continuation_problems(map_code: str, probe_code: str) -> list[str]:
         problems.append("finish_missing")
     if "m_Probe.AbortExtJob(" not in on_tick:
         problems.append("terminal_missing")
-    if "if (!op || !res)" not in on_tick:
+    if "if (!m_PostOp || !m_PostRes)" not in on_tick:
         problems.append("pending_state_guard_missing")
+    if "m_Probe.KeepExtJob();" not in on_tick:
+        problems.append("defer_wait_missing")
+    if "while (pi < postObjs.Count())" not in on_tick or "postObjs.Get(pi) == m_PostOwnObj" not in on_tick:
+        problems.append("own_pointer_probe_missing")
+    if "DSBX_QA_DEL_WAIT_K" not in on_tick:
+        problems.append("bounded_wait_missing")
+    if 'PutNum(res.read, "diag_del_wait_n"' not in on_tick:
+        problems.append("diag_wait_missing")
+    if 'PutStr(res.read, "diag_del_trace_s"' not in on_tick:
+        problems.append("diag_trace_missing")
     if "res.done_ms = m_Probe.NowMs();" not in on_tick:
         problems.append("done_ms_clock")
     if "g_Game.GetTime()" in on_tick:
@@ -93,8 +103,13 @@ def _continuation_problems(map_code: str, probe_code: str) -> list[str]:
         problems.append("owner_not_stored")
     if "FinishExtJob(" not in p or "AbortExtJob(" not in p:
         problems.append("ext_finish_missing")
-    if "if (m_JobExtOwned)" not in _method_body(p, "Tick"):
+    if "void KeepExtJob()" not in p or "m_JobExtWait = true;" not in _method_body(p, "KeepExtJob"):
+        problems.append("ext_keep_missing")
+    tick_body = _method_body(p, "Tick")
+    if "if (m_JobExtOwned)" not in tick_body:
         problems.append("ext_owned_not_separated")
+    if "if (m_JobExtWait)" not in tick_body:
+        problems.append("ext_wait_ignored")
     return sorted(set(problems))
 
 
@@ -337,9 +352,15 @@ class SMapaImplR3Tests(unittest.TestCase):
         self.assertIn("m_Probe.AbortExtJob(", on_tick)
         self.assertIn("res.done_ms = m_Probe.NowMs();", on_tick)
         self.assertNotIn("g_Game.GetTime()", on_tick)
+        self.assertIn("m_Probe.KeepExtJob();", on_tick)
+        self.assertIn("m_PostOwnObj", on_tick)
+        self.assertIn("DSBX_QA_DEL_WAIT_K", on_tick)
+        self.assertIn('PutNum(res.read, "diag_del_wait_n", m_PostWaitN);', on_tick)
+        self.assertIn('PutStr(res.read, "diag_del_trace_s", m_PostTrace);', on_tick)
         place = _method_body(code, "DoPlaceGround")
         self.assertIn("m_PostCensusPos = censusPos;", place)
         self.assertIn("m_PostOp = op;", place)
+        self.assertIn("m_PostOwnObj = ownDeleted;", place)
         self.assertIn("m_Probe.BeginExtJob(op, args, res.recv_ms, res.frame_recv);", place)
         guard_at = place.index("if (delFrame > 0)")
         post_at = place.index("GetObjectsAtPosition(censusPos, 2.0, postObjs")
@@ -368,6 +389,40 @@ class SMapaImplR3Tests(unittest.TestCase):
         probs = _continuation_problems(get_time, probe_src)
         self.assertIn("done_ms_clock", probs)
         self.assertIn("done_ms_gettime", probs)
+
+        no_keep = map_src.replace("m_Probe.KeepExtJob();", "")
+        self.assertIn("defer_wait_missing", _continuation_problems(no_keep, probe_src))
+
+        no_diag = map_src.replace(
+            'PutNum(res.read, "diag_del_wait_n", m_PostWaitN);', ""
+        ).replace('PutStr(res.read, "diag_del_trace_s", m_PostTrace);', "")
+        diag_probs = _continuation_problems(no_diag, probe_src)
+        self.assertIn("diag_wait_missing", diag_probs)
+        self.assertIn("diag_trace_missing", diag_probs)
+
+        no_ptr = map_src.replace("postObjs.Get(pi) == m_PostOwnObj", "false")
+        self.assertIn("own_pointer_probe_missing", _continuation_problems(no_ptr, probe_src))
+
+        no_bound = map_src.replace("DSBX_QA_DEL_WAIT_K", "999999")
+        self.assertIn("bounded_wait_missing", _continuation_problems(no_bound, probe_src))
+
+        # El OnTick del mapa sin censo (mutante que lo deja vacio) = ROJO.
+        gutted_tick = re.sub(
+            r"(override void OnTick\(float timeslice\)\s*\{).*?\n\t\}",
+            r"\1\n\t\treturn;\n\t}",
+            map_src,
+            count=1,
+            flags=re.S,
+        )
+        self.assertIn("finish_missing", _continuation_problems(gutted_tick, probe_src))
+
+        # Probe sin la rama de espera del diferido (aborta siempre) = ROJO.
+        no_wait = probe_src.replace(
+            "if (m_JobExtWait)\n\t\t\t\t{\n\t\t\t\t\tm_JobExtWait = false;\n\t\t\t\t}\n\t\t\t\telse\n\t\t\t\t{\n\t\t\t\t\tAbortExtJob(\"pending_result_lost\");\n\t\t\t\t}",
+            "AbortExtJob(\"pending_result_lost\");",
+        )
+        self.assertNotEqual(no_wait, probe_src)
+        self.assertIn("ext_wait_ignored", _continuation_problems(map_src, no_wait))
 
         parent = re.compile(
             r"(ext\.OnStartOp\(op, args, resExt\);\s*)"

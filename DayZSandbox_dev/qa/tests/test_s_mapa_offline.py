@@ -4889,6 +4889,126 @@ class SMapaOracleOfflineTests(unittest.TestCase):
             c3ok = next(c for c in vok["checks"] if c["id"] == "MAP-03")
             self.assertEqual(c3ok["status"], "pass", c3ok)
 
+    def _place_req_from_part(self, pdir: Path, pid: str) -> tuple[float, float]:
+        rows = f03_common.read_jsonl(pdir / "samples" / "bridge.jsonl")
+        for row in rows:
+            if row.get("ev") != "enq" or row.get("verb") != "map_place_ground":
+                continue
+            ua = wire.unpack_payload(row["args"])
+            if ua["str"].get("point_id") == pid:
+                return float(ua["num"]["req_x_m"]), float(ua["num"]["req_z_m"])
+        self.fail(f"no hay enq de colocacion de {pid}")
+
+    def _fake_place_deferred(self, tmp: Path, name: str, pid: str, x: float, z: float, lag: int) -> dict:
+        """Ejecuta una colocacion en el fake con retardo de borrado ``lag``."""
+        with mock.patch.object(
+            fake_ext_map,
+            "create_ext",
+            lambda peer, jobs: fake_ext_map.MapFakeExt(delete_lag_frames=lag),
+        ):
+            peer, now = self._e1_peer(tmp, name)
+        ext = next(e for e in peer.exts if isinstance(e, fake_ext_map.MapFakeExt))
+        ext._next_ref = 2
+        bucket: list[dict] = []
+        try:
+            peer._start_op(
+                {
+                    "args": wire.pack_payload(
+                        scalars_str={"point_id": pid, "class_id": "Barrel_Green"},
+                        scalars_num={"req_x_m": x, "req_z_m": z},
+                    ),
+                    "inst": peer.inst,
+                    "issued_ms": now[0],
+                    "op_id": name,
+                    "ttl_ms": 5000,
+                    "verb": "map_place_ground",
+                },
+                now[0],
+                time.monotonic(),
+                bucket,
+            )
+            self.assertEqual(bucket, [], "on_start_op no puede entregar ni avanzar frame")
+            frames = 0
+            while not bucket and frames <= fake_ext_map.DEL_WAIT_K + 3:
+                peer.advance_frame()
+                frames += 1
+            self.assertEqual(len(bucket), 1, bucket)
+            self.assertEqual(bucket[0]["status"], "done", bucket[0])
+            self.assertLessEqual(len(wire.result_wire_bytes(bucket[0])), 3500)
+            return wire.unpack_payload(bucket[0]["read"])
+        finally:
+            peer.shutdown()
+
+    @staticmethod
+    def _copy_census(u: dict, src: dict) -> None:
+        for key in (
+            "pre_count_n",
+            "post_count_n",
+            "own_ref_n",
+            "delete_frame_n",
+            "post_frame_n",
+            "census_ids_b",
+            "diag_del_wait_n",
+        ):
+            if key in src["num"]:
+                u["num"][key] = src["num"][key]
+        if "diag_del_trace_s" in src["str"]:
+            u["str"]["diag_del_trace_s"] = src["str"]["diag_del_trace_s"]
+        u["rows"] = [dict(r) for r in src["rows"]]
+
+    def test_fix2_delete_lag_1_2_pass_and_11_honest_fails(self) -> None:
+        """Paso 2/3: K=10; el borrado a +1/+2 cierra limpio y a +11 falla honesto."""
+        fx = s_mapa_eval._load_frozen_fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            for lag in (1, 2):
+                pdir = base / f"fix2_lag{lag}"
+                _build_synthetic_part(
+                    pdir,
+                    git_head=self.approved_git_head,
+                    probe_stamp=self.approved_probe_stamp,
+                    custom_fixture=fx,
+                )
+                for pid in ("V3", "P_GROUND"):
+                    x, z = self._place_req_from_part(pdir, pid)
+                    u = self._fake_place_deferred(base, f"fix2_lag{lag}_{pid}", pid, x, z, lag)
+                    self.assertEqual(u["num"]["diag_del_wait_n"], float(lag))
+                    self.assertEqual(u["num"]["post_count_n"], 0.0)
+                    self.assertEqual(u["rows"], [])
+                    trace = u["str"].get("diag_del_trace_s", "")
+                    self.assertTrue(trace.endswith(":0"), trace)
+                    self.assertLessEqual(len(trace), 32)
+                    self._edit_place_read(pdir, pid, lambda uu, src=u: self._copy_census(uu, src))
+                v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+                self.assertEqual(int(v["exit_code"]), 0, v)
+                c3 = next(c for c in v["checks"] if c["id"] == "MAP-03")
+                self.assertEqual(c3["status"], "pass", c3)
+
+            pdir = base / "fix2_lag11"
+            _build_synthetic_part(
+                pdir,
+                git_head=self.approved_git_head,
+                probe_stamp=self.approved_probe_stamp,
+                custom_fixture=fx,
+            )
+            for pid in ("V3", "P_GROUND"):
+                x, z = self._place_req_from_part(pdir, pid)
+                u = self._fake_place_deferred(base, f"fix2_lag11_{pid}", pid, x, z, 11)
+                self.assertEqual(u["num"]["diag_del_wait_n"], float(fake_ext_map.DEL_WAIT_K))
+                self.assertEqual(u["num"]["post_count_n"], 1.0)
+                self.assertEqual(len(u["rows"]), 1)
+                self.assertEqual(u["rows"][0].get("phase_s"), "post")
+                self.assertEqual(u["rows"][0].get("ref_n"), 2.0)
+                trace = u["str"].get("diag_del_trace_s", "")
+                self.assertTrue(trace.startswith("f1:1"), trace)
+                self.assertLessEqual(len(trace), 32)
+                self._edit_place_read(pdir, pid, lambda uu, src=u: self._copy_census(uu, src))
+            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(int(v["exit_code"]), 1, v)
+            c3 = next(c for c in v["checks"] if c["id"] == "MAP-03")
+            self.assertEqual(c3["status"], "fail")
+            self.assertEqual(c3["detail"], "cleanup_own_object_remains:V3:2")
+
     def test_r6_05_booleans_and_pground_request(self) -> None:
         """Punto 5: ray_hit_b booleano, hit_class coherente y P_GROUND pedida por la orden."""
         old_eval = _load_s_mapa_eval_at_commit("d92f798", "s_mapa_eval_old_r6_05")

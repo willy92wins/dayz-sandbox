@@ -12,11 +12,18 @@ class DSBX_QA_X_Map : DSBX_QA_Ext
 	// Censo posterior diferido: el motor aplica ObjectDelete al cerrar el frame,
 	// asi que la consulta del frame siguiente es la unica que puede acreditar la
 	// limpieza.  La continuacion tiene propietario explicito: guarda la op y el
-	// resultado pendientes y se cierra (una sola vez) en OnTick.
+	// resultado pendientes y se cierra (una sola vez) en OnTick.  Se sondea cada
+	// frame +1..+K comparando el puntero del objeto propio; si aun sigue a K se
+	// emite el censo honesto (nunca se falsifica).
+	static const int DSBX_QA_DEL_WAIT_K = 10;
 	bool m_PostPending;
 	DSBX_QA_Op m_PostOp;
 	ref DSBX_QA_Result m_PostRes;
 	vector m_PostCensusPos;
+	int m_PostDelFrame;
+	int m_PostWaitN;
+	Object m_PostOwnObj;
+	string m_PostTrace;
 
 	void DSBX_QA_X_Map()
 	{
@@ -31,6 +38,10 @@ class DSBX_QA_X_Map : DSBX_QA_Ext
 		m_PostOp = null;
 		m_PostRes = null;
 		m_PostCensusPos = Vector(0, 0, 0);
+		m_PostDelFrame = 0;
+		m_PostWaitN = 0;
+		m_PostOwnObj = null;
+		m_PostTrace = "";
 	}
 
 	override void Init(DSBX_QA_Probe probe)
@@ -78,32 +89,92 @@ class DSBX_QA_X_Map : DSBX_QA_Ext
 		{
 			return;
 		}
-		m_PostPending = false;
-		DSBX_QA_Op op = m_PostOp;
-		DSBX_QA_Result res = m_PostRes;
-		m_PostOp = null;
-		m_PostRes = null;
 		if (!m_Probe)
 		{
+			m_PostPending = false;
+			m_PostOp = null;
+			m_PostRes = null;
+			m_PostOwnObj = null;
+			m_PostTrace = "";
 			return;
 		}
-		if (!op || !res)
+		if (!m_PostOp || !m_PostRes)
 		{
 			// Estado invalido: salida terminal unica, libera el slot.
+			m_PostPending = false;
+			m_PostOp = null;
+			m_PostRes = null;
+			m_PostOwnObj = null;
+			m_PostTrace = "";
 			m_Probe.AbortExtJob("pending_state_lost");
 			return;
+		}
+		int waited = m_Probe.m_Frame - m_PostDelFrame;
+		if (waited < 1)
+		{
+			// Aun en el frame del borrado: el motor no ha cerrado el frame.
+			m_Probe.KeepExtJob();
+			return;
+		}
+		if (waited > DSBX_QA_DEL_WAIT_K)
+		{
+			waited = DSBX_QA_DEL_WAIT_K;
 		}
 		array<Object> postObjs = new array<Object>();
 		array<CargoBase> postCargo = new array<CargoBase>();
 		g_Game.GetObjectsAtPosition(m_PostCensusPos, 2.0, postObjs, postCargo);
+		bool ownPresent = false;
+		int pi = 0;
+		while (pi < postObjs.Count())
+		{
+			if (m_PostOwnObj && postObjs.Get(pi) == m_PostOwnObj)
+			{
+				ownPresent = true;
+				break;
+			}
+			pi = pi + 1;
+		}
+		m_PostWaitN = waited;
+		string seg = "f" + waited + ":";
+		if (ownPresent)
+		{
+			seg = seg + "1";
+		}
+		else
+		{
+			seg = seg + "0";
+		}
+		if (m_PostTrace == "")
+		{
+			m_PostTrace = seg;
+		}
+		else
+		{
+			m_PostTrace = m_PostTrace + "," + seg;
+		}
+		if (ownPresent && waited < DSBX_QA_DEL_WAIT_K)
+		{
+			// El indice espacial aun retiene el objeto: esperar otro frame.
+			m_Probe.KeepExtJob();
+			return;
+		}
+		DSBX_QA_Result res = m_PostRes;
+		m_PostPending = false;
+		m_PostOp = null;
+		m_PostRes = null;
 		PutNum(res.read, "post_count_n", postObjs.Count());
 		PutNum(res.read, "post_frame_n", m_Probe.m_Frame);
+		PutNum(res.read, "diag_del_wait_n", m_PostWaitN);
+		PutStr(res.read, "diag_del_trace_s", m_PostTrace);
 		FillCensus(res.read, postObjs, "post");
 		res.status = "done";
 		res.reason = "";
 		res.done_ms = m_Probe.NowMs();
 		res.frame_done = m_Probe.m_Frame;
 		m_Probe.FinishExtJob(res);
+		m_PostOwnObj = null;
+		m_PostTrace = "";
+		m_PostWaitN = 0;
 	}
 
 	override void OnJobEnd(string job_id, string state, string reason)
@@ -119,6 +190,9 @@ class DSBX_QA_X_Map : DSBX_QA_Ext
 		m_PostPending = false;
 		m_PostOp = null;
 		m_PostRes = null;
+		m_PostOwnObj = null;
+		m_PostTrace = "";
+		m_PostWaitN = 0;
 		WipeLive();
 	}
 
@@ -883,9 +957,11 @@ class DSBX_QA_X_Map : DSBX_QA_Ext
 				doSpawn = false;
 			}
 		}
+		Object ownDeleted = null;
 		if (spawned && reason == "elevated_surface")
 		{
 			int idxDel = FindLive(spawned);
+			ownDeleted = spawned;
 			g_Game.ObjectDelete(spawned);
 			delFrame = m_Probe.m_Frame;
 			if (idxDel >= 0)
@@ -897,6 +973,7 @@ class DSBX_QA_X_Map : DSBX_QA_Ext
 		else if (spawned && reason == "")
 		{
 			int idxOk = FindLive(spawned);
+			ownDeleted = spawned;
 			g_Game.ObjectDelete(spawned);
 			delFrame = m_Probe.m_Frame;
 			if (idxOk >= 0)
@@ -946,6 +1023,10 @@ class DSBX_QA_X_Map : DSBX_QA_Ext
 			m_PostOp = op;
 			m_PostRes = res;
 			m_PostCensusPos = censusPos;
+			m_PostDelFrame = delFrame;
+			m_PostWaitN = 0;
+			m_PostOwnObj = ownDeleted;
+			m_PostTrace = "";
 			m_Probe.BeginExtJob(op, args, res.recv_ms, res.frame_recv);
 			return;
 		}

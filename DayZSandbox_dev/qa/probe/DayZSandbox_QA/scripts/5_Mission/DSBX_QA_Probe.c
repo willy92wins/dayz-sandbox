@@ -154,6 +154,10 @@ class DSBX_QA_Probe : Managed
 	bool m_FogFrozen;
 	bool m_JobActive;
 	bool m_JobExtOwned;
+	// La extension puede pedir que la continuacion siga viva en el siguiente
+	// frame (censo diferido hasta K).  Sin esta peticion explicita, si la
+	// extension no cierra en su OnTick el estado es invalido y se aborta.
+	bool m_JobExtWait;
 	DSBX_QA_Op m_JobOp;
 	DSBX_QA_Args m_JobArgs;
 	float m_JobRecvMs;
@@ -1088,9 +1092,18 @@ class DSBX_QA_Probe : Managed
 		{
 			if (m_JobExtOwned)
 			{
-				// La extension ya tuvo su OnTick; si no cerro, el estado es
-				// invalido y se emite una salida terminal unica.
-				AbortExtJob("pending_result_lost");
+				// La extension ya tuvo su OnTick.  Si pidio esperar (censo
+				// diferido acotado) se mantiene viva este frame; si no cerro
+				// ni pidio espera, el estado es invalido y se emite una salida
+				// terminal unica.
+				if (m_JobExtWait)
+				{
+					m_JobExtWait = false;
+				}
+				else
+				{
+					AbortExtJob("pending_result_lost");
+				}
 			}
 			else
 			{
@@ -1313,6 +1326,7 @@ class DSBX_QA_Probe : Managed
 		m_Bucket.Insert(res);
 		m_JobActive = false;
 		m_JobExtOwned = false;
+		m_JobExtWait = false;
 		m_JobOp = null;
 		m_JobArgs = null;
 		m_OpIndex = m_OpIndex + 1;
@@ -1325,6 +1339,7 @@ class DSBX_QA_Probe : Managed
 	{
 		m_JobActive = true;
 		m_JobExtOwned = true;
+		m_JobExtWait = false;
 		m_JobOp = op;
 		m_JobArgs = args;
 		m_JobRecvMs = recvMs;
@@ -1339,8 +1354,20 @@ class DSBX_QA_Probe : Managed
 		{
 			return false;
 		}
+		m_JobExtWait = false;
 		FinishJob(res);
 		return true;
+	}
+
+	// La extension no puede cerrar en este frame (p.ej. ObjectDelete aun no se
+	// ha aplicado): pide seguir viva hasta su proximo OnTick.  Caduca cada
+	// frame; si no se vuelve a pedir, Tick aborta la continuacion.
+	void KeepExtJob()
+	{
+		if (m_JobActive && m_JobExtOwned)
+		{
+			m_JobExtWait = true;
+		}
 	}
 
 	void AbortExtJob(string reason)
@@ -1355,10 +1382,12 @@ class DSBX_QA_Probe : Managed
 			// Sin op no hay orden a la que responder: solo se libera el slot.
 			m_JobActive = false;
 			m_JobExtOwned = false;
+			m_JobExtWait = false;
 			m_JobOp = null;
 			m_JobArgs = null;
 			return;
 		}
+		m_JobExtWait = false;
 		FinishJob(MakeResult(op, "error", reason, m_JobRecvMs, m_JobFrameRecv));
 	}
 
@@ -1925,6 +1954,7 @@ class DSBX_QA_Probe : Managed
 			weatherSet.GetFog().Set(args.fog, 0, 0);
 			m_JobActive = true;
 			m_JobExtOwned = false;
+			m_JobExtWait = false;
 			m_JobOp = op;
 			m_JobArgs = args;
 			m_JobRecvMs = recvMs;
@@ -1958,6 +1988,7 @@ class DSBX_QA_Probe : Managed
 			m_Camera.SetOrientation(wantYpr);
 			m_JobActive = true;
 			m_JobExtOwned = false;
+			m_JobExtWait = false;
 			m_JobOp = op;
 			m_JobArgs = args;
 			m_JobRecvMs = recvMs;
@@ -1975,6 +2006,7 @@ class DSBX_QA_Probe : Managed
 			}
 			m_JobActive = true;
 			m_JobExtOwned = false;
+			m_JobExtWait = false;
 			m_JobOp = op;
 			m_JobArgs = args;
 			m_JobRecvMs = recvMs;
