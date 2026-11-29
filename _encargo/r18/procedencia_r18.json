@@ -7257,6 +7257,15 @@
    "run_20261129T012637Z"
   ]
  },
+ "accreditation_approved_execution_probe_stamps": {
+  "stamps": [
+   "79754423544d7ab2"
+  ],
+  "commits": [
+   "70bba559e7ed75b1b115253faead5df15ef65f63"
+  ],
+  "nota": "Lista blanca de sellos de sonda de ejecucion. El Auditor sella el head exacto; un sello fuera de lista es INCONCLUSO old_probe_unverified. Regenerado por gen_fixture_r18.py. Excluye f041c0eddb6930af y f67e9a732c2d8367."
+ },
  "sea_side_band_decision": {
   "texto": "La adenda (brief :501/:508 clase exacta, mar si SurfaceY <= 1,0; :515) sustituye la banda ±0,20 de REGLA_SELECCION_r7 §1. Tierra >= 1,20 m en la linea central (D1). Lectura (a). Lectura (b) mar si y<=0,80 queda descartada; una sonda con ese umbral no puede dar PASA.",
   "muestra_mar_C2": 0.9599573016166687,

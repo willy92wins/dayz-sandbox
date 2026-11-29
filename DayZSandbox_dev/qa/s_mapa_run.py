@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import struct
 import tempfile
@@ -18,6 +19,33 @@ import s_mapa_mutants
 import wire
 
 SPIKE_ID = "S-mapa"
+
+
+def raster_cell_or_reason(cell: dict) -> tuple[tuple[float, float] | None, str | None]:
+    """Altura/sea_b de una celda raster; error -> (None, motivo) sin lanzar."""
+    try:
+        yv, yerr = s_mapa_eval.normalize_height(cell.get("y_m"))
+    except (OverflowError, ValueError, TypeError):
+        return None, "height_outside_float32"
+    if yv is None or yerr is not None:
+        return None, yerr or "height_outside_float32"
+    sb_raw = cell.get("sea_b")
+    if isinstance(sb_raw, bool) or not isinstance(sb_raw, (int, float)):
+        return None, "height_outside_float32"
+    try:
+        sb = float(sb_raw)
+    except (OverflowError, ValueError):
+        return None, "height_outside_float32"
+    if not math.isfinite(sb):
+        return None, "height_outside_float32"
+    return (yv, sb), None
+
+
+def unpack_raster_payload(raw) -> tuple[dict | None, str | None]:
+    try:
+        return wire.unpack_payload(raw), None
+    except (ValueError, OverflowError, TypeError, KeyError):
+        return None, "height_outside_float32"
 QA_DIR = Path(__file__).resolve().parent
 REPO_ROOT = QA_DIR.parent.parent
 FIXTURE_PATH = QA_DIR / "fixtures" / "s_mapa_puntos.json"
@@ -236,41 +264,41 @@ def run_part(args, base_dir, argv, part_name):
             for row in bridge_rows:
                 if row.get("ev") == "result" and isinstance(row.get("result"), dict):
                     results[row["result"].get("op_id")] = row["result"]
+            def _raster_inconclusive(reason: str):
+                ctx.finalize_manifest()
+                verdict = gate_core.make_verdict(SPIKE_ID, 2, reasons=[reason])
+                gate_core.write_json(ctx.part_dir / "verdict.json", verdict)
+                return verdict
+
             for idx, oid in enumerate(grid_ids):
                 res = results[oid]
-                u = wire.unpack_payload(res["read"])
+                u, uerr = unpack_raster_payload(res["read"])
+                if u is None:
+                    return _raster_inconclusive(uerr or "height_outside_float32")
                 r_g = idx // 4
                 c0 = (idx % 4) * 8
                 for k, cell in enumerate(u["rows"]):
-                    yv, yerr = s_mapa_eval.normalize_height(cell["y_m"])
-                    if yv is None or yerr is not None:
-                        ctx.finalize_manifest()
-                        verdict = gate_core.make_verdict(
-                            SPIKE_ID, 2, reasons=[yerr or "height_outside_float32"]
-                        )
-                        gate_core.write_json(ctx.part_dir / "verdict.json", verdict)
-                        return verdict
-                    sb = float(cell["sea_b"])
+                    pair, err = raster_cell_or_reason(cell)
+                    if pair is None:
+                        return _raster_inconclusive(err or "height_outside_float32")
+                    yv, sb = pair
                     grid_samples[(r_g, c0 + k)] = (yv, sb)
                     if sb == 0.0:
                         land.append(yv)
             for idx, oid in enumerate(patch_ids):
                 res = results[oid]
-                u = wire.unpack_payload(res["read"])
+                u, uerr = unpack_raster_payload(res["read"])
+                if u is None:
+                    return _raster_inconclusive(uerr or "height_outside_float32")
                 p_idx = idx // 32
                 rem = idx % 32
                 r_loc = rem // 2
                 c0 = (rem % 2) * 8
                 for k, cell in enumerate(u["rows"]):
-                    yv, yerr = s_mapa_eval.normalize_height(cell["y_m"])
-                    if yv is None or yerr is not None:
-                        ctx.finalize_manifest()
-                        verdict = gate_core.make_verdict(
-                            SPIKE_ID, 2, reasons=[yerr or "height_outside_float32"]
-                        )
-                        gate_core.write_json(ctx.part_dir / "verdict.json", verdict)
-                        return verdict
-                    sb = float(cell["sea_b"])
+                    pair, err = raster_cell_or_reason(cell)
+                    if pair is None:
+                        return _raster_inconclusive(err or "height_outside_float32")
+                    yv, sb = pair
                     patch_samples[(p_idx, r_loc, c0 + k)] = (yv, sb)
                     if sb == 0.0:
                         land.append(yv)

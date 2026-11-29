@@ -145,7 +145,7 @@ def k_star_from_line(line_y: list[float | None]) -> dict:
         "k_star": k,
         "y_kstar_minus_1": y_land,
         "d1_m": d1,
-        "d1_ok": d1 >= D1_REQ,
+        "d1_ok": y_land >= SEA_LEVEL + D1_REQ,
         "tierra_min_linea_m": min(land_ys) if land_ys else None,
         "sea_line": sea,
     }

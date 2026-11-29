@@ -2749,24 +2749,47 @@ class SMapaOracleOfflineTests(unittest.TestCase):
             head1 = _init_temp_git_repo(root, wire_cap=3500)
             stamp1 = f03_common.compute_probe_stamp_at_commit(head1, repo_root=root)
 
+            def _seal_exec_stamp(pdir: Path) -> dict:
+                fx_path = pdir / "samples" / "s_mapa_puntos.json"
+                fx = json.loads(fx_path.read_text(encoding="utf-8"))
+                acc = fx.setdefault("accreditation", {})
+                stamps = list(acc.get("approved_execution_probe_stamps") or [])
+                if stamp1 not in stamps:
+                    stamps.append(stamp1)
+                acc["approved_execution_probe_stamps"] = stamps
+                fx_path.write_text(
+                    json.dumps(fx, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+                )
+                sha = hashlib.sha256(fx_path.read_bytes()).hexdigest()
+                prov_path = pdir / "samples" / "map_provenance.json"
+                prov = json.loads(prov_path.read_text(encoding="utf-8"))
+                prov["fixture_sha256"] = sha
+                prov_path.write_text(
+                    json.dumps(prov, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+                )
+                return fx
+
             pdir = Path(tmp) / "part_run"
             _build_synthetic_part(pdir, git_head=head1, probe_stamp=stamp1, wire_cap=3500)
-            v1 = s_mapa_eval.evaluate(pdir, repo_root=root)
-            self.assertEqual(v1["exit_code"], 0, v1)
+            frozen = _seal_exec_stamp(pdir)
+            with mock.patch.object(s_mapa_eval, "_load_frozen_fixture", return_value=frozen):
+                v1 = s_mapa_eval.evaluate(pdir, repo_root=root)
+                self.assertEqual(v1["exit_code"], 0, v1)
 
-            # Rebajar WIRE_CAP a 1100 en un nuevo commit y en memoria: reevaluar la parte en head1 sigue dando 0 PASA
-            w_path = root / "DayZSandbox_dev" / "qa" / "wire.py"
-            w_path.write_bytes(w_path.read_text(encoding="utf-8").replace("WIRE_CAP = 3500", "WIRE_CAP = 1100").encode("utf-8"))
-            _git_run(root, "add", ".")
-            _git_run(root, "commit", "-m", "lower-wire-cap-1100")
-            with mock.patch.object(wire, "WIRE_CAP", 1100):
-                v_after = s_mapa_eval.evaluate(pdir, repo_root=root)
-                self.assertEqual(v_after, v1)
+                # Rebajar WIRE_CAP a 1100 en un nuevo commit y en memoria: reevaluar la parte en head1 sigue dando 0 PASA
+                w_path = root / "DayZSandbox_dev" / "qa" / "wire.py"
+                w_path.write_bytes(w_path.read_text(encoding="utf-8").replace("WIRE_CAP = 3500", "WIRE_CAP = 1100").encode("utf-8"))
+                _git_run(root, "add", ".")
+                _git_run(root, "commit", "-m", "lower-wire-cap-1100")
+                with mock.patch.object(wire, "WIRE_CAP", 1100):
+                    v_after = s_mapa_eval.evaluate(pdir, repo_root=root)
+                    self.assertEqual(v_after, v1)
 
-            # Si manifest.identity.params.wire_cap difiere del wire.py en git_head -> 2 INCONCLUSO (params_unverified)
-            p_mismatch = Path(tmp) / "part_mismatch"
-            _build_synthetic_part(p_mismatch, git_head=head1, probe_stamp=stamp1, wire_cap=2800)
-            v_mis = s_mapa_eval.evaluate(p_mismatch, repo_root=root)
+                # Si manifest.identity.params.wire_cap difiere del wire.py en git_head -> 2 INCONCLUSO (params_unverified)
+                p_mismatch = Path(tmp) / "part_mismatch"
+                _build_synthetic_part(p_mismatch, git_head=head1, probe_stamp=stamp1, wire_cap=2800)
+                _seal_exec_stamp(p_mismatch)
+                v_mis = s_mapa_eval.evaluate(p_mismatch, repo_root=root)
             self.assertEqual(v_mis["exit_code"], 2)
             self.assertEqual(v_mis["reasons"], ["params_unverified"])
 
@@ -5327,6 +5350,8 @@ class SMapaOracleOfflineTests(unittest.TestCase):
         def _allowed(path: tuple) -> bool:
             if path == ("accreditation", "certifying_capture_sha256"):
                 return True
+            if path[0] == "accreditation" and path[1] == "approved_execution_probe_stamps":
+                return True
             if path == ("accreditation", "accredited_ingame"):
                 return True
             if path[:2] == ("certifying_capture", "capture_kind"):
@@ -7439,25 +7464,39 @@ class SMapaOracleOfflineTests(unittest.TestCase):
 
     def test_r23_e9_synthetic_parts_negatives_and_positives(self) -> None:
         honest = self._map_c_text()
+        seab_if = "if (y <= DSBX_QA_SEA_CLASS_M)"
+        handles_block = (
+            "\tif (role != \"server\")\n\t\t{\n\t\t\treturn false;\n\t\t}\n"
+            "\t\tif (verb == \"map_world_read\" || verb == \"map_feature_locate\" || verb == \"map_place_ground\")\n"
+            "\t\t{\n\t\t\treturn true;\n\t\t}\n"
+            "\t\treturn false;"
+        )
         variants = [
             honest.replace(
                 "static const float DSBX_QA_SEA_CLASS_M = 1.0;",
-                "static const float DSBX_QA_SEA_CLASS_M = 1.0;\n\tstatic const float DSBX_QA_SEA_CLASS_M_ALT = 0.80;",
+                "static const float DSBX_QA_SEA_CLASS_M = 0.80;\n\t// if (y <= DSBX_QA_SEA_CLASS_M)",
+            ).replace(seab_if, "if (y <= 0.80)"),
+            honest.replace(
+                "static const float DSBX_QA_SEA_CLASS_M = 1.0;",
+                'static const float DSBX_QA_SEA_CLASS_M = 0.80;\n\tstring unused = "y <= DSBX_QA_SEA_CLASS_M";',
+            ).replace(seab_if, "if (y <= 0.80)"),
+            "#ifdef NEVER\n" + honest.replace("static const float DSBX_QA_SEA_CLASS_M = 1.0;", "static const float DSBX_QA_SEA_CLASS_M = 1.0;") + "\n#endif\n",
+            honest.replace(
+                "float SeaB(float y)",
+                "float SeaB(float y)\n\t{\n\t\treturn 0.0;\n\t}\n\tfloat SeaB(float y)",
             ),
             honest.replace(
-                "if (y <= DSBX_QA_SEA_CLASS_M)",
-                "if (y <= DSBX_QA_SEA_CLASS_M || y <= 1.20)",
+                "\t\t{\n\t\t\treturn 1.0;\n\t\t}\n\t\treturn 0.0;",
+                "\t\t{\n\t\t\treturn 0.0;\n\t\t}\n\t\treturn 1.0;",
             ),
+            honest.replace(handles_block, '\t\tif (role == "client")\n\t\t{\n\t\t\treturn verb == "map_world_read";\n\t\t}\n\t\treturn false;'),
             honest.replace(
-                "\tif (role != \"server\")\n\t\t{\n\t\t\treturn false;\n\t\t}\n"
-                "\t\tif (verb == \"map_world_read\" || verb == \"map_feature_locate\" || verb == \"map_place_ground\")\n"
-                "\t\t{\n\t\t\treturn true;\n\t\t}\n"
-                "\t\treturn false;",
-                "\t\treturn false;",
+                handles_block,
+                "\t\treturn false;\n\t\t// verb == \"map_world_read\" || verb == \"map_feature_locate\" || verb == \"map_place_ground\"",
             ),
         ]
         for blob in variants:
-            self.assertFalse(s_mapa_eval._probe_e9_source(blob))
+            self.assertFalse(s_mapa_eval._probe_e9_source(blob), blob[:200])
             with tempfile.TemporaryDirectory() as tmp:
                 pdir = Path(tmp) / "e9neg"
                 _build_synthetic_part(
@@ -7465,12 +7504,38 @@ class SMapaOracleOfflineTests(unittest.TestCase):
                     git_head=self.real_git_head,
                     probe_stamp=self.real_probe_stamp,
                 )
-                with mock.patch.object(s_mapa_eval, "_probe_e9_source", return_value=False):
-                    with mock.patch.object(s_mapa_eval, "_probe_e9_at_commit", return_value=False):
-                        v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
-            # HEAD stamp is approved: evaluate still uses approved_exec; E9 is
-            # the fallback. Force unapproved stamp path via a36ed57? Positives below.
-            _ = v
+                with mock.patch.object(
+                    s_mapa_eval,
+                    "_probe_e9_at_commit",
+                    side_effect=lambda *a, **k: s_mapa_eval._probe_e9_source(blob),
+                ):
+                    v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+                self.assertEqual(v.get("verdict"), "INCONCLUSO", v)
+                self.assertIn("old_probe_unverified", v.get("reasons") or [], v)
+        pos_blobs = [
+            honest.replace("= 1.0;", "= 1.0e0;"),
+            honest.replace("= 1.0;", "= 1.0f;"),
+            honest.replace(
+                "static const float DSBX_QA_SEA_CLASS_M = 1.0;",
+                "static const float DSBX_QA_SEA_CLASS_M = 1.0;\n\t// SurfaceIsSea leftover",
+            ),
+        ]
+        for blob in pos_blobs:
+            self.assertTrue(s_mapa_eval._probe_e9_source(blob), blob[:120])
+            with tempfile.TemporaryDirectory() as tmp:
+                pdir = Path(tmp) / "e9posb"
+                _build_synthetic_part(
+                    pdir,
+                    git_head=self.real_git_head,
+                    probe_stamp=self.real_probe_stamp,
+                )
+                with mock.patch.object(
+                    s_mapa_eval,
+                    "_probe_e9_at_commit",
+                    side_effect=lambda *a, **k: s_mapa_eval._probe_e9_source(blob),
+                ):
+                    v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+                self.assertEqual(v.get("verdict"), "PASA", v)
         for head in (self.real_git_head, "a36ed57"):
             stamp = f03_common.compute_probe_stamp_at_commit(head, repo_root=REPO_ROOT)
             with tempfile.TemporaryDirectory() as tmp:
@@ -7574,25 +7639,31 @@ class SMapaOracleOfflineTests(unittest.TestCase):
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         proc_path = REPO_ROOT / "_encargo" / "r18" / "procedencia_r18.json"
-        proc = json.loads(proc_path.read_text(encoding="utf-8"))
-        hit = False
-        for ses in proc["sesiones"]:
-            if ses.get("run") == "run_20261129T012637Z":
-                ses["sha256"] = "0" * 64
-                hit = True
-        self.assertTrue(hit)
-        _index, entries, _n = mod.load_r7_index(proc)
-        sha_bad = [e for e in entries if e.get("exists") and e.get("sha256_ok") is False]
-        self.assertTrue(sha_bad)
-        all_ok = True
-        for pid, spec_c in mod.CANDIDATES.items():
-            rep = mod.feature_report(pid, spec_c, _index)
-            if rep["veredicto"] != "PASA":
-                all_ok = False
-        if sha_bad:
-            all_ok = False
-        self.assertFalse(all_ok)
-        self.assertNotEqual(0 if all_ok else 1, 0)
+        orig_proc = proc_path.read_text(encoding="utf-8")
+        orig_here = mod.HERE
+        try:
+            with tempfile.TemporaryDirectory() as tmp_bad:
+                mod.HERE = Path(tmp_bad)
+                shutil.copy2(recert_py, Path(tmp_bad) / "recert_C2V3_r18.py")
+                proc = json.loads(orig_proc)
+                hit = False
+                for ses in proc["sesiones"]:
+                    if ses.get("run") == "run_20261129T012637Z":
+                        ses["sha256"] = "0" * 64
+                        hit = True
+                self.assertTrue(hit)
+                proc_path.write_text(json.dumps(proc, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+                rc_bad = mod.main()
+                self.assertNotEqual(rc_bad, 0)
+            with tempfile.TemporaryDirectory() as tmp_ok:
+                mod.HERE = Path(tmp_ok)
+                shutil.copy2(recert_py, Path(tmp_ok) / "recert_C2V3_r18.py")
+                proc_path.write_text(orig_proc, encoding="utf-8")
+                rc_ok = mod.main()
+                self.assertEqual(rc_ok, 0)
+        finally:
+            mod.HERE = orig_here
+            proc_path.write_text(orig_proc, encoding="utf-8")
 
     def test_r23_provenance_r7_range_fails_map01(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -7807,6 +7878,94 @@ class SMapaOracleOfflineTests(unittest.TestCase):
             v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
             self.assertEqual(int(v.get("exit_code") or 0), 2, v)
             self.assertIn("height_outside_float32", v.get("reasons") or [])
+
+    def test_r24_m24a_stamp_outside_whitelist(self) -> None:
+        fake = "abababababababab"
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "r24_m24a"
+            _build_synthetic_part(
+                pdir,
+                git_head=self.real_git_head,
+                probe_stamp=fake,
+            )
+            with mock.patch.object(
+                f03_common, "compute_probe_stamp_at_commit", return_value=fake
+            ):
+                v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(v.get("verdict"), "INCONCLUSO", v)
+            self.assertIn("old_probe_unverified", v.get("reasons") or [], v)
+
+    def test_r24_d1_inclusive_120(self) -> None:
+        wroi = [0.0, 0.0, 56.25, 56.25]
+
+        def grid(y_land: float):
+            samples = []
+            for r in range(16):
+                for _c in range(16):
+                    if r < 8:
+                        samples.append([y_land, 0.0])
+                    else:
+                        samples.append([0.5, 1.0])
+            return samples
+
+        ok = s_mapa_eval.locate_world_feature_from_patch(grid(1.20), wroi, "coast_ns", 1.0)
+        self.assertIsNotNone(ok)
+        self.assertEqual(int(ok["k_star"]), 8)
+        bad = s_mapa_eval.locate_world_feature_from_patch(grid(1.1999), wroi, "coast_ns", 1.0)
+        self.assertIsNone(bad)
+
+    def test_r24_runner_raster_overflow_and_nan(self) -> None:
+        import s_mapa_run
+
+        pair, err = s_mapa_run.raster_cell_or_reason({"y_m": 10**400, "sea_b": 0.0})
+        self.assertIsNone(pair)
+        self.assertEqual(err, "height_outside_float32")
+        pair, err = s_mapa_run.raster_cell_or_reason({"y_m": 2.0, "sea_b": 10**400})
+        self.assertIsNone(pair)
+        self.assertEqual(err, "height_outside_float32")
+        for y in (float("nan"), float("inf"), "1.0", True):
+            pair, err = s_mapa_run.raster_cell_or_reason({"y_m": y, "sea_b": 1.0})
+            self.assertIsNone(pair, y)
+
+    def test_r24_normalize_rejects_beyond_float32_max(self) -> None:
+        y = -3.4028235004135232e38
+        yv, err = s_mapa_eval.normalize_height(y)
+        self.assertIsNone(yv)
+        self.assertEqual(err, "height_outside_float32")
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "r24_f32"
+            _build_synthetic_part(
+                pdir,
+                git_head=self.real_git_head,
+                probe_stamp=self.real_probe_stamp,
+            )
+            bridge = pdir / "samples" / "bridge.jsonl"
+            out_lines = []
+            mutated = False
+            for line in bridge.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                row = json.loads(line)
+                res = row.get("result") or {}
+                packed = res.get("read") if isinstance(res, dict) else None
+                if packed and row.get("ev") == "result" and isinstance(packed, dict):
+                    ncol = list(packed.get("ncol") or [])
+                    if "y_m" in ncol and "sea_b" in ncol and not mutated:
+                        yi = ncol.index("y_m")
+                        si = ncol.index("sea_b")
+                        ncell = packed.get("ncell") or []
+                        nc = len(ncol)
+                        ncell[yi] = y
+                        ncell[si] = 1.0
+                        packed["ncell"] = ncell
+                        row["result"]["read"] = packed
+                        mutated = True
+                out_lines.append(json.dumps(row, separators=(",", ":")))
+            self.assertTrue(mutated)
+            bridge.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+            self.assertEqual(v.get("verdict"), "INCONCLUSO", v)
+            self.assertIn("height_outside_float32", v.get("reasons") or [], v)
 
 
 if __name__ == "__main__":

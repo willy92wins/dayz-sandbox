@@ -16,8 +16,11 @@ ROOT = Path(__file__).resolve().parents[2]
 QA = ROOT / "DayZSandbox_dev" / "qa"
 sys.path.insert(0, str(QA))
 
+import f03_common  # noqa: E402
 import s_mapa_eval as EV  # noqa: E402
 import wire  # noqa: E402
+
+BANNED_EXEC_STAMPS = {"f041c0eddb6930af", "f67e9a732c2d8367"}
 
 REF = ROOT / "_encargo" / "r7" / "ref"
 OUT = ROOT / "DayZSandbox_dev" / "qa" / "fixtures" / "s_mapa_puntos.json"
@@ -481,6 +484,36 @@ def main() -> None:
     patches_out: dict[str, dict] = {}
     points_out: dict[str, dict] = {}
     notes: list[str] = []
+    head_full = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    exec_stamps: list[str] = []
+    exec_from: list[str] = []
+    for ref in (head_full, "a36ed57"):
+        st = f03_common.compute_probe_stamp_at_commit(ref, repo_root=ROOT).strip().lower()
+        if st in BANNED_EXEC_STAMPS:
+            raise SystemExit(f"sello de ejecucion prohibido para {ref}: {st}")
+        if st not in exec_stamps:
+            exec_stamps.append(st)
+            exec_from.append(ref)
+    notes.append(
+        "accreditation.approved_execution_probe_stamps: lista blanca de sellos de "
+        "sonda de EJECUCION (compute_probe_stamp_at_commit de HEAD y a36ed57); "
+        "no incluye f041c0eddb6930af ni f67e9a732c2d8367"
+    )
+    proc["accreditation_approved_execution_probe_stamps"] = {
+        "stamps": exec_stamps,
+        "commits": exec_from,
+        "nota": (
+            "Lista blanca de sellos de sonda de ejecucion. El Auditor sella el "
+            "head exacto; un sello fuera de lista es INCONCLUSO old_probe_unverified. "
+            "Regenerado por gen_fixture_r18.py. Excluye f041c0eddb6930af y f67e9a732c2d8367."
+        ),
+    }
     c2v3_fuentes: dict[str, list] = {}
     for p_idx, pid in enumerate(EV.PATCH_IDS):
         if pid in C2V3:
@@ -678,6 +711,7 @@ def main() -> None:
             "certifying_evidence_relpath": "samples/s_mapa_certifying_capture.json",
             "certifying_capture_sha256": cert_sha,
             "certifying_probe_stamp": stamp_from_hello,
+            "approved_execution_probe_stamps": exec_stamps,
         },
         "certifying_capture": cert,
     }

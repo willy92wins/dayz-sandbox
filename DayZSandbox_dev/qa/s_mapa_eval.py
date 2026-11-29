@@ -149,6 +149,11 @@ REJECTED_PROBE_STAMPS = frozenset({"f67e9a732c2d8367"})
 REJECTED_PART_HEAD_FULL = "279597c4be224e7cea21113cdfc9c9920251b218"
 BANNED_EXECUTION_PROBE_STAMPS = frozenset({"f041c0eddb6930af", "f67e9a732c2d8367"})
 E9_Y_LE_CLASS_RE = re.compile(r"(?<![\w.])y\s*<=\s*DSBX_QA_SEA_CLASS_M(?!\s*[+\-*/.])")
+FLOAT32_MAX = 3.4028234663852886e38
+_C_PP_RE = re.compile(r"^\s*#\s*(if|ifdef|ifndef|else|elif|define)\b", re.M)
+_C_FLOAT_LIT_RE = re.compile(
+    r"^[+-]?(?:\d+\.\d*|\.\d+|\d+)(?:[eE][+-]?\d+)?[fF]?$"
+)
 
 # Fixture congelada del propio oraculo (acreditacion contra la fuente, no contra
 # el hash que trae el paquete evaluado).  El evaluador la lee de su propio arbol;
@@ -193,9 +198,7 @@ def normalize_height(val: object) -> tuple[float | None, str | None]:
         return None, "height_outside_float32"
     if not math.isfinite(y):
         return None, "missing"
-    try:
-        struct.pack("<f", y)
-    except (OverflowError, struct.error):
+    if abs(y) > FLOAT32_MAX:
         return None, "height_outside_float32"
     return y, None
 
@@ -314,6 +317,83 @@ def _sea_class_exact(y_m: float, sea_b: float, level: float) -> bool:
     return False
 
 
+def _strip_c_comments(text: str) -> str:
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        if i + 1 < n and text[i : i + 2] == "//":
+            i += 2
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        if i + 1 < n and text[i : i + 2] == "/*":
+            i += 2
+            while i + 1 < n and text[i : i + 2] != "*/":
+                i += 1
+            i = min(n, i + 2)
+            continue
+        out.append(text[i])
+        i += 1
+    return "".join(out)
+
+
+def _strip_c_strings(text: str) -> str:
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch in ("'", '"'):
+            q = ch
+            i += 1
+            while i < n and text[i] != q:
+                if text[i] == "\\":
+                    i += 2
+                    continue
+                i += 1
+            i += 1
+            out.append('""')
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _c_compact(text: str) -> str:
+    return re.sub(r"\s+", "", text)
+
+
+def _parse_c_float_lit(raw: str) -> float | None:
+    s = raw.strip()
+    if not _C_FLOAT_LIT_RE.match(s):
+        return None
+    if s[-1:] in "fF":
+        s = s[:-1]
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def _seab_body_ok(body: str) -> bool:
+    compact = _c_compact(_strip_c_strings(body))
+    if compact in (
+        "returny<=DSBX_QA_SEA_CLASS_M;",
+        "return(y<=DSBX_QA_SEA_CLASS_M);",
+    ):
+        return True
+    m = re.fullmatch(
+        r"if\(y<=DSBX_QA_SEA_CLASS_M\)\{return([^;]+);\}return([^;]+);",
+        compact,
+    )
+    if not m:
+        return False
+    t_lit = _parse_c_float_lit(m.group(1))
+    f_lit = _parse_c_float_lit(m.group(2))
+    return t_lit == 1.0 and f_lit == 0.0
+
+
 def _extract_c_func_body(text: str, sig_re: str) -> str | None:
     m = re.search(sig_re, text)
     if not m:
@@ -338,41 +418,44 @@ def _extract_c_func_body(text: str, sig_re: str) -> str | None:
 
 
 def _probe_e9_source(text: str) -> bool:
-    """E9 estructural sobre el blob C: SeaB y Handles, no menciones sueltas."""
+    """E9 sobre codigo activo: sin comentarios/cadenas/cpp condicional."""
     if not text:
         return False
-    if "SurfaceIsSea" in text:
+    active = _strip_c_comments(text)
+    if _C_PP_RE.search(active):
+        return False
+    if "SurfaceIsSea" in active:
         return False
     defs = list(
         re.finditer(
-            r"static\s+const\s+float\s+DSBX_QA_SEA_CLASS_M\s*=\s*([0-9.]+)\s*;",
-            text,
+            r"static\s+const\s+float\s+DSBX_QA_SEA_CLASS_M\s*=\s*([^;]+);",
+            active,
         )
     )
-    if len(defs) != 1 or defs[0].group(1) != "1.0":
+    if len(defs) != 1:
         return False
-    for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", text):
+    lit = _parse_c_float_lit(defs[0].group(1))
+    if lit != 1.0:
+        return False
+    for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", active):
         if tok != "DSBX_QA_SEA_CLASS_M" and "DSBX_QA_SEA_CLASS_M" in tok:
             return False
-    seab = _extract_c_func_body(text, r"float\s+SeaB\s*\(\s*float\s+y\s*\)")
-    if seab is None:
+    if len(re.findall(r"\bfloat\s+SeaB\s*\(", active)) != 1:
         return False
-    if re.search(r"[|&]", seab) or re.search(r"DSBX_QA_SEA_CLASS_M\s*[+\-]", seab):
+    if len(re.findall(r"\bbool\s+Handles\s*\(", active)) != 1:
         return False
-    if re.search(r"[+\-]\s*DSBX_QA_SEA_CLASS_M", seab):
-        return False
-    conds = re.findall(r"y\s*<=\s*([A-Za-z0-9_.]+)", seab)
-    if conds != ["DSBX_QA_SEA_CLASS_M"]:
-        return False
-    if E9_Y_LE_CLASS_RE.search(seab) is None:
+    seab = _extract_c_func_body(active, r"float\s+SeaB\s*\(\s*float\s+y\s*\)")
+    if seab is None or not _seab_body_ok(seab):
         return False
     handles = _extract_c_func_body(
-        text,
-        r"override\s+bool\s+Handles\s*\(\s*string\s+verb\s*,\s*string\s+role\s*\)",
+        active,
+        r"(?:override\s+)?bool\s+Handles\s*\(\s*string\s+verb\s*,\s*string\s+role\s*\)",
     )
     if handles is None:
         return False
-    if re.fullmatch(r"\s*return\s+false\s*;\s*", handles):
+    if re.search(r'role\s*==\s*"client"', handles) and not re.search(
+        r'role\s*(?:==|!=)\s*"server"', handles
+    ):
         return False
     for verb in ("map_world_read", "map_feature_locate", "map_place_ground"):
         if not re.search(rf'verb\s*==\s*"{verb}"', handles):
@@ -722,7 +805,7 @@ def locate_world_feature_from_patch(
         if y_land_n is None or y_land_err is not None:
             return None
         step_shore = float(y_land_n) - float(sea_level_m)
-        if step_shore < 0.20:
+        if float(y_land_n) < float(sea_level_m) + 0.20:
             return None
         if feature_kind == "coast_ns":
             srv_x_m = x_min + 30.0
@@ -1357,7 +1440,7 @@ def _extract_complete_ops(
             try:
                 unpacked_read = wire.unpack_payload(read_obj)
             except (ValueError, OverflowError):
-                unpacked_read = None
+                return ({}, "height_outside_float32")
         else:
             unpacked_read = {"str": {}, "num": {}, "rows": [], "ncol": [], "scol": []}
 
@@ -2012,7 +2095,9 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
                 sl = s.lower()
                 if sl not in BANNED_EXECUTION_PROBE_STAMPS:
                     approved_exec.add(sl)
-    if stamp_l not in approved_exec and not _probe_e9_at_commit(full_head, root):
+    if stamp_l not in approved_exec:
+        return _inconclusive("old_probe_unverified")
+    if not _probe_e9_at_commit(full_head, root):
         return _inconclusive("old_probe_unverified")
 
     # Verificar hello 200 del servidor en bridge.jsonl

@@ -52,8 +52,6 @@ def fail_names(out: str) -> list[str]:
     found = []
     for m in re.finditer(r"^FAIL: (\S+)", out, re.M):
         found.append(m.group(1))
-    for m in re.finditer(r"^ERROR: (\S+)", out, re.M):
-        found.append(m.group(1))
     return found
 
 
@@ -282,7 +280,7 @@ M = [
     (
         "M20b_quita_rev_parse",
         EV,
-        "    try:\n        full_head = f03_common.resolve_git_head(git_head, repo_root=root)\n    except f03_common.StampSourceUnavailableError:\n        return _inconclusive(\"stamp_source_unavailable\")\n    if full_head == REJECTED_PART_HEAD_FULL or any(\n        full_head.startswith(pref.lower()) for pref in REJECTED_PART_HEAD_PREFIXES\n    ):\n        return _inconclusive(\"old_probe_unverified\")\n\n    try:\n        expected_stamp = f03_common.compute_probe_stamp_at_commit(full_head, repo_root=root)\n    except f03_common.StampSourceUnavailableError:\n        return _inconclusive(\"stamp_source_unavailable\")\n    stamp_l = expected_stamp.strip().lower() if isinstance(expected_stamp, str) else \"\"\n    if stamp_l in REJECTED_PROBE_STAMPS:\n        return _inconclusive(\"old_probe_unverified\")\n    frozen_for_stamp = _load_frozen_fixture() or {}\n    approved_exec = set()\n    accred_stamps = frozen_for_stamp.get(\"accreditation\") or {}\n    raw_exec = accred_stamps.get(\"approved_execution_probe_stamps\")\n    if isinstance(raw_exec, list):\n        for s in raw_exec:\n            if isinstance(s, str) and HEX_STAMP_RE.match(s):\n                sl = s.lower()\n                if sl not in BANNED_EXECUTION_PROBE_STAMPS:\n                    approved_exec.add(sl)\n    if stamp_l not in approved_exec and not _probe_e9_at_commit(full_head, root):\n        return _inconclusive(\"old_probe_unverified\")\n",
+        "    try:\n        full_head = f03_common.resolve_git_head(git_head, repo_root=root)\n    except f03_common.StampSourceUnavailableError:\n        return _inconclusive(\"stamp_source_unavailable\")\n    if full_head == REJECTED_PART_HEAD_FULL or any(\n        full_head.startswith(pref.lower()) for pref in REJECTED_PART_HEAD_PREFIXES\n    ):\n        return _inconclusive(\"old_probe_unverified\")\n\n    try:\n        expected_stamp = f03_common.compute_probe_stamp_at_commit(full_head, repo_root=root)\n    except f03_common.StampSourceUnavailableError:\n        return _inconclusive(\"stamp_source_unavailable\")\n    stamp_l = expected_stamp.strip().lower() if isinstance(expected_stamp, str) else \"\"\n    if stamp_l in REJECTED_PROBE_STAMPS:\n        return _inconclusive(\"old_probe_unverified\")\n    frozen_for_stamp = _load_frozen_fixture() or {}\n    approved_exec = set()\n    accred_stamps = frozen_for_stamp.get(\"accreditation\") or {}\n    raw_exec = accred_stamps.get(\"approved_execution_probe_stamps\")\n    if isinstance(raw_exec, list):\n        for s in raw_exec:\n            if isinstance(s, str) and HEX_STAMP_RE.match(s):\n                sl = s.lower()\n                if sl not in BANNED_EXECUTION_PROBE_STAMPS:\n                    approved_exec.add(sl)\n    if stamp_l not in approved_exec:\n        return _inconclusive(\"old_probe_unverified\")\n    if not _probe_e9_at_commit(full_head, root):\n        return _inconclusive(\"old_probe_unverified\")\n",
         "    head_l = git_head.strip().lower()\n    for pref in REJECTED_PART_HEAD_PREFIXES:\n        if head_l.startswith(pref.lower()):\n            return _inconclusive(\"old_probe_unverified\")\n    try:\n        expected_stamp = f03_common.compute_probe_stamp_at_commit(git_head, repo_root=root)\n    except f03_common.StampSourceUnavailableError:\n        return _inconclusive(\"stamp_source_unavailable\")\n",
         "eval",
         ["test_r20_02_part_head_279597_short_inconclusive"],
@@ -293,7 +291,7 @@ M = [
     (
         "M21a_admite_2ea0556_por_sello_captura",
         EV,
-        "    frozen_for_stamp = _load_frozen_fixture() or {}\n    approved_exec = set()\n    accred_stamps = frozen_for_stamp.get(\"accreditation\") or {}\n    raw_exec = accred_stamps.get(\"approved_execution_probe_stamps\")\n    if isinstance(raw_exec, list):\n        for s in raw_exec:\n            if isinstance(s, str) and HEX_STAMP_RE.match(s):\n                sl = s.lower()\n                if sl not in BANNED_EXECUTION_PROBE_STAMPS:\n                    approved_exec.add(sl)\n    if stamp_l not in approved_exec and not _probe_e9_at_commit(full_head, root):\n        return _inconclusive(\"old_probe_unverified\")\n",
+        "    frozen_for_stamp = _load_frozen_fixture() or {}\n    approved_exec = set()\n    accred_stamps = frozen_for_stamp.get(\"accreditation\") or {}\n    raw_exec = accred_stamps.get(\"approved_execution_probe_stamps\")\n    if isinstance(raw_exec, list):\n        for s in raw_exec:\n            if isinstance(s, str) and HEX_STAMP_RE.match(s):\n                sl = s.lower()\n                if sl not in BANNED_EXECUTION_PROBE_STAMPS:\n                    approved_exec.add(sl)\n    if stamp_l not in approved_exec:\n        return _inconclusive(\"old_probe_unverified\")\n    if not _probe_e9_at_commit(full_head, root):\n        return _inconclusive(\"old_probe_unverified\")\n",
         "    frozen_for_stamp = _load_frozen_fixture() or {}\n    approved = set()\n    for blob in (\n        (frozen_for_stamp.get(\"accreditation\") or {}),\n        (frozen_for_stamp.get(\"certifying_capture\") or {}),\n    ):\n        s = blob.get(\"certifying_probe_stamp\")\n        if isinstance(s, str) and HEX_STAMP_RE.match(s):\n            approved.add(s.lower())\n    if stamp_l not in approved and not _probe_e9_at_commit(full_head, root):\n        return _inconclusive(\"old_probe_unverified\")\n",
         "eval",
         ["test_r21_01_part_head_2ea0556_inconclusive"],
@@ -352,17 +350,8 @@ M = [
     (
         "M23a_e9_acepta_compuesto",
         EV,
-        "    if re.search(r\"[|&]\", seab) or re.search(r\"DSBX_QA_SEA_CLASS_M\\s*[+\\-]\", seab):\n"
-        "        return False\n"
-        "    if re.search(r\"[+\\-]\\s*DSBX_QA_SEA_CLASS_M\", seab):\n"
-        "        return False\n"
-        "    conds = re.findall(r\"y\\s*<=\\s*([A-Za-z0-9_.]+)\", seab)\n"
-        "    if conds != [\"DSBX_QA_SEA_CLASS_M\"]:\n"
-        "        return False\n"
-        "    if E9_Y_LE_CLASS_RE.search(seab) is None:\n"
-        "        return False\n",
-        "    if E9_Y_LE_CLASS_RE.search(text) is None:\n"
-        "        return False\n",
+        "    if seab is None or not _seab_body_ok(seab):\n        return False\n",
+        "    if seab is None:\n        return False\n",
         "eval",
         ["test_r23_e9_structural_rejects_alt_compound_handles"],
         "E9 acepta condicion compuesta en SeaB",
@@ -404,6 +393,17 @@ M = [
         "acepta y_min/y_max r7 en la procedencia",
         False,
         ["test_r23_provenance_r7_range_fails_map01"],
+    ),
+    (
+        "M24a_lista_blanca_admite_fuera",
+        EV,
+        "    if stamp_l not in approved_exec:\n        return _inconclusive(\"old_probe_unverified\")\n",
+        "    if False and stamp_l not in approved_exec:\n        return _inconclusive(\"old_probe_unverified\")\n",
+        "eval",
+        ["test_r24_m24a_stamp_outside_whitelist"],
+        "lista blanca admite un sello fuera de lista",
+        False,
+        ["test_r24_m24a_stamp_outside_whitelist"],
     ),
 ]
 
