@@ -254,6 +254,26 @@ def _preflight(ctx, fixture, *, fault=None):
     return out
 
 
+DIRECTOR_WAIT_S = 180.0
+DIRECTOR_RETRY_S = 5.0
+
+
+def _preflight_wait_director(ctx, fixture, *, wait_s=None, retry_s=None, sleep=None):
+    """S0 con espera al jugador director. Partida Willy 29-nov 13:13: el cliente aun cargaba el personaje cuando
+    salio el preflight y la sonda lo rechazo con no_director_player (INCONCLUSO technical). Un rechazo
+    no_director_player no abre ningun ciclo (no es un done: ni PRF-06 ni PRF-01 lo cuentan), asi que se
+    reintenta cada retry_s hasta wait_s; cualquier otro resultado se devuelve tal cual."""
+    wait = DIRECTOR_WAIT_S if wait_s is None else wait_s
+    retry = DIRECTOR_RETRY_S if retry_s is None else retry_s
+    nap = time.sleep if sleep is None else sleep
+    waited = 0.0
+    out = _preflight(ctx, fixture)
+    while out.status == "rejected" and out.reason == "no_director_player" and waited < wait:
+        nap(retry)
+        waited += retry
+        out = _preflight(ctx, fixture)
+    return out
+
 def _apply(ctx, fixture, step_id, *, fault=None, cleanup=False):
     out = f03_common.issue_one(
         ctx,
@@ -885,7 +905,7 @@ def _run_run_part(ctx):
     fatal = False
     run_battery = False
     if _fase_on(fases, "S0"):
-        pf = _preflight(ctx, fixture)
+        pf = _preflight_wait_director(ctx, fixture)
         if pf.status != "done":
             _write_technical(ctx, f"preflight_{pf.status}_{pf.reason}", "S0")
             fatal = True
@@ -933,7 +953,7 @@ def _run_mutant_part(ctx, mutant_id):
     fault = _mutant_fault(mutant_id)
     target = ""
     effect = {"mutant": mutant_id, "qa_fault": fault or ""}
-    pf = _preflight(ctx, fixture)
+    pf = _preflight_wait_director(ctx, fixture)
     if pf.status != "done":
         _write_technical(ctx, f"preflight_{pf.status}_{pf.reason}", "S0")
     if mutant_id == "client_fps":
