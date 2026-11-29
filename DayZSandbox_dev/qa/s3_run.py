@@ -649,7 +649,10 @@ def step_s5(ctx, fx, fault=None):
     pages, rows, _ = _finish_job(ctx, out)
     _rec(ctx, ("S3-07",), {"kind": "require_combat", "actor_id": "actor_2", "start_op_id": out.op_id,
                            "page_op_ids": pages, "stage_op_id": stage.op_id})
-    last = [r for r in rows if r["emote_state"] in ("terminado", "rechazado")][-1]
+    # Estados que la sonda puede dejar al cerrar require_combat (s3_eval.py:2569 acepta rechazado/agotado/cancelado):
+    # el runner solo describe lo observado; el veredicto es del evaluador, nunca un IndexError aqui.
+    closing = [r for r in rows if r["emote_state"] in ("terminado", "rechazado", "agotado", "cancelado")]
+    last = (closing or rows)[-1]
     return {"emote_state": last["emote_state"], "raw_p_canceled_b": last["raw_p_canceled_b"]}
 
 

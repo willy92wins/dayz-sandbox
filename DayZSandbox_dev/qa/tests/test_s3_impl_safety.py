@@ -311,3 +311,42 @@ class TestS3ImplSafety(unittest.TestCase):
                 os.environ.pop("DSBX_QA_FASES", None)
             else:
                 os.environ["DSBX_QA_FASES"] = old
+
+class TestS3StepS5NoCrash(unittest.TestCase):
+    """S5 con la sonda cerrando require_combat en ``agotado`` (partida 5822bb0, 28-nov): el runner no revienta."""
+
+    def _run_s5(self, states):
+        rows = [{"emote_state": s, "raw_p_canceled_b": 0.0} for s in states]
+        recorded = []
+        saved = {n: getattr(s3_run, n) for n in
+                 ("_rest_reads", "_call", "_need", "_emote", "_wait_terminal", "_finish_job", "_rec")}
+
+        class _Out:
+            op_id = "op-1"
+
+        s3_run._rest_reads = lambda ctx: None
+        s3_run._call = lambda ctx, verb, *a, **k: _Out()
+        s3_run._need = lambda out, what: out
+        s3_run._emote = lambda ctx, key, case, nums=None, fault=None, actor="actor_1": _Out()
+        s3_run._wait_terminal = lambda ctx, jid, timeout_s=90.0: None
+        s3_run._finish_job = lambda ctx, out: (["p1"], rows, None)
+        s3_run._rec = lambda ctx, tags, row: recorded.append((tags, row))
+        try:
+            fx = {"combat": {"faction_key": "k", "infected_class": "c", "dist_s5_m": 12.0}}
+            return s3_run.step_s5(None, fx), recorded
+        finally:
+            for n, f in saved.items():
+                setattr(s3_run, n, f)
+
+    def test_agotado_closing_state_is_reported_not_a_crash(self):
+        got, recorded = self._run_s5(["en_curso", "agotado"])
+        self.assertEqual(got["emote_state"], "agotado")
+        self.assertEqual(recorded[0][0], ("S3-07",))
+
+    def test_terminado_and_rechazado_unchanged(self):
+        self.assertEqual(self._run_s5(["en_curso", "terminado"])[0]["emote_state"], "terminado")
+        self.assertEqual(self._run_s5(["rechazado"])[0]["emote_state"], "rechazado")
+        self.assertEqual(self._run_s5(["en_curso", "terminado", "agotado"])[0]["emote_state"], "agotado")
+
+    def test_no_closing_state_still_returns_last_row(self):
+        self.assertEqual(self._run_s5(["en_curso", "en_curso"])[0]["emote_state"], "en_curso")
