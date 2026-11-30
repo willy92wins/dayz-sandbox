@@ -254,8 +254,12 @@ def _write_technical(ctx, reason, step_id="", detail=None):
     gate_core.write_json(path, data)
 
 
-def _preflight(ctx, fixture, *, fault=None):
-    out = f03_common.issue_one(ctx, "server", "perf_preflight", _preflight_args(fixture), qa_fault=fault)
+def _preflight(ctx, fixture, *, fault=None, classes_csv=None):
+    args = _preflight_args(fixture)
+    if classes_csv is not None:
+        # Solo el mutante empty_req_classes: el runner manda la lista de clases vacia (el evaluador la compara con la fixture).
+        args["str"]["required_classes_csv"] = classes_csv
+    out = f03_common.issue_one(ctx, "server", "perf_preflight", args, qa_fault=fault)
     ctx.record_scenario({
         "check": "S0",
         "op_id": out.op_id,
@@ -1062,10 +1066,27 @@ def _run_mutant_part(ctx, mutant_id):
     fault = _mutant_fault(mutant_id)
     target = ""
     effect = {"mutant": mutant_id, "qa_fault": fault or ""}
-    pf = _preflight_wait_director(ctx, fixture)
+    if mutant_id == "empty_req_classes":
+        pf = _preflight(ctx, fixture, classes_csv="")
+    else:
+        pf = _preflight_wait_director(ctx, fixture)
     if pf.status != "done":
         _write_technical(ctx, f"preflight_{pf.status}_{pf.reason}", "S0")
-    if mutant_id == "client_fps":
+    if mutant_id == "empty_req_classes":
+        target = pf.op_id
+        effect.update({"preflight_status": pf.status, "preflight_reason": pf.reason, "classes_csv": ""})
+    elif mutant_id == "obs_class_mismatch":
+        apply = _apply(ctx, fixture, "fixture")
+        target = apply.op_id
+        seen = 0
+        for a in range(int(_steps(fixture)["fixture"].get("actors_n") or 0) or 1):
+            ax, _ay, az = s_perf_eval.spawn_pos_actor(a)
+            out = _actor_call(
+                ctx, "act_observe", nums={"center_x_m": ax, "center_z_m": az, "radius_m": OBS_ACTOR_RADIUS_M},
+                fault=fault)
+            seen += 1 if out.status == "done" else 0
+        effect.update({"observe_done_n": seen, "apply_status": apply.status})
+    elif mutant_id == "client_fps":
         apply = _apply(ctx, fixture, "base")
         target = apply.op_id
         out = f03_common.issue_one(

@@ -729,7 +729,7 @@ class ActorFakeExt(FakeExt):
         verb = op["verb"]
         self._ensure_reg()
         if verb == "act_observe":
-            return self._observe()
+            return self._observe(op.get("qa_fault", ""))
         if verb == "act_reset":
             # la limpieza de lo propio corre siempre, tambien con el lease caducado (comun:45; E1)
             return self._reset()
@@ -779,14 +779,18 @@ class ActorFakeExt(FakeExt):
             self._exp_cache = s3_eval.compute_exp_stamp_at_commit(self.peer.git_head)
         return self._exp_cache
 
-    def _observe(self):
+    def _observe(self, fault=""):
         now = self._now()
         rows = []
         for aid, a in sorted(self.actors.items()):
-            for slot, item in a["items"]:
+            items = a["items"]
+            if fault == "obs_class_mismatch":
+                # mutante S-perf obs_class_mismatch: cada actor muestra una prenda fuera de required_classes
+                items = [(slot, "GhillieSuit_Tan") for slot, _item in items] or [("Body", "GhillieSuit_Tan")]
+            for slot, item in items:
                 rows.append({"x_m": _r6(a["x"]), "y_m": 0.0, "z_m": _r6(a["z"]), "health_01": 1.0,
                              "actor_id": aid, "real_class": a["real_class"], "slot_name": slot, "item_class": item})
-            if not a["items"]:
+            if not items:
                 # r7: un actor vivo sin prendas (escena con wardrobe_spec vacio) tambien da su lectura de posicion: una fila
                 # con slot_name e item_class vacios. Sin ella act_observe no devolvia al actor y el e2e del lease caducado
                 # no encontraba a actor_1 en el mundo (test_s3_offline.py:6353-6354). Igual que DoObserve en DSBX_QA_X_Actor.c.
