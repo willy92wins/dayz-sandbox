@@ -1,0 +1,110 @@
+"""S-perf PRF-02 variante B (ventanas de ciclo del gesto): evaluador NUEVO s_perf_eval_b.py.
+
+El oraculo sellado s_perf_eval.py no se toca: s_perf_eval_b es su copia con un bloque de ~45 lineas
+(marcas de ciclo desde las filas de evento del job de gesto, tolerancia solo dentro de la ventana)."""
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent))
+
+import s_perf_eval  # noqa: E402
+import s_perf_eval_b  # noqa: E402
+import test_s_perf_offline as T  # noqa: E402
+
+CYCLE_NCOL = ["seq_n", "req_tick_ms", "start_tick_ms", "cancel_req_tick_ms", "cleanup_tick_ms", "end_tick_ms"]
+
+
+def _mark_rec(cancel_ms, job="emo-job-1"):
+    row = {"seq_n": 66, "req_tick_ms": 0.0, "start_tick_ms": 0.0, "cancel_req_tick_ms": float(cancel_ms),
+           "cleanup_tick_ms": float(cancel_ms) + 300.0, "end_tick_ms": float(cancel_ms) + 300.0}
+    return T._bridge_record(
+        verb="job_read", peer="server", status="done", reason="",
+        req_payload=T._pack_payload(scalars_str={"job": job}, scalars_num={"page_n": 16}),
+        res_payload=T._pack_payload(
+            scalars_str={"job": job, "state": "done", "reason": "", "resource": "actor:a1"},
+            scalars_num={"rows_total_n": 67, "pages_n": 17, "page_n": 16, "end_tick_ms": float(cancel_ms) + 300.0,
+                         "onjobend_tick_ms": float(cancel_ms) + 300.0, "released_tick_ms": float(cancel_ms) + 300.0},
+            num_cols=CYCLE_NCOL, row_dicts=[row]))
+
+
+def _rows(gaps):
+    rows = T._build_window_rows("fixture")
+    for seq, pair in gaps.items():
+        rows[seq]["emote_active_actors_n"] = pair[0]
+        rows[seq]["emote_cb_cmd1101_actors_n"] = pair[1]
+    return rows
+
+
+def _eval(mod, rows, marks=(), name="x"):
+    recs = [T._preflight_done()] + T._step_segment("fixture", rows=rows)
+    recs += [_mark_rec(m, job=f"emo-job-{i}") for i, m in enumerate(marks)]
+    with tempfile.TemporaryDirectory() as td:
+        v = T._eval_records(recs, td, name) if mod is s_perf_eval else _eval_b(recs, td, name)
+        return T._chk(v, "PRF-02"), T._chk_detail(v, "PRF-02"), v
+
+
+def _eval_b(recs, td, name):
+    part = Path(td) / name
+    T._write_part(part, recs)
+    return s_perf_eval_b.evaluate(part)
+
+
+def _tick(rows, seq):
+    return float(rows[seq]["tick_ms"])
+
+
+class TestPrf02CycleWindows(unittest.TestCase):
+    def test_b01_sealed_still_fails_two_adjacent_deficit_rows(self):
+        st, _d, _v = _eval(s_perf_eval, _rows({10: (0, 0), 11: (0, 0)}))
+        self.assertEqual(st, "fail")
+
+    def test_b02_two_rows_inside_marked_cycle_pass(self):
+        rows = _rows({10: (0, 0), 11: (0, 0)})
+        st, d, _v = _eval(s_perf_eval_b, rows, marks=[_tick(rows, 10) - 200.0])
+        self.assertEqual(st, "pass", d)
+
+    def test_b03_three_rows_inside_a_cycle_fail(self):
+        rows = _rows({10: (0, 0), 11: (0, 0), 12: (0, 0)})
+        st, d, _v = _eval(s_perf_eval_b, rows, marks=[_tick(rows, 10) - 200.0])
+        self.assertEqual(st, "fail", d)
+        self.assertIn("emote callback 1101 inactive", d)
+
+    def test_b04_two_rows_without_cycle_mark_fail(self):
+        rows = _rows({10: (0, 0), 11: (0, 0)})
+        st, d, _v = _eval(s_perf_eval_b, rows, marks=[])
+        self.assertEqual(st, "fail", d)
+
+    def test_b05_two_rows_outside_the_cycle_zone_fail(self):
+        rows = _rows({20: (0, 0), 21: (0, 0)})
+        st, d, _v = _eval(s_perf_eval_b, rows, marks=[_tick(rows, 5)])
+        self.assertEqual(st, "fail", d)
+
+    def test_b06_cycle_without_deficit_does_not_mask_roam_failure(self):
+        rows = T._build_window_rows("fixture")
+        for r in rows[10:14]:
+            r["roam_min_step_m"] = 0.0
+            r["roam_disp_step_m"] = 0.0
+        st, d, _v = _eval(s_perf_eval_b, rows, marks=[_tick(rows, 10) - 200.0])
+        self.assertEqual(st, "fail", d)
+
+    def test_b07_roam_failure_inside_cycle_with_deficit_still_fails(self):
+        rows = _rows({10: (0, 0), 11: (0, 0)})
+        for r in rows[10:14]:
+            r["roam_min_step_m"] = 0.0
+            r["roam_disp_step_m"] = 0.0
+        st, d, _v = _eval(s_perf_eval_b, rows, marks=[_tick(rows, 10) - 200.0])
+        self.assertEqual(st, "fail", d)
+
+    def test_b08_helpers(self):
+        rows = [(1000.0, 1, None), (2000.0, 1, None), (3000.0, 1, None), (9000.0, 0, None)]
+        self.assertEqual(s_perf_eval_b._excused_cycle_rows(rows, [900.0]), set())      # 3 filas -> ninguna
+        self.assertEqual(s_perf_eval_b._excused_cycle_rows(rows[:2], [900.0]), {0, 1})  # 2 filas -> ambas
+        self.assertEqual(s_perf_eval_b._excused_cycle_rows(rows[:2], []), set())
+
+
+if __name__ == "__main__":
+    unittest.main()

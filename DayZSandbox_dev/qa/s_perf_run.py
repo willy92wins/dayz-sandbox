@@ -406,6 +406,49 @@ def _read_job(ctx, job):
     return f03_common.issue_one(ctx, "server", "job_read", wire.pack_payload({"job": job}, {"page_n": 0}))
 
 
+def _record_emote_cycle(ctx, job, out, actor_id):
+    """Marcas del ciclo de gesto (cancel_req_tick_ms, cleanup_tick_ms, end_tick_ms) publicadas como evidencia.
+
+    El trabajo de gesto guarda sus filas en paginas de 4; las marcas del ciclo estan en las ultimas. Se lee SOLO la
+    ultima pagina (una lectura) antes de liberar el trabajo, y se escribe en scenario.jsonl una fila
+    ``emote_cycle`` con las marcas tal como las dio la sonda (sin inferir nada). Si la lectura falla, la fila lo dice."""
+    row = {"check": "emote_cycle", "actor_id": actor_id, "job": job}
+    try:
+        payload = out.payload if out is not None and out.status == "done" else {}
+        nums = payload.get("num", {}) or {}
+        pages = int(nums.get("pages_n", 1) or 1)
+        rows = payload.get("rows") or []
+        last_status = "page0"
+        if pages > 1:
+            last = f03_common.issue_one(
+                ctx, "server", "job_read", wire.pack_payload({"job": job}, {"page_n": pages - 1}))
+            last_status = last.status
+            if last.status == "done":
+                rows = last.payload.get("rows") or []
+        pick = {}
+        for rw in rows:
+            if float(rw.get("cancel_req_tick_ms") or 0.0) > 0.0 or not pick:
+                pick = rw
+        row.update({
+            "state": str(payload.get("str", {}).get("state", "")),
+            "pages_n": pages,
+            "rows_total_n": nums.get("rows_total_n"),
+            "last_page_status": last_status,
+            "job_start_tick_ms": nums.get("start_tick_ms"),
+            "job_end_tick_ms": nums.get("end_tick_ms"),
+            "job_released_tick_ms": nums.get("released_tick_ms"),
+            "req_tick_ms": pick.get("req_tick_ms"),
+            "start_tick_ms": pick.get("start_tick_ms"),
+            "cancel_req_tick_ms": pick.get("cancel_req_tick_ms"),
+            "cleanup_tick_ms": pick.get("cleanup_tick_ms"),
+            "end_tick_ms": pick.get("end_tick_ms"),
+            "seq_n": pick.get("seq_n"),
+        })
+    except Exception as exc:  # la evidencia nunca debe romper el ciclo
+        row["error"] = f"{type(exc).__name__}:{exc}"
+    ctx.record_scenario(row)
+
+
 def _job_state(out):
     if out is None or out.status != "done":
         return ""
@@ -554,6 +597,7 @@ class _ActorDriver:
                         st["job"] = ""
                         st["next_start"] = now + 0.1
                     elif state in TERMINAL_STATES:
+                        _record_emote_cycle(self.ctx, st["job"], out, st["actor_id"])
                         _free_job(self.ctx, st["job"])
                         st["job"] = ""
                         st["next_start"] = now + EMOTE_RESTART_DELAY_S
@@ -587,6 +631,8 @@ class _ActorDriver:
                     if _job_state(out) in TERMINAL_STATES or out.status in ("timeout", "lost"):
                         break
                     time.sleep(0.1)
+                if _job_state(out) in TERMINAL_STATES:
+                    _record_emote_cycle(self.ctx, job, out, st["actor_id"])
                 _free_job(self.ctx, job)
                 st["job"] = ""
         # Los actores del banco NO se borran aqui: el apply del siguiente escalon (o el cleanup
