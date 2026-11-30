@@ -3836,6 +3836,23 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 
 	// ---------------------------------------------------------------- tick y fin de trabajos
 
+	// La FSM vuelve a Dormant ~550 ms despues de despertar si no hay jugadores (eaistate_dormant.c:27-86) y
+	// OnEntry hace unit.DisableSimulation(true): el gesto activo queda congelado (mini S3-04 nod never_finished).
+	// Mientras la peticion sigue viva se pide el waypoint en cada tick; el backend Expansion despierta al
+	// actor solo si esta en Dormant (DsbxWakeActor), sin reiniciar Idle/Fighting/PlayEmote.
+	void KeepEmoteActorAwake(DSBX_QA_EmoReq req)
+	{
+		if (!req || !req.m_Actor)
+		{
+			return;
+		}
+		if (req.m_Phase == "done" || req.m_Phase == "settled")
+		{
+			return;
+		}
+		DSBX_QA_ActorRegistry.Get().CurrentWaypoint(req.m_Actor);
+	}
+
 	override void OnTick(float timeslice)
 	{
 		int b = 0;
@@ -3859,6 +3876,7 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 			DSBX_QA_EmoReq req = m_Reqs.Get(r);
 			if (req && req.m_Phase != "done")
 			{
+				KeepEmoteActorAwake(req);
 				TickEmote(req, timeslice);
 			}
 			r = r + 1;

@@ -196,6 +196,12 @@ class DSBX_QA_ExpansionBackend : DSBX_QA_ActorBackend
 		{
 			return vector.Zero;
 		}
+		// Bomba de despertar del tick de la sonda (DSBX_QA_X_Actor.OnTick pide el waypoint de cada gesto
+		// vivo). Sin jugadores el actor vuelve a Dormant ~550 ms despues de cada wake y
+		// eAIState_Dormant.OnEntry hace unit.DisableSimulation(true) con el gesto a medias
+		// (eaistate_dormant.c:8,27-86; mini_server_diag: nod/shrug/move/come congelados hasta el stop).
+		// DsbxWakeActor solo actua si el estado actual es Dormant: no reinicia Idle/Fighting/PlayEmote.
+		ai.DsbxWakeActor("tick");
 		return ai.GetGroup().GetCurrentWaypoint();
 	}
 
