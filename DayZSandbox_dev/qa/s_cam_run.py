@@ -1694,6 +1694,61 @@ def _poll_until_dtsum(ctx: f03_common.PartContext, job_id: str, target_ms: float
     return last_out
 
 
+def _poll_capture_bracket(
+    ctx: f03_common.PartContext,
+    job_id: str,
+    mid_lo_ms: float = 1880.0,
+    mid_hi_ms: float = 2120.0,
+    span_max_ms: float = 245.0,
+    timeout_s: float = 12.0,
+    reader=None,
+):
+    """Pareja de state-reads consecutivos para la captura de CAM-09.
+
+    El evaluador exige que el punto medio de la horquilla caiga en
+    [1850, 2150] ms de dtsum y que su ancho no pase de 250 ms. Cada
+    state-read cuesta ~245 ms de reloj (ciclo del puente), asi que un
+    umbral fijo sobre el primer read cae fuera segun la fase del ciclo
+    (S3 #6: pre 2194, medio 2318). Se leen estados seguidos y se toma la
+    primera pareja consecutiva con medio y ancho validos (con margen
+    sobre los limites). Si el trabajo termina o se acaba el tiempo, se
+    devuelve la ultima pareja leida: el evaluador decidira como hasta ahora.
+    """
+    if reader is None:
+        def reader():
+            return f03_common.issue_one(ctx, "client", "scam_state_read", wire.empty_payload())
+
+    def running_dtsum(out):
+        sk = out.payload["str"]
+        if sk.get("cam_job_id") != job_id or sk.get("cam_job_state") != "running":
+            return None
+        return float(out.payload["num"].get("cam_dtsum_ms", 0.0))
+
+    deadline = time.monotonic() + timeout_s
+    prev = None
+    prev_dt = None
+    last_pair = None
+    while time.monotonic() < deadline:
+        cur = reader()
+        cur_dt = running_dtsum(cur)
+        if prev is not None:
+            last_pair = (prev, cur)
+            if prev_dt is not None and cur_dt is not None:
+                mid = 0.5 * (prev_dt + cur_dt)
+                if cur_dt >= prev_dt and cur_dt - prev_dt <= span_max_ms and mid_lo_ms <= mid <= mid_hi_ms:
+                    return prev, cur
+                if cur_dt > mid_hi_ms:
+                    return last_pair
+            elif cur_dt is None:
+                return last_pair
+        prev, prev_dt = cur, cur_dt
+        time.sleep(0.005)
+    if last_pair is None:
+        out = reader()
+        return out, out
+    return last_pair
+
+
 def _run_scam_s2(
     ctx: f03_common.PartContext,
     paths_fx: dict,
@@ -1841,10 +1896,10 @@ def _run_scam_s3(
     )
     hud_job_id = str(start_hud.payload["str"].get("job", ""))
 
-    pre_cap_out = _poll_until_dtsum(ctx, hud_job_id, 1950.0)
+    pre_cap_out, post_cap_out = _poll_capture_bracket(ctx, hud_job_id)
     _record_state_outcome(ctx, phase, "pre_cap", pre_cap_out)
+    _record_state_outcome(ctx, phase, "post_cap", post_cap_out)
     pre_nk = pre_cap_out.payload["num"]
-    post_cap_out = _read_state(ctx, phase, "post_cap")
     post_nk = post_cap_out.payload["num"]
     cap_h = ctx.now_h_ms()
     if ctx.build == "offline":
