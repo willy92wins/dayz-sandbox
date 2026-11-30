@@ -67,7 +67,7 @@ WINDOW_POLL_GUARD_S = 0.70
 EMOTE_SETTLE_S = 1.5
 ACTOR_EMOTE_NUMS = {
     "start_timeout_ms": 5000.0,
-    "finish_timeout_ms": 15000.0,
+    "finish_timeout_ms": 6000.0,  # ciclos de ~7 s: el oraculo sellado exige >=1 completion por cuarto de 15 s (partida #9: 15 s dejaba cuartos sin completion)
     "sample_step_ms": 250.0,
 }
 
