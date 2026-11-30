@@ -892,6 +892,11 @@ def _run_window(ctx, fixture, step_id, *, fault=None, expected_sig=None,
     driver = _ActorDriver(ctx, step_id, actors_n)
     try:
         driver.start()
+        # R11 (Neon9 §2b): el servidor fija su inicio de ventana dentro de
+        # perf_window_start, antes de que vuelva la llamada; capturando la
+        # emision se obtiene una cota inferior del fin de ventana del
+        # servidor sin adivinar la latencia de arranque.
+        t_window_start_issue = time.monotonic()
         start = f03_common.issue_one(
             ctx,
             "server",
@@ -908,6 +913,9 @@ def _run_window(ctx, fixture, step_id, *, fault=None, expected_sig=None,
             return {"start": start, "job": "", "rows": [], "terminal": None, "fatal": not single}
 
         job = str(start.payload.get("str", {}).get("job") or "")
+        # Fin de ventana del servidor >= esta cota (arranco no antes de la
+        # emision y dura warmup_ms + duration_ms; ver Neon9 §2b).
+        window_end_min = t_window_start_issue + (float(warmup_ms) + float(duration_ms)) / 1000.0
         poll_path = ctx.samples_dir / f"step_{step_id}_polls.jsonl"
         t0 = time.monotonic()
         deadline = t0 + WINDOW_DEADLINE_MS / 1000.0
@@ -980,33 +988,17 @@ def _run_window(ctx, fixture, step_id, *, fault=None, expected_sig=None,
         def _allow_new():
             return terminal is None or str(terminal.payload.get("str", {}).get("state") or "") == "done"
 
-        def _emergency_window_poll(snap_pages_remaining):
-            """Ronda 10 (Neon8 §2b): sondeo forzado de emergencia del cp final.
-
-            Solo si quedan paginas y la proxima pagina inevitable empujaria
-            el sondeo por encima de PRF-03. Devuelve True si tras sondear
-            hay fatal (el llamador sale sin mantener). En el caso nominal
-            (5 x 200 ms con pre-sondeo fresco) nunca dispara: ver el
-            terminal dentro del cp final descartaria las paginas restantes
-            en el oraculo (PRF-02, partida 02:48). Residual irreducible si
-            dispara tras t_end: ver NOTES_s_perf_guard.md §5.
-            """
-            if snap_pages_remaining > 0 and (
-                    time.monotonic() + SNAP_PAGE_RESERVE_S
-                    >= last_poll_issue + WINDOW_POLL_MAX_GAP_S - LOOP_TICK_S):
-                _poll_if_due(force=True)
-                return fatal
-            return False
-
         def _maintain_only(snap_pages_remaining=0):
             # El snapshot final no lee el job de la ventana (cerraria la ventana), pero la cadena de gestos
             # sigue: los snapshots duraban ~1-2 s sin mantenimiento y dejaban filas sin callback 1101.
             # Ronda 9: sin sondeo entre paginas, todas las paginas restantes
             # corren antes del siguiente sondeo: se reservan enteras.
-            # Ronda 10: la guarda de emergencia vive en
-            # _emergency_window_poll y se invoca aqui; si sondea y hay
-            # fatal, se sale sin mantener.
-            if _emergency_window_poll(snap_pages_remaining):
+            # Ronda 11 (Neon9 §3): sin sondeo de emergencia entre paginas
+            # (podia ver el terminal tras t_end y descartar las paginas
+            # siguientes en el oraculo, PRF-02 fail de Sol r6); la frescura
+            # del sondeo la garantiza el pre-sondeo del checkpoint final.
+            # Si ya hay fatal, se sale sin mantener (P2 de Sol r6).
+            if fatal:
                 return
             if _maintain_ok():
                 driver.maintain(allow_new=_allow_new(),
@@ -1056,12 +1048,18 @@ def _run_window(ctx, fixture, step_id, *, fault=None, expected_sig=None,
                         time.sleep(0.03)
                         continue
                     if cp_idx == len(cp_times) - 1:
-                        # Ronda 10 (Neon8 §2b-1): pre-sondeo justo antes
-                        # del _snap_all final si toca sondeo: deja
-                        # last_poll_issue fresco (~1,2 s antes de t_end,
-                        # ventana aun running) para que la guarda de
-                        # emergencia no dispare en el caso nominal.
-                        if not _maintain_ok():
+                        # Ronda 11 (Neon9 §3): pre-sondeo justo antes del
+                        # _snap_all final si el ultimo sondeo ya no es
+                        # fresco (toca por programacion o lleva >= una
+                        # pagina de snapshot emitido: _maintain_ok mira el
+                        # fin del sondeo, no su emision, y un sondeo previo
+                        # lento de 507 ms omitia el pre-sondeo de ronda 10
+                        # con last_poll_issue ya viejo, Sol r6) y solo si
+                        # cabe entero antes de window_end_min (ningun
+                        # sondeo puede alcanzar el fin de ventana: entre
+                        # paginas no se sondea, asi PRF-02 queda seguro).
+                        now = time.monotonic()
+                        if (not _maintain_ok() or now - last_poll_issue >= SNAP_PAGE_RESERVE_S) and now + MAINT_OP_GUARD_S < window_end_min:
                             _poll_if_due(force=True)
                             if fatal:
                                 break
@@ -1071,6 +1069,8 @@ def _run_window(ctx, fixture, step_id, *, fault=None, expected_sig=None,
                         _snap_cb = _poll_and_maintain
                     last_snap_start = now
                     _snap_all(ctx, step_id, poll_cb=_snap_cb)
+                    if fatal:
+                        break
                     cp_idx += 1
                     continue
 

@@ -155,7 +155,37 @@ la guarda nunca dispara (0 sondeos entre paginas, verificado en el test nominal)
 el riesgo de PRF-02 en ejecuciones reales normales es 0; en el escenario de Sol
 (5 x 507 ms) dispara una vez y el hueco maximo queda en 2,462 s (medido en sonda;
 el sondeo de emergencia se emite tras t_end en ese escenario: residual irreducible
-de §5).
+de §5). [Retirado en ronda 11: ver el parrafo siguiente.]
+
+Ronda 11 (P1 de Sol r6, confirmado por Neon9 §1 y §3): la emergencia de ronda 10 podia sondear tras
+t_end dentro del cp final, ver el terminal y el oraculo descartaba las paginas siguientes -> PRF-02
+fail. La causa raiz no era solo la emergencia: `_maintain_ok()` mira el FIN del ultimo sondeo, no su
+emision, asi que con un sondeo previo de 507 ms emitido 800 ms antes del cp12 el pre-sondeo de ronda
+10 se omitia con `last_poll_issue` ya viejo y la emergencia disparaba tras t_end. Fix minimo =
+alternativa de Neon9 §3, sin constantes nuevas y sin tocar `MAINT_OP_GUARD_S`, `WINDOW_POLL_GUARD_S`,
+`WINDOW_POLL_MAX_GAP_S`, `SNAP_PAGE_RESERVE_S`, `FINAL_CP_LEAD_S` ni las cotas (iii): (a) se elimina
+`_emergency_window_poll` y su llamada (con la cota de sondeo `< window_end_min` era codigo muerto, y
+sin ella ningun sondeo entre paginas puede ver el terminal); (b) se captura
+`t_window_start_issue = time.monotonic()` justo antes de emitir `perf_window_start` y
+`window_end_min = t_window_start_issue + (warmup_ms + duration_ms) / 1000` (el servidor arranca su
+ventana dentro de `perf_window_start`, antes de que la llamada vuelva, asi su fin es >= esta cota sin
+adivinar la latencia de arranque); (c) pre-sondeo del cp final si
+`(not _maintain_ok() or now - last_poll_issue >= SNAP_PAGE_RESERVE_S) and now + MAINT_OP_GUARD_S < window_end_min`,
+con salida si `fatal` y refresco de `now`. Ademas, P2 de Sol r6 (Neon9 §4) con solo dos lineas, sin
+cortar `_snap_all` a mitad (cortarlo fabricaria PRF-02 fail en fallos tecnicos): `if fatal: break`
+tras `_snap_all` y `if fatal: return` en `_maintain_only`. Huecos por patron de paginas del cp final
+con el fix (Neon9 §3; L_pre = duracion del pre-sondeo, 200..507 ms):
+
+| paginas del cp final | hueco (ms) | veredicto |
+|---|---|---|
+| [507, 507, 200, 200, 200] | 1814..2121 | PRF-02 y PRF-03 pasan |
+| [507, 507, 507, 200, 200] | 2121..2428 | PRF-02 y PRF-03 pasan |
+| [507, 507, 507, 507, 200] | 2428 (L_pre = 200) | PRF-02 y PRF-03 pasan |
+| 5 x 507 | 2735..3042 | PRF-02 pasa; PRF-03 missing (INCONCLUSO), limite fisico de §5 |
+
+Medido en sonda con el puente del test nuevo (escenario exacto de Sol r6): pre-sondeo emitido en el
+cp, 0 sondeos entre paginas y hueco maximo 2121 ms. En el nominal y hasta 3 paginas lentas PRF-03
+sigue pasando; el unico patron que lo pierde es 5 x 507 ms, por el limite fisico de §5.
 
 Por que `next_poll` tras el poll y no antes: fijarlo antes consume el tiempo del propio sondeo (0,20 s; hasta
 0,507 s en Willy) del periodo de 1,0 s, dejando solo 0,80 s hasta el siguiente sondeo y una rendija de
@@ -237,6 +267,12 @@ Unitarias:
   en `_emergency_window_poll` invocado desde `_maintain_only`
   (`snap_pages_remaining > 0` y `now + SNAP_PAGE_RESERVE_S >= last_poll_issue +
   WINDOW_POLL_MAX_GAP_S - LOOP_TICK_S` -> sondeo forzado, salir si `fatal`).
+  Ronda 11: `_emergency_window_poll` ya no existe en el runner; el pre-sondeo final exige
+  `not _maintain_ok() or now - last_poll_issue >= SNAP_PAGE_RESERVE_S` y
+  `now + MAINT_OP_GUARD_S < window_end_min`, con `t_window_start_issue` capturado antes de
+  emitir `perf_window_start` y `window_end_min = t_window_start_issue +
+  (float(warmup_ms) + float(duration_ms)) / 1000.0`; `if fatal: break` tras `_snap_all` e
+  `if fatal: return` en `_maintain_only` (P2 de Sol r6).
 - `DeferredFreeUnitTests`: (a) un free limpio con siguiente queda retenido en `pending_free` y no se emite si el
   start no cabe; (b) un free diferido se emite una sola vez en un pase posterior; (c) `finish()` vacia la cola
   exactamente una vez; (d) el `pending_free` de un actor no lo vacia otro actor; (e) `pending_out` reanuda en el
@@ -285,19 +321,29 @@ Unitarias:
   reserva: mantenimiento tras p0 (3 ops de 263 ms) + 4 paginas restantes sin sondeo ->
   `2730 ms > 2500 ms` (rojo); con la reserva de las 4 paginas restantes tras conocer `pages_n`
   en p0, no cabe ninguna op antes de p1 y el hueco es 1941 ms (verde, medido en sonda).
-- `WindowPollGapTests::test_final_checkpoint_slow_pages_poll_gap_within_prf03` (ronda 10,
-  P1 de Sol r5): checkpoint FINAL con 5 paginas de 507 ms (`_FinalCpSlowPollGapBridge`),
-  ventana `running` en el sondeo previo y `done` en el posterior. Sin el fix:
-  `3476 ms > 2500 ms` (rojo, salida en RECIBO_R10); con el fix (b), la guarda de
-  emergencia emite un sondeo entre paginas y el hueco maximo es 2462 ms (verde, sonda).
-  Ese sondeo cae tras t_end en este escenario: es el residual irreducible de §5, no
-  un verde de PRF-02 en el oraculo real.
+- `WindowPollGapTests::test_final_checkpoint_slow_pages_prf02_safe_gap_at_physical_bound`
+  (ronda 10 como `..._within_prf03`, renombrado en ronda 11): checkpoint FINAL con 5
+  paginas de 507 ms (`_FinalCpSlowPollGapBridge`), ventana `running` en el sondeo
+  previo y `done` en el posterior. En ronda 10 la guarda de emergencia dejaba el hueco
+  en 2462 ms con un sondeo tras t_end (falso verde de PRF-02). Ronda 11 prueba el
+  compromiso documentado: 0 sondeos entre paginas (PRF-02 seguro) y hueco
+  <= L_pre + 5 x 507 ms = 3042 ms (cota fisica de Neon9 §3), NO <= 2,5 s: es un limite
+  fisico con `FINAL_CP_LEAD_S = 1,2 s` (decision del Auditor si se cambia), ver §5.
 - `WindowPollGapTests::test_final_checkpoint_nominal_no_window_poll_between_pages`
   (ronda 10, proteccion PRF-02 02:48): cp final nominal de 5 paginas de 200 ms con
-  ventana `running` hasta t_end (el snapshot termina antes del terminal); aserta que
-  NO se emite ningun sondeo de ventana entre paginas del cp final (0 en sonda), asi
-  el pre-sondeo y la guarda de emergencia no pueden cerrar la ventana a mitad del
-  snapshot en el caso nominal.
+  ventana `running` hasta t_end; aserta que NO se emite ningun sondeo de ventana entre
+  paginas del cp final (0 en sonda). Ronda 11 (nota de Neon9 §3 sobre este puente): el
+  sondeo previo forzado termina tras el cp con la emision ya vieja, el pre-sondeo SÍ
+  dispara y p4 acaba tras wterm (medido +414 ms); el aserto auxiliar pasa de "p4 antes
+  del terminal" a "p4 tras wterm" porque PRF-02 lo protege el 0 sondeos entre paginas,
+  no que el snapshot termine antes del terminal.
+- `WindowPollGapTests::test_final_checkpoint_sol_r6_no_window_poll_between_pages`
+  (ronda 11, P1 de Sol r6): sondeo previo de 507 ms emitido en t0+88,001, cp12 a
+  t0+88,801 (`next_poll - cp = 0,707 > 0,70`: el pre-sondeo de ronda 10 se omitia) y
+  paginas [507, 507, 200, 200, 200] ms con la ventana done desde t_end
+  (`_SolR6FinalCpBridge`). Con el codigo de ronda 10, la emergencia emite un sondeo
+  entre paginas a t0+90,021 que ve el terminal (rojo, salida en RECIBO_R11); con el
+  fix, pre-sondeo en el cp, 0 sondeos entre paginas y hueco maximo 2121 ms (sonda).
 - `Rule12TraceTests` (ronda 3): op por op sobre la traza del puente del e2e-200, el `job_free` de cada job de un
   actor va despues del `act_emote_run` del siguiente job de ESE actor (sin siguiente en traza = `finish`, no
   cuenta). Contra el codigo de ronda 2 daba 15 violaciones (primera: op 25 `job_free e11` antes de op 26
@@ -390,17 +436,17 @@ traza R5) baje: el FIFO solo transfiere el maximo entre actores. **Queda como de
 pendiente del Auditor** si el tope por fase debe ser 1,27 s para 2 actores simultaneos; en
 esta ronda el aserto (pool y por fase en 1,03 s) NO se cambia.
 
-Tabla final del barrido ronda 10 (p90_in/p90_out/diff en ms por fase; pool al final; `-` = sin
-muestras en zona en esa fase; nuevo sin cambio frente a rondas 7-9: los snapshots del barrido son de
+Tabla final del barrido ronda 11 (p90_in/p90_out/diff en ms por fase; pool al final; `-` = sin
+muestras en zona en esa fase; nuevo sin cambio frente a rondas 7-10: los snapshots del barrido son de
 1 pagina, asi que tras p0 no quedan paginas y la reserva de ronda 9 es 0 en esas fases; el viejo
 willy se mueve unos ms porque el barrido corre sobre el `_run_window` actual, con el pre-sondeo
-final de ronda 10 tambien presente en su traza; el fix solo corta/emite sondeos en los
+final de ronda 11 tambien presente en su traza; el fix solo corta/emite sondeos en los
 escenarios dedicados de 5 paginas):
 
 | fase | nuevo 200 in | out | diff | nuevo willy in | out | diff | viejo 200 in | out | diff | viejo willy in | out | diff |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 0.00 | 2170 | 1562 | +608 | 1574 | 1446 | +128 | 1458 | 1828 | -370 | 1771 | 1307 | +463 |
-| 0.25 | 2115 | 1533 | +582 | 1969 | 1384 | +585 | 1734 | 1882 | -148 | 2666 | 1433 | +1234 |
+| 0.00 | 2170 | 1562 | +608 | 1574 | 1446 | +128 | 1458 | 1828 | -370 | 1771 | 1318 | +453 |
+| 0.25 | 2115 | 1533 | +582 | 1969 | 1384 | +585 | 1734 | 1882 | -148 | 2666 | 1436 | +1231 |
 | 0.50 | 2000 | 1584 | +416 | 2267 | 1436 | +831 | 2545 | 1732 | +813 | 2288 | 1503 | +785 |
 | 0.75 | 2420 | 1448 | +972 | 2055 | 1348 | +706 | 2970 | 1718 | +1252 | 2473 | 1350 | +1124 |
 | 1.00 | 2440 | 1463 | +977 | - | 1676 | - | 2720 | 1661 | +1059 | 2726 | 1353 | +1373 |
@@ -408,17 +454,17 @@ escenarios dedicados de 5 paginas):
 | 1.50 | 1210 | 1534 | -324 | 1371 | 1552 | -181 | 2380 | 1779 | +601 | - | 1434 | - |
 | 1.75 | 1160 | 1700 | -540 | 2187 | 1615 | +571 | 1360 | 1891 | -531 | - | 1523 | - |
 | 2.00 | 1251 | 1623 | -372 | 1721 | 1366 | +354 | 1441 | 1855 | -414 | - | 1425 | - |
-| 2.25 | 2115 | 1510 | +605 | 1929 | 1492 | +437 | 1401 | 1768 | -367 | 2213 | 1516 | +697 |
-| POOL | 2228 | 1600 | +628 | 2220 | 1494 | +726 | 2574 | 1828 | +746 | 2582 | 1439 | +1143 |
+| 2.25 | 2115 | 1510 | +605 | 1929 | 1492 | +437 | 1401 | 1768 | -367 | 2213 | 1525 | +688 |
+| POOL | 2228 | 1600 | +628 | 2220 | 1494 | +726 | 2574 | 1828 | +746 | 2582 | 1444 | +1138 |
 
-Hueco maximo entre sondeos de ventana por fase (ms, ronda 10; limite PRF-03 = 2500 ms; el viejo
+Hueco maximo entre sondeos de ventana por fase (ms, ronda 11; limite PRF-03 = 2500 ms; el viejo
 se mide pero el aserto del barrido es sobre el codigo nuevo en 200 y Willy; nuevo sin cambio
 frente a ronda 8-9 por la misma razon: snapshots de 1 pagina en el barrido):
 
 | fase | nuevo 200 | nuevo willy | viejo 200 | viejo willy |
 |---|---|---|---|---|
 | 0.00 | 1830 | 1700 | 1830 | 1692 |
-| 0.25 | 1830 | 1647 | 1830 | 1761 |
+| 0.25 | 1830 | 1647 | 1830 | 1692 |
 | 0.50 | 1830 | 1820 | 1830 | 1692 |
 | 0.75 | 1830 | 1691 | 2000 | 1551 |
 | 1.00 | 1830 | 1828 | 2000 | 1558 |
@@ -444,14 +490,14 @@ viejo = control guarda 1,3 + `_legacy_maintain`):
 | regla #12 (free antes del siguiente start) | 0 | 0 | 0 | 16 |
 | hueco max sondeo ventana (ms) vs 2500 PRF-03 | 1830 pasa | 1828 pasa | 2000 | 1837 |
 | fases con ventana fatal | 0 | 0 | 0 | 0 |
-| pool (iii) diff (ms) vs 1030 | +628 pasa | +726 pasa | +746 pasa | +1143 rojo |
+| pool (iii) diff (ms) vs 1030 | +628 pasa | +726 pasa | +746 pasa | +1138 rojo |
 | fases >=4 muestras sobre tope 1,03 s | 0 | 0 | 2 (0.75, 1.00) | 2 (0.25, 0.75) |
 
 Conclusion del control (encargo R5 §3): a 200 ms la latencia no separa nuevo de viejo
 (+628 vs +746 en el pool, ambos bajo 1,03 s) y ningun criterio estructural discrimina a 200 ms
 (todo 0 en ambos): el control a 200 ms queda documentado como no discriminante, sin forzar
 fases ni parametros. El control rojo se mantiene donde si discrimina: willy, por regla #12
-(viejo 16, nuevo 0 en todas las fases) y por pool (iii) (+1143 > 1030, ronda 10). En el test eso es
+(viejo 16, nuevo 0 en todas las fases) y por pool (iii) (+1138 > 1030, ronda 11). En el test eso es
 `ControlOldPolicyTests::test_control_viejo_200_no_discriminante` (documenta el no-rojo a
 200 ms) y `test_control_viejo_willy_rojo_por_regla12_y_pool` (aserta el rojo); `_sweep_is_red`
 incluye ahora tambien cadencias y regla #12 ademas de solapes, pool y releases.
@@ -459,13 +505,13 @@ incluye ahora tambien cadencias y regla #12 ademas de solapes, pool y releases.
 Control y mutantes sobre el MISMO barrido (rojo agregado exigido):
 
 - Control politica vieja (`MAINT_OP_GUARD_S=1.3` + `maintain` legacy de 8c82bc3): a 200 ms no
-  discriminante (ver tabla); en willy rojo por regla #12 (16) y por pool (iii) (+1143 > 1030, ronda 10).
+  discriminante (ver tabla); en willy rojo por regla #12 (16) y por pool (iii) (+1138 > 1030, ronda 11).
 - M-guarda-corta (`MAINT_OP_GUARD_S=0.15`): sigue rojo en el barrido (12 solapes; ronda 4: 14).
 - M-pase-07 (`MAINT_OP_GUARD_S=0.7` + `maintain` legacy): sigue rojo en el barrido (21 solapes y
   5 cadencias fuera; ronda 4: 14 solapes).
 - M-fuga (`_flush_frees` no hace nada): sigue rojo por (iv) en el barrido (346 jobs con free != 1).
 - M-doble (`_flush_frees` emite sin sacar de la cola): sigue rojo por (iv) en el barrido (348 jobs
-  con free != 1, ronda 10; ronda 9: 349, la diferencia viene del `_run_window` actual).
+  con free != 1, ronda 11; ronda 9: 349, la diferencia viene del `_run_window` actual).
 - Verdes que se mantienen: `PreTryLeakTests`, `FinishRobustTests`, `ExceptionSafetyTests`,
   `test_pending_seen_restart_counts_from_detection_not_resume` y la regla #12 en el e2e nuevo
   (0 violaciones en 200 y willy).
@@ -509,17 +555,25 @@ por op y `deadline=_maintenance_deadline()`); `FreeAfterStartTests` (act_emote_r
   un sondeo por encima de PRF-03, porque el runner no puede interrumpir una pagina ya emitida.
   En el checkpoint final la reserva usa `pages_n` conocido tras p0; si p0 no devuelve `done`,
   `_snap_all` corta sin `poll_cb` y no hay pase que reservar en ese snapshot.
-- Ronda 10, residual irreducible (Neon8 §2, opcion (b)): con `FINAL_CP_LEAD_S = 1,2 s` y
-  5 x 507 ms = 2,535 s, el snapshot final desborda t_end en > 1,3 s; si el sondeo de
-  emergencia cae tras t_end (en la sonda del test nuevo se emite a t_end + 0,428 s), el
-  oraculo sellado cierra `cur["closed"]` con ese primer `job_read` terminal y las paginas
-  posteriores se descartan -> PRF-02 `fail`, peor que el PRF-03 `missing` que se evita.
-  Evitar incluso eso exigiria subir `FINAL_CP_LEAD_S` (p. ej. 1,2 -> 1,6 s + sondear tras
-  p1), pero recortar el margen contra `CP_ANCHOR_TOL_MS = 2500 ms` mete mas riesgo real
-  en PRF-02/PRF-04 si la ventana deriva hacia 60,5-61 s que el beneficio en una cola de
-  5 x 507 ms consecutivos. En el caso nominal y hasta 2 paginas lentas la emergencia
-  nunca dispara (pre-sondeo fresco), asi que este residual solo existe en esa cola
-  extrema. Queda documentado, no resuelto: no se toca `FINAL_CP_LEAD_S`.
+- Ronda 11, limite fisico con `FINAL_CP_LEAD_S = 1,2 s` (teorema de Neon9 §3; sustituye
+  al residual de ronda 10, que ya no existe: sin sondeo de emergencia ningun sondeo entre
+  paginas puede ver el terminal): con 5 x 507 ms y sondeo de ventana de hasta 507 ms,
+  ninguna politica pasa a la vez PRF-02 y PRF-03. Sondeo antes de p0: seguro para PRF-02,
+  pero el hueco tras p4 es L_pre + 2,535 = 2,735..3,042 s > 2,500 s. Sondeo tras p0
+  (>= t_end - 0,693 s): corre contra `window_end_min` y, a 507 ms, el hueco restante sigue
+  siendo 2,535 s; tras p1 ya terminaria tras t_end -> PRF-02 `fail`. La politica de ronda
+  11 elige el compromiso PRF-02 `pass` > PRF-03 `missing` (INCONCLUSO, nunca FALLA): 0
+  sondeos entre paginas en todos los patrones y el hueco maximo alcanzable (tabla de §2);
+  solo 5 x 507 ms pierde PRF-03, con hueco 2,735..3,042 s. Cerrar tambien ese patron
+  exigiria subir `FINAL_CP_LEAD_S` (decision del Auditor: recorta el margen contra
+  `CP_ANCHOR_TOL_MS = 2500 ms` y mete riesgo real en PRF-02/PRF-04 si la ventana deriva
+  hacia 60,5-61 s). No se toca `FINAL_CP_LEAD_S` en esta ronda.
+- P2 de Sol r6 cerrado en ronda 11 (Neon9 §4): el `fatal` de un sondeo entre paginas ya
+  no puede dejar paginas a medias, porque no hay sondeo entre paginas; quedan las dos
+  lineas de limpieza (`if fatal: break` tras `_snap_all` y `if fatal: return` en
+  `_maintain_only`). NO se corta `_snap_all` a mitad: si un `job_read` falla por
+  timeout/lost (deberia terminar INCONCLUSO) y abortaramos antes de p4, fabricariamos un
+  checkpoint truncado y convertiriamos un INCONCLUSO en PRF-02 `fail`.
 - P2 para issue (Sol r5 P2; NO arreglado en ronda 10, Neon8 §3: es P2 de verdad, no P1):
   la reserva puede suprimir el ultimo reinicio — si el sondeo previo termina justo antes
   de p0, p0 tarda 200 ms y quedan 4 paginas de 507 ms, un actor con `start` pendiente
