@@ -1,0 +1,48 @@
+{
+  "checks": [
+    {
+      "detail": "unaccredited_fixture",
+      "id": "MAP-01",
+      "status": "missing"
+    },
+    {
+      "detail": "unaccredited_fixture",
+      "id": "MAP-02",
+      "status": "missing"
+    },
+    {
+      "detail": "unaccredited_fixture",
+      "id": "MAP-03",
+      "status": "missing"
+    },
+    {
+      "detail": "unaccredited_fixture",
+      "id": "MAP-04",
+      "status": "missing"
+    },
+    {
+      "detail": "unaccredited_fixture",
+      "id": "MAP-05",
+      "status": "missing"
+    },
+    {
+      "detail": "unaccredited_fixture",
+      "id": "MAP-06",
+      "status": "missing"
+    },
+    {
+      "detail": "unaccredited_fixture",
+      "id": "MAP-07",
+      "status": "missing"
+    }
+  ],
+  "error": null,
+  "exit_code": 2,
+  "id": "S-mapa",
+  "metrics": {},
+  "reasons": [
+    "unaccredited_fixture"
+  ],
+  "schema": "dsbx-qa-verdict/1",
+  "verdict": "INCONCLUSO"
+}

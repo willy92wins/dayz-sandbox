@@ -1,0 +1,22 @@
+{
+ "sesion": "m1a",
+ "utc_run": "20261130T023648Z",
+ "zip": "smapa_scam_partida_e5af606_20261130T023648Z.zip",
+ "zip_sha256": "0ca2509135879c373cedaf0ae154ad29c5c3427a01500b87866aa294c863924e",
+ "paquete_commit": "e5af606dc6322a02662d09d626f804f5339c647e",
+ "probe_stamp": "88d63c963d68af46",
+ "pbo_sha256": "adfc1435d71ee52a9dced524ad8f6020f0f4b635085458e376f4a036eab297da",
+ "maquina": "portatil (DESKTOP-L49Q27C)",
+ "build": "diag",
+ "solo_servidor_logica": true,
+ "nota": "el lanzador arranca tambien un cliente (como las sesiones r2a/r3a/r3b) pero el runner diag solo usa el servidor",
+ "lista_candidatos": "m1_candidatos.json",
+ "sha256_ficheros": {
+  "diag_r1.jsonl": "89daad78f1bceac1a14014950d0db5573eaf88eaf8b5780c4c77aea7fe65257e",
+  "part.json": "605a0e98fb923b3bbb9e95595d2b3435a8e1ecd6b5f4e2dbd29715287f28e68e",
+  "manifest.json": "157bf3e2cb3a511c1472a045fdb1f8e834fec3e4e53e4e6fcd6d31bcb5067c71",
+  "verdict.json": "5c954f2d5f116deaa58097f0b96b9bd517f12c800af48ec0bb1f2f29488e03d7"
+ },
+ "rpt_servidor": "server-DayZDiag_x64_2026-11-30_03-36-54.RPT",
+ "rpt_servidor_sha256": "9f71ac81d64739418a7e20f0cc1b9be78da30751618763b950fd759f1ae8a74d"
+}

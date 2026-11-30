@@ -1,0 +1,404 @@
+{
+  "MAPA3": {
+    "v4": {
+      "ClippingInfo_max": [
+        0.4991774559020996,
+        0.9212318658828735,
+        0.5702660083770752
+      ],
+      "ClippingInfo_min": [
+        -0.37729454040527344,
+        -0.0838766098022461,
+        -2.583516836166382
+      ],
+      "caja_y_tras_SetPosition": [
+        -0.0838766098022461,
+        0.9212318658828735
+      ],
+      "censo": {
+        "post0": {
+          "GetID_en_post0": 654356928,
+          "n": 1,
+          "net_en_post0": 0,
+          "propio_net": 0,
+          "propio_pos": 1,
+          "propio_ref": 1
+        },
+        "post1": 0,
+        "pre": 0
+      },
+      "float32_colisionan": true,
+      "lineas": "v4 :5774-:5781 y :5786",
+      "mayor_que_2_24": true,
+      "pos_tras_SetPosition": [
+        6656.25,
+        6.083876609802246,
+        2658.75
+      ],
+      "previo": {
+        "GetID": 654356927,
+        "GetID_float32": 654356928.0,
+        "net_lo": 23175,
+        "pos_al_crear": [
+          0.30000001192092896,
+          -51.602317810058594,
+          0.30000001192092896
+        ]
+      },
+      "propio": {
+        "GetID": 654356928,
+        "GetID_float32": 654356928.0,
+        "net_lo": 23176
+      },
+      "surface_y_m": 6.0
+    },
+    "v5": {
+      "ClippingInfo_max": [
+        0.4991774559020996,
+        0.9212318658828735,
+        0.5702660083770752
+      ],
+      "ClippingInfo_min": [
+        -0.37729454040527344,
+        -0.0838766098022461,
+        -2.583516836166382
+      ],
+      "caja_y_tras_SetPosition": [
+        -0.0838766098022461,
+        0.9212318658828735
+      ],
+      "censo": {
+        "post0": {
+          "GetID_en_post0": 654358639,
+          "n": 1,
+          "net_en_post0": 0,
+          "propio_net": 0,
+          "propio_pos": 1,
+          "propio_ref": 1
+        },
+        "post1": 0,
+        "pre": 0
+      },
+      "float32_colisionan": true,
+      "lineas": "v5 :5957-:5964 y :5969",
+      "mayor_que_2_24": true,
+      "pos_tras_SetPosition": [
+        6656.25,
+        6.083876609802246,
+        2658.75
+      ],
+      "previo": {
+        "GetID": 654358638,
+        "GetID_float32": 654358656.0,
+        "net_lo": 23243,
+        "pos_al_crear": [
+          0.30000001192092896,
+          -51.602317810058594,
+          0.30000001192092896
+        ]
+      },
+      "propio": {
+        "GetID": 654358639,
+        "GetID_float32": 654358656.0,
+        "net_lo": 23244
+      },
+      "surface_y_m": 6.0
+    }
+  },
+  "P_BRIDGE_busqueda_v5": {
+    "candidatos": 0,
+    "lineas": "srv v5 :5840-:5841",
+    "objetos": 83858,
+    "prefijo": "Land_Bridge",
+    "radios_m": [
+      400,
+      1500
+    ]
+  },
+  "P_GROUND_medido": {
+    "bbox_max_y_m": 0.9212318658828735,
+    "bbox_min_y_m": -0.0838766098022461,
+    "hit_class_id": "",
+    "hit_y_m": 0.0,
+    "lineas": "v4 :5664-:5666 y :5777-:5779; v5 :5837-:5839 y :5960-:5962",
+    "obs_surf_y_m": 6.0,
+    "obs_y_m": 6.083876609802246,
+    "ray_hit_b": 0.0,
+    "req_x_m": 6656.25,
+    "req_z_m": 2658.75,
+    "road_y_m": 6.0,
+    "terrain_y_m": 6.0
+  },
+  "P_ROOF_medido": {
+    "bul_fraccion": 0.8785730600357056,
+    "busqueda": "Land_House a 80 m de (6680, 2628): 839 objetos, 17 candidatos; el primero, a 9,66 m",
+    "dif_road_rvp_m": 0.00420379638671875,
+    "dif_rvp_bul_m": 0.045318603515625,
+    "elevacion_rayo_m": 12.317018508911133,
+    "elevacion_road_m": 12.321222305297852,
+    "hit_class_id": "Land_HouseBlock_1F1",
+    "hit_y_bul_m": 16.37848663330078,
+    "hit_y_m": 16.333168029785156,
+    "lineas": "srv v5 :5842-:5847",
+    "ray_hit_b": 1.0,
+    "req_x_m": 6687.8505859375,
+    "req_z_m": 2624.51318359375,
+    "road_y_m": 16.337371826171875,
+    "terrain_y_m": 4.016149520874023,
+    "u_px": 1783.4268229166667,
+    "v_px": 3396.129817708333
+  },
+  "V3_colocacion": {
+    "caja_y": [
+      -0.0838766098022461,
+      0.9212318658828735
+    ],
+    "lineas": "v4 :5766-:5768; v5 :5947-:5952 (:5951 es una linea FPS)",
+    "pos_f1": [
+      13666.875,
+      -0.5541068911552429,
+      11040.0
+    ],
+    "pos_s1": [
+      13666.875,
+      -0.5541068911552429,
+      11040.0
+    ],
+    "pos_set": [
+      13666.875,
+      -0.5541068911552429,
+      11040.0
+    ],
+    "pos_set_v4": [
+      13666.875,
+      -0.5541068911552429,
+      11040.0
+    ],
+    "surface_y_m": -0.637983500957489,
+    "xz": [
+      13666.875,
+      11040.0
+    ]
+  },
+  "fixture_xz": {
+    "P_BRIDGE": {
+      "v4": {
+        "lineas": "v4 :5658-:5660",
+        "rayo_bul": "sin impacto",
+        "rayo_rvp": "sin impacto",
+        "surface_road_y_m": 46.12660217285156,
+        "surface_y_m": 46.12660217285156,
+        "x_m": 13210.0,
+        "z_m": 4200.0
+      },
+      "v5": {
+        "lineas": "v5 :5831-:5833",
+        "rayo_bul": "sin impacto",
+        "rayo_rvp": "sin impacto",
+        "surface_road_y_m": 46.12660217285156,
+        "surface_y_m": 46.12660217285156,
+        "x_m": 13210.0,
+        "z_m": 4200.0
+      }
+    },
+    "P_GROUND": {
+      "v4": {
+        "lineas": "v4 :5664-:5666",
+        "rayo_bul": "sin impacto",
+        "rayo_rvp": "sin impacto",
+        "surface_road_y_m": 6.0,
+        "surface_y_m": 6.0,
+        "x_m": 6656.25,
+        "z_m": 2658.75
+      },
+      "v5": {
+        "lineas": "v5 :5837-:5839",
+        "rayo_bul": "sin impacto",
+        "rayo_rvp": "sin impacto",
+        "surface_road_y_m": 6.0,
+        "surface_y_m": 6.0,
+        "x_m": 6656.25,
+        "z_m": 2658.75
+      }
+    },
+    "P_ROOF": {
+      "v4": {
+        "lineas": "v4 :5661-:5663",
+        "rayo_bul": "sin impacto",
+        "rayo_rvp": "sin impacto",
+        "surface_road_y_m": 5.986666202545166,
+        "surface_y_m": 5.986665725708008,
+        "x_m": 6680.0,
+        "z_m": 2628.0
+      },
+      "v5": {
+        "lineas": "v5 :5834-:5836",
+        "rayo_bul": "sin impacto",
+        "rayo_rvp": "sin impacto",
+        "surface_road_y_m": 5.986666202545166,
+        "surface_y_m": 5.986665725708008,
+        "x_m": 6680.0,
+        "z_m": 2628.0
+      }
+    }
+  },
+  "lineas_centrales": {
+    "v4": {
+      "estanque": 0,
+      "linea_central_con_SurfaceIsSea": {
+        "C1": {
+          "k_estrella": [
+            8
+          ],
+          "mar_k0_k15": "0000000011111111"
+        },
+        "C2": {
+          "k_estrella": [
+            7
+          ],
+          "mar_k0_k15": "0000000111111111"
+        },
+        "C3": {
+          "k_estrella": [
+            8
+          ],
+          "mar_k0_k15": "0000000011111111"
+        },
+        "V1": {
+          "k_estrella": [
+            7
+          ],
+          "mar_k0_k15": "0000000111111111"
+        },
+        "V2": {
+          "k_estrella": [
+            8
+          ],
+          "mar_k0_k15": "0000000011111111"
+        },
+        "V3": {
+          "k_estrella": [],
+          "mar_k0_k15": "0100001111111111"
+        }
+      },
+      "lineas": "v4 :5667-:5762",
+      "mar_con_y_mayor_que_0": [
+        "C2 k=7 y=0.45988890528678894 (:5690)",
+        "V3 k=1 y=0.5601025223731995 (:5748)",
+        "V3 k=6 y=0.539947509765625 (:5753)",
+        "V3 k=7 y=0.38951656222343445 (:5754)"
+      ],
+      "mar_distinto_de_y_menor_que_nivel": 0,
+      "muestras": 96,
+      "nivel_ini_m": 0.5677558779716492
+    },
+    "v5": {
+      "estanque": 0,
+      "linea_central_con_SurfaceIsSea": {
+        "C1": {
+          "k_estrella": [
+            8
+          ],
+          "mar_k0_k15": "0000000011111111"
+        },
+        "C2": {
+          "k_estrella": [
+            7
+          ],
+          "mar_k0_k15": "0000000111111111"
+        },
+        "C3": {
+          "k_estrella": [
+            8
+          ],
+          "mar_k0_k15": "0000000011111111"
+        },
+        "V1": {
+          "k_estrella": [
+            7
+          ],
+          "mar_k0_k15": "0000000111111111"
+        },
+        "V2": {
+          "k_estrella": [
+            8
+          ],
+          "mar_k0_k15": "0000000011111111"
+        },
+        "V3": {
+          "k_estrella": [],
+          "mar_k0_k15": "1110011111111111"
+        }
+      },
+      "lineas": "v5 :5848-:5943",
+      "mar_con_y_mayor_que_0": [
+        "C2 k=7 y=0.45988890528678894 (:5871)",
+        "V3 k=0 y=0.6551220417022705 (:5928)",
+        "V3 k=1 y=0.5601025223731995 (:5929)",
+        "V3 k=2 y=0.7601025104522705 (:5930)",
+        "V3 k=5 y=0.6899475455284119 (:5933)",
+        "V3 k=6 y=0.539947509765625 (:5934)",
+        "V3 k=7 y=0.38951656222343445 (:5935)"
+      ],
+      "mar_distinto_de_y_menor_que_nivel": 0,
+      "muestras": 96,
+      "nivel_ini_m": 0.7935393452644348
+    }
+  },
+  "nivel_mar": [
+    {
+      "etapa": "ini",
+      "hora": "18:50:47.743",
+      "lineas": "v4 :5763-:5765",
+      "max_m": 1.0,
+      "min_m": 0.5,
+      "nivel_m": 0.5677558779716492,
+      "run": "v4"
+    },
+    {
+      "etapa": "fin",
+      "hora": "18:54:01.376",
+      "lineas": "v4 :8314-:8316",
+      "max_m": 1.0,
+      "min_m": 0.5,
+      "nivel_m": 0.9995981454849243,
+      "run": "v4"
+    },
+    {
+      "etapa": "ini",
+      "hora": "20:49:32.275",
+      "lineas": "v5 :5944-:5946",
+      "max_m": 1.0,
+      "min_m": 0.5,
+      "nivel_m": 0.7935393452644348,
+      "run": "v5"
+    },
+    {
+      "etapa": "fin",
+      "hora": "20:53:45.206",
+      "lineas": "v5 :13072-:13074",
+      "max_m": 1.0,
+      "min_m": 0.5,
+      "nivel_m": 0.5256953239440918,
+      "run": "v5"
+    }
+  ],
+  "notas": [
+    "Valores leidos de las lineas citadas de los script logs de servidor de la sonda combinada (v4 y v5); las lineas, con su numero real, estan en lineas_sonda_smapa.txt.",
+    "Los numeros salen tal como los escribio la sonda (float del motor impreso en decimal) y se leen como double."
+  ],
+  "procedencia": {
+    "v4": {
+      "corrida": "sonda_combinada_20261124T174956Z",
+      "lineas_totales": 8488,
+      "log": "server-script_2026-11-24_18-49-59.log",
+      "sha256": "e3f8864ac0b07337ad2420138e0e6997d5077b0f9a79e3526b94fb1aa2487dfe"
+    },
+    "v5": {
+      "corrida": "sonda_cliente_20261124T194625Z",
+      "lineas_totales": 13282,
+      "log": "server-script_2026-11-24_20-46-28.log",
+      "sha256": "6a7541014ae99c9e254ff20855ab35508f2aed482013294e85fe252d7b845333"
+    }
+  }
+}

@@ -1,0 +1,490 @@
+C:\Python314\python.exe : test_antifabrication_negatives_never_pass 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_antifabrication_negatives_never_pass)
+En línea: 1 Carácter: 57
++ ... andbox_dev; C:\Python314\python.exe -B -m unittest qa.tests.test_s_ma ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (test_antifabric...ves_never_pass):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+Verifica todos los casos negativos de ┬º3 ENCARGO.md, ┬º9(1) y E9. ... ok
+test_blindness_and_invariance_of_evaluator 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_blindness_and_invariance_of_evaluator)
+Alterar injection.json, part.json, manifest['faults'], argv, carpeta y op_id no cambia el veredicto. ... ok
+test_brief_specific_negatives_n15_n16_n19_n22_n24_n25_n29_n30_n31 (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests
+.test_brief_specific_negatives_n15_n16_n19_n22_n24_n25_n29_n30_n31)
+Verifica los casos negativos especificos de N15, N16, N19, N22, N24, N25, N29, N30 y N31. ... ok
+test_coast_step_interpolated_surface_e64c0d1_fails_fixed_passes 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_coast_step_interpolated_surface_e64c0d1_fails_fixed_passes)
+Escalon de costa sobre terreno bueno: e64c0d1 falla MAP-03 y el arreglo pasa. ... ok
+test_e2e_fake_ext_map_calibrate_rejects_req_x_and_handles_verbs 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_e2e_fake_ext_map_calibrate_rejects_req_x_and_handles_verbs)
+Verifica en fake_ext_map.py el verbo map_feature_locate en calibrate y el rechazo bad_args si incluye req_x_m (N18). 
+... ok
+test_e2e_lease_expired_blocks_effects_and_allows_cleanup_e1 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_e2e_lease_expired_blocks_effects_and_allows_cleanup_e1)
+Sol 4 / E1 sobre la extension real: lease caducado -> error/lease_expired. ... ok
+test_e2e_m1_gate_spike_s_mapa_offline_full_and_evaluate_only 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_e2e_m1_gate_spike_s_mapa_offline_full_and_evaluate_only)
+Ejecuta la corrida completa offline de S-mapa y su reevaluacion (--evaluate-only). ... ok
+test_e2e_probe_map_c_single_create_object_ex_and_implemented 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_e2e_probe_map_c_single_create_object_ex_and_implemented)
+Verifica que DSBX_QA_X_Map.c implementa los verbos y contiene una unica llamada a CreateObjectEx(. ... ok
+test_exhaustive_wire_budget_under_1024_bytes_n26_n29 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_exhaustive_wire_budget_under_1024_bytes_n26_n29)
+Verifica que todos los /poll y /result de map_* caben en < 1024 B incluso con floats sin cuantizar (N26, N29). ... ok
+test_fixture_geometry_and_accreditation_invariants 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_fixture_geometry_and_accreditation_invariants)
+Verifica las invariantes geometricas (┬º4.4, N11) y acreditacion de qa/fixtures/s_mapa_puntos.json. ... ok
+test_fx8_01_caja_medida_vs_sintetica 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_fx8_01_caja_medida_vs_sintetica)
+Datos: la caja medida da PASA en MAP-03; la sintetica ┬▒0,5 da FALLA. ... ok
+test_fx8_01_fixture_medida (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_fx8_01_fixture_medida)
+Datos: la fixture r8 congela las lecturas medidas, no cotas sinteticas. ... ok
+test_fx9_01_puente_medido (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_fx9_01_puente_medido)
+Datos r9: P_BRIDGE es el puente medido por la sonda v10, leido del ref. ... ok
+test_fx9_02_puente_sin_prefijo_y_sello 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_fx9_02_puente_sin_prefijo_y_sello)
+Datos r9: la orden certificada cuadra y el sello se recalcula igual. ... ok
+test_historical_wire_cap_reevaluation_and_params_unverified_n27 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_historical_wire_cap_reevaluation_and_params_unverified_n27)
+Verifica la reevaluacion historica frente a cambio de WIRE_CAP a 1100 (N27 y F0.3-0 ┬º13 A3). ... ok
+test_map03_negatives_fail_only_map03_with_detail 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_map03_negatives_fail_only_map03_with_detail)
+Las negativas de MAP-03 siguen cayendo solo por MAP-03, con su detalle. ... ok
+test_men_recongelado_two_accreditation_states 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_men_recongelado_two_accreditation_states)
+MEN: la acreditacion se prueba contra el estado congelado, en ambos sentidos. ... ok
+test_neg_sol01_sat_label_without_files_or_reference 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_neg_sol01_sat_label_without_files_or_reference)
+BLOQ 1: dayz_tools_sat no se acredita por etiqueta; sin ficheros ni referencia, INCONCLUSO. ... ok
+test_neg_sol02_physical_copies_of_calibration_as_verification 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_neg_sol02_physical_copies_of_calibration_as_verification)
+BLOQ 2: V1..V3 copiadas fisicamente de C1..C3 no acreditan la separacion. ... ok
+test_neg_sol03_orders_without_matching_coordinates 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_neg_sol03_orders_without_matching_coordinates)
+BLOQ 3: MAP-02/MAP-03 contrastan la orden con su respuesta, no el eco de la respuesta. ... ok
+test_neg_sol04_unbound_or_ambiguous_operations 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_neg_sol04_unbound_or_ambiguous_operations)
+BLOQ 4: operaciones atribuidas a una instancia no registrada o duplicadas ambiguas. ... ok
+test_neg_sol05_fabricated_placement_heights_and_copied_request 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_neg_sol05_fabricated_placement_heights_and_copied_request)
+BLOQ 5: alturas y contacto se contrastan con las muestras del mundo y terrain_y_m. ... ok
+test_neg_sol06_counters_reset_or_rounded 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_neg_sol06_counters_reset_or_rounded)
+BLOQ 6: los contadores de N23 son enteros exactos y continuos toda la sesion. ... ok
+test_neg_sol07_capture_without_full_coverage_or_declared_promotion (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTest
+s.test_neg_sol07_capture_without_full_coverage_or_declared_promotion)
+BLOQ 7: N31 exige 32 ordenes distintas y una captura offline no se promociona por declaracion. ... ok
+test_neg_sol08_e2e_reference_negatives_and_n24_locator 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_neg_sol08_e2e_reference_negatives_and_n24_locator)
+BLOQ 8: runner sin peers, extension solo-located, .c comentario y localizador N24 completo. ... ok
+test_neg_sol09_implementer_cannot_self_accredit 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_neg_sol09_implementer_cannot_self_accredit)
+BLOQ 9/MEN: la acreditacion es del propietario; solo vale respecto al estado congelado. ... ok
+test_neg_sol10_truncated_zlib_stream 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_neg_sol10_truncated_zlib_stream)
+MEN 10: un PNG con flujo zlib truncado no puede pasar aunque descomprima al tamano esperado. ... ok
+test_only_map03_changes_verdict_against_e64c0d1 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_only_map03_changes_verdict_against_e64c0d1)
+Compara e64c0d1 y el arreglo: solo MAP-03 cambia (sana); los mutantes no cambian de veredicto. ... ok
+test_r11_01_mar_sin_y (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r11_01_mar_sin_y)
+M02: un sea_b=1 con y > L no puede pasar como mar. ... ok
+test_r11_02_tejado_sin_corte (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r11_02_tejado_sin_corte)
+M06: el tejado sin lectura elevada sigue cortando la parte con su motivo. ... ok
+test_r11_03_sin_fugas (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r11_03_sin_fugas)
+M09: una referencia ajena en el censo post tiene que dar cleanup_leaked_object. ... ok
+test_r11_04_censo_malformado (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r11_04_censo_malformado)
+M11: un id_n negativo en el censo tiene que dar invalid_census_identity. ... ok
+test_r12_01_limpieza_menos (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r12_01_limpieza_menos)
+M07: un censo post con menos objetos que el pre da su motivo propio. ... ok
+test_r13_01_marea_observada (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r13_01_marea_observada)
+r13: la marea observada de hoy (0,741 y 0,766) se acepta con la fixture a 1,0. ... ok
+test_r13_02_marea_basura (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r13_02_marea_basura)
+r13: NaN, infinito, negativos absurdos, fuera de rango y saltos no pasan. ... ok
+test_r13_03_salto_incoherente_corta 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r13_03_salto_incoherente_corta)
+r13: un salto de 0,741 a 0,95 entre dos ops de malla da world_geometry_mismatch. ... ok
+test_r14_01_hueco_06s_salto_008_pasa 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r14_01_hueco_06s_salto_008_pasa)
+C5: marea honesta con huecos de 0,6 s y salto 0,08 m PASA (tope = 0,12 m). ... ok
+test_r14_02_salto_sobre_tope_inconclusive 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r14_02_salto_sobre_tope_inconclusive)
+C5: salto 0,5 m (o por encima del tope) da INCONCLUSO, nunca FALLA. ... ok
+test_r14_03_hueco_gt_04s_salto_bajo_no_falso_inconcluso 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r14_03_hueco_gt_04s_salto_bajo_no_falso_inconcluso)
+C5: hueco > 0,4 s con salto bajo el tope normalizado no da INCONCLUSO falso. ... ok
+test_r14_04_sea_b_siempre_1 (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r14_04_sea_b_siempre_1)
+Mutante sea_b siempre 1: una celda de tierra con sea_b=1 no puede pasar. ... ok
+test_r14_05_sea_b_siempre_0 (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r14_05_sea_b_siempre_0)
+Mutante sea_b siempre 0: una celda de mar con sea_b=0 no puede pasar. ... ok
+test_r14_06_sonda_vieja_entre_marea_y_1 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r14_06_sonda_vieja_entre_marea_y_1)
+Sonda vieja: y entre la marea de la lectura y 1,0 con sea_b segun la marea. ... ok
+test_r14_06b_y080_marea064_clase_cambia_con_mar_fijo 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r14_06b_y080_marea064_clase_cambia_con_mar_fijo)
+M16d: y=0,80 marea=0,64 sea_b=0. Con mar fijo 1,0 es INCONCLUSO; ... ok
+test_r14_07_marea_fuera_rango (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r14_07_marea_fuera_rango)
+Marea fuera de [0,5; 1,0] con fixture 1,0: INCONCLUSO world_geometry_mismatch. ... ok
+test_r14_08_tope_unitario (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r14_08_tope_unitario)
+Tope normalizado: 0,08 m / 0,6 s pasa; 0,5 m no; sin ticks el piso es 0,05 m. ... ok
+test_r15_01_dt_06s_salto_015_inconclusive 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r15_01_dt_06s_salto_015_inconclusive)
+P2: dt 0,6 s y salto 0,15 m (tope 0,12) -> INCONCLUSO, nunca FALLA. ... ok
+test_r15_02_probe_c_forbids_surfaceissea 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r15_02_probe_c_forbids_surfaceissea) ... ok
+test_r17_01_invalid_global_luma_range_eval 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r17_01_invalid_global_luma_range_eval)
+evaluate ve invalid_global_luma_range: se construye la parte valida y se parchea el dict. ... ok
+test_r17_02_invalid_global_luma_range_runner 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r17_02_invalid_global_luma_range_runner) ... ok
+test_r17_03_derived_capture_kind 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r17_03_derived_capture_kind) ... ok
+test_r17_04_cotejo_samples256 (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r17_04_cotejo_samples256) ... 
+ok
+test_r17_05_evaluate_stamp_is_part_head_not_frozen_probe 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r17_05_evaluate_stamp_is_part_head_not_frozen_probe)
+La parte con head actual pasa; 279597c se prueba en test_r18_05. ... ok
+test_r17_06_e64c0d1_wrapper_still_unaccredited 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r17_06_e64c0d1_wrapper_still_unaccredited) ... ok
+test_r18_01_derived_missing_capture_kind_unaccredited 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r18_01_derived_missing_capture_kind_unaccredited) ... ok
+test_r18_02_derived_missing_accredited_offline_unaccredited 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r18_02_derived_missing_accredited_offline_unaccredited) ... 
+ok
+test_r18_03_derived_ingame_true_unaccredited 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r18_03_derived_ingame_true_unaccredited) ... ok
+test_r18_04_derived_missing_run_unaccredited 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r18_04_derived_missing_run_unaccredited) ... ok
+test_r18_05_part_head_279597c_inconclusive 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r18_05_part_head_279597c_inconclusive) ... ok
+test_r19_01_marea_min_inclusive (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r19_01_marea_min_inclusive)
+M18b: marea exactamente 0,5 (TIDE_MIN) PASA. `<` vs `<=` de un solo lado. ... ok
+test_r19_02_marea_bajo_min (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r19_02_marea_bajo_min)
+M18c: marea 0,49 < 0,5: INCONCLUSO. El mutante que solo mira el tope superior sobrevive al 1,2. ... ok
+test_r19_03_salto_igual_al_tope (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r19_03_salto_igual_al_tope)
+M18d: salto exactamente igual al cap (0,12 m / 0,6 s) PASA con `>`; `>=` lo mata. ... ok
+test_r19_04_fake_umbral_120_o_marea_nunca_pasa 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r19_04_fake_umbral_120_o_marea_nunca_pasa)
+Sonda/fake con sea_b a 1,20 o por marea: evaluate da INCONCLUSO/FALLA, nunca PASA. ... ok
+test_r20_01_runner_no_pisa_sello_certificadora 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r20_01_runner_no_pisa_sello_certificadora)
+M20a: materializar no cambia HEAD/sello/hello de la certificadora. ... ok
+test_r20_02_part_head_279597_short_inconclusive 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r20_02_part_head_279597_short_inconclusive) ... ok
+test_r20_03_part_head_279597c_full_sha_inconclusive 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r20_03_part_head_279597c_full_sha_inconclusive) ... ok
+test_r20_04_part_head_279597c_uppercase_inconclusive 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r20_04_part_head_279597c_uppercase_inconclusive) ... ok
+test_r20_05_cert_stamp_mismatch_unaccredited 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r20_05_cert_stamp_mismatch_unaccredited) ... ok
+test_r20_map01_frozen_range_pending_brief_decision 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r20_map01_frozen_range_pending_brief_decision)
+El rango r7 queda en la captura; el raster de partida usa tierra observada. ... ok
+test_r21_01_part_head_2ea0556_inconclusive 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r21_01_part_head_2ea0556_inconclusive)
+El sello historico de captura no acredita la sonda de 2ea0556. ... ok
+test_r21_02_recert_serializes_procedencia_fallos 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r21_02_recert_serializes_procedencia_fallos) ... ok
+test_r21_03_cotejo_rejects_inconcluso_or_missing_procedencia 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r21_03_cotejo_rejects_inconcluso_or_missing_procedencia) 
+... ok
+test_r21_07_y_1e39_inconclusive_no_raise 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r21_07_y_1e39_inconclusive_no_raise) ... ok
+test_r21_e9_token_bounds_reject_partial_plus 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r21_e9_token_bounds_reject_partial_plus) ... ok
+test_r22_e9_eebb2d6_probe_blob_not_execution 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r22_e9_eebb2d6_probe_blob_not_execution)
+eebb2d6: blob DSBX_QA_Probe.c como 2ea0556; no vale de sonda de ejecucion. ... ok
+test_r22_fake_umbral_080_c2_v3_siguen_mar 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r22_fake_umbral_080_c2_v3_siguen_mar) ... ok
+test_r22_map01_observed_range_not_r7 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r22_map01_observed_range_not_r7) ... ok
+test_r22_relief_luma_range_degenerate 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r22_relief_luma_range_degenerate) ... ok
+test_r22_sonda_umbral_080_nunca_pasa 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r22_sonda_umbral_080_nunca_pasa) ... ok
+test_r23_e9_structural_rejects_alt_compound_handles 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r23_e9_structural_rejects_alt_compound_handles) ... ok
+test_r23_e9_synthetic_parts_negatives_and_positives 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r23_e9_synthetic_parts_negatives_and_positives) ... ok
+test_r23_m21b_cotejo_inconcluso_con_procedencia_fallos 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r23_m21b_cotejo_inconcluso_con_procedencia_fallos) ... ok
+test_r23_m22a_fake_partida_umbral_080_no_pasa 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r23_m22a_fake_partida_umbral_080_no_pasa)
+Partida completa reclasificada con MapFakeExt._sea_b. M22a (umbral 0,80) no da PASA. ... ok
+test_r23_m22b_map01_fails_when_ranges_differ 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r23_m22b_map01_fails_when_ranges_differ) ... ok
+test_r23_m22b_runner_png_luma_range_observed 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r23_m22b_runner_png_luma_range_observed) ... ok
+test_r23_map01_roundtrip_non_float32_and_y_just_over_one 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r23_map01_roundtrip_non_float32_and_y_just_over_one) ... ok
+test_r23_provenance_r7_range_fails_map01 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r23_provenance_r7_range_fails_map01) ... ok
+test_r23_recert_bad_sha_exit_nonzero 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r23_recert_bad_sha_exit_nonzero) ... ok
+test_r23_y_int_10e400_inconclusive_no_raise 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r23_y_int_10e400_inconclusive_no_raise) ... ok
+test_r5_01_contact_needs_independent_surface 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r5_01_contact_needs_independent_surface)
+Sol 1 / Claude 1: el contacto no se acredita solo contra obs_surf_y_m. ... 
+  test_r5_01_contact_needs_independent_surface 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r5_01_contact_needs_independent_surface) [hist_sea_level]
+Sol 1 / Claude 1: el contacto no se acredita solo contra obs_surf_y_m. ... skipped 'historico unaccredited_fixture 
+(mar 0,0 vs 1,0)'
+  test_r5_01_contact_needs_independent_surface 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r5_01_contact_needs_independent_surface) [hist_sea_level]
+Sol 1 / Claude 1: el contacto no se acredita solo contra obs_surf_y_m. ... skipped 'historico unaccredited_fixture 
+(mar 0,0 vs 1,0)'
+test_r5_02_poll_must_come_from_enq_instance 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r5_02_poll_must_come_from_enq_instance)
+Sol 2: una entrega no se acredita con polls de otra instancia admitida. ... ok
+test_r5_03_positive_elevated_readings_rejected 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r5_03_positive_elevated_readings_rejected)
+Sol 3: una positiva tambien cumple el predicado de rechazo por elevacion. ... ok
+test_r5_04_all_attempts_are_judged 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r5_04_all_attempts_are_judged)
+Claude 2: un reintento sano no oculta un intento fallido ni un paso duplicado. ... 
+  test_r5_04_all_attempts_are_judged 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r5_04_all_attempts_are_judged) [hist_sea_level]
+Claude 2: un reintento sano no oculta un intento fallido ni un paso duplicado. ... skipped 'historico 
+unaccredited_fixture (mar 0,0 vs 1,0)'
+  test_r5_04_all_attempts_are_judged 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r5_04_all_attempts_are_judged) [hist_sea_level]
+Claude 2: un reintento sano no oculta un intento fallido ni un paso duplicado. ... skipped 'historico 
+unaccredited_fixture (mar 0,0 vs 1,0)'
+  test_r5_04_all_attempts_are_judged 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r5_04_all_attempts_are_judged) [hist_sea_level]
+Claude 2: un reintento sano no oculta un intento fallido ni un paso duplicado. ... skipped 'historico 
+unaccredited_fixture (mar 0,0 vs 1,0)'
+  test_r5_04_all_attempts_are_judged 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r5_04_all_attempts_are_judged) [hist_sea_level]
+Claude 2: un reintento sano no oculta un intento fallido ni un paso duplicado. ... skipped 'historico 
+unaccredited_fixture (mar 0,0 vs 1,0)'
+test_r5_06_interpolation_independent_expected_values 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r5_06_interpolation_independent_expected_values)
+Sol 5: valores esperados a mano, celda asimetrica, bordes y terreno del constructor. ... 
+  test_r5_06_interpolation_independent_expected_values 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r5_06_interpolation_independent_expected_values) 
+[hist_sea_level]
+Sol 5: valores esperados a mano, celda asimetrica, bordes y terreno del constructor. ... skipped 'historico 
+unaccredited_fixture (mar 0,0 vs 1,0)'
+test_r5_07_terrain_witness_uses_interpolated_surface 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r5_07_terrain_witness_uses_interpolated_surface)
+Claude MEN: el testigo de terreno no compara con la altura del rasgo. ... 
+  test_r5_07_terrain_witness_uses_interpolated_surface 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r5_07_terrain_witness_uses_interpolated_surface) 
+[hist_sea_level]
+Claude MEN: el testigo de terreno no compara con la altura del rasgo. ... skipped 'historico unaccredited_fixture (mar 
+0,0 vs 1,0)'
+  test_r5_07_terrain_witness_uses_interpolated_surface 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r5_07_terrain_witness_uses_interpolated_surface) 
+[hist_sea_level]
+Claude MEN: el testigo de terreno no compara con la altura del rasgo. ... skipped 'historico unaccredited_fixture (mar 
+0,0 vs 1,0)'
+test_r5_08_projection_quantization_and_025_negative 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r5_08_projection_quantization_and_025_negative)
+Claude MENOR 5/6: pin de proyeccion con residuo de cuantizacion y negativa de 0,25 m. ... 
+  test_r5_08_projection_quantization_and_025_negative 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r5_08_projection_quantization_and_025_negative) 
+[hist_sea_level]
+Claude MENOR 5/6: pin de proyeccion con residuo de cuantizacion y negativa de 0,25 m. ... skipped 'historico 
+unaccredited_fixture (mar 0,0 vs 1,0)'
+test_r6_01_contact_interval_sol_and_claude 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r6_01_contact_interval_sol_and_claude)
+Punto 1: Sol 1/2/6 y Claude q06/N4 sobre el intervalo de contacto. ... 
+  test_r6_01_contact_interval_sol_and_claude 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r6_01_contact_interval_sol_and_claude) [hist_sea_level]
+Punto 1: Sol 1/2/6 y Claude q06/N4 sobre el intervalo de contacto. ... skipped 'historico unaccredited_fixture (mar 
+0,0 vs 1,0)'
+  test_r6_01_contact_interval_sol_and_claude 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r6_01_contact_interval_sol_and_claude) [hist_sea_level]
+Punto 1: Sol 1/2/6 y Claude q06/N4 sobre el intervalo de contacto. ... skipped 'historico unaccredited_fixture (mar 
+0,0 vs 1,0)'
+  test_r6_01_contact_interval_sol_and_claude 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r6_01_contact_interval_sol_and_claude) [hist_sea_level]
+Punto 1: Sol 1/2/6 y Claude q06/N4 sobre el intervalo de contacto. ... skipped 'historico unaccredited_fixture (mar 
+0,0 vs 1,0)'
+  test_r6_01_contact_interval_sol_and_claude 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r6_01_contact_interval_sol_and_claude) [hist_sea_level]
+Punto 1: Sol 1/2/6 y Claude q06/N4 sobre el intervalo de contacto. ... skipped 'historico unaccredited_fixture (mar 
+0,0 vs 1,0)'
+test_r6_02_step_signature_and_accounting 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r6_02_step_signature_and_accounting)
+Punto 2: cada operacion en su paso; pasos extra y ordenes sobrantes fallan. ... 
+  test_r6_02_step_signature_and_accounting 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r6_02_step_signature_and_accounting) [hist_sea_level]
+Punto 2: cada operacion en su paso; pasos extra y ordenes sobrantes fallan. ... skipped 'historico 
+unaccredited_fixture (mar 0,0 vs 1,0)'
+  test_r6_02_step_signature_and_accounting 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r6_02_step_signature_and_accounting) [hist_sea_level]
+Punto 2: cada operacion en su paso; pasos extra y ordenes sobrantes fallan. ... skipped 'historico 
+unaccredited_fixture (mar 0,0 vs 1,0)'
+  test_r6_02_step_signature_and_accounting 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r6_02_step_signature_and_accounting) [hist_sea_level]
+Punto 2: cada operacion en su paso; pasos extra y ordenes sobrantes fallan. ... skipped 'historico 
+unaccredited_fixture (mar 0,0 vs 1,0)'
+  test_r6_02_step_signature_and_accounting 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r6_02_step_signature_and_accounting) [hist_sea_level]
+Punto 2: cada operacion en su paso; pasos extra y ordenes sobrantes fallan. ... skipped 'historico 
+unaccredited_fixture (mar 0,0 vs 1,0)'
+test_r6_03_e1_reference_extension_passes 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r6_03_e1_reference_extension_passes)
+Punto 3: la misma prueba con la implementacion de referencia pasa. ... ok
+test_r6_04_cleanup_by_identity (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r6_04_cleanup_by_identity)
+Punto 4: el censo por identidad, no los recuentos, acredita la ausencia de restos. ... 
+  test_r6_04_cleanup_by_identity (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r6_04_cleanup_by_identity) 
+[hist_sea_level]
+Punto 4: el censo por identidad, no los recuentos, acredita la ausencia de restos. ... skipped 'historico 
+unaccredited_fixture (mar 0,0 vs 1,0)'
+test_r6_05_booleans_and_pground_request 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r6_05_booleans_and_pground_request)
+Punto 5: ray_hit_b booleano, hit_class coherente y P_GROUND pedida por la orden. ... 
+  test_r6_05_booleans_and_pground_request 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r6_05_booleans_and_pground_request) [hist_sea_level]
+Punto 5: ray_hit_b booleano, hit_class coherente y P_GROUND pedida por la orden. ... skipped 'historico 
+unaccredited_fixture (mar 0,0 vs 1,0)'
+  test_r6_05_booleans_and_pground_request 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r6_05_booleans_and_pground_request) [hist_sea_level]
+Punto 5: ray_hit_b booleano, hit_class coherente y P_GROUND pedida por la orden. ... skipped 'historico 
+unaccredited_fixture (mar 0,0 vs 1,0)'
+test_r7_01_fixture_real_acreditada 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r7_01_fixture_real_acreditada)
+Punto 1: los seis puntos reales, P_GROUND real y la captura diag. ... ok
+test_r7_02_map03_ad_y_reproductores 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r7_02_map03_ad_y_reproductores)
+Punto 2: contacto contra la superficie a-d; honestos y el inverso. ... ok
+test_r7_03_censo_obligatorio_y_getid_cero 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r7_03_censo_obligatorio_y_getid_cero)
+Punto 3: sin censo -> missing; con censo por identidad -> PASA/FALLA. ... 
+  test_r7_03_censo_obligatorio_y_getid_cero 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r7_03_censo_obligatorio_y_getid_cero) [hist_sea_level]
+Punto 3: sin censo -> missing; con censo por identidad -> PASA/FALLA. ... skipped 'historico unaccredited_fixture (mar 
+0,0 vs 1,0)'
+test_r7_04_e1_registro_externo (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r7_04_e1_registro_externo)
+Punto 4: el registro externo de efectos caza el falso verde de E1. ... ok
+test_r7_05_baratos_booleanos_y_pasos 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r7_05_baratos_booleanos_y_pasos)
+Punto 5: booleanos exactos antes de elevar; paso extra y op fuera -> fail. ... 
+  test_r7_05_baratos_booleanos_y_pasos 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r7_05_baratos_booleanos_y_pasos) [hist_sea_level]
+Punto 5: booleanos exactos antes de elevar; paso extra y op fuera -> fail. ... skipped 'historico unaccredited_fixture 
+(mar 0,0 vs 1,0)'
+  test_r7_05_baratos_booleanos_y_pasos 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r7_05_baratos_booleanos_y_pasos) [hist_sea_level]
+Punto 5: booleanos exactos antes de elevar; paso extra y op fuera -> fail. ... skipped 'historico unaccredited_fixture 
+(mar 0,0 vs 1,0)'
+  test_r7_05_baratos_booleanos_y_pasos 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r7_05_baratos_booleanos_y_pasos) [hist_sea_level]
+Punto 5: booleanos exactos antes de elevar; paso extra y op fuera -> fail. ... skipped 'historico unaccredited_fixture 
+(mar 0,0 vs 1,0)'
+test_r8_01_colision_float32 (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r8_01_colision_float32)
+(b) La colision medida de GetID en float32: FALLA por referencia. ... 
+  test_r8_01_colision_float32 (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r8_01_colision_float32) 
+[hist_sea_level]
+(b) La colision medida de GetID en float32: FALLA por referencia. ... skipped 'historico unaccredited_fixture (mar 0,0 
+vs 1,0)'
+  test_r8_01_colision_float32 (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r8_01_colision_float32) 
+[hist_sea_level]
+(b) La colision medida de GetID en float32: FALLA por referencia. ... skipped 'historico unaccredited_fixture (mar 0,0 
+vs 1,0)'
+test_r8_01_controles (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r8_01_controles)
+(d) Controles: post1 sano, propio restante y tres censos mal formados. ... 
+  test_r8_01_controles (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r8_01_controles) [hist_sea_level]
+(d) Controles: post1 sano, propio restante y tres censos mal formados. ... skipped 'historico unaccredited_fixture 
+(mar 0,0 vs 1,0)'
+  test_r8_01_controles (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r8_01_controles) [hist_sea_level]
+(d) Controles: post1 sano, propio restante y tres censos mal formados. ... skipped 'historico unaccredited_fixture 
+(mar 0,0 vs 1,0)'
+  test_r8_01_controles (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r8_01_controles) [hist_sea_level]
+(d) Controles: post1 sano, propio restante y tres censos mal formados. ... skipped 'historico unaccredited_fixture 
+(mar 0,0 vs 1,0)'
+test_r8_01_post0_medido (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r8_01_post0_medido)
+(c) El censo del mismo frame del borrado (post0) -> missing, no FALLA. ... 
+  test_r8_01_post0_medido (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r8_01_post0_medido) 
+[hist_sea_level]
+(c) El censo del mismo frame del borrado (post0) -> missing, no FALLA. ... skipped 'historico unaccredited_fixture 
+(mar 0,0 vs 1,0)'
+test_r8_01_sol_getid_cero_sin_ref 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r8_01_sol_getid_cero_sin_ref)
+(a) Sol: 0 previo y 0 propio sin ref_n -> missing, no PASA (efe577a: 0). ... 
+  test_r8_01_sol_getid_cero_sin_ref 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r8_01_sol_getid_cero_sin_ref) [hist_sea_level]
+(a) Sol: 0 previo y 0 propio sin ref_n -> missing, no PASA (efe577a: 0). ... skipped 'historico unaccredited_fixture 
+(mar 0,0 vs 1,0)'
+test_r8_02_diag_sin_verificar (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r8_02_diag_sin_verificar)
+(d) Una corrida diag honesta con P_BRIDGE sin verificar -> missing. ... 
+  test_r8_02_diag_sin_verificar (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r8_02_diag_sin_verificar) 
+[hist_sea_level]
+(d) Una corrida diag honesta con P_BRIDGE sin verificar -> missing. ... skipped 'historico unaccredited_fixture (mar 
+0,0 vs 1,0)'
+test_r8_02_motor_medido (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r8_02_motor_medido)
+(c) El motor medido en (13210; 4200) da INCONCLUSO con el punto. ... 
+  test_r8_02_motor_medido (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r8_02_motor_medido) 
+[hist_sea_level]
+(c) El motor medido en (13210; 4200) da INCONCLUSO con el punto. ... skipped 'historico unaccredited_fixture (mar 0,0 
+vs 1,0)'
+test_r8_02_sol_puente_050 (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r8_02_sol_puente_050)
+(a) Sol: el puente 0,50 m mas bajo, con clase y rechazo, en offline: PASA. ... 
+  test_r8_02_sol_puente_050 (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r8_02_sol_puente_050) 
+[hist_sea_level]
+(a) Sol: el puente 0,50 m mas bajo, con clase y rechazo, en offline: PASA. ... skipped 'historico unaccredited_fixture 
+(mar 0,0 vs 1,0)'
+test_r8_02_solo_carretera (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r8_02_solo_carretera)
+(b) Solo la carretera acredita D3; el rayo sin impacto no bloquea en offline. ... 
+  test_r8_02_solo_carretera (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r8_02_solo_carretera) 
+[hist_sea_level]
+(b) Solo la carretera acredita D3; el rayo sin impacto no bloquea en offline. ... skipped 'historico 
+unaccredited_fixture (mar 0,0 vs 1,0)'
+test_r9_01_a_offline_puente_medido 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r9_01_a_offline_puente_medido)
+(a) Corrida offline honesta sobre el puente medido: MAP-06 PASA. ... ok
+test_r9_01_b_hit_bajo (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r9_01_b_hit_bajo)
+(b) El impacto 0,50 m mas bajo rompe el testigo de P_BRIDGE. ... ok
+test_r9_01_c_clase (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r9_01_c_clase)
+(c) Una clase distinta de la medida rompe el testigo de clase. ... ok
+test_r9_01_d_mutante (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r9_01_d_mutante)
+(d) Control: el mutante elevated_not_rejected sigue fallando MAP-06/07. ... ok
+test_r9_02_a_marea_medida (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r9_02_a_marea_medida)
+(a) Fixture a 1,0 y marea medida en [0,5; 1,0]: PASA, una parte por valor. ... ok
+test_r9_02_b_marea_fuera (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r9_02_b_marea_fuera)
+(b) Con la fixture a 1,0, una marea fuera de rango da world_geometry_mismatch. ... ok
+test_r9_02_c_muestra_malla_tierra 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r9_02_c_muestra_malla_tierra)
+(c) Una muestra de malla a 0,6 m marcada como tierra: invalid_sea_classification. ... ok
+test_r9_02_d_controles (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r9_02_d_controles)
+(d) Controles: fixture real a 1,0 con marea medida PASA; 0,0 y 0,5 no. ... ok
+test_run_and_all_four_mutants_and_aggregation 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_run_and_all_four_mutants_and_aggregation)
+Verifica run/ (con ent_id_n == 0 en colocaciones validas, N23), los 4 mutantes y aggregate_spike. ... ok
+test_sol2_class_substituted_stone_rejected 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_sol2_class_substituted_stone_rejected)
+Nuevo BLOQ r2: la clase contractual Barrel_Green es obligatoria en pedido y observacion. ... ok
+test_sol2_obs_surface_at_observed_position 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_sol2_obs_surface_at_observed_position)
+Variante honesta r2: la superficie interpolada en la posicion observada (+0,12 m) da PASA. ... ok
+test_sol2_poll_client_traffic_allowed 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_sol2_poll_client_traffic_allowed)
+Nuevo BLOQ r2: un poll vacio del cliente es trafico legitimo y da PASA. ... ok
+test_sol2_r1_3_inverted_orders_window_and_kind 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_sol2_r1_3_inverted_orders_window_and_kind)
+r1-3: MAP-04 tambien contrasta ventana, rasgo y lectura independiente. ... ok
+test_sol2_r1_4_ops_on_unstamped_instance 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_sol2_r1_4_ops_on_unstamped_instance)
+r1-4: las instancias admitidas salen solo de saludos aceptados y sellados. ... ok
+test_sol2_r1_5_copied_request_pose 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_sol2_r1_5_copied_request_pose)
+r1-5: copiar la pose de la peticion con una caja generica no puede pasar. ... ok
+test_sol2_r1_5_fixed_obs_y_compensating_box 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_sol2_r1_5_fixed_obs_y_compensating_box)
+r1-5: una obs_y fija con una caja que compensa la altura no puede pasar. ... ok
+test_sol2_r1_5_shifted_v_heights 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_sol2_r1_5_shifted_v_heights)
+r1-5: desplazar 4 m a la vez las alturas de V1 no puede pasar (testigo certificado). ... ok
+test_sol2_r1_7_separate_capture_differs_from_frozen 
+(qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_sol2_r1_7_separate_capture_differs_from_frozen)
+r1-7: el archivo certificador separado no puede diferir del bloque congelado. ... ok
+
+----------------------------------------------------------------------
+Ran 131 tests in 506.245s
+
+OK (skipped=36)
