@@ -1764,12 +1764,16 @@ class FinalCheckpointLeadTests(unittest.TestCase):
         from qa import s_perf_run as r, s_perf_eval as e
         base = [100.0 + 5.0 * i for i in range(13)]
         out = r._final_cp_lead(base)
-        self.assertEqual(out[:-1], base[:-1])
+        self.assertEqual(out[0], base[0])
         self.assertAlmostEqual(base[-1] - out[-1], r.FINAL_CP_LEAD_S)
-        gap_ms = (out[-1] - out[-2]) * 1000.0
-        self.assertGreaterEqual(gap_ms, e.CP_GAP_MIN_MS)
-        self.assertLessEqual(gap_ms, e.CP_GAP_MAX_MS)
-        self.assertGreaterEqual(out[-1] - out[-2], r.SNAP_MIN_GAP_S)
+        for x, y in zip(out, out[1:]):
+            gap_ms = (y - x) * 1000.0
+            self.assertGreaterEqual(gap_ms, e.CP_GAP_MIN_MS)
+            self.assertLessEqual(gap_ms, e.CP_GAP_MAX_MS)
+            # cadencia de criaturas del evaluador: [4000, 6000] ms con holgura nominal
+            self.assertGreaterEqual(gap_ms, 4500.0)
+            self.assertLessEqual(gap_ms, 5500.0)
+            self.assertGreaterEqual(y - x, r.SNAP_MIN_GAP_S)
 
     def test_short_lists_untouched(self):
         from qa import s_perf_run as r

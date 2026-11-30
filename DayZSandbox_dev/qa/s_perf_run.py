@@ -54,7 +54,8 @@ TERMINAL_STATES = ("done", "stopped", "failed", "expired")
 ACTOR_ROAM_VIRTUAL_MS = 50000000.0
 ACTOR_ROAM_SAMPLE_MS = 20000.0
 ACTOR_ROAM_RADIUS_M = 6.0
-ACTOR_EMOTE_POLL_S = 1.50
+ACTOR_EMOTE_POLL_S = 0.40
+EMOTE_SETTLE_S = 1.5
 ACTOR_EMOTE_NUMS = {
     "start_timeout_ms": 5000.0,
     "finish_timeout_ms": 15000.0,
@@ -341,7 +342,11 @@ def _final_cp_lead(cp_times):
     [0, 1] de 3). Se adelanta FINAL_CP_LEAD_S y su snapshot no intercala lecturas del job."""
     out = list(cp_times)
     if len(out) > 1:
-        out[-1] = out[-1] - FINAL_CP_LEAD_S
+        # El adelanto se reparte entre todos los checkpoints: mover solo el ultimo dejaba un hueco nominal de
+        # 3,8 s < 4 s (cadencia de criaturas [4000, 6000] ms, e2e offline) y en real solo pasaba por la latencia.
+        first = out[0]
+        step = (out[-1] - FINAL_CP_LEAD_S - first) / (len(out) - 1)
+        out = [first + step * i for i in range(len(out))]
     return out
 
 
@@ -504,6 +509,11 @@ class _ActorDriver:
                     "next_poll": time.monotonic() + ACTOR_EMOTE_POLL_S,
                     "next_start": time.monotonic(),
                 })
+        if self.emotes:
+            # La orden de gesto tarda en reflejarse en el EmoteManager del actor recien creado:
+            # sin este asentamiento las primeras filas de la ventana salian sin callback 1101
+            # (partida real 03:16: inc1 seq 0-1).
+            time.sleep(EMOTE_SETTLE_S)
 
     def maintain(self, allow_new):
         now = time.monotonic()
@@ -612,6 +622,18 @@ def _run_window(ctx, fixture, step_id, *, fault=None, expected_sig=None,
             terminal = probe
         return probe
 
+    def _allow_new():
+        return terminal is None or str(terminal.payload.get("str", {}).get("state") or "") == "done"
+
+    def _maintain_only():
+        # El snapshot final no lee el job de la ventana (cerraria la ventana), pero la cadena de gestos
+        # sigue: los snapshots duraban ~1-2 s sin mantenimiento y dejaban filas sin callback 1101.
+        driver.maintain(allow_new=_allow_new())
+
+    def _poll_and_maintain():
+        _poll_if_due()
+        driver.maintain(allow_new=_allow_new())
+
     while True:
         now = time.monotonic()
         _poll_if_due()
@@ -641,7 +663,11 @@ def _run_window(ctx, fixture, step_id, *, fault=None, expected_sig=None,
                 time.sleep(0.03)
                 continue
             last_snap_start = now
-            _snap_all(ctx, step_id, poll_cb=None if cp_idx == len(cp_times) - 1 else _poll_if_due)
+            if cp_idx == len(cp_times) - 1:
+                _snap_cb = _maintain_only
+            else:
+                _snap_cb = _poll_and_maintain
+            _snap_all(ctx, step_id, poll_cb=_snap_cb)
             cp_idx += 1
             continue
 
