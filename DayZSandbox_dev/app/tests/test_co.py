@@ -321,7 +321,7 @@ class FachadaMcp(Base):
             "scene_ops",
             base_rev=base,
             label="ia cambia gesto",
-            ops=[{"name": "entity.gestures", "target": "act-01", "args": {"gestures": [{"emote": "EmoteSalute", "at": 1}]}}],
+            ops=[{"name": "entity.gestures", "target": "act-01", "args": {"gestures": [{"emote": "EmoteMove", "at": 1}]}}],
         )
         self.assertFalse(err_g, res_g)
         self.assertTrue(res_g["result"]["ok"])

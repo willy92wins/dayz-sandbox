@@ -22,7 +22,7 @@ def _args(lid="act-01", **kw):
         "a_x_mm": 6176000, "a_z_mm": 7632000, "a_yaw_mdeg": 35000,
         "a_items": list(ITEMS), "a_behaviour": "ONCE", "a_roam_mm": 15000,
         "mk_x_mm": [6181000, 6185000], "mk_z_mm": [7635000, 7639000],
-        "g_emote": ["EmotePoint"], "g_at": [1], "g_t_ms": [-1],
+        "g_emote": ["EmoteShake"], "g_at": [1], "g_t_ms": [-1],
     }
     args.update(kw)
     return args
@@ -86,7 +86,7 @@ class TM2FakeWorld(unittest.TestCase):
         self.eng = self.world.actors
 
     def test_apply_crea_y_filtra_la_foto(self):
-        self.world.actor_apply(_order(args=_args("act-02", g_emote=["EmoteGreeting"],
+        self.world.actor_apply(_order(args=_args("act-02", g_emote=["EmoteNod"],
                                                  g_at=[-1], g_t_ms=[0]), op_id="rd-2"))
         self.eng.step(100)  # el gesto por tiempo de act-02 ya se pidio
         status, reason, read = self.world.actor_apply(_order())
@@ -155,7 +155,7 @@ class TM2FakeWorld(unittest.TestCase):
         self.assertIn("requested", states)
 
     def test_gesto_por_tiempo(self):
-        args = _args(g_emote=["EmotePoint"], g_at=[-1], g_t_ms=[500])
+        args = _args(g_emote=["EmoteShake"], g_at=[-1], g_t_ms=[500])
         self.world.actor_apply(_order(args=args))
         self.eng.step(400)
         self.assertEqual(self.eng.read()["gestures"], [])

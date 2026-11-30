@@ -129,14 +129,14 @@ class DSBX_ExpansionEngine : DSBX_ActorEngine
 
 	int EmoteId(string emote)
 	{
-		if (emote == "EmoteGreeting") return EmoteConstants.ID_EMOTE_GREETING;
-		if (emote == "EmotePoint") return EmoteConstants.ID_EMOTE_POINT;
-		if (emote == "EmoteThumb") return EmoteConstants.ID_EMOTE_THUMB;
-		if (emote == "EmoteSurrender") return EmoteConstants.ID_EMOTE_SURRENDER;
-		if (emote == "EmoteSalute") return EmoteConstants.ID_EMOTE_SALUTE;
-		if (emote == "EmoteFacepalm") return EmoteConstants.ID_EMOTE_FACEPALM;
-		if (emote == "EmoteTaunt") return EmoteConstants.ID_EMOTE_TAUNT;
-		if (emote == "EmoteHeart") return EmoteConstants.ID_EMOTE_HEART;
+		if (emote == "EmoteNod") return EmoteConstants.ID_EMOTE_NOD;
+		if (emote == "EmoteShake") return EmoteConstants.ID_EMOTE_SHAKE;
+		if (emote == "EmoteShrug") return EmoteConstants.ID_EMOTE_SHRUG;
+		if (emote == "EmoteClap") return EmoteConstants.ID_EMOTE_CLAP;
+		if (emote == "EmoteMove") return EmoteConstants.ID_EMOTE_MOVE;
+		if (emote == "EmoteDown") return EmoteConstants.ID_EMOTE_DOWN;
+		if (emote == "EmoteCome") return EmoteConstants.ID_EMOTE_COME;
+		if (emote == "EmoteTauntThink") return EmoteConstants.ID_EMOTE_TAUNTTHINK;
 		return -1;
 	}
 

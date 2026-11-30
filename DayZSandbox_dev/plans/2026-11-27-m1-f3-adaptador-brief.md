@@ -186,19 +186,19 @@ Solo los ocho de `fixtures/catalog-m1.json` `emotes`, con su constante vanilla (
 ```c
 	int EmoteId(string emote)
 	{
-		if (emote == "EmoteGreeting") return EmoteConstants.ID_EMOTE_GREETING;
-		if (emote == "EmotePoint") return EmoteConstants.ID_EMOTE_POINT;
-		if (emote == "EmoteThumb") return EmoteConstants.ID_EMOTE_THUMB;
-		if (emote == "EmoteSurrender") return EmoteConstants.ID_EMOTE_SURRENDER;
-		if (emote == "EmoteSalute") return EmoteConstants.ID_EMOTE_SALUTE;
-		if (emote == "EmoteFacepalm") return EmoteConstants.ID_EMOTE_FACEPALM;
-		if (emote == "EmoteTaunt") return EmoteConstants.ID_EMOTE_TAUNT;
-		if (emote == "EmoteHeart") return EmoteConstants.ID_EMOTE_HEART;
+		if (emote == "EmoteNod") return EmoteConstants.ID_EMOTE_NOD;
+		if (emote == "EmoteShake") return EmoteConstants.ID_EMOTE_SHAKE;
+		if (emote == "EmoteShrug") return EmoteConstants.ID_EMOTE_SHRUG;
+		if (emote == "EmoteClap") return EmoteConstants.ID_EMOTE_CLAP;
+		if (emote == "EmoteMove") return EmoteConstants.ID_EMOTE_MOVE;
+		if (emote == "EmoteDown") return EmoteConstants.ID_EMOTE_DOWN;
+		if (emote == "EmoteCome") return EmoteConstants.ID_EMOTE_COME;
+		if (emote == "EmoteTauntThink") return EmoteConstants.ID_EMOTE_TAUNTTHINK;
 		return -1;
 	}
 ```
 
-`RequestGesture` con un nombre que da `-1` → `"unknown_emote"`; `lid` desconocido → `"unknown_actor"`. **Desviación que se le enseña a Guillermo**: S3 certifica otros ocho (`nod`, `shake`, `shrug`, ... en `qa/fixtures/s3_emotes.json`), y #15 dice «solo los certificados en S3». El catálogo de M1 ya fijó estos ocho y el adaptador no lo cambia (R20); que en partida se observen los ocho del catálogo es `[verify partida]`, y si alguno no, sale del catálogo.
+`RequestGesture` con un nombre que da `-1` → `"unknown_emote"`; `lid` desconocido → `"unknown_actor"`. **Decidido por Guillermo (2026-11-30)**: para v1.0 el catálogo lleva solo los ocho que certificó S3 (`qa/fixtures/s3_emotes.json`: nod, shake, shrug, clap, move, down, come, tauntthink, ids vanilla 58, 59, 60, 39, 52, 53, 54, 51). Los ocho de antes (Greeting, Point, Thumb, Surrender, Salute, Facepalm, Taunt, Heart) pasan a v1.1 en `backlog-post-v1.md`, tras certificarlos en partida.
 
 ### 5.2 Disparo
 
@@ -288,7 +288,7 @@ Antes de lanzar: el linter de Enforce (DP-14) sobre los dos PBO, con Expansion 1
 - Las constantes de §4 y el atasco como señal de `unreachable` (§4.3) son de mesa: la partida los ajusta.
 - `CreateAttachment` elige la ranura sola; si un preset pide dos prendas para la misma ranura, falla con `wardrobe_failed` (los cuatro presets de §4 de F3-offline-1 tienen una por ranura).
 - El tamaño de la foto con muchos eventos de gesto frente a `WIRE_CAP` no se mide aquí: 16 actores con varios gestos cada uno podrían no caber en `actor.observe`. Va al bug-ledger si la partida lo enseña.
-- Los ocho gestos del catálogo no son los ocho que certifica S3 (§5.1).
+- ~~Los ocho gestos del catálogo no son los ocho que certifica S3 (§5.1).~~ Resuelto en v0.2a: el catálogo pasa a los de S3.
 
 ## 11. Reparto
 
@@ -339,3 +339,4 @@ Las reglas nuevas entran en `ALL_CHECKS` y cada una tiene su prueba sobre el ár
 | v0.1a | Implementado el 27-nov: lane A (§2-§5) Grok `grok-4.6`, 3 min 49 s, 0,66 USD, 5 dudas en `plans/f3adapt-laneA-dudas.md`, ninguna cambia el brief; lane B (§6, §7) Gemini `gemini-4-argon-high`, 7 min 47 s, a ciegas del código de A. Las dos entregas entraron sin tocar (4bd771f). El orquestador corrigió dos cosas: E9 de la lane B marcaba como causas el literal `"null"` de `causeJson` y el estado interno `"done"` del gesto (ni uno ni otro sale en un evento), así que el regex de asignación ignora las variables `*Json` y `"done"` entra en la lista blanca; y la prueba `test_t_m18_nucleo` de `test_mod_static.py`, que muta la firma vieja de `RequestGesture`, pasa a la firma de §2.1 (§1 decía «sin editar»: la firma nueva la obliga; es la única línea cambiada). **Medido en la nube:** E1-E9 y M1-M19 en verde; los 13 mutantes de §7 mueren con su regla (`python3 plans/f3adapt-mutants.py`). |
 | v0.1b | Linter de Enforce en el PC de Guillermo (con Expansion, CF y Dabs): 0 errores en los dos PBO y un aviso ES-FORMULA-TOO-COMPLEX en `State` (concatenación de 21 términos), partida en cuatro pasos sin cambiar la salida. Riesgos nuevos para §9: la marca imposible de S3 cae en el mar y el actor nada, así que puede no dar nunca `unreachable`; en ese PC Expansion Core es 1.9.85 y Animations 1.9.79, no 1.9.84. |
 | v0.2 | Ronda de Sol 6.2 en §13: N1-N11, N13-N17 aplicados en código, normas, mutantes X14-X33 y fachada MCP; N12 al bug-ledger. |
+| v0.2a | Decisión de Guillermo (2026-11-30): catálogo de gestos de v1.0 = los 8 de S3 (EmoteNod, EmoteShake, EmoteShrug, EmoteClap, EmoteMove, EmoteDown, EmoteCome, EmoteTauntThink); los 8 anteriores a v1.1. Cambio 1:1 de nombres en catálogo, validador, tabla `EmoteId`, tests, fixture y mutantes. |

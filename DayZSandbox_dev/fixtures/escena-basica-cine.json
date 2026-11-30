@@ -28,7 +28,7 @@
         {"x": 6185.0, "z": 7639.0}
       ],
       "gestures": [
-        {"emote": "EmotePoint", "at": 2}
+        {"emote": "EmoteShake", "at": 2}
       ]
     },
     {
@@ -44,7 +44,7 @@
       "roam": 15,
       "marks": [],
       "gestures": [
-        {"emote": "EmoteGreeting", "t": 1.5}
+        {"emote": "EmoteNod", "t": 1.5}
       ]
     },
     {"id": "obj-01", "kind": "objeto", "cls": "Land_Wreck_Ikarus", "name": "Autobús Ikarus", "x": 6188.0, "z": 7626.0, "yaw": 62},

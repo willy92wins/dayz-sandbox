@@ -56,14 +56,14 @@ FORBIDDEN_ADAPTER_TOKENS = (
 )
 
 EXPECTED_EMOTE_PAIRS = [
-    ("EmoteGreeting", "EmoteConstants.ID_EMOTE_GREETING"),
-    ("EmotePoint", "EmoteConstants.ID_EMOTE_POINT"),
-    ("EmoteThumb", "EmoteConstants.ID_EMOTE_THUMB"),
-    ("EmoteSurrender", "EmoteConstants.ID_EMOTE_SURRENDER"),
-    ("EmoteSalute", "EmoteConstants.ID_EMOTE_SALUTE"),
-    ("EmoteFacepalm", "EmoteConstants.ID_EMOTE_FACEPALM"),
-    ("EmoteTaunt", "EmoteConstants.ID_EMOTE_TAUNT"),
-    ("EmoteHeart", "EmoteConstants.ID_EMOTE_HEART"),
+    ("EmoteNod", "EmoteConstants.ID_EMOTE_NOD"),
+    ("EmoteShake", "EmoteConstants.ID_EMOTE_SHAKE"),
+    ("EmoteShrug", "EmoteConstants.ID_EMOTE_SHRUG"),
+    ("EmoteClap", "EmoteConstants.ID_EMOTE_CLAP"),
+    ("EmoteMove", "EmoteConstants.ID_EMOTE_MOVE"),
+    ("EmoteDown", "EmoteConstants.ID_EMOTE_DOWN"),
+    ("EmoteCome", "EmoteConstants.ID_EMOTE_COME"),
+    ("EmoteTauntThink", "EmoteConstants.ID_EMOTE_TAUNTTHINK"),
 ]
 
 STATE_ROW_VARS = [
