@@ -1525,6 +1525,16 @@ class ActorFakeExt(FakeExt):
         step = float(nums["sample_step_ms"])
         if step <= 0.0:
             return self._bad("step")
+        # S-perf (fix4b): los opcionales omitidos se rechazan como una sonda desnuda; el motivo va sin sufijo.
+        if probe_resets_optional("threat_case") and "threat_case" not in strs:
+            return self._bad()
+        if probe_resets_optional("settle_window_ms") and "settle_window_ms" not in nums:
+            return self._bad()
+        # La sonda exige radiusF > 0 (X_Actor.c:1642): con la lectura desnuda de :1634, omitir radius_m deja radiusF a cero.
+        if probe_resets_optional("radius_m") and "radius_m" not in nums:
+            return self._bad()
+        if "radius_m" in nums and float(nums["radius_m"]) <= 0.0:
+            return self._bad()
         threat = strs.get("threat_case", "none")
         if threat not in ("none", "require_threat"):
             return self._bad("threat")
