@@ -3682,12 +3682,23 @@ class SMapaOracleOfflineTests(unittest.TestCase):
                 obs_z,
             )
             self.assertIsNotNone(interp)
-            self.assertAlmostEqual(float(interp), 1.220984, delta=1e-3)
+            self.assertAlmostEqual(float(interp), 1.220984, delta=1e-6)
             # El constructor sintetico usa la triangulacion a-d independiente y el
-            # oraculo el bilineal; en la celda del escalon difieren ~8e-5 m, muy
+            # oraculo el bilineal; en la celda del escalon difieren ~8.3e-5 m, muy
             # por debajo de la distancia al lado de tierra (0,26 m).
+            surf = s_mapa_eval.accredited_patch_surface(
+                cert["patches"]["V1"]["samples_256"],
+                cert["patches"]["V1"]["roi_px"],
+                obs_x,
+                obs_z,
+                "a-d",
+            )
+            self.assertIsNotNone(surf)
             self.assertAlmostEqual(
-                float(placed_v1["num"]["obs_surf_y_m"]), float(interp), delta=1e-3
+                float(placed_v1["num"]["obs_surf_y_m"]), float(surf), delta=1e-6
+            )
+            self.assertAlmostEqual(
+                float(placed_v1["num"]["obs_surf_y_m"]), float(interp), delta=1e-4
             )
 
             v_old = old_eval.evaluate(pdir, repo_root=REPO_ROOT)
@@ -5830,7 +5841,78 @@ class SMapaOracleOfflineTests(unittest.TestCase):
                     return None
             return cur
 
+        _MISSING = object()
+
+        def _walk_get_strict(root, path):
+            cur = root
+            for k in path:
+                if isinstance(cur, dict):
+                    if k not in cur:
+                        return _MISSING
+                    cur = cur[k]
+                elif isinstance(cur, list):
+                    if not isinstance(k, int) or k < 0 or k >= len(cur):
+                        return _MISSING
+                    cur = cur[k]
+                else:
+                    return _MISSING
+            return cur
+
+        def _exists_in_both(path) -> bool:
+            return _walk_get_strict(old, path) is not _MISSING and _walk_get_strict(fx, path) is not _MISSING
+
         def _allowed(path: tuple) -> bool:
+            # V1/V2 se recertificaron con la Ronda 1 diag: la ruta se cierra ANTES
+            # de cualquier regla global (``synthetic``, ``sea_level_m``, ...). Asi
+            # una clave extra/arbitraria o un valor fuera de lo medido no cuela por
+            # una regla global evaluada antes (p. ej. patches.V2.sea_level_m).
+            if len(path) >= 2 and path[0] == "verification_points" and path[1] in (0, 1):
+                if len(path) < 3:
+                    return False
+                if path[2] not in {
+                    "certified_u_px",
+                    "certified_v_px",
+                    "certified_x_m",
+                    "certified_y_m",
+                    "certified_z_m",
+                    "cfg_name",
+                    "feature_kind",
+                    "roi_px",
+                    "world_roi_m",
+                }:
+                    return False
+                return _exists_in_both(path)
+            if (
+                len(path) >= 3
+                and path[0] == "certifying_capture"
+                and path[1] == "patches"
+                and path[2] in ("V1", "V2")
+            ):
+                # ``synthetic`` solo se admite en las dos posiciones medidas.
+                if path[-1:] == ("synthetic",):
+                    if len(path) == 5 and path[3] == "feature_locate_op":
+                        return True
+                    if (
+                        len(path) == 6
+                        and path[3] == "patch_row_ops"
+                        and isinstance(path[4], int)
+                    ):
+                        return True
+                    return False
+                if len(path) < 4:
+                    return False
+                if path[3] not in {
+                    "feature_kind",
+                    "feature_locate_op",
+                    "patch_luma_256",
+                    "patch_luma_sha256",
+                    "patch_row_ops",
+                    "roi_px",
+                    "samples_256",
+                    "world_roi_m",
+                }:
+                    return False
+                return _exists_in_both(path)
             if path == ("accreditation", "certifying_capture_sha256"):
                 return True
             if path[0] == "accreditation" and path[1] == "approved_execution_probe_stamps":
@@ -5853,19 +5935,9 @@ class SMapaOracleOfflineTests(unittest.TestCase):
                 return True
             if len(path) >= 2 and path[0] == "verification_points" and path[1] == 2:
                 return True
-            if len(path) >= 2 and path[0] == "verification_points" and path[1] in (0, 1):
-                # r19: V1 (indice 0) y V2 (indice 1) recertificados con la
-                # Ronda 1 diag; cambia su punto certificado y su ventana.
-                return True
             if len(path) >= 3 and path[0] == "certifying_capture" and path[1] == "patches":
                 pid = path[2]
                 if pid in ("C2", "V3"):
-                    return True
-                if pid in ("V1", "V2"):
-                    # r19: V1/V2 se recertificaron con la Ronda 1 diag (costa
-                    # natural sin elevacion); cambian muestras, ventana y punto
-                    # certificado respecto de efe577a. El resto de la fixture
-                    # sigue congelado a lo medido.
                     return True
                 if pid in ("C1", "C3"):
                     if any(x in ("sea_b", "sea_level_m") for x in path):
