@@ -1056,8 +1056,15 @@ def _run_window(ctx, fixture, step_id, *, fault=None, expected_sig=None,
                         # frescura: con 490 ms de edad (< SNAP_PAGE_RESERVE_S)
                         # y 910 ms a next_poll la de ronda 11 lo omitia y
                         # el hueco salia 2551 ms > 2500 ms (Sol r7).
+                        # Ronda 13 (Neon10 camino A): si ya hay un sondeo
+                        # emitido en o despues de cp_times[-1] - LOOP_TICK_S,
+                        # ese sondeo ya ES el pre-sondeo (misma cota
+                        # L_pre + paginas) y emitir otro empuja el tick
+                        # de p0 del cp final > 6000 ms tras cp11
+                        # (PRF-02 missing); se omite solo en ese caso.
                         now = time.monotonic()
-                        if now + MAINT_OP_GUARD_S < window_end_min:
+                        if (last_poll_issue < cp_times[cp_idx] - LOOP_TICK_S
+                                and now + MAINT_OP_GUARD_S < window_end_min):
                             _poll_if_due(force=True)
                             if fatal:
                                 break

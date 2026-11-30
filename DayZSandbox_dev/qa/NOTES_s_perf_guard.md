@@ -566,6 +566,35 @@ por op y `deadline=_maintenance_deadline()`); `FreeAfterStartTests` (act_emote_r
   sin sondeos entre paginas). Un patron pasa PRF-03 si y solo si esa suma cabe: el de Sol r7
   ([507, 507, 507, 270, 270] = 2061 ms, `L_pre` = 400 ms) da 2461 ms y pasa; 5 x 507 ms da
   2735..3042 ms y no pasa (ver el limite fisico siguiente).
+- Ronda 13: limite fisico del checkpoint final. (a) Cota: sin sondeos entre paginas del cp
+  final, el siguiente sondeo se emite tras la ultima pagina, asi que PRF-03 en el cp final se
+  cumple si y solo si `L_pre + suma(paginas) + tick <= 2500 ms`, donde `L_pre` es la duracion
+  del pre-sondeo (o, si este se omite, la edad del ultimo sondeo al emitir p0: emision de p0
+  menos emision de ese sondeo) y `tick` es el tick de bucle (`LOOP_TICK_S = 30 ms`) que puede
+  caer entre el fin del pre-sondeo y p0 o entre la ultima pagina y el sondeo siguiente.
+  Medido en sonda esta ronda: Sol r8 (`L_pre` 507 ms + paginas [507, 507, 507, 270, 270] =
+  2061 ms) da hueco 2568 ms; Neon10 camino B (cp11 desborda cp12, pre-sondeo omitido por
+  `window_end_min`, edad 1033 ms + 5 x 360 ms = 1800 ms) da 2833 ms; con ops a p99 de Willy
+  (214 ms, tabla de §1) `L_pre` 214 ms + 5 x 214 ms da 1284 ms. (b) Con 5 paginas hay 6 ops
+  en la cota (pre-sondeo + 5 paginas): la latencia uniforme maxima por op que la cumple es
+  `(2500 - 30) / 6 = 2,47/6 s = 411,7 ms`. Si unas ops van al maximo medido (507 ms) y el
+  resto a p99 (214 ms), caben 4 ops a 507 ms (`4 x 507 + 2 x 214 + 30 = 2486 ms <= 2500 ms`;
+  5 a 507 ms darian `5 x 507 + 214 + 30 = 2779 ms > 2500 ms`). Con todas al maximo medido
+  son `6 x 507 = 3042 ms > 2500 ms`: es un limite fisico de las latencias medidas, no una
+  condicion que otra guarda cierre. (c) Intercalar un sondeo entre paginas no lo arregla con
+  el oraculo congelado: el ultimo checkpoint queda anclado a la ventana medida con
+  `CP_ANCHOR_TOL_MS = 2500 ms` (`qa/s_perf_eval.py:1553`; cobertura en
+  `qa/s_perf_eval.py:1636`: `ticks[-1] < t_end - CP_ANCHOR_TOL_MS` es violacion, y fuera de
+  `[t0 - 2500, t_end + 2500]` en `qa/s_perf_eval.py:1630`), mientras el runner solo adelanta
+  el cp final `FINAL_CP_LEAD_S = 1,2 s` (`qa/s_perf_run.py:32`) y el fin real del servidor
+  solo se conoce por su cota inferior `window_end_min` (`qa/s_perf_run.py:918`), unos
+  `1,2 s - L_start` tras el cp. Un sondeo intercalado que vuelve tras ese fin ve el terminal,
+  cierra la instancia en el oraculo (`qa/s_perf_eval.py:2645`) y las paginas siguientes ya no
+  cuentan como checkpoint (`qa/s_perf_eval.py:2668-2673`: solo cuentan `not cur["closed"]`),
+  con lo que PRF-03 `missing` se cambiaria por un PRF-02 `fail`; y un sondeo intercalado tras
+  p0 que no vea el terminal deja igualmente su propia latencia mas las paginas restantes
+  hasta el sondeo siguiente (tras p0, con 5 x 507 ms: 507 + 4 x 507 = 2535 ms > 2500 ms).
+  Son datos para el Auditor; esta ronda no cambia ninguna cota.
 - Ronda 11, limite fisico con `FINAL_CP_LEAD_S = 1,2 s` (teorema de Neon9 §3; sustituye
   al residual de ronda 10, que ya no existe: sin sondeo de emergencia ningun sondeo entre
   paginas puede ver el terminal): con 5 x 507 ms y sondeo de ventana de hasta 507 ms,
