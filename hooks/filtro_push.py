@@ -23,6 +23,8 @@ PATS = [
     ("correo", re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")),
 ]
 PERMITIDOS = {"noreply@anthropic.com"}
+# El propio filtro y su test mencionan a proposito los patrones que bloquean.
+SKIP_FILES = {"hooks/filtro_push.py", "hooks/test_filtro_push.py"}
 # Dominios reservados para ejemplos y pruebas (RFC 2606 y 6761): no son de nadie (24-nov, falsos positivos en fixtures).
 RESERVADOS = ("example.com", "example.net", "example.org")
 TLD_RESERVADOS = (".invalid", ".test", ".example", ".localhost", ".local")  # .local: RFC 6762 (mDNS), 30-nov
@@ -65,6 +67,8 @@ def main():
     for raw in git(repo, "diff", "--text", "--unified=0", f"{base}..{head}").splitlines():
         if raw.startswith("+++ "):
             fichero = raw[6:] if raw.startswith("+++ b/") else raw[4:]
+            continue
+        if fichero.replace("\\", "/") in SKIP_FILES:
             continue
         if raw.startswith("@@"):
             m = re.search(r"\+(\d+)", raw)
