@@ -418,6 +418,29 @@ def _bgr_standard_deviation(bgr: bytes, w: int, h: int) -> float:
     return math.sqrt(sum((v - mean) ** 2 for v in vals) / len(vals))
 
 
+def _visible_window_titles(limit: int = 20) -> str:
+    """Titulos de las ventanas visibles (diagnostico cuando falta la de DayZ)."""
+    if not hasattr(ctypes, "windll"):
+        return "n/a"
+    user32 = ctypes.windll.user32
+    out = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def _cb(hwnd, _lparam):
+        if user32.IsWindowVisible(hwnd):
+            n = user32.GetWindowTextLengthW(hwnd)
+            if n > 0:
+                buf = ctypes.create_unicode_buffer(n + 1)
+                user32.GetWindowTextW(hwnd, buf, n + 1)
+                rect = wintypes.RECT()
+                user32.GetClientRect(hwnd, ctypes.byref(rect))
+                out.append(f"{buf.value!r}:{rect.right - rect.left}x{rect.bottom - rect.top}")
+        return True
+
+    user32.EnumWindows(_cb, 0)
+    return "; ".join(out[:limit]) or "(ninguna)"
+
+
 def capture_window(hwnd, out_path) -> tuple[int, int]:
     """Captura el cliente de hwnd y guarda BMP 24-bit.
 
@@ -425,8 +448,16 @@ def capture_window(hwnd, out_path) -> tuple[int, int]:
     oclusion) antes de BitBlt de pantalla. Rechaza frames planos/negros.
     """
     ensure_process_dpi_aware()
+    if not hwnd and hasattr(ctypes, "windll"):
+        # La ventana puede faltar un instante (minimizada/recompuesta): se reintenta
+        # unos segundos y, si no aparece, el error lista las ventanas visibles.
+        for _ in range(20):
+            hwnd = find_dayz_window()
+            if hwnd:
+                break
+            time.sleep(0.5)
     if not hasattr(ctypes, "windll") or not hwnd:
-        raise RuntimeError("capture_window requires a valid Win32 HWND")
+        raise RuntimeError("capture_window requires a valid Win32 HWND; visibles: " + _visible_window_titles())
     user32 = ctypes.windll.user32
     focus_window(hwnd)
 
