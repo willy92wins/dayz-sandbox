@@ -22,7 +22,7 @@ class ProbeTextTests(unittest.TestCase):
         # El ROAM cuenta la primera entrada a < ARRIVE_M del destino y rearma m_DestArrived solo al mandar otro destino.
         self.assertEqual(len(re.findall(r"run\.m_DestArrived\s*=\s*true", ACTOR_C)), 1)
         self.assertEqual(len(re.findall(r"run\.m_DestReached\s*=\s*run\.m_DestReached\s*\+\s*1", ACTOR_C)), 1)
-        self.assertRegex(ACTOR_C, r"if \(!run\.m_DestArrived && Dist2\(pos, run\.m_Wp\) < DSBX_QA_ACT_ARRIVE_M\)")
+        self.assertRegex(ACTOR_C, r"if \(!run\.m_DestArrived && Dist3P0Y\(pos, run\.m_Wp, run\.m_P0\) < DSBX_QA_ACT_ARRIVE_M\)")
         self.assertIn("run.m_DestArrived = false;", ACTOR_C)
 
     def test_perf_wp_legs_from_dest_reached_only(self) -> None:
