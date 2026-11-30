@@ -1409,9 +1409,10 @@ class TestFix4ProbeRegressions(unittest.TestCase):
                         text,
                         "optional emote sample_step_ms lost its temporary",
                     )
+                    # Integracion con S3: DoBehaviourRun lee la clave obligatoria como `bool hasStep = GetNum(...)`.
                     self.assertNotIn(
                         f'GetNum(args, "sample_step_ms", {default_var});',
-                        text,
+                        text.replace(f'bool hasStep = GetNum(args, "sample_step_ms", {default_var});', ""),
                         "optional emote sample_step_ms lost its temporary",
                     )
                 else:
