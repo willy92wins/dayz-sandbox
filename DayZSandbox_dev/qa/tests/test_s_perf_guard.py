@@ -492,11 +492,14 @@ class GuardConstantsTests(unittest.TestCase):
         self.assertIn("1 if snap_pages_remaining > 0 else 0", deadline_src)
         self.assertIn("poll_cb(pages_n - 1)", inspect.getsource(r._snap_all))
         # Ronda 11 (Neon9 §3): sin sondeo de emergencia entre paginas;
-        # pre-sondeo antes del _snap_all final condicionado a la frescura
-        # real del ultimo sondeo (last_poll_issue, no solo su fin) y a
-        # caber entero antes de window_end_min, derivado de la emision de
-        # perf_window_start (warmup_ms + duration_ms). Sin tocar cotas ni
-        # constantes (MAINT_OP_GUARD_S/WINDOW_POLL_*/SNAP_PAGE_RESERVE_S/
+        # pre-sondeo antes del _snap_all final a caber entero antes de
+        # window_end_min, derivado de la emision de perf_window_start
+        # (warmup_ms + duration_ms). Ronda 12 (Sol r7): el pre-sondeo se
+        # emite SIEMPRE que quepa; la clausula de frescura de ronda 11
+        # (not _maintain_ok() or now - last_poll_issue >=
+        # SNAP_PAGE_RESERVE_S) lo omitia con 490 ms de edad y el hueco
+        # salia 2551 ms > 2500 ms. Sin tocar cotas ni constantes
+        # (MAINT_OP_GUARD_S/WINDOW_POLL_*/SNAP_PAGE_RESERVE_S/
         # FINAL_CP_LEAD_S ya asertadas arriba).
         run_src = inspect.getsource(r._run_window)
         self.assertNotIn("_emergency_window_poll", run_src)
@@ -507,8 +510,7 @@ class GuardConstantsTests(unittest.TestCase):
         self.assertLess(run_src.index("t_window_start_issue = time.monotonic()"),
                         run_src.index('"perf_window_start"'))
         final_branch = run_src.split("if cp_idx == len(cp_times) - 1:")[1].split("_snap_all(ctx, step_id, poll_cb=_snap_cb)")[0]
-        self.assertIn("not _maintain_ok()", final_branch)
-        self.assertIn("now - last_poll_issue >= SNAP_PAGE_RESERVE_S", final_branch)
+        self.assertNotIn("now - last_poll_issue >= SNAP_PAGE_RESERVE_S", final_branch)
         self.assertIn("now + MAINT_OP_GUARD_S < window_end_min", final_branch)
         self.assertIn("_poll_if_due(force=True)", final_branch)
         self.assertIn("if fatal:", final_branch)
@@ -1101,6 +1103,40 @@ class _SolR6FinalCpBridge(_FinalCpPollGapBridge):
         return super().issue_one(ctx, peer, verb, payload, **kwargs)
 
 
+class _SolR7FinalCpBridge(_FinalCpPollGapBridge):
+    """R12 (Sol r7 P1): checkpoint FINAL con paginas [507, 507, 507, 270,
+    270] ms (suma 2061 ms) y ultimo sondeo ordinario emitido en
+    t0+88,315 con 400 ms (running, termina en t0+88,715), cp12 a
+    t0+88,800: el sondeo tiene 490 ms (< SNAP_PAGE_RESERVE_S = 507 ms)
+    y quedan 910 ms a next_poll (> WINDOW_POLL_GUARD_S), asi que la
+    clausula de frescura de ronda 11 omite el pre-sondeo. La ventana
+    vence en t_end (t0+90) entre p2 y p3. El sondeo anterior al ultimo
+    se fuerza a terminar en target-1,485 para que next_poll caiga en
+    target-0,485 (t0+88,315); los sondeos en [target-0,65, target+0,15]
+    (el ultimo ordinario y, con el fix, el pre-sondeo) duran 400 ms."""
+
+    PAGE_MS_FINAL = (507.0, 507.0, 507.0, 270.0, 270.0)
+
+    def issue_one(self, ctx, peer, verb, payload=None, **kwargs):
+        args = _norm_args(payload)
+        job = str((args.get("str") or {}).get("job") or "")
+        page_n = int((args.get("num") or {}).get("page_n", 0) or 0)
+        if verb == "perf_snap" and self.cps:
+            target = self.cps[self.TARGET_CP_IDX]
+            self.SNAP_MS = (self.PAGE_MS_FINAL[page_n]
+                            if self.clock.t >= target - 1e-6 else 200.0)
+        if (verb == "job_read" and self.window_job and job == self.window_job
+                and self.cps and not _in_snapshot_cb()):
+            target = self.cps[self.TARGET_CP_IDX]
+            if target - 2.5 <= self.clock.t <= target - 1.6:
+                self._forced_lat_s = (target - 1.485) - self.clock.t
+                return _PollGapBridge.issue_one(self, ctx, peer, verb, payload, **kwargs)
+            if target - 0.65 <= self.clock.t <= target + 0.15:
+                self._forced_lat_s = 0.400
+                return _PollGapBridge.issue_one(self, ctx, peer, verb, payload, **kwargs)
+        return super().issue_one(ctx, peer, verb, payload, **kwargs)
+
+
 class WindowPollGapTests(unittest.TestCase):
     """R8: ninguna op de mantenimiento puede empujar el sondeo de ventana por
     encima del limite PRF-03 (2,5 s entre emisiones), aunque el pase entre con
@@ -1435,6 +1471,62 @@ class WindowPollGapTests(unittest.TestCase):
             max(gaps), PRF03_POLL_MAX_GAP_S,
             f"hueco entre sondeos de ventana {max(gaps)*1000:.0f} ms > "
             f"{PRF03_POLL_MAX_GAP_S*1000:.0f} ms (PRF-03) en el escenario Sol r6 "
+            f"(gaps={[round(g*1000) for g in gaps[-4:]]})")
+
+
+    def test_final_checkpoint_sol_r7_gap_within_prf03(self):
+        # R12 (Sol r7 P1): ultimo sondeo ordinario emitido en t0+88,315
+        # con 400 ms (running), cp12 a t0+88,800 y paginas del cp final
+        # [507, 507, 507, 270, 270] ms (suma 2061 ms), ventana done
+        # desde t_end. El ultimo sondeo tiene 490 ms de edad en el cp
+        # (< SNAP_PAGE_RESERVE_S) y quedan 910 ms a next_poll, asi que
+        # la clausula de frescura de ronda 11 omite el pre-sondeo y el
+        # hueco sale 2551 ms > 2500 ms. Con el pre-sondeo siempre que
+        # quepa, el hueco es L_pre (400 ms) + 2061 ms = 2461 ms.
+        bridge, result = self._run_bridge(_SolR7FinalCpBridge)
+        self.assertFalse(result.get("fatal"), "ventana fatal en el escenario Sol r7")
+        polls = [op for op in bridge.ops
+                 if op["verb"] == "job_read" and op["job"] == bridge.window_job]
+        snaps = [op for op in bridge.ops if op["verb"] == "perf_snap"]
+        target_cp = bridge.cps[_SolR7FinalCpBridge.TARGET_CP_IDX]
+        p0 = next(op for op in snaps if op["page_n"] == 0 and op["issued"] >= target_cp - 1e-6)
+        target_pages = [op for op in snaps if p0["issued"] - 1e-6 <= op["issued"]
+                        and op["page_n"] in range(5)][:5]
+        self.assertEqual([op["page_n"] for op in target_pages], [0, 1, 2, 3, 4])
+        for op, ms in zip(target_pages, _SolR7FinalCpBridge.PAGE_MS_FINAL):
+            self.assertAlmostEqual(op["result"] - op["issued"], ms / 1000.0, delta=1e-6)
+        wterm = bridge.jobs[bridge.window_job]["terminal"]
+        self.assertAlmostEqual(wterm - bridge.t0, 90.0, delta=1e-6)
+        # Escenario: ultimo sondeo ordinario de 400 ms emitido en
+        # t0+88,315 y cp12 a t0+88,800 (tolerancia de un tick de bucle).
+        # Se localiza por su emision, porque con el fix el pre-sondeo
+        # del cp se emite entre ese sondeo y p0.
+        before = [op for op in polls if op["issued"] < p0["issued"]]
+        prev_poll = min(before, key=lambda op: abs((op["issued"] - bridge.t0) - 88.315))
+        self.assertAlmostEqual(prev_poll["result"] - prev_poll["issued"], 0.400, delta=0.01)
+        self.assertAlmostEqual(prev_poll["issued"] - bridge.t0, 88.315, delta=0.01)
+        self.assertAlmostEqual(target_cp - prev_poll["issued"], 0.485, delta=0.05)
+        self.assertAlmostEqual(target_cp - bridge.t0, 88.800, delta=0.01)
+        # PRF-02: ningun sondeo de ventana entre paginas del cp final.
+        between = [op for op in polls
+                   if p0["issued"] - 1e-9 <= op["issued"] < target_pages[-1]["result"]]
+        self.assertEqual(
+            between, [],
+            f"ningun sondeo de ventana entre paginas del cp final (Sol r7): "
+            f"{[(round((op['issued']-bridge.t0)*1000), round((op['result']-bridge.t0)*1000)) for op in between]}")
+        # PRF-03: hueco entre emisiones hasta el primer sondeo que ve
+        # el terminal <= 2,5 s.
+        issues = []
+        for op in polls:
+            issues.append(op["issued"])
+            if op["result"] >= wterm - 1e-9:
+                break
+        gaps = [b - a for a, b in zip(issues, issues[1:])]
+        self.assertTrue(gaps)
+        self.assertLessEqual(
+            max(gaps), PRF03_POLL_MAX_GAP_S,
+            f"hueco entre sondeos de ventana {max(gaps)*1000:.0f} ms > "
+            f"{PRF03_POLL_MAX_GAP_S*1000:.0f} ms (PRF-03) en el escenario Sol r7 "
             f"(gaps={[round(g*1000) for g in gaps[-4:]]})")
 
 
