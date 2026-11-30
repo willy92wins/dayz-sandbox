@@ -45,6 +45,61 @@ def _mark_rec_end(cancel_ms, end_ms, job="emo-job-9"):
             num_cols=CYCLE_NCOL, row_dicts=[row]))
 
 
+TERM_NCOL = ["seq_n", "req_seq_n", "cb_inst_id", "max_cb_inst_at_req_n", "on_finish_called_b",
+             "raw_p_canceled_b", "cancel_requested_b", "req_tick_ms", "start_tick_ms",
+             "cancel_req_tick_ms", "end_tick_ms", "cleanup_tick_ms", "tick_ms"]
+TERM_SCOL = ["emote_key", "row_kind", "emote_state", "observed_end_cause"]
+ROAM_NCOL = ["seq_n", "tick_ms", "dtsum_ms", "x_m", "z_m", "wp_x_m", "wp_z_m", "path_len_m", "dest_reached_n", "legs_completed_n"]
+
+
+def _evidence_recs(step, rows):
+    """Terminales OnFinish (1/cuarto y actor de gesto) y filas ROAM coherentes con los snapshots."""
+    if not rows:
+        return []
+    spec = T.STEP_SPEC[step]
+    t0, t_end = float(rows[0]["tick_ms"]), float(rows[-1]["tick_ms"])
+    span = t_end - t0
+    recs = []
+    for a in range(spec["actors_n"]):
+        if a % 2 == 1:
+            job = f"emo-term-{step}-a{a}"
+            term_rows = []
+            for q in range(4):
+                end = t0 + span * (q + 0.5) / 4.0
+                term_rows.append({
+                    "seq_n": q, "req_seq_n": q + 1, "cb_inst_id": 5, "max_cb_inst_at_req_n": 4,
+                    "on_finish_called_b": 1, "raw_p_canceled_b": 0, "cancel_requested_b": 1,
+                    "req_tick_ms": end - 3000.0, "start_tick_ms": end - 2800.0,
+                    "cancel_req_tick_ms": end - 200.0, "end_tick_ms": end,
+                    "cleanup_tick_ms": end + 100.0, "tick_ms": end,
+                    "emote_key": "clap", "row_kind": "event", "emote_state": "playing",
+                    "observed_end_cause": "cb_canceled",
+                })
+            recs.append(T._bridge_record(
+                verb="job_read", peer="server", status="done", reason="",
+                req_payload=T._pack_payload(scalars_str={"job": job}, scalars_num={"page_n": 0}),
+                res_payload=T._pack_payload(
+                    scalars_str={"job": job, "state": "done", "reason": "", "resource": f"actor:a{a}"},
+                    scalars_num={"rows_total_n": len(term_rows), "pages_n": 1, "page_n": 0, "end_tick_ms": term_rows[-1]["end_tick_ms"]},
+                    num_cols=TERM_NCOL, str_cols=TERM_SCOL, row_dicts=term_rows)))
+        else:
+            job = f"roam-job-{step}-a{a}"
+            pts = [(t0, 0.0, 0.0), (t0 + 20000.0, 2.0, 12.0), (t0 + 40000.0, 3.0, 18.0), (t_end, 4.0, 24.0)]
+            roam_rows = [{
+                "seq_n": i, "tick_ms": t, "dtsum_ms": t - t0, "x_m": 7500.0, "z_m": 7500.0,
+                "wp_x_m": 7502.0, "wp_z_m": 7502.0, "path_len_m": p, "dest_reached_n": d,
+                "legs_completed_n": d,
+            } for i, (t, d, p) in enumerate(pts)]
+            recs.append(T._bridge_record(
+                verb="job_read", peer="server", status="done", reason="",
+                req_payload=T._pack_payload(scalars_str={"job": job}, scalars_num={"page_n": 0}),
+                res_payload=T._pack_payload(
+                    scalars_str={"job": job, "state": "done", "reason": "", "resource": f"actor:a{a}"},
+                    scalars_num={"rows_total_n": len(roam_rows), "pages_n": 1, "page_n": 0, "end_tick_ms": t_end},
+                    num_cols=ROAM_NCOL, row_dicts=roam_rows)))
+    return recs
+
+
 def _rows(gaps):
     rows = T._build_window_rows("fixture")
     for seq, pair in gaps.items():
@@ -56,6 +111,8 @@ def _rows(gaps):
 def _eval(mod, rows, marks=(), name="x"):
     recs = [T._preflight_done()] + T._step_segment("fixture", rows=rows)
     recs += [_mark_rec(m, job=f"emo-job-{i}") for i, m in enumerate(marks)]
+    if mod is s_perf_eval_b:
+        recs += _evidence_recs("fixture", rows)
     with tempfile.TemporaryDirectory() as td:
         v = T._eval_records(recs, td, name) if mod is s_perf_eval else _eval_b(recs, td, name)
         return T._chk(v, "PRF-02"), T._chk_detail(v, "PRF-02"), v
@@ -184,6 +241,7 @@ class TestPrf02CycleWindows(unittest.TestCase):
             rows[seq]["emote_cb_cmd1101_actors_n"] = pair[1]
         recs = [T._preflight_done()] + T._step_segment("inc2", rows=rows)
         recs += [_mark_rec(m, job=f"emo-job-{i}") for i, m in enumerate(marks)]
+        recs += _evidence_recs("inc2", rows)
         with tempfile.TemporaryDirectory() as td:
             v = _eval_b(recs, td, "inc2")
             return T._chk(v, "PRF-02"), T._chk_detail(v, "PRF-02")

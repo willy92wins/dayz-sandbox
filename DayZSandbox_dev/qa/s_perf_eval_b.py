@@ -1766,6 +1766,8 @@ def _cp_geometry_violations(spec: dict[str, int], cp_idx: int, cp: dict[str, Any
 def _cp_activity_violations(
     step_id: str, spec: dict[str, int], cps: list[dict[str, Any]], t0: float, t_end: float,
     window_rows: list[dict[str, Any]] | None = None,
+    terminals: list[float] | None = None,
+    roam_series: dict[str, list[tuple[float, float, float]]] | None = None,
 ) -> tuple[list[str], bool]:
     """Continuity per temporal quarter, reconstructed from raw positions at the real server
     times of the checkpoints (BLOQ 5): the four quarters are [t0 + j*span/4, t0 + (j+1)*span/4].
@@ -1774,6 +1776,8 @@ def _cp_activity_violations(
     out: list[str] = []
     out_creature_missing: list[str] = []
     unresolved = False
+    _credit: list[float] = [0.0] * 4
+    _snap_legs: dict[int, list[tuple[float, float]]] = {}
     span = t_end - t0
     bounds = [(t0 + span * j / 4.0, t0 + span * (j + 1) / 4.0) for j in range(4)]
     series: dict[int, list[tuple[float, dict[str, Any]]]] = {}
@@ -1820,6 +1824,7 @@ def _cp_activity_violations(
             legs = _interp([(t, float(r["wp_legs_n"])) for t, r in pts], t_end) - _interp(
                 [(t, float(r["wp_legs_n"])) for t, r in pts], t0
             )
+            _snap_legs[e_idx] = [(t, float(r["wp_legs_n"])) for t, r in pts]
             if total < ROAM_TOTAL_MIN_M or legs < ROAM_MIN_WP_LEGS - 1e-9:
                 out.append(
                     f"step {step_id}: roam actor {e_idx} 60 s total_dist={total:.2f} m (< {ROAM_TOTAL_MIN_M}) or wp_legs={legs:.1f} (< {ROAM_MIN_WP_LEGS})"
@@ -1890,6 +1895,8 @@ def _cp_activity_violations(
                         for _i in _big:
                             _ambiguous[_i] = True
                 _prev_t, _prev_v = _t, _v
+            for _q in range(4):
+                _credit[_q] += _attributed[_q]
             _q_fail = False
             for _q in range(4):
                 if _attributed[_q] >= EMOTE_QUARTER_MIN_COMPLETIONS - 1e-9:
@@ -1963,6 +1970,18 @@ def _cp_activity_violations(
         exp = ((spec["actors_n"] + 1) // 2, spec["actors_n"] // 2, spec["infected_n"] + spec["animals_n"])
         if (roam_seen, emote_seen, creature_seen) != exp:
             out.append(f"step {step_id}: role counts in snap ({roam_seen} roam, {emote_seen} emote, {creature_seen} creatures) != expected {exp}")
+    if not out:
+        if any(_c > 0 for _c in _credit):
+            if terminals is None:
+                out.append(f"step {step_id}: emote completions credited without OnFinish terminal evidence (no job_read terminals)")
+            else:
+                for _q in range(4):
+                    if _credit[_q] > 0:
+                        _tq = sum(1 for _t in terminals if bounds[_q][0] - TERMINAL_SLACK_MS <= _t <= bounds[_q][1] + TERMINAL_SLACK_MS)
+                        if _credit[_q] > _tq + 1e-9:
+                            out.append(f"step {step_id}: Q{_q + 1} emote completions credited={_credit[_q]:.1f} > real OnFinish terminals={_tq} (completion without engine terminal)")
+        if _snap_legs:
+            out.extend(_roam_series_violations(step_id, roam_series or {}, [cp["tick_ms"] for cp in cps], _snap_legs))
     if unresolved and out_creature_missing:
         # The label must name the real cause (r7 point 7): a cadence loss
         # is not an emote-attribution ambiguity.
@@ -2078,6 +2097,171 @@ def n5_stimulus_matches(reason: str, req_num: dict[str, Any], cap: dict[str, int
 CYCLE_ZONE_MS = 2600.0
 CYCLE_MAX_ROWS = 2
 CYCLE_MAX_SPAN_MS = 2600.0
+
+# ---------------------------------------------------------------------------
+# Cruces terminal/ROAM de variante B (Auditor 30-nov 10:45: completions sin
+# OnFinish (ALTO Sol)):
+# 1) Cada completion de gesto acreditada por cuarto se cruza con un terminal
+#    real OnFinish de las filas de evento del job de gesto: row_kind=='event',
+#    on_finish_called_b==1, end_tick_ms>0, observed_end_cause en
+#    EMOTE_TERMINAL_CAUSES y cb_inst_id == max_cb_inst_at_req_n + 1 (la
+#    instancia propia del request; un cambio de instancia nunca es terminal).
+#    Por cuarto, completions acreditadas <= terminales en el cuarto
+#    +/- TERMINAL_SLACK_MS.
+# 2) wp_legs_n se cruza con dest_reached_n de las filas del job ROAM solo en
+#    el solape entre checkpoints y filas de job (las filas capturadas cubren
+#    ~60 s iniciales y la ventana termina despues de la ultima fila): la
+#    delta de snapshot no puede superar la delta interpolada del job mas
+#    ROAM_SNAP_JOB_TOL_LEGS por actor roam.
+# 3) Tope fisico por fila del job ROAM: dest_reached_n <=
+#    path_len_m / ROAM_LEG_MIN_PATH_M + ROAM_LEG_ROW_SLACK (observado en #13:
+#    path_len_m/dest_reached_n ~ 5.9-7.1 m por tramo; anillo 0.35R..0.75R con
+#    R=6 m y llegada <1.5 m). No se usa el path de checkpoints para topes
+#    (a 5 s subestima ~4x).
+# ---------------------------------------------------------------------------
+TERMINAL_SLACK_MS = 1000.0
+EMOTE_TERMINAL_CAUSES = ("cb_canceled", "cb_normal")
+ROAM_LEG_MIN_PATH_M = 3.5
+ROAM_LEG_ROW_SLACK = 1.0
+ROAM_SNAP_JOB_TOL_LEGS = 3.0
+ROAM_OVERLAP_MIN_MS = 15000.0
+
+
+def _emote_terminal_ticks(ops: list[dict[str, Any]]) -> list[float]:
+    """end_tick_ms de cada terminal real OnFinish del job de gesto, deduplicados
+    por (resource, req_seq_n, end_tick_ms) y ordenados."""
+    seen: set[tuple[str, float, float]] = set()
+    ticks: list[float] = []
+    for _op in ops or []:
+        if not isinstance(_op, dict) or _op.get("verb") != "job_read" or _op.get("status") != "done":
+            continue
+        _p = _op.get("payload")
+        if not isinstance(_p, dict):
+            continue
+        _resource = str((_p.get("str") or {}).get("resource", ""))
+        if not _resource.startswith("actor:"):
+            continue
+        for _row in _p.get("rows") or []:
+            if not isinstance(_row, dict) or _row.get("row_kind") != "event":
+                continue
+            _num_keys = ("on_finish_called_b", "end_tick_ms", "req_seq_n", "req_tick_ms",
+                         "start_tick_ms", "cb_inst_id", "max_cb_inst_at_req_n")
+            if not all(_is_finite_number(_row.get(_k)) for _k in _num_keys):
+                continue
+            if int(float(_row["on_finish_called_b"])) != 1:
+                continue
+            _end = float(_row["end_tick_ms"])
+            if _end <= 0.0:
+                continue
+            if _row.get("observed_end_cause") not in EMOTE_TERMINAL_CAUSES:
+                continue
+            if float(_row["cb_inst_id"]) != float(_row["max_cb_inst_at_req_n"]) + 1.0:
+                continue
+            _req, _start = float(_row["req_tick_ms"]), float(_row["start_tick_ms"])
+            if not (_req > 0.0 and _start >= 0.0):
+                continue
+            if _start > 0.0 and _end < _start:
+                continue
+            _key = (_resource, float(_row["req_seq_n"]), _end)
+            if _key in seen:
+                continue
+            seen.add(_key)
+            ticks.append(_end)
+    return sorted(ticks)
+
+
+def _roam_dest_series(ops: list[dict[str, Any]]) -> dict[str, list[tuple[float, float, float]]]:
+    """Por job ROAM (job id), serie ordenada (tick_ms, dest_reached_n, path_len_m)
+    sin duplicados de tick, de job_read done con resource actor:* y filas que
+    traen dest_reached_n y no traen on_finish_called_b."""
+    by_job: dict[str, dict[float, tuple[float, float, float]]] = {}
+    for _op in ops or []:
+        if not isinstance(_op, dict) or _op.get("verb") != "job_read" or _op.get("status") != "done":
+            continue
+        _p = _op.get("payload")
+        if not isinstance(_p, dict):
+            continue
+        if not str((_p.get("str") or {}).get("resource", "")).startswith("actor:"):
+            continue
+        _job = (_p.get("str") or {}).get("job")
+        if not isinstance(_job, str) or not _job:
+            continue
+        for _row in _p.get("rows") or []:
+            if not isinstance(_row, dict) or "on_finish_called_b" in _row:
+                continue
+            if not all(_is_finite_number(_row.get(_k)) for _k in ("tick_ms", "dest_reached_n", "path_len_m")):
+                continue
+            _t = float(_row["tick_ms"])
+            by_job.setdefault(_job, {}).setdefault(_t, (_t, float(_row["dest_reached_n"]), float(_row["path_len_m"])))
+    return {job: [pts[t] for t in sorted(pts)] for job, pts in by_job.items() if pts}
+
+
+def _roam_dest_upper_bound(points: list[tuple[float, float, float]], t0: float, t_end: float) -> float:
+    """Cota superior escalonada de dest_reached entre t0 y t_end: valor de la
+    primera fila >= t_end menos el de la ultima fila <= t0 (0 si no hay baseline)."""
+    if not points:
+        return 0.0
+    _pts = sorted(points)
+    _base = 0.0
+    for _t, _d, _p in _pts:
+        if _t <= t0:
+            _base = _d
+        else:
+            break
+    _end = _pts[-1][1]
+    for _t, _d, _p in _pts:
+        if _t >= t_end:
+            _end = _d
+            break
+    return max(0.0, _end - _base)
+
+
+def _roam_series_violations(
+    step_id: str,
+    series: dict[str, list[tuple[float, float, float]]],
+    cps_ticks: list[float],
+    snap_legs_by_entity: dict[int, list[tuple[float, float]]],
+) -> list[str]:
+    """Cruce puro snapshot <-> filas ROAM (R1 tope fisico por fila, R2 delta en solape)."""
+    out: list[str] = []
+    if not cps_ticks:
+        if snap_legs_by_entity:
+            out.append(f"step {step_id}: wp_legs credited without ROAM job rows")
+        return out
+    cp_first, cp_last = float(cps_ticks[0]), float(cps_ticks[-1])
+    overlapped: dict[str, list[tuple[float, float, float]]] = {}
+    for job, pts in (series or {}).items():
+        if pts and float(pts[0][0]) <= cp_last and float(pts[-1][0]) >= cp_first:
+            overlapped[job] = sorted(pts)
+    for job, pts in sorted(overlapped.items()):
+        for _t, _d, _p in pts:
+            _cap = float(_p) / ROAM_LEG_MIN_PATH_M
+            if float(_d) > _cap + ROAM_LEG_ROW_SLACK + 1e-9:
+                out.append(
+                    f"step {step_id}: ROAM job {job}: dest_reached_n={float(_d):g} exceeds "
+                    f"path_len_m/{ROAM_LEG_MIN_PATH_M}={_cap:.2f} (once per destination cap)"
+                )
+    if not overlapped:
+        out.append(f"step {step_id}: wp_legs credited without ROAM job rows")
+        return out
+    ta = max(cp_first, max(float(pts[0][0]) for pts in overlapped.values()))
+    tb = min(cp_last, min(float(pts[-1][0]) for pts in overlapped.values()))
+    if tb - ta < ROAM_OVERLAP_MIN_MS:
+        out.append(f"step {step_id}: no overlap between ROAM job rows and snapshot checkpoints (cannot cross-check wp_legs)")
+        return out
+    dj = 0.0
+    for pts in overlapped.values():
+        _dp = [(float(t), float(d)) for t, d, _p in pts]
+        dj += _interp(_dp, tb) - _interp(_dp, ta)
+    ds = 0.0
+    for _e, _s in (snap_legs_by_entity or {}).items():
+        if _s:
+            _sp = sorted((float(t), float(v)) for t, v in _s)
+            ds += _interp(_sp, tb) - _interp(_sp, ta)
+    n_ent = len(snap_legs_by_entity or {})
+    if ds > dj + ROAM_SNAP_JOB_TOL_LEGS * n_ent + 1e-9:
+        out.append(f"step {step_id}: wp_legs delta {ds:.1f} > dest_reached from ROAM job rows {dj:.1f} (duplicated legs)")
+    return out
 
 
 def _emote_cycle_marks(ops: list[dict[str, Any]]) -> list[float]:
@@ -3528,6 +3712,8 @@ def evaluate(
     if act_technical:
         reasons.append(f"PRF-02 technical: actor_driver_unavailable ({act_technical[0]})")
 
+    _terminals_all = _emote_terminal_ticks(ops)
+    _roam_series_all = _roam_dest_series(ops)
     for inst in sorted(instances, key=lambda i: STEP_ORDER.index(i["step"])):
         step_id = inst["step"]
         spec = STEP_SPEC[step_id]
@@ -3721,7 +3907,7 @@ def evaluate(
                 and len(cps) >= EXPECTED_SNAP_CHECKPOINTS
                 and anchored
             ):
-                _act_v, _act_unres = _cp_activity_violations(step_id, spec, cps, t0, t_end, w_last["rows"] if w_last else None)
+                _act_v, _act_unres = _cp_activity_violations(step_id, spec, cps, t0, t_end, w_last["rows"] if w_last else None, terminals=_terminals_all, roam_series=_roam_series_all)
                 iv.extend(_act_v)
                 if _act_unres:
                     inst["emote_unresolved"] = True
