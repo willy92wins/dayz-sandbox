@@ -637,15 +637,15 @@ class Case:
                                   "page_op_ids": job["page_ids"], "t_ms": self._t()})
 
     def build_s3_05(self):
-        self._observe_at("s3_05_obs_urban", {"actor_1": (4600.0, 0.0, 10300.0)})
-        self._observe_at("s3_05_obs_open", {"actor_2": (4400.0, 0.0, 9800.0)})
+        self._observe_at("s3_05_obs_urban", {"actor_1": (4400.0, 0.0, 9800.0)})
+        self._observe_at("s3_05_obs_open", {"actor_2": (4600.0, 0.0, 10300.0)})
         start = self.job_t
         end = start + 600000
         self.job_t = end + 1000
         offsets = ((10.0, 0.0), (-10.0, 0.0), (0.0, 10.0), (0.0, -10.0), (5.0, 5.0), (-5.0, -5.0))
         for name, actor, cx, cz, buildings in (
-            ("urban", "actor_1", 4600.0, 10300.0, 5.0),
-            ("open", "actor_2", 4400.0, 9800.0, 1.0),
+            ("urban", "actor_1", 4400.0, 9800.0, 5.0),
+            ("open", "actor_2", 4600.0, 10300.0, 1.0),
         ):
             args = _pack_args(
                 {"mode": "ROAM", "actor_id": actor},
@@ -1419,8 +1419,8 @@ class S3CheckNegativeTests(S3EvidenceTestBase):
         case = self.case()
         case.build()
         row = case.jobs["s3_05_urban"]["rows"][2]
-        row["x_m"] = 4616.0
-        row["z_m"] = 10300.0
+        row["x_m"] = 4416.0
+        row["z_m"] = 9800.0
         row["dist_center_m"] = 16.0
         verdict = self.evaluate(case)
         chk = self.assert_not_pass(verdict, "S3-05")
@@ -1752,9 +1752,9 @@ class S3SolR1BlockingNegativeTests(S3EvidenceTestBase):
         urban = case.jobs["s3_05_urban"]["rows"]
         open_rows = case.jobs["s3_05_open"]["rows"]
         for pos, row in enumerate(open_rows):
-            dx = urban[pos]["x_m"] - 4600.0
-            dz = urban[pos]["z_m"] - 10300.0
-            x, z = 4400.0 + dx, 9800.0 + dz
+            dx = urban[pos]["x_m"] - 4400.0
+            dz = urban[pos]["z_m"] - 9800.0
+            x, z = 4600.0 + dx, 10300.0 + dz
             row.update({"x_m": x, "z_m": z, "wp_x_m": x, "wp_z_m": z})
         verdict = self.evaluate(case, part_name="sol1-12-identical")
         self.assertEqual(_check(verdict, "S3-05")["status"], "pass", verdict)
@@ -2318,7 +2318,7 @@ class S3R7Tests(S3EvidenceTestBase):
     def test_r7_10_roam_dest_outside_ring(self):
         case = self.case(); case.build()
         for row in case.jobs["s3_05_urban"]["rows"]:
-            row["wp_x_m"] = 4602.0; row["wp_z_m"] = 10300.0
+            row["wp_x_m"] = 4402.0; row["wp_z_m"] = 9800.0
         v = self.evaluate(case)
         chk = _check(v, "S3-05")
         self.assertEqual(chk["status"], "fail", chk)
@@ -2704,7 +2704,7 @@ class S3R8Tests(S3EvidenceTestBase):
         # Claude 11 (honesto): pendiente del 12 % desde el P0 leido.
         case = self.case(); case.build()
         _set_all_observe_y(case, 250.0)
-        for name, cx, cz in (("s3_05_urban", 4600.0, 10300.0), ("s3_05_open", 4400.0, 9800.0)):
+        for name, cx, cz in (("s3_05_urban", 4400.0, 9800.0), ("s3_05_open", 4600.0, 10300.0)):
             rows = case.jobs[name]["rows"]
             peak = 0.0
             for row in rows:
@@ -2749,7 +2749,7 @@ class S3R8Tests(S3EvidenceTestBase):
         rows = job["rows"]
         dests = [(r["wp_x_m"], r["wp_z_m"]) for r in rows]
         for row in rows:
-            row["x_m"], row["z_m"] = 4600.0, 10300.0
+            row["x_m"], row["z_m"] = 4400.0, 9800.0
         s = job["start_ms"]
         for i, (x, z) in enumerate(dests[:4]):
             rows.append(_brow(seq_n=90.0 + i, tick_ms=s + 660000.0 + 1000.0 * i,
@@ -3003,8 +3003,8 @@ class S3R8bTests(S3EvidenceTestBase):
         # Si el evaluador usara (cx, 0, cz) en 3D, dc seria ~250 m.
         case = self.case(); case.build()
         _set_all_observe_y(case, 250.0)
-        for name, cx, cz in (("s3_05_urban", 4600.0, 10300.0),
-                             ("s3_05_open", 4400.0, 9800.0)):
+        for name, cx, cz in (("s3_05_urban", 4400.0, 9800.0),
+                             ("s3_05_open", 4600.0, 10300.0)):
             rows = case.jobs[name]["rows"]
             peak = 0.0
             for row in rows:
@@ -3025,14 +3025,14 @@ class S3R8bTests(S3EvidenceTestBase):
         rows = case.jobs["s3_05_urban"]["rows"]
         # Spawn 0,3 m al este: lectura y filas se desplazan juntas.
         payload = case.ops["s3_05_obs_urban"]["payload"]
-        _set_cell(payload, "x_m", 0, 4600.3)
-        ring = [(4611.55, 10300.0), (4589.05, 10300.0), (4600.3, 10311.25),
-                (4600.3, 10288.75), (4605.55, 10305.25), (4595.05, 10294.75)]
-        path = 0.0; prev = (4600.3, 10300.0); peak = 0.0
+        _set_cell(payload, "x_m", 0, 4400.3)
+        ring = [(4411.55, 9800.0), (4389.05, 9800.0), (4400.3, 9811.25),
+                (4400.3, 9788.75), (4405.55, 9805.25), (4395.05, 9794.75)]
+        path = 0.0; prev = (4400.3, 9800.0); peak = 0.0
         for i, (row, (x, z)) in enumerate(zip(rows, ring)):
             y = 250.0 + (0.02 if i % 2 else -0.02)
             path += math.dist((prev[0], 250.0, prev[1]), (x, y, z)); prev = (x, z)
-            peak = max(peak, math.dist((4600.3, 250.0, 10300.0), (x, y, z)))
+            peak = max(peak, math.dist((4400.3, 250.0, 9800.0), (x, y, z)))
             row.update({"x_m": x, "z_m": z, "y_m": y, "wp_x_m": x, "wp_y_m": 0.0,
                         "wp_z_m": z, "path_len_m": path, "max_dist_tick_m": peak})
         for row in case.jobs["s3_05_open"]["rows"]:
@@ -3048,8 +3048,8 @@ class S3R8bTests(S3EvidenceTestBase):
         case = self._height_sane(250.0)
         for name in ("s3_05_urban", "s3_05_open"):
             rows = case.jobs[name]["rows"]
-            cx = 4600.0 if name.endswith("urban") else 4400.0
-            cz = 10300.0 if name.endswith("urban") else 9800.0
+            cx = 4400.0 if name.endswith("urban") else 4600.0
+            cz = 9800.0 if name.endswith("urban") else 10300.0
             peak = 0.0
             for i, row in enumerate(rows):
                 row["y_m"] = 250.0 + (0.02 if i % 2 else -0.02)
@@ -3112,7 +3112,7 @@ class S3R8bTests(S3EvidenceTestBase):
 
         def roam_ring(case):
             for row in case.jobs["s3_05_urban"]["rows"]:
-                row["wp_x_m"] = 4602.0; row["wp_z_m"] = 10300.0
+                row["wp_x_m"] = 4402.0; row["wp_z_m"] = 9800.0
 
         def roam_out_ticks(case):
             case.jobs["s3_05_urban"]["rows"][2]["out_of_radius_ticks_n"] = 18.0

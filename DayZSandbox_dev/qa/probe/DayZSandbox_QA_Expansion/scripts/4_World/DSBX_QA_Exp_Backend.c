@@ -201,6 +201,12 @@ class DSBX_QA_ExpansionBackend : DSBX_QA_ActorBackend
 		{
 			return vector.Zero;
 		}
+		// Bomba de despertar del tick de la sonda (DSBX_QA_X_Actor.OnTick pide el waypoint de cada gesto
+		// vivo). Sin jugadores el actor vuelve a Dormant ~550 ms despues de cada wake y
+		// eAIState_Dormant.OnEntry hace unit.DisableSimulation(true) con el gesto a medias
+		// (eaistate_dormant.c:8,27-86; mini_server_diag: nod/shrug/move/come congelados hasta el stop).
+		// DsbxWakeActor solo actua si el estado actual es Dormant: no reinicia Idle/Fighting/PlayEmote.
+		ai.DsbxWakeActor("tick");
 		return ai.GetGroup().GetCurrentWaypoint();
 	}
 
@@ -221,11 +227,35 @@ class DSBX_QA_ExpansionBackend : DSBX_QA_ActorBackend
 		{
 			return;
 		}
+		int dorm = 0;
+		if (ai.GetIsSimulationDisabled())
+		{
+			dorm = 1;
+		}
+		string beh = "none";
+		eAIGroup g = ai.GetGroup();
+		if (g)
+		{
+			beh = typename.EnumToString(eAIWaypointBehavior, g.GetWaypointBehaviour());
+		}
+		EmoteManager em = actor.GetEmoteManager();
+		int canPlay = 0;
+		if (em && emoteId != 0 && em.CanPlayEmote(emoteId))
+		{
+			canPlay = 1;
+		}
+		Print("[DSBX_QA_DIAG] setemote_before actor=" + actor.ToString() + " emote_id=" + emoteId.ToString() + " is_dormant=" + dorm.ToString() + " wp_beh=" + beh + " can_play=" + canPlay.ToString());
 		// Re-despierta en cada petición: el actor vuelve a Dormant ~550 ms después de despertar si no
 		// hay jugadores/cCombate, y StartDefault solo rearma el FSM (no cancela el gesto pendiente).
 		ai.DsbxWakeActor("setemote");
 		// Sin autoCancel: la petición queda pendiente hasta que el FSM pueda ejecutarla o la retiremos con id 0.
 		ai.Expansion_SetEmote(emoteId, false, 0);
+		dorm = 0;
+		if (ai.GetIsSimulationDisabled())
+		{
+			dorm = 1;
+		}
+		Print("[DSBX_QA_DIAG] setemote_after actor=" + actor.ToString() + " emote_id=" + emoteId.ToString() + " is_dormant=" + dorm.ToString() + " wp_beh=" + beh + " can_play=" + canPlay.ToString());
 	}
 
 	override bool WakeActor(PlayerBase actor)
@@ -247,6 +277,95 @@ class DSBX_QA_ExpansionBackend : DSBX_QA_ActorBackend
 			return 0;
 		}
 		return ai.DsbxGetPendingEmoteID();
+	}
+
+	override bool EngageThreat(PlayerBase actor, Object inf)
+	{
+		eAIBase ai = eAIBase.Cast(actor);
+		if (!ai || !ai.GetGroup() || !inf)
+		{
+			return false;
+		}
+		EntityAI ent = EntityAI.Cast(inf);
+		if (!ent)
+		{
+			return false;
+		}
+		eAITargetInformation info = eAITargetInformation.GetTargetInformation(ent);
+		if (!info)
+		{
+			return false;
+		}
+		ai.GetGroup().AddTarget(ai, info, 120000, true, 1.0);
+		// S3-07 4c7cb29: AddTarget + PrioritizeTargets sin SetIsFightingFSM en 5 s (Eva:1043).
+		// El campo es publico (ai_scripts 1.9.84); S3-06 (Eva:1028) si entro al FSM ~0,67 s.
+		ai.m_eAI_IsFightingFSM = true;
+		return true;
+	}
+
+	override bool CombatActive(PlayerBase actor, Object inf)
+	{
+		eAIBase ai = eAIBase.Cast(actor);
+		if (!ai || !inf)
+		{
+			return false;
+		}
+		// Firmas en ai_scripts.pbo 1.9.84: eAI_GetTargetEntity, GetTarget().GetEntity, m_eAI_IsFightingFSM.
+		EntityAI tgt = ai.eAI_GetTargetEntity();
+		if (!tgt || tgt != inf)
+		{
+			return false;
+		}
+		return ai.m_eAI_IsFightingFSM;
+	}
+
+	override bool FightingNow(PlayerBase actor)
+	{
+		eAIBase ai = eAIBase.Cast(actor);
+		if (!ai)
+		{
+			return super.FightingNow(actor);
+		}
+		if (ai.m_eAI_IsFightingFSM)
+		{
+			return true;
+		}
+		eAIGroup g = ai.GetGroup();
+		if (g && g.IsInCombat())
+		{
+			return true;
+		}
+		return actor.IsFighting();
+	}
+
+	override void EndStickyEmote(PlayerBase actor)
+	{
+		if (!actor)
+		{
+			return;
+		}
+		EmoteManager em = actor.GetEmoteManager();
+		if (em)
+		{
+			em.DsbxEndAdditive();
+		}
+	}
+
+	override void ClearFighting(PlayerBase actor)
+	{
+		eAIBase ai = eAIBase.Cast(actor);
+		if (!ai)
+		{
+			return;
+		}
+		ai.m_eAI_IsFightingFSM = false;
+		eAIGroup g = ai.GetGroup();
+		if (g)
+		{
+			g.ClearWaypoints();
+			eAIFaction passive = new eAIFactionPassive();
+			g.SetFaction(passive);
+		}
 	}
 }
 #endif
