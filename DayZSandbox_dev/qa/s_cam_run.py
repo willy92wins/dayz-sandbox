@@ -324,6 +324,9 @@ def focus_window(hwnd) -> bool:
 def focus_dayz_window(title_substring: str = "DayZ"):
     """Enfoca la ventana del cliente DayZ; devuelve su HWND o None."""
     hwnd = find_dayz_window(title_substring)
+    if not hwnd and hasattr(ctypes, "windll"):
+        # Premortem: el cliente puede no pasar el filtro de titulo/visibilidad (S-cam #7: hwnd 0 en S1).
+        hwnd = _restore_dayz_window_by_process()
     if not hwnd:
         return None
     if not _is_window_foreground(hwnd):
@@ -518,6 +521,87 @@ def _visible_window_titles(limit: int = 20) -> str:
     return "; ".join(out[:limit]) or "(ninguna)"
 
 
+def _window_info(hwnd) -> dict:
+    """Titulo, clase, pid, rectangulo y estado de una ventana (diagnostico de captura)."""
+    user32 = ctypes.windll.user32
+    n = user32.GetWindowTextLengthW(hwnd)
+    buf = ctypes.create_unicode_buffer(max(n, 0) + 1)
+    user32.GetWindowTextW(hwnd, buf, n + 1)
+    cls = ctypes.create_unicode_buffer(256)
+    user32.GetClassNameW(hwnd, cls, 256)
+    pid = wintypes.DWORD(0)
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    rect = wintypes.RECT()
+    user32.GetWindowRect(hwnd, ctypes.byref(rect))
+    try:
+        hung = bool(user32.IsHungAppWindow(hwnd))
+    except OSError:
+        hung = None
+    return {
+        "hwnd": int(hwnd),
+        "title": buf.value,
+        "class": cls.value,
+        "pid": int(pid.value),
+        "rect": [int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)],
+        "visible": bool(user32.IsWindowVisible(hwnd)),
+        "iconic": bool(user32.IsIconic(hwnd)),
+        "hung": hung,
+    }
+
+
+def _ensure_window_on_top(hwnd, out_path):
+    """Garantiza que el centro del cliente de hwnd muestra a hwnd (no otra ventana encima).
+
+    Premortem Neon+Opus: una ventana ajena (consola, overlay, fantasma blanco 'DayZ') encima
+    del cliente hace que BitBlt de pantalla capture esa ventana (S-cam #7: 21 BMP identicos,
+    blancos). Si WindowFromPoint no devuelve el raiz hwnd, se restaura/pone TOPMOST y se
+    reintenta; cada intento queda en capture_diag.jsonl junto al BMP.
+    """
+    if not hasattr(ctypes, "windll") or not hwnd:
+        return hwnd
+    user32 = ctypes.windll.user32
+    diag_path = os.path.join(os.path.dirname(str(out_path)) or ".", "capture_diag.jsonl")
+    for attempt in range(6):
+        try:
+            rect = wintypes.RECT()
+            if not user32.GetClientRect(hwnd, ctypes.byref(rect)):
+                break
+            pt = wintypes.POINT(int(rect.right // 2), int(rect.bottom // 2))
+            user32.ClientToScreen(hwnd, ctypes.byref(pt))
+            top = int(user32.GetAncestor(user32.WindowFromPoint(pt), 2))  # GA_ROOT
+            ok = top == int(hwnd)
+            try:
+                with open(diag_path, "a", encoding="utf-8") as fh:
+                    fh.write(
+                        json.dumps(
+                            {
+                                "file": os.path.basename(str(out_path)),
+                                "attempt": attempt,
+                                "on_top": ok,
+                                "client": _window_info(hwnd),
+                                "top": _window_info(top) if top else None,
+                                "process_windows": _dayz_process_windows() if not ok else None,
+                            },
+                            sort_keys=True,
+                        )
+                        + "\n"
+                    )
+            except OSError:
+                pass
+            if ok:
+                return hwnd
+            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+            user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040)  # TOPMOST, NOMOVE|NOSIZE|SHOWWINDOW
+            focus_window(hwnd)
+            time.sleep(0.7)
+            better = _restore_dayz_window_by_process()
+            if better and attempt >= 2:
+                hwnd = better
+        except OSError:
+            break
+    return hwnd
+
+
 def capture_window(hwnd, out_path) -> tuple[int, int]:
     """Captura el cliente de hwnd y guarda BMP 24-bit.
 
@@ -545,6 +629,7 @@ def capture_window(hwnd, out_path) -> tuple[int, int]:
         )
     user32 = ctypes.windll.user32
     focus_window(hwnd)
+    hwnd = _ensure_window_on_top(hwnd, out_path)
 
     rect = wintypes.RECT()
     if not user32.GetClientRect(hwnd, ctypes.byref(rect)):
@@ -1697,9 +1782,9 @@ def _poll_until_dtsum(ctx: f03_common.PartContext, job_id: str, target_ms: float
 def _poll_capture_bracket(
     ctx: f03_common.PartContext,
     job_id: str,
-    mid_lo_ms: float = 1880.0,
-    mid_hi_ms: float = 2120.0,
-    span_max_ms: float = 245.0,
+    mid_lo_ms: float = 1852.0,
+    mid_hi_ms: float = 2148.0,
+    span_max_ms: float = 249.5,
     timeout_s: float = 12.0,
     reader=None,
 ):
@@ -1739,10 +1824,9 @@ def _poll_capture_bracket(
                     return prev, cur
                 if cur_dt > mid_hi_ms:
                     return last_pair
-            elif cur_dt is None:
+            elif prev_dt is not None and cur_dt is None:
                 return last_pair
         prev, prev_dt = cur, cur_dt
-        time.sleep(0.005)
     if last_pair is None:
         out = reader()
         return out, out

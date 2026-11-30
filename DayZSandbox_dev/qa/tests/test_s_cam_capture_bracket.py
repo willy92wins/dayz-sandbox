@@ -35,6 +35,12 @@ class CaptureBracketTests(unittest.TestCase):
             pre, post = s_cam_run._poll_capture_bracket(None, "J", reader=lambda: next(outs))
         self.assertEqual(post.payload["str"]["cam_job_state"], "done")
 
+    def test_accepts_span_249_and_waits_through_not_running_start(self):
+        outs = iter([_out(0, state="queued"), _out(1800), _out(2049)])
+        with mock.patch.object(s_cam_run.time, "sleep"):
+            pre, post = s_cam_run._poll_capture_bracket(None, "J", reader=lambda: next(outs))
+        self.assertEqual((pre.payload["num"]["cam_dtsum_ms"], post.payload["num"]["cam_dtsum_ms"]), (1800, 2049))
+
 
 if __name__ == "__main__":
     unittest.main()
