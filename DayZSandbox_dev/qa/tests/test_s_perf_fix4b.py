@@ -1708,3 +1708,94 @@ class EnforceNoLeadingOperatorTests(unittest.TestCase):
                         if s.startswith("||") or s.startswith("&&"):
                             bad.append("%s:%d" % (os.path.relpath(p, root), i))
         self.assertEqual(bad, [])
+
+
+class ActorObservePerActorTests(unittest.TestCase):
+    """Partida real S-perf 02:48: act_observe de area con 3-4 actores desborda las 14 filas (payload_overflow)."""
+
+    def _driver(self, n):
+        from qa import s_perf_run as r
+        calls = []
+
+        def fake_call(ctx, verb, strs=None, nums=None, **kw):
+            calls.append((verb, dict(nums or {})))
+            return types.SimpleNamespace(status="done", reason="", op_id="op%d" % len(calls), payload={})
+        drv = r._ActorDriver(object(), "inc2", n)
+        return r, drv, calls, fake_call
+
+    def test_up_to_two_actors_keep_single_area_observe(self):
+        r, drv, calls, fake = self._driver(2)
+        with mock.patch.object(r, "_actor_call", fake):
+            drv._observe_all()
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][1]["radius_m"], r.CLEAR_RADIUS_M)
+
+    def test_three_or_four_actors_are_observed_one_by_one_around_spawn(self):
+        from qa import s_perf_eval
+        for n in (3, 4):
+            r, drv, calls, fake = self._driver(n)
+            with mock.patch.object(r, "_actor_call", fake):
+                drv._observe_all()
+            self.assertEqual(len(calls), n)
+            for a, (verb, nums) in enumerate(calls):
+                ax, _y, az = s_perf_eval.spawn_pos_actor(a)
+                self.assertEqual((verb, nums["center_x_m"], nums["center_z_m"], nums["radius_m"]),
+                                 ("act_observe", ax, az, r.OBS_ACTOR_RADIUS_M))
+                self.assertLess(nums["radius_m"], 7.5)  # la rejilla es de 15 m
+
+    def test_first_failure_is_returned_and_stops(self):
+        from qa import s_perf_run as r
+        n = {"i": 0}
+
+        def fake_call(ctx, verb, strs=None, nums=None, **kw):
+            n["i"] += 1
+            st = "error" if n["i"] == 2 else "done"
+            return types.SimpleNamespace(status=st, reason="x", op_id="o%d" % n["i"], payload={})
+        drv = r._ActorDriver(object(), "inc2", 4)
+        with mock.patch.object(r, "_actor_call", fake_call):
+            out = drv._observe_all()
+        self.assertEqual((out.status, n["i"]), ("error", 2))
+
+
+class FinalCheckpointLeadTests(unittest.TestCase):
+    """Partida real S-perf 02:48: la ultima pagina del checkpoint 12 caia tras el terminal del job."""
+
+    def test_only_last_checkpoint_moves_earlier_and_gap_stays_valid(self):
+        from qa import s_perf_run as r, s_perf_eval as e
+        base = [100.0 + 5.0 * i for i in range(13)]
+        out = r._final_cp_lead(base)
+        self.assertEqual(out[:-1], base[:-1])
+        self.assertAlmostEqual(base[-1] - out[-1], r.FINAL_CP_LEAD_S)
+        gap_ms = (out[-1] - out[-2]) * 1000.0
+        self.assertGreaterEqual(gap_ms, e.CP_GAP_MIN_MS)
+        self.assertLessEqual(gap_ms, e.CP_GAP_MAX_MS)
+        self.assertGreaterEqual(out[-1] - out[-2], r.SNAP_MIN_GAP_S)
+
+    def test_short_lists_untouched(self):
+        from qa import s_perf_run as r
+        self.assertEqual(r._final_cp_lead([5.0]), [5.0])
+        self.assertEqual(r._final_cp_lead([]), [])
+
+
+class EnforceIntDivisionSpawnGridTests(unittest.TestCase):
+    """Partida real S-perf 02:48: en Enforce `/` entre int da float: z = 7525 + (i / 10) * 2.5 derivaba 0,25 m por objeto
+    (objeto 4 a 0,75 m de su spawn > 0,5 m) y el actor impar quedaba a 7,5 m en vez de 15 m. Se exige division exacta."""
+
+    def test_spawn_grid_divisions_use_exact_multiples(self):
+        p = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "probe", "DayZSandbox_QA",
+                         "scripts", "5_Mission", "DSBX_QA_X_Perf.c")
+        with open(p, encoding="utf-8") as fh:
+            src = fh.read()
+        self.assertEqual(re.findall(r"\(\s*[ia]\s*/\s*\d+\s*\)\s*\*", src), [])
+        for frag in ("((i - modI) / 10) * 2.5", "((i - modI) / 5) * 4.0", "((a - modI) / 2) * 15.0"):
+            self.assertIn(frag, src)
+
+    def test_exact_formula_matches_oracle_spawn_positions(self):
+        from qa import s_perf_eval as e
+        for i in range(40):
+            modI = i % 10
+            z = 7525.0 + float((i - modI) / 10) * 2.5
+            self.assertAlmostEqual(z, e.spawn_pos_object(i)[2])
+        for a in range(4):
+            modI = a % 2
+            self.assertAlmostEqual(7470.0 - float((a - modI) / 2) * 15.0, e.spawn_pos_actor(a)[2])

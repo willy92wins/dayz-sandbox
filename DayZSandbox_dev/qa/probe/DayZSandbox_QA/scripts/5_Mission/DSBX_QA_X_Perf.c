@@ -1760,7 +1760,7 @@ class DSBX_QA_X_Perf : DSBX_QA_Ext
 		{
 			modI = i % 10;
 			x = 7470.0 + modI * 2.5;
-			z = 7525.0 + (i / 10) * 2.5;
+			z = 7525.0 + ((i - modI) / 10) * 2.5;
 			y = g_Game.SurfaceY(x, z);
 			obj = SpawnRoot("SeaChest", x, y, z, FLAGS_OBJ, 1, 0, i);
 			if (!obj)
@@ -1775,7 +1775,7 @@ class DSBX_QA_X_Perf : DSBX_QA_Ext
 		{
 			modI = i % 5;
 			x = 7520.0 + modI * 4.0;
-			z = 7525.0 + (i / 5) * 4.0;
+			z = 7525.0 + ((i - modI) / 5) * 4.0;
 			y = g_Game.SurfaceY(x, z);
 			obj = SpawnRoot("ZmbM_CitizenASkinny_Blue", x, y, z, FLAGS_AI, 2, 3, i);
 			if (!obj)
@@ -1790,7 +1790,7 @@ class DSBX_QA_X_Perf : DSBX_QA_Ext
 		{
 			modI = i % 5;
 			x = 7465.0 + modI * 4.0;
-			z = 7460.0 + (i / 5) * 4.0;
+			z = 7460.0 + ((i - modI) / 5) * 4.0;
 			y = g_Game.SurfaceY(x, z);
 			obj = SpawnRoot("Animal_CapraHircus_Brown", x, y, z, FLAGS_AI, 3, 3, i);
 			if (!obj)
@@ -1805,7 +1805,7 @@ class DSBX_QA_X_Perf : DSBX_QA_Ext
 		{
 			modI = a % 2;
 			float ax = 7508.0 + modI * 15.0;
-			float az = 7470.0 - (a / 2) * 15.0;
+			float az = 7470.0 - ((a - modI) / 2) * 15.0;
 			float ay = g_Game.SurfaceY(ax, az);
 			string character = "SurvivorM_Mirek";
 			int role = 1;

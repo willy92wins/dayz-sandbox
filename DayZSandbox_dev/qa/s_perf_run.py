@@ -28,12 +28,15 @@ CP_COUNT = 13
 POLL_EVERY_MS = 1000.0
 # N12: warmup 30000 + duration 60000 + 30000 margen + 15000 harness = 135000.
 WINDOW_DEADLINE_MS = 135000.0
-SNAP_MIN_GAP_S = 4.2
+SNAP_MIN_GAP_S = 3.6
+FINAL_CP_LEAD_S = 1.2
 SNAP_PAGE_SIZE = 15
 
 CENTER_X = 7500.0
 CENTER_Z = 7500.0
 CLEAR_RADIUS_M = 65.0
+OBS_AREA_MAX_ACTORS = 2
+OBS_ACTOR_RADIUS_M = 4.0
 ROAM_RADIUS_M = 6.0
 DIRECTOR_X = 7500.0
 DIRECTOR_Z = 7495.0
@@ -332,6 +335,16 @@ def _snap_all(ctx, step_id, *, inject=0, fault=None, poll_cb=None):
     return {"outcomes": outcomes, "rows": rows, "last": outcomes[-1], "pages_n": pages_n}
 
 
+def _final_cp_lead(cp_times):
+    """El ultimo checkpoint cae justo en el fin de la ventana: el job_read intercalado entre sus paginas
+    (poll_cb) vio el terminal y la ultima pagina quedo fuera de la ventana (partida real 02:48: cp=12 paginas
+    [0, 1] de 3). Se adelanta FINAL_CP_LEAD_S y su snapshot no intercala lecturas del job."""
+    out = list(cp_times)
+    if len(out) > 1:
+        out[-1] = out[-1] - FINAL_CP_LEAD_S
+    return out
+
+
 def _free_job(ctx, job):
     out = f03_common.issue_one(ctx, "server", "job_free", wire.pack_payload({"job": job}))
     ctx.record_scenario({"check": "job_free", "job": job, "op_id": out.op_id,
@@ -424,17 +437,41 @@ class _ActorDriver:
         self.setup_ok = False
         self.failed = []
 
+    def _observe_all(self):
+        """Un act_observe de area (hasta OBS_AREA_MAX_ACTORS actores) o uno por actor.
+
+        La partida real de 46bd27a/79a6f57 dio payload_overflow: un actor lleva 5 prendas y la sonda
+        corta a 14 filas por lectura (cap de 3500 B), asi que 3-4 actores no caben en una sola.
+        Cada actor se lee en un circulo de OBS_ACTOR_RADIUS_M alrededor de su punto de aparicion (rejilla de
+        15 m: no entra ningun otro); el primer resultado no 'done' se devuelve para registrar el fallo.
+        """
+        if self.actors_n <= OBS_AREA_MAX_ACTORS:
+            return _actor_call(
+                self.ctx,
+                "act_observe",
+                nums={"center_x_m": CENTER_X, "center_z_m": CENTER_Z, "radius_m": CLEAR_RADIUS_M},
+            )
+        first = None
+        for a in range(self.actors_n):
+            ax, _ay, az = s_perf_eval.spawn_pos_actor(a)
+            out = _actor_call(
+                self.ctx,
+                "act_observe",
+                nums={"center_x_m": ax, "center_z_m": az, "radius_m": OBS_ACTOR_RADIUS_M},
+            )
+            if first is None:
+                first = out
+            if out.status != "done":
+                return out
+        return first
+
     def start(self):
         if self.actors_n <= 0:
             return
         # El banco ya creó y registró sus actores en perf_step_apply (m_Actor de la sonda).
         # act_scene_apply crearía un segundo juego con los mismos ids (foreign=actors_n) y
         # act_reset los borraría: aquí solo se certifica lo que ya existe.
-        observe = _actor_call(
-            self.ctx,
-            "act_observe",
-            nums={"center_x_m": CENTER_X, "center_z_m": CENTER_Z, "radius_m": CLEAR_RADIUS_M},
-        )
+        observe = self._observe_all()
         self.ctx.record_scenario({
             "check": "actor_setup",
             "observe_op_id": observe.op_id,
@@ -553,6 +590,7 @@ def _run_window(ctx, fixture, step_id, *, fault=None, expected_sig=None,
     cp_times = []
     if snapshots:
         cp_times = [t0 + float(warmup_ms) / 1000.0 + cp * SNAP_EVERY_MS / 1000.0 for cp in range(CP_COUNT)]
+        cp_times = _final_cp_lead(cp_times)
     cp_idx = 0
     last_snap_start = None
     terminal = None
@@ -603,7 +641,7 @@ def _run_window(ctx, fixture, step_id, *, fault=None, expected_sig=None,
                 time.sleep(0.03)
                 continue
             last_snap_start = now
-            _snap_all(ctx, step_id, poll_cb=_poll_if_due)
+            _snap_all(ctx, step_id, poll_cb=None if cp_idx == len(cp_times) - 1 else _poll_if_due)
             cp_idx += 1
             continue
 
