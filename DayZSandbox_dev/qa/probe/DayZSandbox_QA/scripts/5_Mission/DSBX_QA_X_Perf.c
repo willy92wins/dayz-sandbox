@@ -1002,9 +1002,13 @@ class DSBX_QA_X_Perf : DSBX_QA_Ext
 			{
 				continue;
 			}
-			bool knownForeign = (m_N4ForeignRef && IsEntityAlive(m_N4ForeignRef) && obj == m_N4ForeignRef)
-				|| (m_ForeignChest && IsEntityAlive(m_ForeignChest) && obj == m_ForeignChest)
-				|| (m_ForeignGarment && IsEntityAlive(m_ForeignGarment) && obj == m_ForeignGarment);
+			bool knownForeign = false;
+			if (m_N4ForeignRef && IsEntityAlive(m_N4ForeignRef) && obj == m_N4ForeignRef)
+				knownForeign = true;
+			if (m_ForeignChest && IsEntityAlive(m_ForeignChest) && obj == m_ForeignChest)
+				knownForeign = true;
+			if (m_ForeignGarment && IsEntityAlive(m_ForeignGarment) && obj == m_ForeignGarment)
+				knownForeign = true;
 			if (knownForeign)
 			{
 				if (!CensusSeen(seen, obj))

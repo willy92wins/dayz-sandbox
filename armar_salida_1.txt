@@ -1,0 +1,2 @@
+C:\Python314\python.exe: can't open file 'C:\\tmp\\dsbx-sp-sperf-fix4real\\armar_paquete_sperf.py': [Errno 2] No such file or directory
+rc=2

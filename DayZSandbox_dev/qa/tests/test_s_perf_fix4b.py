@@ -1689,3 +1689,22 @@ class N6FinalFloatTolerance(unittest.TestCase):
         from qa import s_perf_run as r
         for v in (1, 0.5, "1.0", "x", None):
             self.assertFalse(r._n6_final_has_no_own_entities(self._final(v)), v)
+
+
+class EnforceNoLeadingOperatorTests(unittest.TestCase):
+    """Compilacion real 02:28: Enforce Script da 'Syntax error' con `||`/`&&` al INICIO de linea (continuacion de expresion)."""
+
+    def test_probe_sources_have_no_line_leading_logical_operator(self):
+        root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "probe")
+        bad = []
+        for dp, _dn, fns in os.walk(root):
+            for fn in fns:
+                if not fn.endswith(".c"):
+                    continue
+                p = os.path.join(dp, fn)
+                with open(p, encoding="utf-8", errors="replace") as fh:
+                    for i, line in enumerate(fh, 1):
+                        s = line.lstrip()
+                        if s.startswith("||") or s.startswith("&&"):
+                            bad.append("%s:%d" % (os.path.relpath(p, root), i))
+        self.assertEqual(bad, [])
