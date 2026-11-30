@@ -175,6 +175,7 @@ class DSBX_QA_EmoReq : Managed
 	// limpieza no este completa y espera hasta CANCEL_RETRY_WAIT_MS antes de dar el job por no limpiado.
 	float m_CancelRetryMs;
 	float m_LastCancelRetry;
+	int m_CancelRetryN;
 	float m_FinishTimeoutMs;
 	float m_StepMs;
 	float m_PostWatchMs;
@@ -237,6 +238,7 @@ class DSBX_QA_EmoReq : Managed
 		m_StartTimeoutMs = 5000.0;
 		m_CancelRetryMs = 0.0;
 		m_LastCancelRetry = 0.0;
+		m_CancelRetryN = 0;
 		m_FinishTimeoutMs = 15000.0;
 		m_StepMs = 250.0;
 		m_PostWatchMs = 0.0;
@@ -3123,13 +3125,28 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 					if (now - lastTry >= req.m_CancelRetryMs && now - req.m_CancelReqTick < cancelWaitMs)
 					{
 						req.m_LastCancelRetry = now;
+						req.m_CancelRetryN = req.m_CancelRetryN + 1;
 						DSBX_QA_ActorRegistry.Get().SetEmote(req.m_Actor, 0);
 						if (req.m_Actor)
 						{
 							EmoteManager emRetry = req.m_Actor.GetEmoteManager();
 							if (emRetry && emRetry.m_Callback)
 							{
-								emRetry.m_Callback.Cancel();
+								// Cancel() ya lo hizo BeginCancel y el motor lo ignora a veces: se alternan los dos comandos
+								// que usa el propio EmoteManager para cerrar un gesto en bucle (END y INTERRUPT) y, de nuevo, Cancel().
+								int retryMode = req.m_CancelRetryN % 3;
+								if (retryMode == 1)
+								{
+									emRetry.EndCallbackCommand();
+								}
+								else if (retryMode == 2)
+								{
+									emRetry.InterruptCallbackCommand();
+								}
+								else
+								{
+									emRetry.m_Callback.Cancel();
+								}
 							}
 						}
 					}

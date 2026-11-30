@@ -71,7 +71,7 @@ EMOTE_SETTLE_S = 1.5
 ACTOR_EMOTE_NUMS = {
     "start_timeout_ms": 5000.0,
     "cancel_retry_ms": 400.0,  # la sonda reintenta Cancel() cada 400 ms hasta limpiar (<=3,5 s mas): el motor ignora a veces el cancel
-    "finish_timeout_ms": 6000.0,  # ciclos de ~7 s: el oraculo sellado exige >=1 completion por cuarto de 15 s (partida #9: 15 s dejaba cuartos sin completion)
+    "finish_timeout_ms": 5000.0,  # ciclos de ~7 s: el oraculo sellado exige >=1 completion por cuarto de 15 s (partida #9: 15 s dejaba cuartos sin completion)
     "sample_step_ms": 250.0,
 }
 
