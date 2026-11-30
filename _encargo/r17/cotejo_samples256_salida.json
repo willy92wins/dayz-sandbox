@@ -3,7 +3,7 @@
   "samples_sha256": "ebfd0d1ce90a53181f7360150d6b761d42d1e0ec978a7716a8d97568dfcdb4b9",
   "samples_sha256_ok": true,
   "fixture_path": "DayZSandbox_dev/qa/fixtures/s_mapa_puntos.json",
-  "fixture_sha256": "3ac36477aebb7add036e5022da681dd8778e59cafd069965b7d9f231c1860280",
+  "fixture_sha256": "4955ccd5197adc2a5ca3ae5373b565182d511bf147e12dbd3368e421987deca7",
   "sea_class_m": 1.0,
   "parches": {
     "C2": {

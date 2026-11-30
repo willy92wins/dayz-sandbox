@@ -3,7 +3,8 @@
     "accredited_ingame": false,
     "accredited_offline": true,
     "approved_execution_probe_stamps": [
-      "79754423544d7ab2"
+      "79754423544d7ab2",
+      "88d63c963d68af46"
     ],
     "certifying_capture_sha256": "65a9e6361360b06addb66cf62415f94d98aa5017147db2ae79955376976037c8",
     "certifying_evidence_relpath": "samples/s_mapa_certifying_capture.json",

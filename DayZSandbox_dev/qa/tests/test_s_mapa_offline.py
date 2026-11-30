@@ -8531,6 +8531,15 @@ class SMapaOracleOfflineTests(unittest.TestCase):
             self.assertEqual(int(v.get("exit_code") or 0), 2, v)
             self.assertIn("height_outside_float32", v.get("reasons") or [])
 
+    def test_r24_approved_execution_probe_stamps_exact(self) -> None:
+        # DEC Auditor 30-nov (opcion A): solo 79754423 y 88d63c96; f041c0ed (certificadora) no se ejecuta.
+        fx = json.loads((QA_DIR / "fixtures" / "s_mapa_puntos.json").read_text(encoding="utf-8"))
+        self.assertEqual(
+            fx["accreditation"]["approved_execution_probe_stamps"],
+            ["79754423544d7ab2", "88d63c963d68af46"],
+        )
+        self.assertEqual(fx["accreditation"]["certifying_probe_stamp"], "f041c0eddb6930af")
+
     def test_r24_m24a_stamp_outside_whitelist(self) -> None:
         fake = "abababababababab"
         with tempfile.TemporaryDirectory() as tmp:
