@@ -50,6 +50,13 @@ def _cps(wp_factor=1.0, comp_factor=1.0):
     return cps
 
 
+def _cps_with_comp(comp):
+    cps = _cps()
+    for i, cp in enumerate(cps):
+        cp["rows"][1]["emote_completions_n"] = float(comp[i])
+    return cps
+
+
 def _term_row(end, req_seq, **over):
     row = {
         "seq_n": req_seq, "req_seq_n": req_seq, "cb_inst_id": 5,
@@ -170,6 +177,69 @@ class TestEvalbTerminals(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             v2 = TB._eval_b(list(base), td, "noevidence")
         self.assertNotEqual(T._chk(v2, "PRF-02"), "pass", T._chk_detail(v2, "PRF-02"))
+
+    def test_t8_frontier_terminal_one_to_one(self):
+        bounds = [(0.0, 10000.0), (10000.0, 20000.0), (20000.0, 30000.0), (30000.0, 40000.0)]
+        # Un solo terminal en la frontera Q1/Q2 respalda como mucho UNA completion.
+        self.assertEqual(B._assign_terminals_1to1([1.0, 1.0, 0.0, 0.0], [10000.0], bounds),
+                         [1, 0, 0, 0])
+        # Control: dos terminales distintos -> los dos cuartos quedan respaldados.
+        self.assertEqual(B._assign_terminals_1to1([1.0, 1.0, 0.0, 0.0], [5000.0, 15000.0], bounds),
+                         [1, 1, 0, 0])
+        # Integracion: 4 completions (1/cuarto) y solo 3 terminales, uno de frontera Q1/Q2.
+        comp = [0, 0, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4]
+        mutant = [T0 + 15000.0, T0 + 35000.0, T0 + 50000.0]  # el 1o cae en la frontera Q1/Q2
+        viol, _ = B._cp_activity_violations(
+            "fixture", _spec(), _cps_with_comp(comp), T0, T_END, None,
+            terminals=mutant, roam_series=B._roam_dest_series(_honest_roam_ops()))
+        self.assertTrue(any("assignable 1:1" in v for v in viol), viol)
+        # Control verde: se anade un terminal exclusivo de Q2.
+        green = mutant + [T0 + 20000.0]
+        viol_g, _ = B._cp_activity_violations(
+            "fixture", _spec(), _cps_with_comp(comp), T0, T_END, None,
+            terminals=green, roam_series=B._roam_dest_series(_honest_roam_ops()))
+        self.assertEqual(viol_g, [], viol_g)
+
+    def test_t9_inc2_like_frontier(self):
+        bounds = [(0.0, 15000.0), (15000.0, 30000.0), (30000.0, 45000.0), (45000.0, 60000.0)]
+        six = [32000.0, 40000.0, 45000.0, 48000.0, 52000.0, 56000.0]
+        self.assertEqual(B._assign_terminals_1to1([0.0, 0.0, 3.0, 3.0], six, bounds),
+                         [0, 0, 3, 3])
+        five = [32000.0, 40000.0, 45000.0, 48000.0, 52000.0]
+        m = B._assign_terminals_1to1([0.0, 0.0, 3.0, 3.0], five, bounds)
+        self.assertEqual(m[2] + m[3], 5)  # un credito sin respaldo
+
+    def test_t10_exact_matching_beats_greedy(self):
+        bounds = [(0.0, 15000.0), (15000.0, 30000.0), (30000.0, 45000.0), (45000.0, 60000.0)]
+        # B=15000 elegible para Q1 y Q2; A=5000 solo Q1. Un voraz que diera B a Q1
+        # dejaria Q2 sin terminal; el maximo exacto reasigna A->Q1, B->Q2.
+        self.assertEqual(
+            B._assign_terminals_1to1([1.0, 1.0, 0.0, 0.0], [15000.0, 5000.0], bounds),
+            [1, 1, 0, 0])
+
+    def test_t11_roam_inconclusive(self):
+        # dj=3, ds=6, n_ent=1 -> tolerancia 3 >= dj: no concluyente, no pass.
+        series = B._roam_dest_series(_honest_roam_ops(dest_scale=0.5))
+        snap = {0: [(t, 0.5 * i) for i, t in enumerate(CP_TICKS)]}
+        viol, msg = B._roam_series_check("fixture", series, CP_TICKS, snap)
+        self.assertEqual(viol, [])
+        self.assertIsNotNone(msg)
+        self.assertIn("inconclusive", msg)
+        # Control verde: dj=15, ds=15, tolerancia 3 < dj -> ([], None).
+        series15 = {"j1": [(T0, 0.0, 0.0), (T_END, 15.0, 60.0)]}
+        snap15 = {0: [(t, 15.0 * i / 12.0) for i, t in enumerate(CP_TICKS)]}
+        self.assertEqual(B._roam_series_check("fixture", series15, CP_TICKS, snap15), ([], None))
+        # Control rojo: ds=30 >> dj+tol -> violacion, sin no-concluyente prioritario.
+        snap30 = {0: [(t, 30.0 * i / 12.0) for i, t in enumerate(CP_TICKS)]}
+        viol_r, msg_r = B._roam_series_check("fixture", series15, CP_TICKS, snap30)
+        self.assertTrue(any("duplicated legs" in v for v in viol_r), viol_r)
+        self.assertIsNone(msg_r)
+
+    def test_t12_roam_inconclusive_integration(self):
+        viol, unres = _activity(_cps(), _honest_term_ops(), _honest_roam_ops(dest_scale=0.5))
+        self.assertEqual(viol, [], viol)
+        self.assertIsInstance(unres, str)
+        self.assertIn("inconclusive", unres)
 
 
 if __name__ == "__main__":

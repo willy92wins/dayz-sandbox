@@ -1763,6 +1763,56 @@ def _cp_geometry_violations(spec: dict[str, int], cp_idx: int, cp: dict[str, Any
     return out
 
 
+def _assign_terminals_1to1(
+    credits: list[float],
+    terminals: list[float],
+    bounds: list[tuple[float, float]],
+) -> list[int]:
+    """Maximo emparejamiento bipartito 1:1 credito<->terminal, por cuarto.
+
+    Cada cuarto q exige ``ceil(credits[q] - 1e-9)`` slots (ninguno si
+    ``credits[q] <= 0``); un terminal ``t`` es elegible para q si cae en
+    ``[bounds[q][0] - TERMINAL_SLACK_MS, bounds[q][1] + TERMINAL_SLACK_MS]``.
+    Un terminal respalda como mucho UN slot de UN cuarto: eso evita que un
+    terminal de frontera respalde a la vez dos completions de cuartos
+    adyacentes. Kuhn (augmenting paths) da el maximo EXACTO; un voraz por
+    cuarto no lo daria. Devuelve ``matched[q]`` = slots del cuarto q
+    emparejados (0..slots[q]).
+    """
+    slots = [math.ceil(float(c) - 1e-9) if float(c) > 0 else 0 for c in credits]
+    n_q = len(credits)
+    ts = [float(t) for t in terminals]
+    slot_owner: list[int] = []
+    for q in range(n_q):
+        slot_owner.extend([q] * slots[q])
+    adj: list[list[int]] = [
+        [
+            i for i, t in enumerate(ts)
+            if bounds[q][0] - TERMINAL_SLACK_MS <= t <= bounds[q][1] + TERMINAL_SLACK_MS
+        ]
+        for q in slot_owner
+    ]
+    match_term = [-1] * len(ts)  # terminal index -> slot index
+
+    def _try(s: int, seen: list[bool]) -> bool:
+        for ti in adj[s]:
+            if seen[ti]:
+                continue
+            seen[ti] = True
+            if match_term[ti] == -1 or _try(match_term[ti], seen):
+                match_term[ti] = s
+                return True
+        return False
+
+    for s in range(len(slot_owner)):
+        _try(s, [False] * len(ts))
+    matched = [0] * n_q
+    for _ti, s in enumerate(match_term):
+        if s != -1:
+            matched[slot_owner[s]] += 1
+    return matched
+
+
 def _cp_activity_violations(
     step_id: str, spec: dict[str, int], cps: list[dict[str, Any]], t0: float, t_end: float,
     window_rows: list[dict[str, Any]] | None = None,
@@ -1778,6 +1828,7 @@ def _cp_activity_violations(
     unresolved = False
     _credit: list[float] = [0.0] * 4
     _snap_legs: dict[int, list[tuple[float, float]]] = {}
+    _roam_unres_msg: str | None = None
     span = t_end - t0
     bounds = [(t0 + span * j / 4.0, t0 + span * (j + 1) / 4.0) for j in range(4)]
     series: dict[int, list[tuple[float, dict[str, Any]]]] = {}
@@ -1975,17 +2026,26 @@ def _cp_activity_violations(
             if terminals is None:
                 out.append(f"step {step_id}: emote completions credited without OnFinish terminal evidence (no job_read terminals)")
             else:
+                _matched = _assign_terminals_1to1(_credit, terminals, bounds)
                 for _q in range(4):
-                    if _credit[_q] > 0:
-                        _tq = sum(1 for _t in terminals if bounds[_q][0] - TERMINAL_SLACK_MS <= _t <= bounds[_q][1] + TERMINAL_SLACK_MS)
-                        if _credit[_q] > _tq + 1e-9:
-                            out.append(f"step {step_id}: Q{_q + 1} emote completions credited={_credit[_q]:.1f} > real OnFinish terminals={_tq} (completion without engine terminal)")
+                    if _credit[_q] > 0 and _matched[_q] + 1e-9 < _credit[_q]:
+                        out.append(f"step {step_id}: Q{_q + 1} emote completions credited={_credit[_q]:.1f} > real OnFinish terminals={_matched[_q]} assignable 1:1 (completion without engine terminal)")
         if _snap_legs:
-            out.extend(_roam_series_violations(step_id, roam_series or {}, [cp["tick_ms"] for cp in cps], _snap_legs))
+            _roam_viol, _roam_msg = _roam_series_check(
+                step_id, roam_series or {}, [cp["tick_ms"] for cp in cps], _snap_legs
+            )
+            out.extend(_roam_viol)
+            if _roam_msg and not _roam_viol:
+                _roam_unres_msg = _roam_msg
     if unresolved and out_creature_missing:
         # The label must name the real cause (r7 point 7): a cadence loss
         # is not an emote-attribution ambiguity.
         return out, out_creature_missing[0]
+    if _roam_unres_msg and not out:
+        # Cruce ROAM no concluyente con la evidencia disponible: la tolerancia
+        # por actor tapa el delta, asi que no se puede descartar wp_legs
+        # duplicados. Es missing (nunca pass), pero una violacion roja manda.
+        return out, _roam_unres_msg
     return out, unresolved
 
 
@@ -2216,18 +2276,25 @@ def _roam_dest_upper_bound(points: list[tuple[float, float, float]], t0: float, 
     return max(0.0, _end - _base)
 
 
-def _roam_series_violations(
+def _roam_series_check(
     step_id: str,
     series: dict[str, list[tuple[float, float, float]]],
     cps_ticks: list[float],
     snap_legs_by_entity: dict[int, list[tuple[float, float]]],
-) -> list[str]:
-    """Cruce puro snapshot <-> filas ROAM (R1 tope fisico por fila, R2 delta en solape)."""
+) -> tuple[list[str], str | None]:
+    """Cruce puro snapshot <-> filas ROAM (R1 tope fisico por fila, R2 delta en solape).
+
+    El segundo elemento es el mensaje de cruce NO CONCLUYENTE (unresolved, nunca
+    pass) o ``None``. Si la tolerancia ``ROAM_SNAP_JOB_TOL_LEGS * n_ent`` tapa el
+    delta del job (``>= dj``), el cruce no puede descartar wp_legs duplicados:
+    resolverlo como pass seria dar por bueno lo que la evidencia no prueba. Las
+    violaciones rojas (R1/R2) tienen prioridad sobre el no concluyente.
+    """
     out: list[str] = []
     if not cps_ticks:
         if snap_legs_by_entity:
             out.append(f"step {step_id}: wp_legs credited without ROAM job rows")
-        return out
+        return out, None
     cp_first, cp_last = float(cps_ticks[0]), float(cps_ticks[-1])
     overlapped: dict[str, list[tuple[float, float, float]]] = {}
     for job, pts in (series or {}).items():
@@ -2243,12 +2310,12 @@ def _roam_series_violations(
                 )
     if not overlapped:
         out.append(f"step {step_id}: wp_legs credited without ROAM job rows")
-        return out
+        return out, None
     ta = max(cp_first, max(float(pts[0][0]) for pts in overlapped.values()))
     tb = min(cp_last, min(float(pts[-1][0]) for pts in overlapped.values()))
     if tb - ta < ROAM_OVERLAP_MIN_MS:
         out.append(f"step {step_id}: no overlap between ROAM job rows and snapshot checkpoints (cannot cross-check wp_legs)")
-        return out
+        return out, None
     dj = 0.0
     for pts in overlapped.values():
         _dp = [(float(t), float(d)) for t, d, _p in pts]
@@ -2261,7 +2328,24 @@ def _roam_series_violations(
     n_ent = len(snap_legs_by_entity or {})
     if ds > dj + ROAM_SNAP_JOB_TOL_LEGS * n_ent + 1e-9:
         out.append(f"step {step_id}: wp_legs delta {ds:.1f} > dest_reached from ROAM job rows {dj:.1f} (duplicated legs)")
-    return out
+        return out, None
+    if not out and ROAM_SNAP_JOB_TOL_LEGS * n_ent >= dj - 1e-9:
+        return out, (
+            f"step {step_id}: ROAM cross-check inconclusive: tolerance "
+            f"{ROAM_SNAP_JOB_TOL_LEGS * n_ent:g} >= job delta {dj:.1f} legs "
+            f"(cannot rule out duplicated wp_legs)"
+        )
+    return out, None
+
+
+def _roam_series_violations(
+    step_id: str,
+    series: dict[str, list[tuple[float, float, float]]],
+    cps_ticks: list[float],
+    snap_legs_by_entity: dict[int, list[tuple[float, float]]],
+) -> list[str]:
+    """Wrapper de compatibilidad: solo las violaciones de ``_roam_series_check``."""
+    return _roam_series_check(step_id, series, cps_ticks, snap_legs_by_entity)[0]
 
 
 def _emote_cycle_marks(ops: list[dict[str, Any]]) -> list[float]:
