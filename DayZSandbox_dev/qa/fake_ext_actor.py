@@ -303,7 +303,11 @@ def _probe_wakeup_info():
         if define >= 0 and "StartDefault()" in src[define:define + 1200]:
             info["definition"] = True
         start = src.find("override void SetEmote(")
-        end = src.find("override int PendingEmote(", start)
+        # S-perf anade `override bool WakeActor(` (wake roam_tick) entre SetEmote y PendingEmote: la region de
+        # SetEmote termina en el primero de los dos, o quitar el wake de setemote pasaria desapercibido.
+        ends = [e for e in (src.find("override bool WakeActor(", start),
+                            src.find("override int PendingEmote(", start)) if e > start]
+        end = min(ends) if ends else -1
         if start >= 0 and end > start and "DsbxWakeActor(" in src[start:end]:
             info["setemote"] = True
         start = src.find("override PlayerBase CreateActor(")
