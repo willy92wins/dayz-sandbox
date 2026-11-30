@@ -18,14 +18,16 @@ import test_s_perf_offline as T  # noqa: E402
 CYCLE_NCOL = ["seq_n", "req_tick_ms", "start_tick_ms", "cancel_req_tick_ms", "cleanup_tick_ms", "end_tick_ms"]
 
 
-def _mark_rec(cancel_ms, job="emo-job-1"):
-    row = {"seq_n": 66, "req_tick_ms": 0.0, "start_tick_ms": 0.0, "cancel_req_tick_ms": float(cancel_ms),
+def _mark_rec(cancel_ms, job="emo-job-1", resource="actor:a1", req=None, start=None):
+    row = {"seq_n": 66, "req_tick_ms": float(cancel_ms) - 15000.0 if req is None else req,
+           "start_tick_ms": float(cancel_ms) - 14800.0 if start is None else start,
+           "cancel_req_tick_ms": float(cancel_ms),
            "cleanup_tick_ms": float(cancel_ms) + 300.0, "end_tick_ms": float(cancel_ms) + 300.0}
     return T._bridge_record(
         verb="job_read", peer="server", status="done", reason="",
         req_payload=T._pack_payload(scalars_str={"job": job}, scalars_num={"page_n": 16}),
         res_payload=T._pack_payload(
-            scalars_str={"job": job, "state": "done", "reason": "", "resource": "actor:a1"},
+            scalars_str={"job": job, "state": "done", "reason": "", "resource": resource},
             scalars_num={"rows_total_n": 67, "pages_n": 17, "page_n": 16, "end_tick_ms": float(cancel_ms) + 300.0,
                          "onjobend_tick_ms": float(cancel_ms) + 300.0, "released_tick_ms": float(cancel_ms) + 300.0},
             num_cols=CYCLE_NCOL, row_dicts=[row]))
@@ -106,6 +108,45 @@ class TestPrf02CycleWindows(unittest.TestCase):
         self.assertEqual(s_perf_eval_b._excused_cycle_rows(rows[:2], [900.0, 950.0]), {0: 2, 1: 2})  # 2 marcas
         self.assertEqual(s_perf_eval_b._excused_cycle_rows(rows[:2], []), {})
 
+
+    def test_b12_mark_from_non_gesture_job_excuses_nothing(self):
+        rows = _rows({10: (0, 0), 11: (0, 0)})
+        recs = [T._preflight_done()] + T._step_segment("fixture", rows=rows)
+        recs += [_mark_rec(_tick(rows, 10) - 200.0, resource="server:perf")]
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_b(recs, td, "nongesture")
+        self.assertEqual(T._chk(v, "PRF-02"), "fail", T._chk_detail(v, "PRF-02"))
+
+    def test_b13_mark_without_req_start_chain_excuses_nothing(self):
+        rows = _rows({10: (0, 0), 11: (0, 0)})
+        recs = [T._preflight_done()] + T._step_segment("fixture", rows=rows)
+        recs += [_mark_rec(_tick(rows, 10) - 200.0, req=0.0, start=0.0)]
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_b(recs, td, "nochain")
+        self.assertEqual(T._chk(v, "PRF-02"), "fail", T._chk_detail(v, "PRF-02"))
+
+    def _other_fail(self, mutate, with_cycle):
+        rows = T._build_window_rows("fixture")
+        for r in rows[10:14]:
+            mutate(r)
+        marks = [_tick(rows, 10) - 200.0] if with_cycle else []
+        st, d, _v = _eval(s_perf_eval_b, rows, marks=marks)
+        return st, d
+
+    def test_b14_creature_snapshot_spawn_failures_with_or_without_cycle_still_fail(self):
+        def creature(r):
+            r["creatures_moved_step_n"] = 0
+        def census(r):
+            r["alive_roots_n"] = r["alive_roots_n"] + 1
+        def spawn(r):
+            r["alive_wardrobe_n"] = r["alive_wardrobe_n"] + 1
+        def roam(r):
+            r["roam_min_step_m"] = 0.0
+            r["roam_disp_step_m"] = 0.0
+        for name, fn in (("creature", creature), ("census", census), ("spawn", spawn), ("roam", roam)):
+            for wc in (False, True):
+                st, d = self._other_fail(fn, wc)
+                self.assertEqual(st, "fail", f"{name} cycle={wc}: {d}")
 
     def _inc2(self, mod, gaps, marks):
         rows = T._build_window_rows("inc2")

@@ -446,7 +446,10 @@ def _record_emote_cycle(ctx, job, out, actor_id):
         })
     except Exception as exc:  # la evidencia nunca debe romper el ciclo
         row["error"] = f"{type(exc).__name__}:{exc}"
-    ctx.record_scenario(row)
+    try:
+        ctx.record_scenario(row)
+    except Exception:  # idem: un fallo al escribir la fila no impide job_free (Sol H4)
+        pass
 
 
 def _job_state(out):

@@ -2089,12 +2089,22 @@ def _emote_cycle_marks(ops: list[dict[str, Any]]) -> list[float]:
         _p = _op.get("payload")
         if not isinstance(_p, dict):
             continue
+        # Solo trabajos de gesto (recurso actor:*) y filas con la cadena completa req <= start <= cancel (Sol H3):
+        # una marca suelta en otro job_read, o sin req/start de la sonda, no excusa nada.
+        if not str((_p.get("str") or {}).get("resource", "")).startswith("actor:"):
+            continue
+        _end = (_p.get("num") or {}).get("end_tick_ms")
         for _row in _p.get("rows") or []:
             if not isinstance(_row, dict):
                 continue
-            _c = _row.get("cancel_req_tick_ms")
-            if _is_finite_number(_c) and float(_c) > 0.0:
-                marks.add(float(_c))
+            _c, _rq, _st = _row.get("cancel_req_tick_ms"), _row.get("req_tick_ms"), _row.get("start_tick_ms")
+            if not all(_is_finite_number(_v) for _v in (_c, _rq, _st)):
+                continue
+            if not (0.0 < float(_rq) <= float(_st) <= float(_c)):
+                continue
+            if _is_finite_number(_end) and float(_end) > 0.0 and float(_end) < float(_c):
+                continue
+            marks.add(float(_c))
     return sorted(marks)
 
 
