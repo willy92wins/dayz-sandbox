@@ -18,12 +18,7 @@ class DSBX_QA_PerfEntity : Managed
 	float m_StepDispM;
 	int m_WpLegs;
 	int m_LastCorner;
-	float m_LegAnchorX;
-	float m_LegAnchorZ;
-	bool m_LegAnchorSet;
-	float m_LegPrevX;
-	float m_LegPrevZ;
-	bool m_LegPrevSet;
+	int m_LegDestSeen;
 	int m_EmoteActiveTicksN;
 	int m_EmoteCompletionsN;
 	bool m_EmoteWasActive;
@@ -49,12 +44,7 @@ class DSBX_QA_PerfEntity : Managed
 		m_StepDispM = 0.0;
 		m_WpLegs = 0;
 		m_LastCorner = -1;
-		m_LegAnchorX = 0.0;
-		m_LegAnchorZ = 0.0;
-		m_LegAnchorSet = false;
-		m_LegPrevX = 0.0;
-		m_LegPrevZ = 0.0;
-		m_LegPrevSet = false;
+		m_LegDestSeen = 0;
 		m_EmoteActiveTicksN = 0;
 		m_EmoteCompletionsN = 0;
 		m_EmoteWasActive = false;
@@ -74,7 +64,6 @@ class DSBX_QA_X_Perf : DSBX_QA_Ext
 	static const float CREATURE_SWAY_M = 1.5;
 	static const float CREATURE_PERIOD_S = 7.0;
 	static const float ROAM_RADIUS_M = 6.0;
-	static const float ROAM_LEG_MIN_M = 2.0;
 	static const int SNAP_PAGE_ROWS = 15;
 	static const int WINDOW_ROWS = 61;
 	static const float ROAM_MIN_STEP_M = 0.05;
@@ -1224,6 +1213,7 @@ class DSBX_QA_X_Perf : DSBX_QA_Ext
 		float dz;
 		float d;
 		float nowS = m_Probe.NowMs() / 1000.0;
+		DSBX_QA_X_Actor actorExtTick = ActorExt();
 		PinObjects();
 		int i = 0;
 		while (i < m_Entities.Count())
@@ -1261,29 +1251,19 @@ class DSBX_QA_X_Perf : DSBX_QA_Ext
 				rec.m_LastZ = pos[2];
 				if (rec.m_Role == 1)
 				{
-					if (!rec.m_LegAnchorSet)
+					// wp_legs_n = dest_reached de la ejecucion ROAM del actor (decision Auditor 30-nov (d)).
+					int destNow = -1;
+					if (actorExtTick)
 					{
-						rec.m_LegAnchorX = pos[0];
-						rec.m_LegAnchorZ = pos[2];
-						rec.m_LegAnchorSet = true;
+						destNow = actorExtTick.RoamDestReached(PlayerBase.Cast(rec.m_Ref));
 					}
-					float ldx = pos[0] - rec.m_LegAnchorX;
-					float ldz = pos[2] - rec.m_LegAnchorZ;
-					float lpx = pos[0] - rec.m_LegPrevX;
-					float lpz = pos[2] - rec.m_LegPrevZ;
-					bool farFromPrev = true;
-					if (rec.m_LegPrevSet)
+					if (destNow > rec.m_LegDestSeen)
 					{
-						farFromPrev = Math.Sqrt(lpx * lpx + lpz * lpz) >= ROAM_LEG_MIN_M;
+						rec.m_WpLegs = rec.m_WpLegs + (destNow - rec.m_LegDestSeen);
 					}
-					if (Math.Sqrt(ldx * ldx + ldz * ldz) >= ROAM_LEG_MIN_M && farFromPrev)
+					if (destNow >= 0)
 					{
-						rec.m_WpLegs = rec.m_WpLegs + 1;
-						rec.m_LegPrevX = rec.m_LegAnchorX;
-						rec.m_LegPrevZ = rec.m_LegAnchorZ;
-						rec.m_LegPrevSet = true;
-						rec.m_LegAnchorX = pos[0];
-						rec.m_LegAnchorZ = pos[2];
+						rec.m_LegDestSeen = destNow;
 					}
 				}
 				else if (rec.m_Role == 2)

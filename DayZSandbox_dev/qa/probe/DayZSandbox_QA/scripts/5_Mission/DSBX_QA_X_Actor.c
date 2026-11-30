@@ -518,6 +518,23 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 		return null;
 	}
 
+	// S-perf: llegadas a destino de ROAM (dest_reached: primera entrada a < DSBX_QA_ACT_ARRIVE_M del destino del anillo);
+	// -1 si el actor no tiene una ejecucion ROAM viva. Decision Auditor 30-nov (d): wp_legs_n sale de aqui.
+	int RoamDestReached(PlayerBase pb)
+	{
+		int b = 0;
+		while (b < m_BehRuns.Count())
+		{
+			DSBX_QA_BehRun run = m_BehRuns.Get(b);
+			if (run && run.m_Mode == "ROAM" && run.m_Rec && run.m_Rec.m_Ent == pb)
+			{
+				return run.m_DestReached;
+			}
+			b = b + 1;
+		}
+		return -1;
+	}
+
 	// S-perf: el banco crea sus actores por este único camino para que act_* y el censo vean
 	// exactamente los mismos objetos (sin duplicar el juego de act_scene_apply).
 	PlayerBase BenchActorCreate(string actorId, string character, float x, float z)
