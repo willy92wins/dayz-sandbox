@@ -61,6 +61,23 @@ class EmoteChainGapTests(unittest.TestCase):
         self.assertEqual(started, ["act_emote_run"])
         self.assertEqual(drv.emotes[0]["job"], "j2")
 
+    def test_no_poll_before_first_poll_delay_and_fast_after(self):
+        from qa import s_perf_run as r
+        self.assertGreaterEqual(r.EMOTE_FIRST_POLL_S, 1.5)
+        self.assertLessEqual(r.ACTOR_EMOTE_POLL_S, 0.2)
+        reads = []
+        running = types.SimpleNamespace(status="done", reason="", op_id="o", payload={"str": {"state": "running"}})
+        drv = r._ActorDriver(mock.MagicMock(), "inc1", 2)
+        now = r.time.monotonic()
+        drv.emotes = [{"actor_id": "a1", "job": "j1", "next_poll": now + r.EMOTE_FIRST_POLL_S, "next_start": now}]
+        with mock.patch.object(r, "_read_job", side_effect=lambda *a, **k: reads.append(1) or running):
+            drv.maintain(allow_new=True)
+            self.assertEqual(reads, [])
+            drv.emotes[0]["next_poll"] = 0.0
+            drv.maintain(allow_new=True)
+        self.assertEqual(len(reads), 1)
+        self.assertLess(drv.emotes[0]["next_poll"] - r.time.monotonic(), r.ACTOR_EMOTE_POLL_S + 0.05)
+
 
 if __name__ == "__main__":
     unittest.main()

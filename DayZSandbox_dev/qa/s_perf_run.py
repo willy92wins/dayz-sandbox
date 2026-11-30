@@ -54,7 +54,9 @@ TERMINAL_STATES = ("done", "stopped", "failed", "expired")
 ACTOR_ROAM_VIRTUAL_MS = 50000000.0
 ACTOR_ROAM_SAMPLE_MS = 20000.0
 ACTOR_ROAM_RADIUS_M = 6.0
-ACTOR_EMOTE_POLL_S = 0.40
+ACTOR_EMOTE_POLL_S = 0.15
+# El clap dura ~3 s: no se sondea el job antes de EMOTE_FIRST_POLL_S (libera el slot del peer) y despues cada 0,15 s.
+EMOTE_FIRST_POLL_S = 2.0
 EMOTE_SETTLE_S = 1.5
 ACTOR_EMOTE_NUMS = {
     "start_timeout_ms": 5000.0,
@@ -506,7 +508,7 @@ class _ActorDriver:
                 self.emotes.append({
                     "actor_id": aid,
                     "job": job,
-                    "next_poll": time.monotonic() + ACTOR_EMOTE_POLL_S,
+                    "next_poll": time.monotonic() + EMOTE_FIRST_POLL_S,
                     "next_start": time.monotonic(),
                 })
         if self.emotes:
@@ -536,7 +538,7 @@ class _ActorDriver:
                 job = str(out.payload.get("str", {}).get("job") or "") if out.status == "done" else ""
                 if job:
                     st["job"] = job
-                    st["next_poll"] = now + ACTOR_EMOTE_POLL_S
+                    st["next_poll"] = now + EMOTE_FIRST_POLL_S
                 else:
                     st["next_start"] = now + 0.1
 
