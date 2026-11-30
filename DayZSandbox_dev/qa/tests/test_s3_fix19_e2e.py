@@ -1,4 +1,5 @@
-"""fix19 (S3): runner offline S0,S1,S4,S5 rojo sin wakeup y verde con wakeup.
+"""fix20 (S3): runner offline S0,S1,S4,S5. Sin wake por tick la FSM vuelve a Dormant y congela el
+gesto (rojo nod:never_finished); con wake por tick los 8 gestos terminan (verde).
 
 Vive FUERA de test_s3_offline.py (fichero de oraculo congelado: debe coincidir
 byte a byte con el commit sellado del oraculo, check_oracle_files).
@@ -17,7 +18,7 @@ import m1_gate
 QA_DIR = Path(__file__).resolve().parents[1]
 
 class S3Fix19DormantE2ETests(unittest.TestCase):
-    """fix19 C: runner offline S0,S1,S4,S5 rojo sin wakeup y verde con wakeup."""
+    """fix20 C: runner offline S0,S1,S4,S5 rojo sin wake por tick y verde con wake por tick."""
 
     EXP = (QA_DIR / "probe" / "DayZSandbox_QA_Expansion" / "scripts" / "4_World"
            / "DSBX_QA_Exp_Backend.c")
@@ -60,34 +61,41 @@ class S3Fix19DormantE2ETests(unittest.TestCase):
                     vals.append(float(row["cb_inst_id"]))
         return max(vals) if vals else 0.0
 
-    def _no_wake_source(self, tmp):
+    def _no_tick_wake_source(self, tmp):
+        """Sonda con create+setemote pero SIN el wake por tick (la real de fix19 antes de fix20)."""
         text = self.EXP.read_text(encoding="utf-8")
         out = "\n".join(line for line in text.splitlines()
-                        if "ai.DsbxWakeActor(" not in line) + "\n"
-        path = Path(tmp) / "DSBX_QA_Exp_Backend_no_wake.c"
+                        if 'DsbxWakeActor("tick")' not in line) + "\n"
+        path = Path(tmp) / "DSBX_QA_Exp_Backend_no_tick_wake.c"
         path.write_text(out, encoding="utf-8")
         return path
 
-    def test_e2e_mini_without_wakeup_reproduces_nod_never_started_and_stop_no_enq(self):
+    def test_e2e_mini_without_tick_wake_reproduces_nod_never_finished(self):
+        # fix20: create/setemote despiertan una vez, pero sin wake por tick la FSM vuelve a Dormant
+        # ~550 ms despues y OnEntry (DisableSimulation) congela el nod a medias: nunca OnFinish normal.
         with tempfile.TemporaryDirectory() as tmp:
             rc, verdict, evidence = self._run_mini(
-                tmp, exp_backend=self._no_wake_source(tmp), dormant_ms=0)
+                tmp, exp_backend=self._no_tick_wake_source(tmp), dormant_ms=550)
             self.assertEqual(rc, 1, verdict)
             self.assertEqual(verdict["verdict"], "FALLA", verdict)
             checks = self._checks(verdict)
             self.assertEqual(checks["S3-04"]["status"], "fail", checks["S3-04"])
-            self.assertEqual(checks["S3-04"]["detail"], "nod:never_started", checks["S3-04"])
+            self.assertEqual(checks["S3-04"]["detail"], "nod:never_finished", checks["S3-04"])
+            # cancel_after_start si engancha el gesto (setemote wake) y encola su stop.
+            # Sin wake por tick el fake queda dormido y puede faltar muestreo: pass o
+            # missing (nunca fail) para S3-08/09; lo que muerde aqui es S3-04.
             for cid in ("S3-08", "S3-09"):
-                self.assertEqual(checks[cid]["status"], "missing", checks[cid])
-                self.assertEqual(checks[cid]["detail"], "cancel_after_start:stop_no_enq",
-                                 checks[cid])
+                self.assertIn(checks[cid]["status"], ("pass", "missing"), checks[cid])
             cancel = [r for r in self._scenario(evidence)
                       if r.get("kind") == "cancel_after_start"]
             self.assertTrue(cancel, "sin filas cancel_after_start")
             for row in cancel:
-                self.assertNotIn("stop_op_id", row, row)
+                self.assertIn("stop_op_id", row, row)
 
     def test_e2e_mini_with_wakeup_passes_and_cancel_after_start_enqueues_stop(self):
+        # fix20: el wake por tick (CurrentWaypoint -> DsbxWakeActor("tick")) mantiene despierto al
+        # actor mientras el gesto vive; los 8 gestos de S3-04 terminan y S3-07/08/09 pasan.
+        self.assertIn('DsbxWakeActor("tick")', self.EXP.read_text(encoding="utf-8"))
         with tempfile.TemporaryDirectory() as tmp:
             rc, verdict, evidence = self._run_mini(
                 tmp, exp_backend=self.EXP, dormant_ms=550)

@@ -100,6 +100,10 @@ CANPLAY_DIAG_MS = 1000.0
 STICKY_KEYS = frozenset({"clap", "move", "down", "come", "tauntthink"})
 FINITE_KEYS = frozenset({"nod", "shake", "shrug"})
 FINITE_FINISH_MS = 4000.0
+# Mini-sonda S3 (29-nov): con la FSM dormida a mitad el gesto queda congelado y no llega a su
+# OnFinish normal. nod/shrug/move/come duran mas que el letargo; shake/clap/down/tauntthink
+# terminan antes de que el Guard() de Dormant vuelva a dar SUCCESS (mini_server_diag.txt).
+DORMANT_FREEZE_KEYS = frozenset({"nod", "shrug", "move", "come"})
 
 
 def _dormant_sleep_ms():
@@ -240,12 +244,15 @@ def _probe_end_additive_has_finish():
 
 
 def _probe_wakeup_info():
-    """Lee la sonda real para saber si DsbxWakeActor existe y si SetEmote lo llama.
+    """Lee la sonda real para saber si DsbxWakeActor existe y quien lo llama.
 
-    El fake no usa un flag por defecto: sin wakeup en SetEmote (o sin ``StartDefault()`` en
-    la definicion) el actor se duerme a los ~550 ms y su FSM deja de consumir exp_pending_id.
+    El fake no usa un flag por defecto. ``create``/``setemote`` despiertan una vez, pero sin
+    jugadores la FSM vuelve a Dormant ~550 ms despues: si no hay un wake por tick (``tick``)
+    el actor se duerme a mitad de gesto y OnFinish normal nunca llega. ``tick`` se lee del
+    override de ``CurrentWaypoint``, que es la bomba que pide cada tick DSBX_QA_X_Actor.OnTick.
     """
-    info = {"ok": False, "reason": "", "definition": False, "setemote": False, "create": False}
+    info = {"ok": False, "reason": "", "definition": False, "setemote": False, "create": False,
+            "tick": False}
     sources = [
         _probe_read("DSBX_QA_EXP_BACKEND", Path("probe") / "DayZSandbox_QA_Expansion" / "scripts"
                     / "4_World" / "DSBX_QA_Exp_Backend.c"),
@@ -269,6 +276,10 @@ def _probe_wakeup_info():
         end = src.find("override void ReleaseActor(", start)
         if start >= 0 and end > start and "DsbxWakeActor(" in src[start:end]:
             info["create"] = True
+        start = src.find("override vector CurrentWaypoint(")
+        end = src.find("override bool TargetPositionIsFinal(", start)
+        if start >= 0 and end > start and 'DsbxWakeActor("tick")' in src[start:end]:
+            info["tick"] = True
     info["ok"] = bool(info["definition"] and info["setemote"])
     if not info["ok"]:
         info["reason"] = "missing_wakeup" if info["definition"] or info["setemote"] else "no_wakeup"
@@ -529,6 +540,9 @@ class Req:
         # require_combat: como la sonda (TickWaitCombat) la peticion solo sale cuando el combate vigente esta acreditado
         # (FSM de combate activo); hasta entonces req_tick_ms = 0 (partida da90e8c: FSM ~0.8 s tras AddTarget).
         self.req_tick = 0.0 if case == "require_combat" else now
+        if self.req_tick > 0.0 and ext.wakeup.get("setemote"):
+            # IssueRequest -> SetEmote: el backend despierta la FSM una vez (DsbxWakeActor("setemote")).
+            ext.note_wake(self.actor_id, now)
         self.start_tick = 0.0
         self.cancel_tick = 0.0
         self.end_tick = 0.0
@@ -588,6 +602,21 @@ class Req:
         if self.ext.cmd_mod(self.actor_id):
             return False
         return True
+
+    def frozen(self, now):
+        """Gesto ligado que la FSM dormida deja de simular: no avanza a su OnFinish normal.
+
+        Solo nod/shrug/move/come duran mas que el letargo (~550 ms tras el wake); el resto
+        termina antes (DORMANT_FREEZE_KEYS). Una cancelacion pedida no se congela: el stop del
+        runner sigue cerrando por Cancel() (mini: nod move/shrug/come solo cerraron con el stop).
+        """
+        if self.key not in DORMANT_FREEZE_KEYS:
+            return False
+        if self.cancel_requested:
+            return False
+        if not (self.cb_present or self.playing):
+            return False
+        return self.ext.is_dormant(self.actor_id, now)
 
     def row(self, kind, now):
         self.row_seq += 1
@@ -716,6 +745,8 @@ class Req:
             elapsed = (now - ext.combat_t0) / 1000.0 if ext.combat else 0.0
             if ext.combat_cols(self.actor_id, elapsed, now)["fighting"] == 1.0:
                 self.req_tick = now
+                if ext.wakeup.get("setemote"):
+                    ext.note_wake(self.actor_id, now)
                 self.emit("event", now)
         if self.wait_clear:
             stuck = ext.leftover_never_clears and (now - self.t_req) < WAIT_CLEAR_MS
@@ -756,6 +787,8 @@ class Req:
             self.wait_inv = False
             if self.case != "require_combat":
                 self.req_tick = now
+                if ext.wakeup.get("setemote"):
+                    ext.note_wake(self.actor_id, now)
                 self.start_due = now + EMOTE_START_DELAY_MS
                 self.emit("event", now)
             return
@@ -808,7 +841,13 @@ class Req:
             self.late_due = None
             self.bind_callback(now)
             self.finish_due = now + EMOTE_PLAY_MS
-        if self.sticky_due is not None and now >= self.sticky_due and self.on_finish == 0:
+        # Mini-sonda: sin wake por tick la FSM vuelve a Dormant a mitad del gesto y no avanza a su
+        # OnFinish normal; la sonda lo retira en finish_timeout y lo cierra en la quietud (dormant_retired).
+        frozen = self.frozen(now)
+        if frozen:
+            self.dormant_retired = True
+        if (self.sticky_due is not None and now >= self.sticky_due and self.on_finish == 0
+                and not frozen):
             age = now - self.start_tick
             if age <= STICKY_UNTIL_MS:
                 ext.sticky_logs.append(
@@ -839,7 +878,7 @@ class Req:
                         self.done_at = now + 100.0
             else:
                 self.sticky_due = None
-        if (self.stuck_move_timeout_due is not None and self.on_finish == 0
+        if (self.stuck_move_timeout_due is not None and self.on_finish == 0 and not frozen
                 and not self.cancel_requested and now >= self.stuck_move_timeout_due):
             self.stuck_move_timeout_due = None
             self.state = "agotado"
@@ -847,7 +886,7 @@ class Req:
             self.canceled_label = "cancelado"
             self.on_finish_canceled(now)
             self.done_at = now + 100.0
-        if self.finite_due is not None and now >= self.finite_due and self.on_finish == 0:
+        if self.finite_due is not None and now >= self.finite_due and self.on_finish == 0 and not frozen:
             age = now - self.start_tick
             if age >= FINITE_FINISH_MS and age <= STICKY_UNTIL_MS:
                 ext.finite_logs.append(
@@ -859,7 +898,7 @@ class Req:
                     self.done_at = now + 100.0
             else:
                 self.finite_due = None
-        if self.finish_due is not None and now >= self.finish_due:
+        if self.finish_due is not None and now >= self.finish_due and not frozen:
             self.finish_due = None
             if self.cancel_requested:
                 self.playing = 0
@@ -868,6 +907,14 @@ class Req:
             else:
                 self.finish_normal(now)
                 self.done_at = now + 100.0
+        if (frozen and self.start_tick > 0.0 and self.on_finish == 0
+                and not self.cancel_requested
+                and now - self.start_tick >= self.finish_timeout):
+            # TickActive (DSBX_QA_X_Actor.c): sin OnFinish en finish_timeout la sonda pide cancelacion
+            # (agotado); en la partida real el stop de los 15 s cierra con pCanceled=1.
+            self.state = "agotado"
+            self.emit("event", now)
+            self.cancel(now, "timeout")
         if self.start_tick <= 0.0 and self.req_tick > 0.0 and not self.cancel_requested and self.can_play() == 0:
             if self.last_canplay_diag <= 0.0 or now - self.last_canplay_diag >= CANPLAY_DIAG_MS:
                 proc = 1 if ext.inv_busy(self.actor_id) else 0
@@ -979,6 +1026,7 @@ class ActorFakeExt(FakeExt):
         self.p13_move_end_finish_stuck = self.end_additive_mode != "end"
         self.wakeup = _probe_wakeup_info()
         self.wakeup_ok = bool(self.wakeup["ok"])
+        self.tick_wake = bool(self.wakeup.get("tick"))
         self.dormant_logs = []
         self.graph_poisoned = set()
 
@@ -1020,26 +1068,35 @@ class ActorFakeExt(FakeExt):
         return self.peer.local_ms()
 
     def is_dormant(self, aid, now):
-        """FSM dormida: sin waypoints, sin jugadores y sin wakeup en la sonda.
+        """FSM dormida: sin waypoints y sin wake reciente.
 
         eAIState_Dormant.Guard() solo deja dormir al actor quieto y sin waypoints
-        (eaistate_dormant.c:50-83); OnEntry hace DisableSimulation(true) (:8-12). Con
-        DsbxWakeActor en cada SetEmote la FSM vuelve a Idle y consume exp_pending_id.
-
-        ``DSBX_QA_DORMANT_MS`` solo ajusta el retardo (por defecto 550 ms). El e2e
-        offline lo baja a 0 para reproducir la dormancia ya consumada de la mini-sonda:
-        el runner termina S1 y entra en S4 en menos de 550 ms de reloj real, mientras
-        que en la partida real pasaron ~43 ms desde el letargo hasta el primer gesto.
-        No es un flag de wakeup: ``wakeup_ok`` sigue leyendose de la sonda.
+        (eaistate_dormant.c:27-86); OnEntry hace DisableSimulation(true) (:8). Cada wake
+        (create/setemote/tick) reinicia el reloj: sin jugadores vuelve a dormir a los
+        ``DSBX_QA_DORMANT_MS`` (550 ms). El wake por tick de la sonda, si existe, lo mantiene
+        despierto mientras el gesto sigue vivo; sin el, el gesto se congela a mitad.
         """
-        if self.wakeup_ok:
-            return False
         a = self.actors.get(aid)
         if a is None:
             return False
         if a.get("waypoints"):
             return False
-        return (now - a.get("born", now)) >= _dormant_sleep_ms()
+        last = a.get("last_wake", a.get("born", now))
+        return (now - last) >= _dormant_sleep_ms()
+
+    def note_wake(self, aid, now):
+        a = self.actors.get(aid)
+        if a is not None:
+            a["last_wake"] = now
+
+    def _req_keeps_awake(self, req):
+        """Peticion con gesto pendiente/en curso: el tick wake la mantiene despierta."""
+        if req.on_finish == 1 or req.cancel_requested:
+            return False
+        for jid in (req.job, req.post_job):
+            if jid is not None and self.jobs.get_state(jid) == "running":
+                return True
+        return False
 
     def hands_item(self, aid):
         a = self.actors.get(aid)
@@ -1316,9 +1373,10 @@ class ActorFakeExt(FakeExt):
         fail_slot = strs.get("fail_slot", "")
         seed = float(nums.get("seed_pre_gear_b", 0.0)) == 1.0
         for aid, char, row, items in parsed:
+            born = self._now()
             a = {"x": float(row.get("x_m", 0.0)), "z": float(row.get("z_m", 0.0)), "real_class": "eAI_" + char,
                  "items": list(DEFAULT_GEAR), "hands": None, "cmd_mod": 0,
-                 "born": self._now(), "waypoints": 0}
+                 "born": born, "last_wake": born, "waypoints": 0}
             if seed:
                 if self.attach_ex(a, "Armband", "Armband_Red") or self.attach_world(a, "Armband", "Armband_Red"):
                     seeded += 1
@@ -1557,6 +1615,11 @@ class ActorFakeExt(FakeExt):
         now = self._now()
         dt_ms = float(timeslice_s) * 1000.0
         self._advance_hands_clear()
+        if self.tick_wake:
+            # Bomba de despertar por tick: el actor de cada gesto vivo no vuelve a Dormant.
+            for wk in self.reqs.values():
+                if self._req_keeps_awake(wk):
+                    self.note_wake(wk.actor_id, now)
         for jid in list(self.behs):
             beh = self.behs[jid]
             if self.jobs.get_state(jid) != "running":

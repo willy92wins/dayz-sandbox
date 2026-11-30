@@ -1760,3 +1760,87 @@ class TestS3Fix19EndFailClosed(unittest.TestCase):
             self.assertFalse(s3_eval._started_b(row) and row["on_finish_called_b"] == 1.0
                              and row["raw_p_canceled_b"] == 0.0, row)
             self.assertNotEqual(row["emote_state"], "terminado", row)
+
+
+class TestS3Fix20DormantTickWake(unittest.TestCase):
+    """fix20: create/setemote NO bastan; sin wake por tick la FSM vuelve a Dormant y congela el gesto."""
+
+    EXP = (QA_DIR / "probe" / "DayZSandbox_QA_Expansion" / "scripts" / "4_World"
+           / "DSBX_QA_Exp_Backend.c")
+
+    def _no_tick_wake(self):
+        return _mutated_copy(
+            self.EXP,
+            lambda s: "\n".join(line for line in s.splitlines()
+                                if 'DsbxWakeActor("tick")' not in line) + "\n")
+
+    def _start_nod(self, ext):
+        nums = {"start_timeout_ms": 5000.0, "finish_timeout_ms": 15000.0, "sample_step_ms": 250.0}
+        packed = _pack({"actor_id": "actor_1", "emote_key": "nod", "test_case": "normal"}, nums)
+        st, rs, _pl = ext.on_start_op(
+            {"verb": "act_emote_run", "op_id": "nod-tick-wake", "qa_fault": None},
+            wire.unpack_payload(packed), packed)
+        self.assertEqual((st, rs), ("done", ""))
+        return ext.actor_reqs["actor_1"]
+
+    def _row(self, req):
+        nums, svals = req.row("event", req.ext.peer.now)
+        row = dict(zip(fake_ext_actor.E_NCOLS, nums))
+        row.update(zip(fake_ext_actor.E_SCOLS, svals))
+        return row
+
+    def test_c_current_waypoint_is_the_per_tick_wake_pump(self):
+        exp = self.EXP.read_text(encoding="utf-8")
+        body = exp[exp.find("override vector CurrentWaypoint("):
+                   exp.find("override bool TargetPositionIsFinal(")]
+        self.assertIn('DsbxWakeActor("tick")', body, "falta el wake por tick en CurrentWaypoint")
+        xsrc = X_ACTOR.read_text(encoding="utf-8")
+        helper = xsrc[xsrc.find("void KeepEmoteActorAwake("):xsrc.find("override void OnTick(")]
+        self.assertIn("CurrentWaypoint(req.m_Actor)", helper)
+        tick = xsrc[xsrc.find("override void OnTick("):xsrc.find("void SafetyCleanup(")]
+        self.assertIn("KeepEmoteActorAwake(req)", tick)
+        self.assertLess(tick.find("KeepEmoteActorAwake(req)"), tick.find("TickEmote(req, timeslice)"))
+
+    def test_real_probe_declares_tick_wake(self):
+        ext = _ext_with_actors()
+        self.assertTrue(ext.tick_wake, ext.wakeup)
+        self.assertTrue(ext.wakeup["tick"], ext.wakeup)
+        self.assertTrue(ext.wakeup["setemote"], ext.wakeup)
+
+    def test_mutation_without_tick_wake_freezes_nod_until_finish_timeout(self):
+        with _Env(DSBX_QA_EXP_BACKEND=str(self._no_tick_wake())):
+            ext = _ext_with_actors()
+            self.assertFalse(ext.tick_wake, ext.wakeup)
+            self.assertTrue(ext.wakeup["setemote"], ext.wakeup)
+            req = self._start_nod(ext)
+            ext.peer.now = req.t_req + fake_ext_actor.EMOTE_START_DELAY_MS + 1.0
+            ext.on_tick(0.05)
+            self.assertGreater(req.start_tick, 0.0)
+            # >550 ms desde el wake de SetEmote: Dormant a mitad del nod (OnEntry DisableSimulation).
+            ext.peer.now = req.start_tick + 700.0
+            ext.on_tick(0.05)
+            self.assertTrue(req.cb_present)
+            self.assertEqual(req.on_finish, 0)
+            ext.peer.now = req.start_tick + req.finish_timeout - 1.0
+            ext.on_tick(0.05)
+            self.assertEqual(req.on_finish, 0, "congelado: no debe llegar al OnFinish normal")
+            row = self._row(req)
+            self.assertEqual(row["on_finish_called_b"], 0.0, row)
+            self.assertNotEqual(row["emote_state"], "terminado", row)
+            ext.peer.now = req.start_tick + req.finish_timeout + 1.0
+            ext.on_tick(0.05)
+            self.assertGreater(req.cancel_tick, 0.0)
+            self.assertNotEqual(req.state, "terminado")
+
+    def test_with_tick_wake_nod_finishes_normally(self):
+        ext = _ext_with_actors()
+        self.assertTrue(ext.tick_wake, ext.wakeup)
+        req = self._start_nod(ext)
+        ext.peer.now = req.t_req + fake_ext_actor.EMOTE_START_DELAY_MS + 1.0
+        ext.on_tick(0.05)
+        self.assertGreater(req.start_tick, 0.0)
+        ext.peer.now = req.start_tick + fake_ext_actor.EMOTE_PLAY_MS + 1.0
+        ext.on_tick(0.05)
+        self.assertEqual(req.on_finish, 1)
+        self.assertEqual(req.cause, "cb_normal")
+        self.assertEqual(req.state, "terminado")
