@@ -3,7 +3,7 @@
   "samples_sha256": "ebfd0d1ce90a53181f7360150d6b761d42d1e0ec978a7716a8d97568dfcdb4b9",
   "samples_sha256_ok": true,
   "fixture_path": "DayZSandbox_dev/qa/fixtures/s_mapa_puntos.json",
-  "fixture_sha256": "8290783a7b3b021100b6fb452bcbdc749d266db5019dcf935d8f3c6113fd8a02",
+  "fixture_sha256": "3ac36477aebb7add036e5022da681dd8778e59cafd069965b7d9f231c1860280",
   "sea_class_m": 1.0,
   "parches": {
     "C2": {
@@ -51,5 +51,5 @@
     "y_min_m": -11.17496109008789
   },
   "luma_range_ok": true,
-  "salida_sha256": "ec2eeb448ffd8dbf47fce50b87b81be0c1bdc7fc0a430583bb56ca7547e71265"
+  "salida_sha256": "a56a78ee64f3e82eddbda335b54a6d6f8fd1a9cd54e53fadb82919646a4b3a97"
 }

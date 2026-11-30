@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import subprocess
 import sys
 from pathlib import Path
@@ -35,15 +36,20 @@ XY_TOL = 1e-4
 BASE_FIXTURE_COMMIT = "4297059"
 CERT_WIRE_CAP = 3500
 C2V3_CAPTURE_KIND = "derived_from_ground_query"
+# El RP fija la lista blanca de sellos de ejecucion con el SHA definitivo al
+# final. Mientras sea None, approved_refs NO se toca (se queda como esta).
+FINAL_REF = None
 
 CFG_NAMES = {
     "C1": "Settle_Kamenka",
     "C2": "Settle_Svetlojarsk",
     "C3": "Settle_Vybor",
-    "V1": "Settle_Chernogorsk",
-    "V2": "Settle_Berezino",
+    "V1": "Coast_V1",
+    "V2": "Coast_V2",
     "V3": "Settle_Severograd",
 }
+
+RECERT_V1V2_REL = "_encargo/recertvu/recert_V1V2.json"
 
 C2V3 = {
     "C2": {
@@ -405,6 +411,16 @@ def main() -> None:
     sel = load(REF / "seleccion_final.json")
     head_fx = load_head_fixture()
     proc = load(REF / "procedencia.json")
+    recert_path = ROOT / RECERT_V1V2_REL
+    if not recert_path.is_file():
+        raise SystemExit(f"falta el recert de V1/V2: {recert_path}")
+    recert_v1v2 = load(recert_path)
+    if recert_v1v2.get("veredicto") != "PASA":
+        raise SystemExit(f"recert V1/V2 no PASA: {recert_v1v2.get('veredicto')}")
+    recert_puntos = recert_v1v2.get("puntos") or {}
+    for _pid in ("V1", "V2"):
+        if _pid not in recert_puntos:
+            raise SystemExit(f"recert V1/V2 no trae {_pid}")
     nuevo = SONDA / NEW_RUN / "datos" / "samples.json"
     if not nuevo.is_file():
         raise SystemExit(f"falta la sesion nueva {nuevo}")
@@ -460,6 +476,38 @@ def main() -> None:
     }
     proc["c2v3_capture_kind"] = C2V3_CAPTURE_KIND
     proc["c2v3_derived_from"] = derived_from
+    proc["recert_V1V2"] = {
+        "path": RECERT_V1V2_REL,
+        "sha256": sha256_file(recert_path),
+        "veredicto": recert_v1v2.get("veredicto"),
+        "sesiones_usadas": recert_v1v2.get("sesiones_usadas"),
+        "puntos": {
+            _pid: {
+                "candidate": recert_puntos[_pid].get("candidate"),
+                "k_star": recert_puntos[_pid].get("k_star"),
+                "roi_px": recert_puntos[_pid].get("roi_px"),
+                "certified_x_m": recert_puntos[_pid].get("certified_x_m"),
+                "certified_y_m": recert_puntos[_pid].get("certified_y_m"),
+                "certified_z_m": recert_puntos[_pid].get("certified_z_m"),
+                "sesiones": recert_puntos[_pid].get("sesiones"),
+                "entradas": recert_puntos[_pid].get("entradas"),
+            }
+            for _pid in ("V1", "V2")
+        },
+        "nota": (
+            "V1/V2 salen del recert de la Ronda 1 (diag_r1 real, solo servidor): "
+            "coinciden las 256 celdas byte a byte y las 5 colocaciones son "
+            "placed/elevated=false en todas las sesiones"
+        ),
+    }
+    proc["final_ref"] = {
+        "FINAL_REF": FINAL_REF,
+        "nota": (
+            "approved_refs (lista blanca de sellos de ejecucion) NO se toca en r18; "
+            "la fija el RP al final con el SHA definitivo. Mientras FINAL_REF sea "
+            "None se mantiene la lista de referencias fijas de abajo."
+        ),
+    }
     proc["etiquetas_sesiones"] = {
         "pool": {
             "n_ficheros": 15,
@@ -522,6 +570,13 @@ def main() -> None:
             samples, fuentes = samples_and_fuentes_from_new_run(roi, proc)
             c2v3_fuentes[pid] = fuentes
             cx, cz = spec["certificadas_xz"]
+        elif pid in recert_puntos:
+            rp = recert_puntos[pid]
+            roi = [int(v) for v in rp["roi_px"]]
+            wroi = [float(v) for v in rp["world_roi_m"]]
+            kind = str(rp["feature_kind"])
+            samples = reclass(rp["samples_256"])
+            cx, cz = float(rp["certified_x_m"]), float(rp["certified_z_m"])
         else:
             src = sel["parches"][pid]
             roi = [int(v) for v in src["roi_px"]]
@@ -533,7 +588,9 @@ def main() -> None:
         if det is None:
             raise SystemExit(f"detector de mundo falla en {pid}")
         if pid in ("C1", "C3", "V1", "V2"):
-            expected_k = {"C1": 8, "C3": 8, "V1": 7, "V2": 8}[pid]
+            # V1 R2A31 k*=8; V2 usa la reserva R2A03 (k*=5) porque R2A17 viola
+            # |z - S/2| >= 1500 m de la fixture (§4.4/N11).
+            expected_k = {"C1": 8, "C3": 8, "V1": 8, "V2": 5}[pid]
             if int(det.get("k_star", -1)) != expected_k:
                 raise SystemExit(f"{pid} k* {det.get('k_star')} != {expected_k}")
         lumas = luma_256(samples, y_min, y_max)
@@ -545,7 +602,15 @@ def main() -> None:
             )
             raise SystemExit(f"detector de imagen falla en {pid}")
         cu, cv = float(img[0]), float(img[1])
-        if pid not in C2V3:
+        if pid in recert_puntos:
+            rp = recert_puntos[pid]
+            ru, rv = float(rp["certified_u_px"]), float(rp["certified_v_px"])
+            if abs(img[0] - ru) > 1e-4 or abs(img[1] - rv) > 1e-4:
+                raise SystemExit(f"imagen {pid} no casa con recert: {img} vs {ru},{rv}")
+            ry = float(rp["certified_y_m"])
+            if abs(float(det["srv_y_m"]) - ry) > 1e-9:
+                raise SystemExit(f"mundo y {pid} no casa con recert: {det['srv_y_m']} vs {ry}")
+        elif pid not in C2V3:
             src_uv = sel["parches"][pid]["certificadas_xzuv"]
             if abs(img[0] - float(src_uv[2])) > 1e-4 or abs(img[1] - float(src_uv[3])) > 1e-4:
                 raise SystemExit(f"imagen {pid} no casa: {img} vs {src_uv[2]},{src_uv[3]}")
@@ -623,6 +688,37 @@ def main() -> None:
                 "k_star": int(det.get("k_star")),
                 "diagonal": "a-d",
             }
+        elif pid in recert_puntos:
+            rp = recert_puntos[pid]
+            proc.setdefault("parches", {})[pid] = {
+                "feature_kind": kind,
+                "roi_px": roi,
+                "world_roi_m": wroi,
+                "certificadas_xzuv": [cx, cz, cu, cv],
+                "candidate": rp.get("candidate"),
+                "sesiones": {s: 256 for s in rp.get("sesiones") or []},
+                "sin_muestra": 0,
+                "fuente": RECERT_V1V2_REL,
+                "fuente_sha256": sha256_file(recert_path),
+                "k_star": int(rp.get("k_star")),
+                "diagonal": "a-d",
+                "certified_x_m": float(rp.get("certified_x_m")),
+                "certified_y_m": float(rp.get("certified_y_m")),
+                "certified_z_m": float(rp.get("certified_z_m")),
+                "tierra_min_linea_m": rp.get("tierra_min_linea_m"),
+                "prominence_m": rp.get("prominence_m"),
+                "colocaciones": rp.get("colocaciones"),
+                "entradas": rp.get("entradas"),
+                "celdas": rp.get("celdas"),
+                "procedencia": {
+                    "ventana": "diag_r1_ronda1",
+                    "nota": (
+                        "256 celdas identicas byte a byte en las sesiones "
+                        + ",".join(rp.get("sesiones") or [])
+                        + " (Ronda 1, solo servidor, build diag, sello 88d63c963d68af46)"
+                    ),
+                },
+            }
 
     sea_side_samples = {}
     for pid in ("C2", "V3"):
@@ -648,6 +744,46 @@ def main() -> None:
         "margen_C2_frente_a_1_0": None if c2_sea is None else (1.0 - float(c2_sea)),
         "margen_V3_frente_a_1_0": None if v3_sea is None else (1.0 - float(v3_sea)),
         "banda_simetrica_literal_cumple": False,
+    }
+
+    # Restricciones §4.4/N11 recalculadas sobre la fixture regenerada; no se
+    # heredan del r7, cuyos V1/V2 eran los elevados ((+1.69, +5.61) m).
+    ids6 = ("C1", "C2", "C3", "V1", "V2", "V3")
+    sep = {}
+    for i_a in range(len(ids6)):
+        for i_b in range(i_a + 1, len(ids6)):
+            a, b = ids6[i_a], ids6[i_b]
+            pa, pb = points_out[a], points_out[b]
+            sep[f"{a}-{b}"] = round(
+                math.hypot(
+                    float(pa["certified_x_m"]) - float(pb["certified_x_m"]),
+                    float(pa["certified_z_m"]) - float(pb["certified_z_m"]),
+                ),
+                3,
+            )
+
+    def _uv(pid: str) -> tuple[float, float]:
+        return (float(points_out[pid]["certified_u_px"]), float(points_out[pid]["certified_v_px"]))
+
+    det_c = abs(EV.det_2d(_uv("C1"), _uv("C2"), _uv("C3")))
+    det_v = abs(EV.det_2d(_uv("V1"), _uv("V2"), _uv("V3")))
+    min_det = 1e-3 * 4096.0 * 4096.0
+    abs_z_v = {
+        v: round(abs(float(points_out[v]["certified_z_m"]) - 7680.0), 3) for v in ("V1", "V2", "V3")
+    }
+    proc["restricciones_brief_153"] = {
+        "separaciones_m": sep,
+        "sep_min_m": round(min(sep.values()), 3),
+        "det_C": round(det_c, 3),
+        "det_V": round(det_v, 3),
+        "min_det": min_det,
+        "abs_z_menos_7680_V": abs_z_v,
+        "cumple": bool(
+            min(sep.values()) >= 500.0
+            and det_c >= min_det
+            and det_v >= min_det
+            and all(v >= 1500.0 for v in abs_z_v.values())
+        ),
     }
 
     head_cert = head_fx["certifying_capture"]

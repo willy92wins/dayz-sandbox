@@ -522,8 +522,9 @@ def _make_coast_step_fixture(base_fx: dict, land_y: float, col9_y: float | None 
     v1["certified_y_m"] = float(land_y)
     patch = fx["certifying_capture"]["patches"]["V1"]
     samples = patch["samples_256"]
-    # r7: la fixture real tiene su transicion en k* (V1 k*=7), no en 8.  Se
-    # conserva el punto medio del escalon: el certificado cae en k*-0.5.
+    # La fixture real tiene su transicion en k* (V1 k*=8 tras la recertificacion
+    # de la Ronda 1); se conserva el punto medio del escalon: el certificado cae
+    # en k*-0.5.
     k_star = int(round(float(v1["certified_v_px"]) - float(patch["roi_px"][1]) + 0.5))
     for r in range(16):
         for c in range(16):
@@ -3648,11 +3649,12 @@ class SMapaOracleOfflineTests(unittest.TestCase):
     def test_coast_step_interpolated_surface_e64c0d1_fails_fixed_passes(self) -> None:
         """Escalon de costa sobre terreno bueno: e64c0d1 falla MAP-03 y el arreglo pasa.
 
-        V1 cae en el punto medio del escalon mar/tierra: las muestras certificadas
-        solo tienen 0,0 (mar) y 6,0 (tierra) y la interpolacion bilineal en la
-        posicion observada da 2,98 m.  El evaluador de e64c0d1 compara con la
-        altura del lado de tierra (6,0 m) y da FALLA; el arreglo compara con la
-        interpolacion en la posicion observada y da PASA.
+        V1 (R2A31, k*=8 tras la recertificacion de la Ronda 1) cae en el punto
+        medio del escalon mar/tierra: las muestras certificadas solo tienen 0,0
+        (mar) y ~1,48 (tierra) y la interpolacion en la posicion observada da
+        ~1,22 m.  El evaluador de e64c0d1 compara con la altura del lado de
+        tierra (1,48 m) y da FALLA; el arreglo compara con la interpolacion en
+        la posicion observada y da PASA.
         """
         old_eval = _load_s_mapa_eval_at_commit("e64c0d1", "s_mapa_eval_e64c0d1")
         with tempfile.TemporaryDirectory() as tmp:
@@ -3663,7 +3665,7 @@ class SMapaOracleOfflineTests(unittest.TestCase):
             cert = gate_core.read_json(pdir / "samples" / "s_mapa_certifying_capture.json")
             v1_fix = next(p for p in fx["verification_points"] if p["point_id"] == "V1")
             self.assertEqual(v1_fix["feature_kind"], "coast_ns")
-            self.assertEqual(float(v1_fix["certified_y_m"]), 3.0)
+            self.assertEqual(float(v1_fix["certified_y_m"]), 1.4800320863723755)
 
             placed_v1 = None
             for _row, res, u in _iter_done_reads(f03_common.read_jsonl(pdir / "samples" / "bridge.jsonl")):
@@ -3680,9 +3682,12 @@ class SMapaOracleOfflineTests(unittest.TestCase):
                 obs_z,
             )
             self.assertIsNotNone(interp)
-            self.assertAlmostEqual(float(interp), 1.2837, delta=0.1)
+            self.assertAlmostEqual(float(interp), 1.220984, delta=1e-3)
+            # El constructor sintetico usa la triangulacion a-d independiente y el
+            # oraculo el bilineal; en la celda del escalon difieren ~8e-5 m, muy
+            # por debajo de la distancia al lado de tierra (0,26 m).
             self.assertAlmostEqual(
-                float(placed_v1["num"]["obs_surf_y_m"]), float(interp), delta=1e-5
+                float(placed_v1["num"]["obs_surf_y_m"]), float(interp), delta=1e-3
             )
 
             v_old = old_eval.evaluate(pdir, repo_root=REPO_ROOT)
@@ -4145,7 +4150,8 @@ class SMapaOracleOfflineTests(unittest.TestCase):
             self.assertIn("contact_vs_independent_surface", bad_c3["detail"])
 
             # Celda asimetrica (varia en x y en z) y constructor sano con las
-            # alturas corregidas: V1 pide 7,0 y V2 pide 2,5, no 6,0/5,0.
+            # alturas corregidas: V1 pide 7,0 y V2 pide ~1,21 (V2 = reserva
+            # R2A03 tras la recert de la Ronda 1), no 6,0/5,0.
             asym = _make_coast_step_fixture(base, 14.0, 20.0)
             p_asym = Path(tmp) / "r5_06_asymmetric"
             _build_synthetic_part(
@@ -4159,7 +4165,7 @@ class SMapaOracleOfflineTests(unittest.TestCase):
                 if u["str"].get("decision_id") == "placed":
                     terrain_by_pid[u["str"]["point_id"]] = float(u["num"]["terrain_y_m"])
             self.assertAlmostEqual(terrain_by_pid["V1"], 7.0, places=3)
-            self.assertAlmostEqual(terrain_by_pid["V2"], 0.414569, places=3)
+            self.assertAlmostEqual(terrain_by_pid["V2"], 1.205058, places=3)
             frozen_asym = _write_frozen_fixture(
                 asym, Path(tmp), "frozen_r5_06.json", self.real_git_head, self.real_probe_stamp
             )
@@ -5847,11 +5853,21 @@ class SMapaOracleOfflineTests(unittest.TestCase):
                 return True
             if len(path) >= 2 and path[0] == "verification_points" and path[1] == 2:
                 return True
+            if len(path) >= 2 and path[0] == "verification_points" and path[1] in (0, 1):
+                # r19: V1 (indice 0) y V2 (indice 1) recertificados con la
+                # Ronda 1 diag; cambia su punto certificado y su ventana.
+                return True
             if len(path) >= 3 and path[0] == "certifying_capture" and path[1] == "patches":
                 pid = path[2]
                 if pid in ("C2", "V3"):
                     return True
-                if pid in ("C1", "C3", "V1", "V2"):
+                if pid in ("V1", "V2"):
+                    # r19: V1/V2 se recertificaron con la Ronda 1 diag (costa
+                    # natural sin elevacion); cambian muestras, ventana y punto
+                    # certificado respecto de efe577a. El resto de la fixture
+                    # sigue congelado a lo medido.
+                    return True
+                if pid in ("C1", "C3"):
                     if any(x in ("sea_b", "sea_level_m") for x in path):
                         return True
                     if (
