@@ -37,7 +37,7 @@ if str(QA) not in sys.path:
 
 import s_mapa_eval as EV  # noqa: E402
 
-SESSIONS_ROOT = HERE / "diag_sessions"
+SESSIONS_ROOT = HERE / "m1_sessions"
 REF_SEL = ROOT / "_encargo" / "r7" / "ref" / "seleccion_final.json"
 OUT = HERE / "recert_V1V2.json"
 

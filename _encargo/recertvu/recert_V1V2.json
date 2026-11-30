@@ -2582,9 +2582,11 @@
           "offset_cells": -2,
           "point_id": "R2A31#-2",
           "ray_hit_b": 0.0,
+          "req_x_m": 12480.0,
+          "req_z_m": 3283.125,
           "result": "placed",
-          "road_y_m": -0.09498629719018936,
-          "terrain_y_m": -0.09498629719018936
+          "road_y_m": 0.17751367390155792,
+          "terrain_y_m": 0.17751367390155792
         },
         {
           "elevated": false,
@@ -2592,9 +2594,11 @@
           "offset_cells": -1,
           "point_id": "R2A31#-1",
           "ray_hit_b": 0.0,
+          "req_x_m": 12480.0,
+          "req_z_m": 3286.875,
           "result": "placed",
-          "road_y_m": 0.45003753900527954,
-          "terrain_y_m": 0.45003753900527954
+          "road_y_m": 0.7075375318527222,
+          "terrain_y_m": 0.7075375318527222
         },
         {
           "elevated": false,
@@ -2602,9 +2606,11 @@
           "offset_cells": 0,
           "point_id": "R2A31#+0",
           "ray_hit_b": 0.0,
+          "req_x_m": 12480.0,
+          "req_z_m": 3290.625,
           "result": "placed",
-          "road_y_m": 0.96503746509552,
-          "terrain_y_m": 0.96503746509552
+          "road_y_m": 1.2225373983383179,
+          "terrain_y_m": 1.2225373983383179
         },
         {
           "elevated": false,
@@ -2612,9 +2618,11 @@
           "offset_cells": 1,
           "point_id": "R2A31#+1",
           "ray_hit_b": 0.0,
+          "req_x_m": 12480.0,
+          "req_z_m": 3294.375,
           "result": "placed",
-          "road_y_m": 1.4800320863723755,
-          "terrain_y_m": 1.4800320863723755
+          "road_y_m": 1.5925320386886597,
+          "terrain_y_m": 1.5925320386886597
         },
         {
           "elevated": false,
@@ -2622,40 +2630,33 @@
           "offset_cells": 2,
           "point_id": "R2A31#+2",
           "ray_hit_b": 0.0,
+          "req_x_m": 12480.0,
+          "req_z_m": 3298.125,
           "result": "placed",
-          "road_y_m": 1.7050321102142334,
-          "terrain_y_m": 1.7050321102142334
+          "road_y_m": 1.8175320625305176,
+          "terrain_y_m": 1.8175320625305176
         }
       ],
       "colocaciones_sesiones": [
-        "r2a",
-        "r3a",
-        "r3b"
+        "m1a",
+        "m1b"
       ],
       "entradas": [
         {
           "build": "diag",
-          "diag_sha256": "7ff57453bb07d72f7f91c48217a50d27283e12fa1eb3a307e876e15cc7f63525",
+          "diag_sha256": "89daad78f1bceac1a14014950d0db5573eaf88eaf8b5780c4c77aea7fe65257e",
           "git_head": "e5af606dc6322a02662d09d626f804f5339c647e",
-          "run": "dc2be49a",
+          "run": "9b0a2c13",
           "sello": "88d63c963d68af46",
-          "sesion": "r2a"
+          "sesion": "m1a"
         },
         {
           "build": "diag",
-          "diag_sha256": "ca25875e5d013bdf8d2f4d4c61f8d46b89a84508dfc51470f206150c22e00aac",
+          "diag_sha256": "5085fc28791cea92e9d1a652740e9e7efd667815cee47535f3031193057e65c1",
           "git_head": "e5af606dc6322a02662d09d626f804f5339c647e",
-          "run": "851e522e",
+          "run": "e9793a51",
           "sello": "88d63c963d68af46",
-          "sesion": "r3a"
-        },
-        {
-          "build": "diag",
-          "diag_sha256": "453a2802d82438c014c77c4f73a58fe9df053ead67450ed6b376f6a1a65384aa",
-          "git_head": "e5af606dc6322a02662d09d626f804f5339c647e",
-          "run": "2ba4bc7b",
-          "sello": "88d63c963d68af46",
-          "sesion": "r3b"
+          "sesion": "m1b"
         }
       ],
       "feature_kind": "coast_ns",
@@ -3723,9 +3724,8 @@
       ],
       "sea_max_m": 0.96503746509552,
       "sesiones": [
-        "r2a",
-        "r3a",
-        "r3b"
+        "m1a",
+        "m1b"
       ],
       "tierra_min_linea_m": 1.4800320863723755,
       "veredicto": "PASA",
@@ -6316,9 +6316,11 @@
           "offset_cells": -2,
           "point_id": "R2A03#-2",
           "ray_hit_b": 0.0,
+          "req_x_m": 2400.0,
+          "req_z_m": 1573.125,
           "result": "placed",
-          "road_y_m": -2.8199474811553955,
-          "terrain_y_m": -2.8199474811553955
+          "road_y_m": -0.282442182302475,
+          "terrain_y_m": -0.282442182302475
         },
         {
           "elevated": false,
@@ -6326,9 +6328,11 @@
           "offset_cells": -1,
           "point_id": "R2A03#-1",
           "ray_hit_b": 0.0,
+          "req_x_m": 2400.0,
+          "req_z_m": 1576.875,
           "result": "placed",
-          "road_y_m": -2.1399476528167725,
-          "terrain_y_m": -2.1399476528167725
+          "road_y_m": 0.47506260871887207,
+          "terrain_y_m": 0.47506260871887207
         },
         {
           "elevated": false,
@@ -6336,9 +6340,11 @@
           "offset_cells": 0,
           "point_id": "R2A03#+0",
           "ray_hit_b": 0.0,
+          "req_x_m": 2400.0,
+          "req_z_m": 1580.625,
           "result": "placed",
-          "road_y_m": -1.4599422216415405,
-          "terrain_y_m": -1.4599422216415405
+          "road_y_m": 1.2050626277923584,
+          "terrain_y_m": 1.2050626277923584
         },
         {
           "elevated": false,
@@ -6346,9 +6352,11 @@
           "offset_cells": 1,
           "point_id": "R2A03#+1",
           "ray_hit_b": 0.0,
+          "req_x_m": 2400.0,
+          "req_z_m": 1584.375,
           "result": "placed",
-          "road_y_m": -0.6749421954154968,
-          "terrain_y_m": -0.6749421954154968
+          "road_y_m": 1.8725523948669434,
+          "terrain_y_m": 1.8725523948669434
         },
         {
           "elevated": false,
@@ -6356,40 +6364,33 @@
           "offset_cells": 2,
           "point_id": "R2A03#+2",
           "ray_hit_b": 0.0,
+          "req_x_m": 2400.0,
+          "req_z_m": 1588.125,
           "result": "placed",
-          "road_y_m": 0.11006256192922592,
-          "terrain_y_m": 0.11006256192922592
+          "road_y_m": 2.4775524139404297,
+          "terrain_y_m": 2.4775524139404297
         }
       ],
       "colocaciones_sesiones": [
-        "r2a",
-        "r3a",
-        "r3b"
+        "m1a",
+        "m1b"
       ],
       "entradas": [
         {
           "build": "diag",
-          "diag_sha256": "7ff57453bb07d72f7f91c48217a50d27283e12fa1eb3a307e876e15cc7f63525",
+          "diag_sha256": "89daad78f1bceac1a14014950d0db5573eaf88eaf8b5780c4c77aea7fe65257e",
           "git_head": "e5af606dc6322a02662d09d626f804f5339c647e",
-          "run": "dc2be49a",
+          "run": "9b0a2c13",
           "sello": "88d63c963d68af46",
-          "sesion": "r2a"
+          "sesion": "m1a"
         },
         {
           "build": "diag",
-          "diag_sha256": "ca25875e5d013bdf8d2f4d4c61f8d46b89a84508dfc51470f206150c22e00aac",
+          "diag_sha256": "5085fc28791cea92e9d1a652740e9e7efd667815cee47535f3031193057e65c1",
           "git_head": "e5af606dc6322a02662d09d626f804f5339c647e",
-          "run": "851e522e",
+          "run": "e9793a51",
           "sello": "88d63c963d68af46",
-          "sesion": "r3a"
-        },
-        {
-          "build": "diag",
-          "diag_sha256": "453a2802d82438c014c77c4f73a58fe9df053ead67450ed6b376f6a1a65384aa",
-          "git_head": "e5af606dc6322a02662d09d626f804f5339c647e",
-          "run": "2ba4bc7b",
-          "sello": "88d63c963d68af46",
-          "sesion": "r3b"
+          "sesion": "m1b"
         }
       ],
       "feature_kind": "coast_ns",
@@ -7457,9 +7458,8 @@
       ],
       "sea_max_m": 0.8400626182556152,
       "sesiones": [
-        "r2a",
-        "r3a",
-        "r3b"
+        "m1a",
+        "m1b"
       ],
       "tierra_min_linea_m": 1.5700523853302002,
       "veredicto": "PASA",
@@ -7476,13 +7476,13 @@
     "y_min_m": -11.17496109008789
   },
   "script": "_encargo/recertvu/recert_V1V2.py",
-  "script_sha256": "f46d0fdd521799ea987284f3059e564461007f424836652a1b54c20e02773d26",
+  "script_sha256": "358457e14dcad92e5db0944b1478e2b5b2902e076d69f6e6076d5f39d3cde4ba",
   "sea_level_m": 1.0,
   "sesiones": [
     {
       "build": "diag",
       "counts_as_evidence": false,
-      "diag_sha256": "7ff57453bb07d72f7f91c48217a50d27283e12fa1eb3a307e876e15cc7f63525",
+      "diag_sha256": "89daad78f1bceac1a14014950d0db5573eaf88eaf8b5780c4c77aea7fe65257e",
       "git_head": "e5af606dc6322a02662d09d626f804f5339c647e",
       "hello": {
         "build": "diag",
@@ -7492,16 +7492,16 @@
             "server": null
           },
           "key_sha256": {
-            "client": "724ef72ea06452bf",
-            "server": "d217a6efd607a3ad"
+            "client": "4bdbd071c5e7074f",
+            "server": "31df146a461096b9"
           },
           "peer_insts": {
             "client": [],
             "server": [
-              "4d4a7f33e88e459caacfb5760d6bd421"
+              "9ec2c3405ecc49f1b1478351a72196fc"
             ]
           },
-          "port": 64219
+          "port": 51220
         },
         "git_head": "e5af606dc6322a02662d09d626f804f5339c647e",
         "hello": null,
@@ -7514,15 +7514,15 @@
         "solo_servidor_logica": true
       },
       "mode": "diag",
-      "run": "dc2be49a",
+      "run": "9b0a2c13",
       "sello": "88d63c963d68af46",
-      "sesion": "r2a",
-      "utc_run": "20261129T222040Z"
+      "sesion": "m1a",
+      "utc_run": "20261130T023648Z"
     },
     {
       "build": "diag",
       "counts_as_evidence": false,
-      "diag_sha256": "ca25875e5d013bdf8d2f4d4c61f8d46b89a84508dfc51470f206150c22e00aac",
+      "diag_sha256": "5085fc28791cea92e9d1a652740e9e7efd667815cee47535f3031193057e65c1",
       "git_head": "e5af606dc6322a02662d09d626f804f5339c647e",
       "hello": {
         "build": "diag",
@@ -7532,16 +7532,16 @@
             "server": null
           },
           "key_sha256": {
-            "client": "f691448d7226779e",
-            "server": "8a1ac09fbf0dc4d5"
+            "client": "212a9b9ac150d86b",
+            "server": "d14c56f9ea75d01d"
           },
           "peer_insts": {
             "client": [],
             "server": [
-              "193a304038eb4178aa45302ee3d5877d"
+              "ad8dd06279194a6d80552382288e6211"
             ]
           },
-          "port": 56068
+          "port": 51636
         },
         "git_head": "e5af606dc6322a02662d09d626f804f5339c647e",
         "hello": null,
@@ -7554,65 +7554,21 @@
         "solo_servidor_logica": true
       },
       "mode": "diag",
-      "run": "851e522e",
+      "run": "e9793a51",
       "sello": "88d63c963d68af46",
-      "sesion": "r3a",
-      "utc_run": "20261129T223749Z"
-    },
-    {
-      "build": "diag",
-      "counts_as_evidence": false,
-      "diag_sha256": "453a2802d82438c014c77c4f73a58fe9df053ead67450ed6b376f6a1a65384aa",
-      "git_head": "e5af606dc6322a02662d09d626f804f5339c647e",
-      "hello": {
-        "build": "diag",
-        "execution_identity": {
-          "fake_peer_pids": {
-            "client": null,
-            "server": null
-          },
-          "key_sha256": {
-            "client": "5339c825d3522c03",
-            "server": "dbb5748f3d009187"
-          },
-          "peer_insts": {
-            "client": [],
-            "server": [
-              "40ce96a9c538467b9f5efc0c590a2f67"
-            ]
-          },
-          "port": 56658
-        },
-        "git_head": "e5af606dc6322a02662d09d626f804f5339c647e",
-        "hello": null,
-        "maquina": "portatil (DESKTOP-L49Q27C)",
-        "nota": "las sesiones diag no incluyen linea hello; se cita la identidad del manifest",
-        "peer_builds": {
-          "server": "diag"
-        },
-        "probe_stamp": "88d63c963d68af46",
-        "solo_servidor_logica": true
-      },
-      "mode": "diag",
-      "run": "2ba4bc7b",
-      "sello": "88d63c963d68af46",
-      "sesion": "r3b",
-      "utc_run": "20261129T224250Z"
+      "sesion": "m1b",
+      "utc_run": "20261130T024129Z"
     }
   ],
   "sesiones_disponibles": [
-    "r1_s1",
-    "r1_s2",
-    "r2a",
-    "r3a",
-    "r3b"
+    "m1a",
+    "m1b"
   ],
   "sesiones_usadas": [
-    "r2a",
-    "r3a",
-    "r3b"
+    "m1a",
+    "m1b"
   ],
-  "sessions_root": "C:\\tmp\\dsbx-sp-smapa-recert\\_encargo\\recertvu\\diag_sessions",
+  "sessions_root": "_encargo/recertvu/m1_sessions",
   "step_m": 3.75,
   "veredicto": "PASA",
   "world_size_m": 15360.0

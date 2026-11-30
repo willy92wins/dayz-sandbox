@@ -51,10 +51,12 @@ import s_mapa_eval  # noqa: E402
 RECERT_PATH = REPO_ROOT / "_encargo" / "recertvu" / "recert_V1V2.py"
 RECERT_JSON = REPO_ROOT / "_encargo" / "recertvu" / "recert_V1V2.json"
 SESSIONS_DIR = REPO_ROOT / "_encargo" / "recertvu" / "diag_sessions"
+M1_SESSIONS_DIR = REPO_ROOT / "_encargo" / "recertvu" / "m1_sessions"
 FIXTURE_PATH = QA_DIR / "fixtures" / "s_mapa_puntos.json"
 SEL_PATH = REPO_ROOT / "_encargo" / "r7" / "ref" / "seleccion_final.json"
 STEP_M = 3.75
 SESSION_NAMES = ("r2a", "r3a", "r3b")
+M1_SESSION_NAMES = ("m1a", "m1b")
 
 
 def _load_recert_module():
@@ -208,13 +210,8 @@ class RecertV1V2Tests(unittest.TestCase):
                     per[name] = _matrix_key(pt["rows"])
                 self.assertEqual(len({k for k in per.values()}), 1)
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=_RECERT_MOD.RecertError,
-        reason="pendiente M1: las colocaciones reales no estan centradas en el punto certificado +-2 celdas",
-    )
     def test_recert_real_pendiente_M1(self) -> None:
-        out = self._certify(SESSIONS_DIR)
+        out = self._certify(M1_SESSIONS_DIR)
         self.assertEqual(out["veredicto"], "PASA")
         v1 = out["puntos"]["V1"]
         v2 = out["puntos"]["V2"]
@@ -222,13 +219,9 @@ class RecertV1V2Tests(unittest.TestCase):
         self.assertEqual(v2["k_star"], 5)
         self.assertEqual(v1["candidate"], "R2A31")
         self.assertEqual(v2["candidate"], "R2A03")
-        self.assertEqual(set(v1["sesiones"]), set(SESSION_NAMES))
-        self.assertEqual(set(v2["sesiones"]), set(SESSION_NAMES))
+        self.assertEqual(set(v1["sesiones"]), set(M1_SESSION_NAMES))
+        self.assertEqual(set(v2["sesiones"]), set(M1_SESSION_NAMES))
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="pendiente M1: las colocaciones reales no estan centradas en el punto certificado +-2 celdas",
-    )
     def test_colocaciones_reales_cubren_certificado_pendiente_M1(self) -> None:
         recert = json.loads(RECERT_JSON.read_text(encoding="utf-8"))
         by_candidate = {}
@@ -243,8 +236,8 @@ class RecertV1V2Tests(unittest.TestCase):
         # Cada candidato y cada sesion del recert: EXACTAMENTE un ``place`` por
         # offset {-2,-1,0,1,2} (ni falta ni sobra), centrado en el certificado.
         offsets_esperados = [-2, -1, 0, 1, 2]
-        for name in SESSION_NAMES:
-            lines = _read_jsonl(SESSIONS_DIR / name / "diag_r1.jsonl")
+        for name in M1_SESSION_NAMES:
+            lines = _read_jsonl(M1_SESSIONS_DIR / name / "diag_r1.jsonl")
             for cand, (label, kind, cx, cz) in by_candidate.items():
                 places = [
                     ln

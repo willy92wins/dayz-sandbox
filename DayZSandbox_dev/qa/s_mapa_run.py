@@ -87,7 +87,7 @@ def _diag_candidates_path():
     raw = os.environ.get(DIAG_CANDIDATES_ENV, "").strip()
     if raw:
         return Path(raw)
-    return REPO_ROOT / "_encargo" / "diag" / "r1_candidatos.json"
+    return REPO_ROOT / "_encargo" / "recertvu" / "r1_candidatos.json"
 
 
 def _load_diag_candidates():
