@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import struct
 import sys
 from pathlib import Path
@@ -285,6 +286,10 @@ def check_placements(
             off = p.get("offset_cells")
             if isinstance(off, bool) or not isinstance(off, int):
                 raise RecertError(f"{candidate}/{sesion}: colocacion sin offset_cells entero")
+            if off not in NORMAL_OFFSETS:
+                raise RecertError(f"{candidate}/{sesion}: offset fuera de NORMAL_OFFSETS: {off}")
+            if off in by_offset:
+                raise RecertError(f"{candidate}/{sesion}: offset_cells duplicado: {off}")
             by_offset[off] = p
         missing = [o for o in NORMAL_OFFSETS if o not in by_offset]
         if missing:
@@ -316,13 +321,21 @@ def check_placements(
                 )
             req_x = float(req_x)
             req_z = float(req_z)
+            if not (math.isfinite(req_x) and math.isfinite(req_z)):
+                raise RecertError(
+                    f"{candidate}/{sesion}@{off:+d}: req_x_m/req_z_m no finitos "
+                    f"(req_x_m={req_x!r}, req_z_m={req_z!r})"
+                )
             if kind == "coast_ns":
                 exp_x = cert_x_m
                 exp_z = cert_z_m + off * STEP_M
             else:
                 exp_x = cert_x_m + off * STEP_M
                 exp_z = cert_z_m
-            if abs(req_x - exp_x) > REQ_TOL_M or abs(req_z - exp_z) > REQ_TOL_M:
+            dx = req_x - exp_x
+            dz = req_z - exp_z
+            # Negado del par <=: un NaN en dx/dz hace falsa la comparacion y cae en el raise.
+            if not (abs(dx) <= REQ_TOL_M and abs(dz) <= REQ_TOL_M):
                 raise RecertError(
                     f"{candidate}/{sesion}@{off:+d}: req_ desplazado respecto del punto "
                     f"certificado (pedido=({req_x}, {req_z}), esperado=({exp_x}, {exp_z}), "
@@ -380,6 +393,11 @@ def certify_punto(label: str, spec: dict, sessions: list[dict], y_min: float, y_
     missing_places = [s for s in patch_by_ses if s not in places_by_ses]
     if missing_places:
         raise RecertError(f"{candidate}: sesiones sin colocaciones: {missing_places}")
+    orphan_places = [s for s in places_by_ses if s not in patch_by_ses]
+    if orphan_places:
+        raise RecertError(
+            f"{candidate}: sesiones con colocaciones huerfanas (sin parche): {orphan_places}"
+        )
 
     rows_by_ses = {}
     meta_by_ses = {}

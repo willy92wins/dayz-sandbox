@@ -195,7 +195,7 @@ class TestDiagRunnerE2E(unittest.TestCase):
             with _env_vars(
                 set_vars={s_mapa_run.DIAG_ENV: "1"},
                 unset=(s_mapa_run.DIAG_CANDIDATES_ENV, "DSBX_QA_MAP_FIXTURE"),
-            ):
+            ), mock.patch.object(s_mapa_run, "_diag_candidates_path", return_value=CAND_PATH):
                 code = s_mapa_run.run(_args(), ev, ["spike", "S-mapa", "--build", "offline"])
             self.assertEqual(code, 2)
 

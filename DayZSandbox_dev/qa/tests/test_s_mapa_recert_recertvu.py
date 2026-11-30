@@ -12,11 +12,14 @@ Cubren:
   (g) una colocacion desplazada del punto certificado hace fallar el recert.
 
 Los tests (a)(b)(c)(d)(g) trabajan sobre copias temporales de ``diag_sessions``
-recentradas de forma SINTETICA (``_recentre_places``): los datos reales todavia
-no tienen las colocaciones centradas en el punto certificado, medida que traera
-M1. Mientras tanto el recert falla sobre los datos reales y eso se refleja en dos
-tests ``xfail(strict=True)`` marcados ``_pendiente_M1``; cuando llegue M1 y
-pasen, la suite se pondra roja y habra que quitar la marca.
+recentradas de forma SINTETICA (``_recentre_places``): la copia reescribe SOLO
+``req_x_m``/``req_z_m`` y reutiliza las lecturas originales (terreno, rayo, etc.),
+asi que prueba la LOGICA del recert (que exige el punto certificado +-2 celdas) y
+NO es evidencia de colocacion. La evidencia de colocacion solo la dan los tests
+``_pendiente_M1`` que leen los datos reales; mientras el recert falla sobre esos
+datos reales se refleja en dos tests ``xfail(strict=True)`` marcados
+``_pendiente_M1``; cuando llegue M1 y pasen, la suite se pondra roja y habra que
+quitar la marca.
 
 ``_rewrite_diag`` actualiza el sha declarado en ``procedencia.json`` para aislar
 la causa de cada fallo inyectado.
@@ -27,6 +30,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import math
 import os
 import shutil
 import struct
@@ -96,11 +100,13 @@ def _centre(kind: str, offset: int, cx: float, cz: float) -> tuple[float, float]
 
 
 def _recentre_places(root: Path) -> Path:
-    """SINTETICO: no es evidencia; aisla la logica del recert hasta que llegue la medicion M1.
+    """SINTETICO: no es evidencia; aisla la LOGICA del recert hasta que llegue la medicion M1.
 
-    Reescribe ``req_x_m``/``req_z_m`` de las colocaciones de V1/V2 a
-    ``certificado +- offset*3.75`` por la normal (centro = punto certificado) y
-    actualiza el sha con ``_rewrite_diag``.
+    Reescribe SOLO ``req_x_m``/``req_z_m`` (``certificado +- offset*3.75`` por la
+    normal, centro = punto certificado) y reutiliza las lecturas originales
+    (terreno, rayo, etc.) de la copia. Por eso prueba que el recert exige el punto
+    certificado, no que la colocacion real este ahi: la evidencia de colocacion
+    solo la dan los tests ``_pendiente_M1`` con los datos reales.
     """
     recert = json.loads(RECERT_JSON.read_text(encoding="utf-8"))
     by_candidate = {}
@@ -234,33 +240,70 @@ class RecertV1V2Tests(unittest.TestCase):
                 float(p["certified_x_m"]),
                 float(p["certified_z_m"]),
             )
+        # Cada candidato y cada sesion del recert: EXACTAMENTE un ``place`` por
+        # offset {-2,-1,0,1,2} (ni falta ni sobra), centrado en el certificado.
+        offsets_esperados = [-2, -1, 0, 1, 2]
         for name in SESSION_NAMES:
             lines = _read_jsonl(SESSIONS_DIR / name / "diag_r1.jsonl")
-            for ln in lines:
-                if ln.get("kind") != "place":
-                    continue
-                info = by_candidate.get(ln.get("candidate"))
-                if info is None:
-                    continue
-                label, kind, cx, cz = info
-                ex, ez = _centre(kind, ln["offset_cells"], cx, cz)
-                self.assertAlmostEqual(
-                    float(ln["req_x_m"]), ex, delta=1e-6, msg=(name, label, ln["offset_cells"])
-                )
-                self.assertAlmostEqual(
-                    float(ln["req_z_m"]), ez, delta=1e-6, msg=(name, label, ln["offset_cells"])
-                )
-        # si la recertificacion guardada trae req_x_m/req_z_m, tambien tienen que cuadrar
+            for cand, (label, kind, cx, cz) in by_candidate.items():
+                places = [
+                    ln
+                    for ln in lines
+                    if ln.get("kind") == "place" and ln.get("candidate") == cand
+                ]
+                offsets = sorted(ln.get("offset_cells") for ln in places)
+                self.assertEqual(offsets, offsets_esperados, (name, label))
+                for ln in places:
+                    ex, ez = _centre(kind, ln["offset_cells"], cx, cz)
+                    self.assertAlmostEqual(
+                        float(ln["req_x_m"]), ex, delta=1e-6, msg=(name, label, ln["offset_cells"])
+                    )
+                    self.assertAlmostEqual(
+                        float(ln["req_z_m"]), ez, delta=1e-6, msg=(name, label, ln["offset_cells"])
+                    )
+        # JSON guardado: cada colocacion TIENE que traer req_x_m/req_z_m (ausente
+        # = fallo) y cuadrar con el certificado +- offset*3.75.
         for label in ("V1", "V2"):
             p = recert["puntos"][label]
             cx = float(p["certified_x_m"])
             cz = float(p["certified_z_m"])
             for c in p.get("colocaciones", []):
-                if "req_x_m" not in c or "req_z_m" not in c:
-                    continue
+                self.assertIn("req_x_m", c, (label, c.get("offset_cells")))
+                self.assertIn("req_z_m", c, (label, c.get("offset_cells")))
                 ex, ez = _centre(p["feature_kind"], c["offset_cells"], cx, cz)
                 self.assertAlmostEqual(float(c["req_x_m"]), ex, delta=1e-6, msg=(label, c["offset_cells"]))
                 self.assertAlmostEqual(float(c["req_z_m"]), ez, delta=1e-6, msg=(label, c["offset_cells"]))
+
+    def test_recert_json_req_coherente(self) -> None:
+        """Si el JSON del recert trae ``req_*``, TODAS las colocaciones tienen los dos y cuadran.
+
+        No esta marcado como xfail: en el JSON actual no hay ``req_*`` (pasa), pero
+        una alteracion del ``req`` en un JSON regenerado se ve aunque el test M1
+        siga pendiente.
+        """
+        recert_path = Path(os.environ.get("DAYZ_RECERT_JSON", str(RECERT_JSON)))
+        recert = json.loads(recert_path.read_text(encoding="utf-8"))
+        any_req = any(
+            ("req_x_m" in c or "req_z_m" in c)
+            for label in ("V1", "V2")
+            for c in recert["puntos"][label].get("colocaciones", [])
+        )
+        if not any_req:
+            return
+        for label in ("V1", "V2"):
+            p = recert["puntos"][label]
+            cx = float(p["certified_x_m"])
+            cz = float(p["certified_z_m"])
+            kind = p["feature_kind"]
+            for c in p.get("colocaciones", []):
+                self.assertIn("req_x_m", c, (label, c.get("offset_cells")))
+                self.assertIn("req_z_m", c, (label, c.get("offset_cells")))
+                rx = float(c["req_x_m"])
+                rz = float(c["req_z_m"])
+                self.assertTrue(math.isfinite(rx) and math.isfinite(rz), (label, c.get("offset_cells")))
+                ex, ez = _centre(kind, c["offset_cells"], cx, cz)
+                self.assertLessEqual(abs(rx - ex), 1e-6, (label, c.get("offset_cells"), rx, ex))
+                self.assertLessEqual(abs(rz - ez), 1e-6, (label, c.get("offset_cells"), rz, ez))
 
     # (b)
     def test_matriz_distinta_en_una_sesion_falla(self) -> None:
@@ -397,6 +440,98 @@ class RecertV1V2Tests(unittest.TestCase):
             with self.assertRaises(self.mod.RecertError) as ctx:
                 self._certify(root)
             self.assertIn("req_", str(ctx.exception))
+
+        # (v) fila DUPLICADA del offset 0 de V2 en r2a (req_z = certificado + 100),
+        #     insertada ANTES de la original -> RecertError (duplicado)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _recentre_places(_copy_sessions(Path(tmp) / "ses"))
+            recert = json.loads(RECERT_JSON.read_text(encoding="utf-8"))
+            cz = float(recert["puntos"]["V2"]["certified_z_m"])
+            lines = _read_jsonl(root / "r2a" / "diag_r1.jsonl")
+            i0 = next(
+                i
+                for i, x in enumerate(lines)
+                if x.get("kind") == "place"
+                and x.get("candidate") == "R2A03"
+                and x.get("offset_cells") == 0
+            )
+            dup = dict(lines[i0])
+            dup["req_z_m"] = cz + 100.0
+            lines.insert(i0, dup)
+            _rewrite_diag(root / "r2a", lines)
+            with self.assertRaises(self.mod.RecertError) as ctx:
+                self._certify(root)
+            self.assertIn("duplicad", str(ctx.exception))
+
+        # (vi) fila extra de V2 con offset_cells=3 -> RecertError (offset fuera)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _recentre_places(_copy_sessions(Path(tmp) / "ses"))
+            lines = _read_jsonl(root / "r2a" / "diag_r1.jsonl")
+            base = next(
+                x
+                for x in lines
+                if x.get("kind") == "place"
+                and x.get("candidate") == "R2A03"
+                and x.get("offset_cells") == 0
+            )
+            extra = dict(base)
+            extra["offset_cells"] = 3
+            lines.append(extra)
+            _rewrite_diag(root / "r2a", lines)
+            with self.assertRaises(self.mod.RecertError) as ctx:
+                self._certify(root)
+            self.assertIn("offset fuera", str(ctx.exception))
+
+        # (vii) quitar SOLO el patch de R2A03 en r2a y sumar 100 m a sus req_z_m
+        #       -> RecertError (colocaciones huerfanas)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _recentre_places(_copy_sessions(Path(tmp) / "ses"))
+            lines = _read_jsonl(root / "r2a" / "diag_r1.jsonl")
+            kept = []
+            for x in lines:
+                if x.get("kind") == "patch" and x.get("candidate") == "R2A03":
+                    continue
+                if x.get("kind") == "place" and x.get("candidate") == "R2A03":
+                    x = dict(x)
+                    x["req_z_m"] = float(x["req_z_m"]) + 100.0
+                kept.append(x)
+            _rewrite_diag(root / "r2a", kept)
+            with self.assertRaises(self.mod.RecertError) as ctx:
+                self._certify(root)
+            self.assertIn("huerfan", str(ctx.exception))
+
+        # (viii) req_z_m = NaN en las 3 sesiones para V2 -> RecertError (no finito)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _recentre_places(_copy_sessions(Path(tmp) / "ses"))
+            for name in SESSION_NAMES:
+                lines = _read_jsonl(root / name / "diag_r1.jsonl")
+                hit = 0
+                for x in lines:
+                    if x.get("kind") == "place" and x.get("candidate") == "R2A03":
+                        x["req_z_m"] = float("nan")
+                        hit += 1
+                assert hit > 0, name
+                _rewrite_diag(root / name, lines)
+            with self.assertRaises(self.mod.RecertError) as ctx:
+                self._certify(root)
+            self.assertIn("req_x_m/req_z_m", str(ctx.exception))
+
+        # (ix) req_x_m ausente en una fila -> RecertError (req_x_m/req_z_m)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _recentre_places(_copy_sessions(Path(tmp) / "ses"))
+            lines = _read_jsonl(root / "r2a" / "diag_r1.jsonl")
+            row = next(
+                x
+                for x in lines
+                if x.get("kind") == "place"
+                and x.get("candidate") == "R2A03"
+                and x.get("offset_cells") == 0
+            )
+            del row["req_x_m"]
+            _rewrite_diag(root / "r2a", lines)
+            with self.assertRaises(self.mod.RecertError) as ctx:
+                self._certify(root)
+            self.assertIn("req_x_m/req_z_m", str(ctx.exception))
 
     def test_sessions_root_relativo_y_determinista(self) -> None:
         with tempfile.TemporaryDirectory() as t1, tempfile.TemporaryDirectory() as t2:
