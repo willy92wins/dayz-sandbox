@@ -21,6 +21,9 @@ class DSBX_QA_PerfEntity : Managed
 	float m_LegAnchorX;
 	float m_LegAnchorZ;
 	bool m_LegAnchorSet;
+	float m_LegPrevX;
+	float m_LegPrevZ;
+	bool m_LegPrevSet;
 	int m_EmoteActiveTicksN;
 	int m_EmoteCompletionsN;
 	bool m_EmoteWasActive;
@@ -49,6 +52,9 @@ class DSBX_QA_PerfEntity : Managed
 		m_LegAnchorX = 0.0;
 		m_LegAnchorZ = 0.0;
 		m_LegAnchorSet = false;
+		m_LegPrevX = 0.0;
+		m_LegPrevZ = 0.0;
+		m_LegPrevSet = false;
 		m_EmoteActiveTicksN = 0;
 		m_EmoteCompletionsN = 0;
 		m_EmoteWasActive = false;
@@ -1261,9 +1267,19 @@ class DSBX_QA_X_Perf : DSBX_QA_Ext
 					}
 					float ldx = pos[0] - rec.m_LegAnchorX;
 					float ldz = pos[2] - rec.m_LegAnchorZ;
-					if (Math.Sqrt(ldx * ldx + ldz * ldz) >= ROAM_LEG_MIN_M)
+					float lpx = pos[0] - rec.m_LegPrevX;
+					float lpz = pos[2] - rec.m_LegPrevZ;
+					bool farFromPrev = true;
+					if (rec.m_LegPrevSet)
+					{
+						farFromPrev = Math.Sqrt(lpx * lpx + lpz * lpz) >= ROAM_LEG_MIN_M;
+					}
+					if (Math.Sqrt(ldx * ldx + ldz * ldz) >= ROAM_LEG_MIN_M && farFromPrev)
 					{
 						rec.m_WpLegs = rec.m_WpLegs + 1;
+						rec.m_LegPrevX = rec.m_LegAnchorX;
+						rec.m_LegPrevZ = rec.m_LegAnchorZ;
+						rec.m_LegPrevSet = true;
 						rec.m_LegAnchorX = pos[0];
 						rec.m_LegAnchorZ = pos[2];
 					}

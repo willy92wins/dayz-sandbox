@@ -2094,16 +2094,20 @@ def _emote_cycle_marks(ops: list[dict[str, Any]]) -> list[float]:
         if not str((_p.get("str") or {}).get("resource", "")).startswith("actor:"):
             continue
         _end = (_p.get("num") or {}).get("end_tick_ms")
+        if _end is not None and not (_is_finite_number(_end) and float(_end) >= 0.0):
+            continue
         for _row in _p.get("rows") or []:
             if not isinstance(_row, dict):
                 continue
             _c, _rq, _st = _row.get("cancel_req_tick_ms"), _row.get("req_tick_ms"), _row.get("start_tick_ms")
             if not all(_is_finite_number(_v) for _v in (_c, _rq, _st)):
                 continue
-            if not (0.0 < float(_rq) <= float(_st) <= float(_c)):
-                continue
+            if not (0.0 < float(_rq) <= float(_c) and 0.0 <= float(_st) <= float(_c)):
+                continue  # req>0 y anterior al cancel; start puede ser 0 (gesto que nunca arranco) o anterior al cancel
             if _is_finite_number(_end) and float(_end) > 0.0 and float(_end) < float(_c):
                 continue
+            if not (_is_finite_number(_end) and float(_end) >= float(_c)):
+                continue  # el trabajo no esta terminado en esta lectura: la marca se acepta solo con end >= cancel
             marks.add(float(_c))
     return sorted(marks)
 

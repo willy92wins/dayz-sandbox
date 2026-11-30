@@ -634,6 +634,17 @@ class _ActorDriver:
                     if _job_state(out) in TERMINAL_STATES or out.status in ("timeout", "lost"):
                         break
                     time.sleep(0.1)
+                if _job_state(out) not in TERMINAL_STATES and out.status not in ("timeout", "lost"):
+                    # Ventana ya cerrada y el gesto aun vivo (le quedan hasta 15 s): se para como el ROAM, para que
+                    # job_free sea aceptado y el trabajo cuente como liberado observado (partida #7: job_free busy
+                    # dejaba sin cubrir el ultimo checkpoint del escalon).
+                    _stop_job(self.ctx, job)
+                    deadline = time.monotonic() + 5.0
+                    while time.monotonic() < deadline:
+                        out = _read_job(self.ctx, job)
+                        if _job_state(out) in TERMINAL_STATES or out.status in ("timeout", "lost"):
+                            break
+                        time.sleep(0.1)
                 if _job_state(out) in TERMINAL_STATES:
                     _record_emote_cycle(self.ctx, job, out, st["actor_id"])
                 _free_job(self.ctx, job)

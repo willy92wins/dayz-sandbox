@@ -33,6 +33,18 @@ def _mark_rec(cancel_ms, job="emo-job-1", resource="actor:a1", req=None, start=N
             num_cols=CYCLE_NCOL, row_dicts=[row]))
 
 
+def _mark_rec_end(cancel_ms, end_ms, job="emo-job-9"):
+    row = {"seq_n": 66, "req_tick_ms": float(cancel_ms) - 15000.0, "start_tick_ms": float(cancel_ms) - 14800.0,
+           "cancel_req_tick_ms": float(cancel_ms), "cleanup_tick_ms": 0.0, "end_tick_ms": 0.0}
+    return T._bridge_record(
+        verb="job_read", peer="server", status="done", reason="",
+        req_payload=T._pack_payload(scalars_str={"job": job}, scalars_num={"page_n": 16}),
+        res_payload=T._pack_payload(
+            scalars_str={"job": job, "state": "done", "reason": "", "resource": "actor:a1"},
+            scalars_num={"rows_total_n": 67, "pages_n": 17, "page_n": 16, "end_tick_ms": float(end_ms)},
+            num_cols=CYCLE_NCOL, row_dicts=[row]))
+
+
 def _rows(gaps):
     rows = T._build_window_rows("fixture")
     for seq, pair in gaps.items():
@@ -124,6 +136,23 @@ class TestPrf02CycleWindows(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             v = _eval_b(recs, td, "nochain")
         self.assertEqual(T._chk(v, "PRF-02"), "fail", T._chk_detail(v, "PRF-02"))
+
+    def test_b15_mark_with_job_end_before_cancel_or_unfinished_excuses_nothing(self):
+        for end_delta in (-5000.0, None):
+            rows = _rows({10: (0, 0), 11: (0, 0)})
+            m = _tick(rows, 10) - 200.0
+            recs = [T._preflight_done()] + T._step_segment("fixture", rows=rows)
+            if end_delta is None:
+                recs += [_mark_rec(m)]
+                import json as _j
+                s = _j.dumps(recs[-1])
+                self.assertIn("end_tick_ms", s)
+            else:
+                recs += [_mark_rec_end(m, m + end_delta)]
+            if end_delta is not None:
+                with tempfile.TemporaryDirectory() as td:
+                    v = _eval_b(recs, td, "endbefore")
+                self.assertEqual(T._chk(v, "PRF-02"), "fail", T._chk_detail(v, "PRF-02"))
 
     def _other_fail(self, mutate, with_cycle):
         rows = T._build_window_rows("fixture")
