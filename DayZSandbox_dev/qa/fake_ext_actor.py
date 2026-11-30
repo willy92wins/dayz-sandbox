@@ -38,6 +38,7 @@ PROBE_ACTOR_SRC = (
 _PROBE_BARE_READS = {
     "threat_case": ("GetStr", "threat"),
     "settle_window_ms": ("GetNum", "settleF"),
+    "radius_m": ("GetNum", "radiusF"),
     "combat_wait_ms": ("GetNum", "combatWaitF"),
 }
 
@@ -977,6 +978,11 @@ class ActorFakeExt(FakeExt):
             return self._bad()
         if probe_resets_optional("settle_window_ms") and "settle_window_ms" not in nums:
             return self._bad()
+        # La sonda exige radiusF > 0 (X_Actor.c:1642): con la lectura desnuda de :1634, omitir radius_m deja radiusF a cero.
+        if probe_resets_optional("radius_m") and "radius_m" not in nums:
+            return self._bad()
+        if "radius_m" in nums and float(nums["radius_m"]) <= 0.0:
+            return self._bad()
         threat = strs.get("threat_case", "none")
         if threat not in ("none", "require_threat"):
             return self._bad()
@@ -1010,6 +1016,9 @@ class ActorFakeExt(FakeExt):
         if not aid or not key or case not in cases:
             return self._bad()
         if probe_resets_optional("combat_wait_ms") and "combat_wait_ms" not in nums:
+            return self._bad()
+        # X_Actor.c:2235 rechaza combatWaitF <= 0.0; el 0 explicito tambien es bad_args.
+        if "combat_wait_ms" in nums and float(nums["combat_wait_ms"]) <= 0.0:
             return self._bad()
         if aid not in self.actors:
             return ("rejected", "unknown_actor", wire.empty_payload())

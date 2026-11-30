@@ -838,6 +838,40 @@ def _n4_area(ctx, fixture):
     return rej
 
 
+def _n6_cleanup_is_clean(cleanup):
+    """True when the closing cleanup is done and reports an effective (clean) teardown."""
+    payload = getattr(cleanup, "payload", None) or {}
+    status = str((payload.get("str") or {}).get("cleanup_status") or "")
+    return getattr(cleanup, "status", "") == "done" and status == "clean"
+
+
+def _n6_final_has_no_own_entities(final):
+    """True when the final raw snapshot shows 0 own roots/entities and no rows."""
+    last = (final or {}).get("last")
+    if last is None or getattr(last, "status", "") != "done":
+        return False
+    if (final or {}).get("rows"):
+        return False
+    num = (getattr(last, "payload", None) or {}).get("num") or {}
+    for key in ("roots_alive_n", "entities_alive_n"):
+        try:
+            if int(num.get(key, -1)) != 0:
+                return False
+        except (TypeError, ValueError):
+            return False
+    return True
+
+
+def _n6_closure_allows_skip(confirmation, cleanup, final):
+    """Brief 2026-11-14-m1-f0.3-s-perf-brief.md:151: skip cycle 2 preflight only on a
+    confirmed retirement, an effective cleanup and a final snapshot with 0 own entities."""
+    return (
+        bool((confirmation or {}).get("ok"))
+        and _n6_cleanup_is_clean(cleanup)
+        and _n6_final_has_no_own_entities(final)
+    )
+
+
 def _n6_foreign(ctx, fixture):
     before = _snap_all(ctx, "inc2")
     inj = _snap_all(ctx, "inc2", inject=1)
@@ -865,7 +899,7 @@ def _n6_foreign(ctx, fixture):
                          "c1": c1.op_id, "after_partial": after_partial["last"].op_id if after_partial.get("last") else "",
                          "retirement": retirement["last"].op_id if retirement.get("last") else "",
                          "c2": c2.op_id, "final": final["last"].op_id if final.get("last") else ""})
-    return bool(op.get("ok"))
+    return _n6_closure_allows_skip(op, c2, final)
 
 
 def _run_negative_battery(ctx, fixture):
