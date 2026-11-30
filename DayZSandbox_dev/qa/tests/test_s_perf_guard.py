@@ -491,26 +491,39 @@ class GuardConstantsTests(unittest.TestCase):
         self.assertIn("_maintenance_deadline(snap_pages_remaining)", deadline_src)
         self.assertIn("1 if snap_pages_remaining > 0 else 0", deadline_src)
         self.assertIn("poll_cb(pages_n - 1)", inspect.getsource(r._snap_all))
-        # Ronda 10 (Neon8 §2b): pre-sondeo antes del _snap_all final y
-        # guarda de emergencia en _maintain_only, sin tocar cotas ni
+        # Ronda 11 (Neon9 §3): sin sondeo de emergencia entre paginas;
+        # pre-sondeo antes del _snap_all final condicionado a la frescura
+        # real del ultimo sondeo (last_poll_issue, no solo su fin) y a
+        # caber entero antes de window_end_min, derivado de la emision de
+        # perf_window_start (warmup_ms + duration_ms). Sin tocar cotas ni
         # constantes (MAINT_OP_GUARD_S/WINDOW_POLL_*/SNAP_PAGE_RESERVE_S/
         # FINAL_CP_LEAD_S ya asertadas arriba).
         run_src = inspect.getsource(r._run_window)
+        self.assertNotIn("_emergency_window_poll", run_src)
+        self.assertIn("t_window_start_issue = time.monotonic()", run_src)
+        self.assertIn(
+            "window_end_min = t_window_start_issue + (float(warmup_ms) + float(duration_ms)) / 1000.0",
+            run_src)
+        self.assertLess(run_src.index("t_window_start_issue = time.monotonic()"),
+                        run_src.index('"perf_window_start"'))
         final_branch = run_src.split("if cp_idx == len(cp_times) - 1:")[1].split("_snap_all(ctx, step_id, poll_cb=_snap_cb)")[0]
-        self.assertIn("if not _maintain_ok():", final_branch)
+        self.assertIn("not _maintain_ok()", final_branch)
+        self.assertIn("now - last_poll_issue >= SNAP_PAGE_RESERVE_S", final_branch)
+        self.assertIn("now + MAINT_OP_GUARD_S < window_end_min", final_branch)
         self.assertIn("_poll_if_due(force=True)", final_branch)
         self.assertIn("if fatal:", final_branch)
         self.assertIn("now = time.monotonic()", final_branch)
         self.assertLess(final_branch.index("_poll_if_due(force=True)"),
                         final_branch.index("last_snap_start = now"))
+        # P2 de Sol r6 (Neon9 §4), solo dos lineas: corte tras _snap_all
+        # y en _maintain_only, sin cortar _snap_all a mitad de paginas.
+        after_snap = run_src.split("_snap_all(ctx, step_id, poll_cb=_snap_cb)")[1].split("continue")[0]
+        self.assertIn("if fatal:", after_snap)
+        self.assertIn("break", after_snap)
         maint_only = run_src.split("def _maintain_only")[1].split("def _poll_and_maintain")[0]
-        self.assertIn("_emergency_window_poll(snap_pages_remaining)", maint_only)
+        self.assertIn("if fatal:", maint_only)
+        self.assertIn("return", maint_only)
         self.assertIn("_maintenance_deadline(snap_pages_remaining)", maint_only)
-        emergency = run_src.split("def _emergency_window_poll")[1].split("def _maintain_only")[0]
-        self.assertIn("snap_pages_remaining > 0", emergency)
-        self.assertIn("SNAP_PAGE_RESERVE_S", emergency)
-        self.assertIn("last_poll_issue + WINDOW_POLL_MAX_GAP_S - LOOP_TICK_S", emergency)
-        self.assertIn("_poll_if_due(force=True)", emergency)
 
 
 class DeferredFreeUnitTests(unittest.TestCase):
@@ -1057,6 +1070,37 @@ class _FinalCpSlowPollGapBridge(_FinalCpPollGapBridge):
         return super().issue_one(ctx, peer, verb, payload, **kwargs)
 
 
+class _SolR6FinalCpBridge(_FinalCpPollGapBridge):
+    """R11 (Sol r6 P1): checkpoint FINAL con paginas [507, 507, 200, 200,
+    200] ms y sondeo previo de 507 ms emitido en t0+88,001 con cp12 a
+    t0+88,801. El sondeo anterior al previo se fuerza a terminar en
+    target-1,805 para que el previo emita en target-0,800 (88,001) y
+    termine en target-0,293 (88,508): next_poll - cp = 0,707 > 0,70, asi
+    que _maintain_ok() da True en el cp y la politica de ronda 10 omite el
+    pre-sondeo; la ventana vence en t_end (t0+90) entre p2 y p3."""
+
+    PAGE_MS_FINAL = (507.0, 507.0, 200.0, 200.0, 200.0)
+
+    def issue_one(self, ctx, peer, verb, payload=None, **kwargs):
+        args = _norm_args(payload)
+        job = str((args.get("str") or {}).get("job") or "")
+        page_n = int((args.get("num") or {}).get("page_n", 0) or 0)
+        if verb == "perf_snap" and self.cps:
+            target = self.cps[self.TARGET_CP_IDX]
+            self.SNAP_MS = (self.PAGE_MS_FINAL[page_n]
+                            if self.clock.t >= target - 1e-6 else 200.0)
+        if (verb == "job_read" and self.window_job and job == self.window_job
+                and self.cps and not _in_snapshot_cb()):
+            target = self.cps[self.TARGET_CP_IDX]
+            if target - 2.5 <= self.clock.t <= target - 1.5:
+                self._forced_lat_s = (target - 1.805) - self.clock.t
+                return _PollGapBridge.issue_one(self, ctx, peer, verb, payload, **kwargs)
+            if target - 1.2 <= self.clock.t <= target - 0.1:
+                self._forced_lat_s = (target - 0.293) - self.clock.t
+                return _PollGapBridge.issue_one(self, ctx, peer, verb, payload, **kwargs)
+        return super().issue_one(ctx, peer, verb, payload, **kwargs)
+
+
 class WindowPollGapTests(unittest.TestCase):
     """R8: ninguna op de mantenimiento puede empujar el sondeo de ventana por
     encima del limite PRF-03 (2,5 s entre emisiones), aunque el pase entre con
@@ -1235,13 +1279,20 @@ class WindowPollGapTests(unittest.TestCase):
             f"200 ms del checkpoint final sin sondeo entre paginas")
 
 
-    def test_final_checkpoint_slow_pages_poll_gap_within_prf03(self):
-        # R10 (Sol r5 P1, Neon8 §1): checkpoint FINAL con pages_n=5 a
-        # 507 ms por pagina (5 x 507 = 2535 ms > 2500 ms solo en paginas).
-        # La ventana esta running en el sondeo previo al final y done en
-        # el posterior. Sin sondeo antes/dentro del cp final, el hueco
-        # entre emisiones supera PRF-03 aunque la reserva bloquee todo
-        # el mantenimiento entre paginas.
+    def test_final_checkpoint_slow_pages_prf02_safe_gap_at_physical_bound(self):
+        # R11 (Sol r5 P1 + teorema de Neon9 §3): checkpoint FINAL con
+        # pages_n=5 a 507 ms por pagina (5 x 507 = 2535 ms > 2500 ms solo
+        # en paginas). Con FINAL_CP_LEAD_S = 1,2 s es fisicamente
+        # imposible pasar PRF-02 y PRF-03 a la vez con 5x507 ms: sondear
+        # entre paginas veria el terminal tras t_end (PRF-02 fail, peor),
+        # y sin sondeo entre paginas el hueco irreducible es
+        # L_pre + 5 x 507 ms > 2,5 s (PRF-03 missing = INCONCLUSO). Este
+        # test prueba el compromiso documentado en NOTES §5: 0 sondeos
+        # de ventana entre paginas (PRF-02 seguro) y hueco
+        # <= L_pre + 5 x 507 ms (cota fisica de Neon9), NO <= 2,5 s;
+        # subir FINAL_CP_LEAD_S para cerrar PRF-03 es decision del
+        # Auditor. La ventana esta running en el sondeo previo al final
+        # y done en el posterior.
         bridge, result = self._run_bridge(_FinalCpSlowPollGapBridge)
         self.assertFalse(result.get("fatal"), "ventana fatal en el escenario Sol R10")
         self.assertEqual(_FinalCpSlowPollGapBridge.TARGET_CP_IDX, r.CP_COUNT - 1)
@@ -1264,8 +1315,19 @@ class WindowPollGapTests(unittest.TestCase):
         post = [op for op in polls if op["issued"] >= target_pages[-1]["result"] - 1e-6]
         self.assertTrue(post, "debe haber sondeo posterior al snapshot final")
         self.assertGreaterEqual(post[0]["result"], wterm - 1e-9)
-        # Aserto PRF-03 sobre la cadena hasta el primer sondeo que ve el
-        # terminal (como el oraculo: hasta el primer job_read terminal).
+        # PRF-02 seguro: ningun sondeo de ventana entre paginas del cp
+        # final (el pre-sondeo va antes de p0 y el siguiente tras p4).
+        between = [op for op in polls
+                   if p0["issued"] - 1e-9 <= op["issued"] < target_pages[-1]["result"]]
+        self.assertEqual(
+            between, [],
+            f"ningun sondeo de ventana entre paginas del cp final con "
+            f"5 paginas de 507 ms: {[(round(op['issued']*1000), round(op['result']*1000)) for op in between]}")
+        # Compromiso fisico (Neon9 §3): el hueco hasta el primer sondeo
+        # que ve el terminal queda en la cota fisica L_pre + 5 x 507 ms
+        # (aqui L_pre = 507 ms, hueco 3042 ms), por encima de los 2,5 s
+        # de PRF-03: es un limite fisico con FINAL_CP_LEAD_S = 1,2 s,
+        # no un verde de PRF-03.
         issues = []
         for op in polls:
             issues.append(op["issued"])
@@ -1273,11 +1335,14 @@ class WindowPollGapTests(unittest.TestCase):
                 break
         gaps = [b - a for a, b in zip(issues, issues[1:])]
         self.assertTrue(gaps)
+        l_pre = prev_poll["result"] - prev_poll["issued"]
+        physical_bound = l_pre + 5 * 0.507
+        self.assertGreater(physical_bound, PRF03_POLL_MAX_GAP_S)
         self.assertLessEqual(
-            max(gaps), PRF03_POLL_MAX_GAP_S,
+            max(gaps), physical_bound + 0.001,
             f"hueco entre sondeos de ventana {max(gaps)*1000:.0f} ms > "
-            f"{PRF03_POLL_MAX_GAP_S*1000:.0f} ms (PRF-03) en checkpoint "
-            f"final con 5 paginas de 507 ms sin sondeo entre paginas "
+            f"cota fisica L_pre + 5 x 507 ms ({physical_bound*1000:.0f} ms) "
+            f"en checkpoint final con 5 paginas de 507 ms "
             f"(gaps={[round(g*1000) for g in gaps[-4:]]})")
 
     def test_final_checkpoint_nominal_no_window_poll_between_pages(self):
@@ -1285,8 +1350,8 @@ class WindowPollGapTests(unittest.TestCase):
         # final, 5 paginas de 200 ms y ventana running hasta t_end. NO
         # debe emitirse ningun sondeo de ventana entre paginas del cp
         # final: ver el terminal dentro del snapshot descartaria las
-        # paginas posteriores en el oraculo (PRF-02 fail). El pre-sondeo
-        # previo a p0 y la guarda de emergencia no deben disparar aqui.
+        # paginas posteriores en el oraculo (PRF-02 fail). R11: ya no hay
+        # guarda de emergencia; el pre-sondeo va antes de p0.
         bridge, result = self._run_bridge(_FinalCpPollGapBridge)
         self.assertFalse(result.get("fatal"), "ventana fatal en el nominal R10")
         polls = [op for op in bridge.ops
@@ -1300,14 +1365,77 @@ class WindowPollGapTests(unittest.TestCase):
         for op in target_pages:
             self.assertAlmostEqual(op["result"] - op["issued"], 0.200, delta=1e-6)
         wterm = bridge.jobs[bridge.window_job]["terminal"]
-        # Running hasta t_end: el snapshot final termina antes del terminal.
-        self.assertLess(target_pages[-1]["result"], wterm)
+        # R11 (Neon9 §3, nota sobre este puente): el sondeo previo forzado
+        # termina en target+0,107 con la emision ya vieja (>= 507 ms), asi
+        # que el pre-sondeo SÍ dispara aqui y p4 acaba tras wterm
+        # (pre-sondeo de 507 ms + 5 x 200 ms desde el cp). El aserto
+        # auxiliar de ronda 10 (p4 antes del terminal) se sustituye por
+        # este: no rompe PRF-02 porque entre paginas no se sondea (el
+        # aserto siguiente), solo desplaza el fin del snapshot.
+        self.assertGreater(target_pages[-1]["result"], wterm)
         between = [op for op in polls
                    if p0["issued"] - 1e-9 <= op["issued"] < target_pages[-1]["result"]]
         self.assertEqual(
             between, [],
             f"ningun sondeo de ventana entre paginas del cp final nominal: "
             f"{[(round(op['issued']*1000), round(op['result']*1000)) for op in between]}")
+
+    def test_final_checkpoint_sol_r6_no_window_poll_between_pages(self):
+        # R11 (Sol r6 P1, Neon9 §1): sondeo previo de 507 ms emitido en
+        # t0+88,001, cp12 a t0+88,801 (next_poll - cp = 0,707 > 0,70: la
+        # politica de ronda 10 omite el pre-sondeo) y paginas del cp final
+        # [507, 507, 200, 200, 200] ms con la ventana done desde t_end.
+        # NINGUN sondeo de ventana entre paginas del cp final puede ver el
+        # terminal (en el oraculo cerraria la ventana y descartaria las
+        # paginas siguientes: PRF-02 fail) y el hueco entre sondeos debe
+        # quedar <= 2,5 s (PRF-03).
+        bridge, result = self._run_bridge(_SolR6FinalCpBridge)
+        self.assertFalse(result.get("fatal"), "ventana fatal en el escenario Sol r6")
+        polls = [op for op in bridge.ops
+                 if op["verb"] == "job_read" and op["job"] == bridge.window_job]
+        snaps = [op for op in bridge.ops if op["verb"] == "perf_snap"]
+        target_cp = bridge.cps[_SolR6FinalCpBridge.TARGET_CP_IDX]
+        p0 = next(op for op in snaps if op["page_n"] == 0 and op["issued"] >= target_cp - 1e-6)
+        target_pages = [op for op in snaps if p0["issued"] - 1e-6 <= op["issued"]
+                        and op["page_n"] in range(5)][:5]
+        self.assertEqual([op["page_n"] for op in target_pages], [0, 1, 2, 3, 4])
+        for op, ms in zip(target_pages, _SolR6FinalCpBridge.PAGE_MS_FINAL):
+            self.assertAlmostEqual(op["result"] - op["issued"], ms / 1000.0, delta=1e-6)
+        wterm = bridge.jobs[bridge.window_job]["terminal"]
+        self.assertAlmostEqual(wterm - bridge.t0, 90.0, delta=1e-6)
+        # Escenario: sondeo previo de 507 ms emitido en t0+88,001 y cp12
+        # a t0+88,801 (tolerancia de un tick de bucle). El previo se
+        # localiza por su emision, porque con el fix el pre-sondeo del cp
+        # se emite entre el previo y p0 (p0 ya no arranca en el cp).
+        before = [op for op in polls if op["issued"] < p0["issued"]]
+        prev_poll = min(before, key=lambda op: abs((op["issued"] - bridge.t0) - 88.001))
+        self.assertAlmostEqual(prev_poll["result"] - prev_poll["issued"], 0.507, delta=0.01)
+        self.assertAlmostEqual(prev_poll["issued"] - bridge.t0, 88.001, delta=0.01)
+        self.assertAlmostEqual(target_cp - prev_poll["issued"], 0.799, delta=0.05)
+        self.assertAlmostEqual(target_cp - bridge.t0, 88.800, delta=0.01)
+        # PRF-02: ningun sondeo de ventana entre paginas del cp final (y
+        # por tanto ninguno que vea el terminal y descarte paginas).
+        between = [op for op in polls
+                   if p0["issued"] - 1e-9 <= op["issued"] < target_pages[-1]["result"]]
+        self.assertEqual(
+            between, [],
+            f"ningun sondeo de ventana entre paginas del cp final (Sol r6): "
+            f"{[(round((op['issued']-bridge.t0)*1000), round((op['result']-bridge.t0)*1000)) for op in between]} "
+            f"(ver el terminal aqui descartaria las paginas siguientes, PRF-02 fail)")
+        # PRF-03: hueco entre emisiones hasta el primer sondeo que ve el
+        # terminal <= 2,5 s.
+        issues = []
+        for op in polls:
+            issues.append(op["issued"])
+            if op["result"] >= wterm - 1e-9:
+                break
+        gaps = [b - a for a, b in zip(issues, issues[1:])]
+        self.assertTrue(gaps)
+        self.assertLessEqual(
+            max(gaps), PRF03_POLL_MAX_GAP_S,
+            f"hueco entre sondeos de ventana {max(gaps)*1000:.0f} ms > "
+            f"{PRF03_POLL_MAX_GAP_S*1000:.0f} ms (PRF-03) en el escenario Sol r6 "
+            f"(gaps={[round(g*1000) for g in gaps[-4:]]})")
 
 
 def _collect_sweep(make_draw, **e2e_kw):
