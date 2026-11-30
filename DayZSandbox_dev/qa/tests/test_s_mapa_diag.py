@@ -29,8 +29,8 @@ import f03_common
 import s_mapa_run
 import wire
 
-CAND_PATH = REPO_ROOT / "_encargo" / "diag" / "r1_candidatos.json"
-R1_MOD_PATH = REPO_ROOT / "_encargo" / "diag" / "r1_candidatos.py"
+CAND_PATH = REPO_ROOT / "_encargo" / "recertvu" / "r1_candidatos.json"
+R1_MOD_PATH = REPO_ROOT / "_encargo" / "recertvu" / "r1_candidatos.py"
 
 
 def _load_r1():

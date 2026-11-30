@@ -13,8 +13,8 @@ NO se relaja):
   * ``k*`` unico, ``3 <= k* <= 13``.
   * mar si ``y <= 1.0``; tierra de la linea central ``>= 1.20`` m; prominencia
     ``y_{k*-1} - 1.0 >= 0.20`` m.
-  * 5 colocaciones (centro y +-2 celdas por la normal) ``placed`` y
-    ``elevated == false`` en TODAS las sesiones.
+  * 5 colocaciones (centro = punto certificado y +-2 celdas por la normal,
+    ``|Delta| <= 1e-6``) ``placed`` y ``elevated == false`` en TODAS las sesiones.
 
 Las 256 celdas del parche tienen que ser IDENTICAS (mismos ``float`` de ``y`` y
 mismo ``sea_b``, byte a byte) en todas las sesiones donde aparece el punto.
@@ -52,6 +52,7 @@ K_MAX = 13
 NORMAL_OFFSETS = (-2, -1, 0, 1, 2)
 ELEVATED_ROAD_M = 0.25
 ELEVATED_RAY_M = 0.25
+REQ_TOL_M = 1e-6
 
 # Puntos elegidos por el Auditor. Reserva (si fallara alguno): R2A03 y R1A11.
 # V2 usa la reserva R2A03: el elegido R2A17 (centro z=8640) viola la invariante
@@ -257,8 +258,25 @@ def _recompute_elevated(place: dict) -> bool:
     return bool((road - terrain > ELEVATED_ROAD_M) or (ray_b == 1.0 and hit - terrain > ELEVATED_RAY_M))
 
 
-def check_placements(manifest: dict[str, list[dict]], candidate: str) -> dict:
-    """Exige las 5 colocaciones ``placed``/``elevated==false`` en TODAS las sesiones."""
+def check_placements(
+    manifest: dict[str, list[dict]],
+    candidate: str,
+    cert_x_m: float,
+    cert_z_m: float,
+    kind: str,
+) -> dict:
+    """Exige las 5 colocaciones ``placed``/``elevated==false`` en TODAS las sesiones.
+
+    Ademas, cada colocacion tiene que pedir el punto certificado desplazado por la
+    normal: ``centro = punto certificado`` y ``+-2`` celdas por la normal, con
+    ``|Delta| <= REQ_TOL_M``.
+    """
+    if kind == "coast_ns":
+        exp_axis = "z"
+    elif kind == "coast_ew":
+        exp_axis = "x"
+    else:
+        raise RecertError(f"{candidate}: feature_kind desconocido {kind!r}")
     canonical = None
     per_session = {}
     for sesion, places in manifest.items():
@@ -284,6 +302,36 @@ def check_placements(manifest: dict[str, list[dict]], candidate: str) -> dict:
                     f"(terrain={p.get('terrain_y_m')}, road={p.get('road_y_m')}, "
                     f"ray_hit_b={p.get('ray_hit_b')}, hit={p.get('hit_y_m')})"
                 )
+            req_x = p.get("req_x_m")
+            req_z = p.get("req_z_m")
+            if (
+                isinstance(req_x, bool)
+                or not isinstance(req_x, (int, float))
+                or isinstance(req_z, bool)
+                or not isinstance(req_z, (int, float))
+            ):
+                raise RecertError(
+                    f"{candidate}/{sesion}@{off:+d}: req_x_m/req_z_m ausentes o no numericos "
+                    f"(req_x_m={req_x!r}, req_z_m={req_z!r})"
+                )
+            req_x = float(req_x)
+            req_z = float(req_z)
+            if kind == "coast_ns":
+                exp_x = cert_x_m
+                exp_z = cert_z_m + off * STEP_M
+            else:
+                exp_x = cert_x_m + off * STEP_M
+                exp_z = cert_z_m
+            if abs(req_x - exp_x) > REQ_TOL_M or abs(req_z - exp_z) > REQ_TOL_M:
+                raise RecertError(
+                    f"{candidate}/{sesion}@{off:+d}: req_ desplazado respecto del punto "
+                    f"certificado (pedido=({req_x}, {req_z}), esperado=({exp_x}, {exp_z}), "
+                    f"offset={off}, sesion={sesion})"
+                )
+            if "axis" in p and p.get("axis") != exp_axis:
+                raise RecertError(
+                    f"{candidate}/{sesion}@{off:+d}: axis={p.get('axis')!r} no es {exp_axis!r}"
+                )
             recs.append(
                 {
                     "offset_cells": off,
@@ -292,6 +340,8 @@ def check_placements(manifest: dict[str, list[dict]], candidate: str) -> dict:
                     "road_y_m": float(p.get("road_y_m", p.get("terrain_y_m"))),
                     "ray_hit_b": float(p.get("ray_hit_b", 0.0)),
                     "hit_y_m": float(p.get("hit_y_m", 0.0)),
+                    "req_x_m": req_x,
+                    "req_z_m": req_z,
                     "elevated": False,
                     "result": "placed",
                 }
@@ -384,7 +434,13 @@ def certify_punto(label: str, spec: dict, sessions: list[dict], y_min: float, y_
         raise RecertError(f"{candidate}: detect_image_feature devuelve None")
     cu, cv = float(img[0]), float(img[1])
 
-    placements = check_placements({s: places_by_ses[s] for s in patch_by_ses}, candidate)
+    placements = check_placements(
+        {s: places_by_ses[s] for s in patch_by_ses},
+        candidate,
+        float(det["srv_x_m"]),
+        float(det["srv_z_m"]),
+        kind,
+    )
 
     celdas = []
     for r in range(SIDE):
@@ -448,6 +504,16 @@ def certify_punto(label: str, spec: dict, sessions: list[dict], y_min: float, y_
     }
 
 
+def _sessions_root_label(sessions_root: Path) -> str:
+    """Etiqueta determinista: relativa POSIX dentro de ROOT, o fuera_del_repo/<name>."""
+    p = Path(sessions_root).resolve()
+    try:
+        rel = p.relative_to(ROOT)
+    except ValueError:
+        return "<fuera_del_repo>/" + p.name
+    return rel.as_posix()
+
+
 def certify(sessions_root: Path = SESSIONS_ROOT, ref_sel: Path = REF_SEL) -> dict:
     sel = load_json(ref_sel)
     y_min = float(sel["rango_global"]["y_min_m"])
@@ -464,7 +530,7 @@ def certify(sessions_root: Path = SESSIONS_ROOT, ref_sel: Path = REF_SEL) -> dic
         "prominence_min_m": PROM_MIN_M,
         "step_m": STEP_M,
         "world_size_m": WORLD,
-        "sessions_root": str(sessions_root),
+        "sessions_root": _sessions_root_label(sessions_root),
         "sesiones_disponibles": [s["sesion"] for s in sessions],
         "rango_global": {"y_min_m": y_min, "y_max_m": y_max},
         "puntos": {},
