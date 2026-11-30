@@ -18,6 +18,9 @@ class DSBX_QA_PerfEntity : Managed
 	float m_StepDispM;
 	int m_WpLegs;
 	int m_LastCorner;
+	float m_LegAnchorX;
+	float m_LegAnchorZ;
+	bool m_LegAnchorSet;
 	int m_EmoteActiveTicksN;
 	int m_EmoteCompletionsN;
 	bool m_EmoteWasActive;
@@ -43,6 +46,9 @@ class DSBX_QA_PerfEntity : Managed
 		m_StepDispM = 0.0;
 		m_WpLegs = 0;
 		m_LastCorner = -1;
+		m_LegAnchorX = 0.0;
+		m_LegAnchorZ = 0.0;
+		m_LegAnchorSet = false;
 		m_EmoteActiveTicksN = 0;
 		m_EmoteCompletionsN = 0;
 		m_EmoteWasActive = false;
@@ -62,6 +68,7 @@ class DSBX_QA_X_Perf : DSBX_QA_Ext
 	static const float CREATURE_SWAY_M = 1.5;
 	static const float CREATURE_PERIOD_S = 7.0;
 	static const float ROAM_RADIUS_M = 6.0;
+	static const float ROAM_LEG_MIN_M = 2.0;
 	static const int SNAP_PAGE_ROWS = 15;
 	static const int WINDOW_ROWS = 61;
 	static const float ROAM_MIN_STEP_M = 0.05;
@@ -320,6 +327,10 @@ class DSBX_QA_X_Perf : DSBX_QA_Ext
 				{
 					stepMs = 1900.0;
 				}
+			}
+			else if (m_SamplerFault == "spaced_polls")
+			{
+				stepMs = 2000.0;
 			}
 			m_NextSampleMs = tickMs + stepMs;
 		}
@@ -1242,31 +1253,19 @@ class DSBX_QA_X_Perf : DSBX_QA_Ext
 				rec.m_LastZ = pos[2];
 				if (rec.m_Role == 1)
 				{
-					array<float> cx = new array<float>();
-					array<float> cz = new array<float>();
-					cx.Insert(rec.m_BaseX - ROAM_RADIUS_M);
-					cz.Insert(rec.m_BaseZ - ROAM_RADIUS_M);
-					cx.Insert(rec.m_BaseX + ROAM_RADIUS_M);
-					cz.Insert(rec.m_BaseZ - ROAM_RADIUS_M);
-					cx.Insert(rec.m_BaseX + ROAM_RADIUS_M);
-					cz.Insert(rec.m_BaseZ + ROAM_RADIUS_M);
-					cx.Insert(rec.m_BaseX - ROAM_RADIUS_M);
-					cz.Insert(rec.m_BaseZ + ROAM_RADIUS_M);
-					int c = 0;
-					while (c < cx.Count())
+					if (!rec.m_LegAnchorSet)
 					{
-						float cdx = pos[0] - cx.Get(c);
-						float cdz = pos[2] - cz.Get(c);
-						if (Math.Sqrt(cdx * cdx + cdz * cdz) <= 1.5)
-						{
-							if (rec.m_LastCorner != c)
-							{
-								rec.m_WpLegs = rec.m_WpLegs + 1;
-								rec.m_LastCorner = c;
-							}
-							break;
-						}
-						c = c + 1;
+						rec.m_LegAnchorX = pos[0];
+						rec.m_LegAnchorZ = pos[2];
+						rec.m_LegAnchorSet = true;
+					}
+					float ldx = pos[0] - rec.m_LegAnchorX;
+					float ldz = pos[2] - rec.m_LegAnchorZ;
+					if (Math.Sqrt(ldx * ldx + ldz * ldz) >= ROAM_LEG_MIN_M)
+					{
+						rec.m_WpLegs = rec.m_WpLegs + 1;
+						rec.m_LegAnchorX = pos[0];
+						rec.m_LegAnchorZ = pos[2];
 					}
 				}
 				else if (rec.m_Role == 2)

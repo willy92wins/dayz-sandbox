@@ -1104,6 +1104,9 @@ class PerfFakeExt(FakeExt):
         if w["fault"] == "clustered_samples":
             # 61 filas en 60 s reales; huecos 100 / 1900 (oraculo :2609-2617).
             step_ms = 100.0 if (int(w["rows"]) % 2 == 1) else 1900.0
+        elif w["fault"] == "spaced_polls":
+            # mutante: muestreo cada 2 s (fuera de [500, 1500] ms de PRF-03).
+            step_ms = 2000.0
         w["next_sample_ms"] = tick_ms + step_ms
 
     def on_tick(self, timeslice_s):
