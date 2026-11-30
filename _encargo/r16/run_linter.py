@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-val = Path(r"C:/Users/guill/DayZ-Modding-Knowledge-Pack/tools/dayz-script-validator/scripts/script_validator.py")
+val = Path(r"%USERPROFILE%/DayZ-Modding-Knowledge-Pack/tools/dayz-script-validator/scripts/script_validator.py")
 probe = ROOT / "DayZSandbox_dev" / "qa" / "probe" / "DayZSandbox_QA"
 outp = ROOT / "_encargo" / "r16" / "linter_out.txt"
 cmd = [r"C:\Python314\python.exe", str(val), str(probe), "--vanilla-root", "P:/scripts"]

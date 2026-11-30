@@ -16,8 +16,8 @@
     "files_scanned": 16,
     "elapsed_ms": 12718,
     "vanilla_index": {
-      "index": "C:\\Users\\guill\\DayZ-Modding-Knowledge-Pack\\tools\\dayz-script-validator\\scripts\\shared\\vanilla_index.json",
-      "index_tree": "C:\\Users\\guill\\OneDrive\\Documentos\\DayZ Projects\\scripts",
+      "index": "%USERPROFILE%\\DayZ-Modding-Knowledge-Pack\\tools\\dayz-script-validator\\scripts\\shared\\vanilla_index.json",
+      "index_tree": "%USERPROFILE%\\Documentos\\DayZ Projects\\scripts",
       "index_files": 3056,
       "index_bytes": 13952124,
       "tree_files": 3056,

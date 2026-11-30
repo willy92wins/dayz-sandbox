@@ -5,7 +5,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 QA = ROOT / "DayZSandbox_dev" / "qa"
-script = Path(r"C:\Users\guill\DayZ-Modding-Knowledge-Pack\tools\dayz-script-validator\scripts\script_validator.py")
+script = Path(r"%USERPROFILE%\DayZ-Modding-Knowledge-Pack\tools\dayz-script-validator\scripts\script_validator.py")
 OUT = ROOT / "_encargo" / "r15" / "linter_out.txt"
 r = subprocess.run(
     [
