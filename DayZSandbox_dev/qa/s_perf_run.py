@@ -57,6 +57,12 @@ ACTOR_ROAM_RADIUS_M = 6.0
 ACTOR_EMOTE_POLL_S = 0.15
 # El clap dura ~3 s: no se sondea el job antes de EMOTE_FIRST_POLL_S (libera el slot del peer) y despues cada 0,15 s.
 EMOTE_FIRST_POLL_S = 2.0
+# Reinicio del gesto: no antes de EMOTE_RESTART_DELAY_S tras ver el terminal (el reinicio inmediato dejo 6 s con el gesto
+# activo sin callback 1101, partida real 04:19) y escalonado entre actores de gesto para que no venzan a la vez.
+EMOTE_RESTART_DELAY_S = 0.35
+EMOTE_STAGGER_S = 1.4
+# Los sondeos de la ventana (cadena 2000+500 ms de PRF-03) tienen prioridad: sin mantenimiento de gestos si toca sondeo.
+WINDOW_POLL_GUARD_S = 0.45
 EMOTE_SETTLE_S = 1.5
 ACTOR_EMOTE_NUMS = {
     "start_timeout_ms": 5000.0,
@@ -439,6 +445,7 @@ class _ActorDriver:
         self.ctx = ctx
         self.step_id = step_id
         self.actors_n = int(actors_n)
+        self.n_emotes = self.actors_n // 2
         self.roams = []
         self.emotes = []
         self.setup_ok = False
@@ -511,6 +518,8 @@ class _ActorDriver:
                     "next_poll": time.monotonic() + EMOTE_FIRST_POLL_S,
                     "next_start": time.monotonic(),
                 })
+                if len(self.emotes) < self.n_emotes:
+                    time.sleep(EMOTE_STAGGER_S)
         if self.emotes:
             # La orden de gesto tarda en reflejarse en el EmoteManager del actor recien creado:
             # sin este asentamiento las primeras filas de la ventana salian sin callback 1101
@@ -532,7 +541,7 @@ class _ActorDriver:
                     elif state in TERMINAL_STATES:
                         _free_job(self.ctx, st["job"])
                         st["job"] = ""
-                        st["next_start"] = now
+                        st["next_start"] = now + EMOTE_RESTART_DELAY_S
             if not st["job"] and allow_new and now >= st["next_start"]:
                 out = _start_emote(self.ctx, st["actor_id"])
                 job = str(out.payload.get("str", {}).get("job") or "") if out.status == "done" else ""
@@ -624,17 +633,22 @@ def _run_window(ctx, fixture, step_id, *, fault=None, expected_sig=None,
             terminal = probe
         return probe
 
+    def _maintain_ok():
+        return (next_poll - time.monotonic()) > WINDOW_POLL_GUARD_S
+
     def _allow_new():
         return terminal is None or str(terminal.payload.get("str", {}).get("state") or "") == "done"
 
     def _maintain_only():
         # El snapshot final no lee el job de la ventana (cerraria la ventana), pero la cadena de gestos
         # sigue: los snapshots duraban ~1-2 s sin mantenimiento y dejaban filas sin callback 1101.
-        driver.maintain(allow_new=_allow_new())
+        if _maintain_ok():
+            driver.maintain(allow_new=_allow_new())
 
     def _poll_and_maintain():
         _poll_if_due()
-        driver.maintain(allow_new=_allow_new())
+        if _maintain_ok():
+            driver.maintain(allow_new=_allow_new())
 
     while True:
         now = time.monotonic()
@@ -661,7 +675,8 @@ def _run_window(ctx, fixture, step_id, *, fault=None, expected_sig=None,
 
         if cp_idx < len(cp_times) and now >= cp_times[cp_idx]:
             if last_snap_start is not None and now < last_snap_start + SNAP_MIN_GAP_S:
-                driver.maintain(allow_new=terminal is None or str(terminal.payload.get("str", {}).get("state") or "") == "done")
+                if _maintain_ok():
+                    driver.maintain(allow_new=_allow_new())
                 time.sleep(0.03)
                 continue
             last_snap_start = now
@@ -673,7 +688,8 @@ def _run_window(ctx, fixture, step_id, *, fault=None, expected_sig=None,
             cp_idx += 1
             continue
 
-        driver.maintain(allow_new=terminal is None or str(terminal.payload.get("str", {}).get("state") or "") == "done")
+        if _maintain_ok():
+            driver.maintain(allow_new=_allow_new())
         time.sleep(0.03)
 
     driver.finish()

@@ -56,7 +56,7 @@ class EmoteChainGapTests(unittest.TestCase):
         drv.emotes = [{"actor_id": "a1", "job": "j1", "next_poll": 0.0, "next_start": 0.0}]
         done = types.SimpleNamespace(status="done", reason="", op_id="o", payload={"str": {"state": "done"}})
         with mock.patch.object(r, "_read_job", return_value=done), mock.patch.object(r, "_free_job"), \
-                mock.patch.object(r, "_actor_call", fake_call):
+                mock.patch.object(r, "_actor_call", fake_call), mock.patch.object(r, "EMOTE_RESTART_DELAY_S", 0.0):
             drv.maintain(allow_new=True)
         self.assertEqual(started, ["act_emote_run"])
         self.assertEqual(drv.emotes[0]["job"], "j2")
@@ -77,6 +77,16 @@ class EmoteChainGapTests(unittest.TestCase):
             drv.maintain(allow_new=True)
         self.assertEqual(len(reads), 1)
         self.assertLess(drv.emotes[0]["next_poll"] - r.time.monotonic(), r.ACTOR_EMOTE_POLL_S + 0.05)
+
+
+    def test_restart_waits_delay_and_window_poll_has_priority(self):
+        from qa import s_perf_run as r
+        self.assertGreaterEqual(r.EMOTE_RESTART_DELAY_S, 0.2)
+        self.assertGreaterEqual(r.WINDOW_POLL_GUARD_S, 0.3)
+        self.assertGreaterEqual(r.EMOTE_STAGGER_S, 1.0)
+        src = open(r.__file__, encoding="utf-8").read()
+        self.assertNotIn("driver.maintain(allow_new=terminal is None", src)
+        self.assertGreaterEqual(src.count("if _maintain_ok():"), 4)
 
 
 if __name__ == "__main__":
