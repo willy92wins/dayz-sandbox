@@ -338,7 +338,9 @@ class DSBX_QA_X_Perf : DSBX_QA_Ext
 			{
 				stepMs = 2000.0;
 			}
-			m_NextSampleMs = tickMs + stepMs;
+			// +1 ms de guarda: con FPS muy altos (base sin carga) la deriva por fotograma es ~0,3 ms y la resta de
+			// ticks float32 (~3e5 ms, paso 0,03 ms) puede dar 59999.97 < 60000 (partida real #8: PRF-03 base).
+			m_NextSampleMs = tickMs + stepMs + 1.0;
 		}
 	}
 
