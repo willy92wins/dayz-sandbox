@@ -64,15 +64,23 @@ def main():
     total = 0
     fichero = "?"
     linea = 0
-    for raw in git(repo, "diff", "--text", "--unified=0", f"{base}..{head}").splitlines():
-        if raw.startswith("+++ "):
+    en_hunk = False
+    diff = git(repo, "diff", "--text", "--unified=0", f"{base}..{head}")
+    for raw in diff.split("\n"):
+        if raw.endswith("\r"):
+            raw = raw[:-1]
+        if raw.startswith("diff --git "):
+            en_hunk = False
+            continue
+        if raw.startswith("@@"):
+            en_hunk = True
+            m = re.search(r"\+(\d+)", raw)
+            linea = int(m.group(1)) if m else 0
+            continue
+        if raw.startswith("+++ ") and not en_hunk:
             fichero = raw[6:] if raw.startswith("+++ b/") else raw[4:]
             continue
         if fichero.replace("\\", "/") in SKIP_FILES:
-            continue
-        if raw.startswith("@@"):
-            m = re.search(r"\+(\d+)", raw)
-            linea = int(m.group(1)) if m else 0
             continue
         if raw.startswith("+"):
             for h in hallazgos(raw[1:]):
