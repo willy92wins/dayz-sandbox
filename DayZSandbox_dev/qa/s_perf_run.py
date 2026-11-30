@@ -60,9 +60,10 @@ EMOTE_FIRST_POLL_S = 2.0
 # Reinicio del gesto: no antes de EMOTE_RESTART_DELAY_S tras ver el terminal (el reinicio inmediato dejo 6 s con el gesto
 # activo sin callback 1101, partida real 04:19) y escalonado entre actores de gesto para que no venzan a la vez.
 EMOTE_RESTART_DELAY_S = 0.35
-EMOTE_STAGGER_S = 1.4
+EMOTE_STAGGER_S = 1.4  # historico (sin uso): el desfase ahora va en el finish_timeout del primer job (EMOTE_PHASE_FRACTION)
+EMOTE_PHASE_FRACTION = 0.5
 # Los sondeos de la ventana (cadena 2000+500 ms de PRF-03) tienen prioridad: sin mantenimiento de gestos si toca sondeo.
-WINDOW_POLL_GUARD_S = 0.45
+WINDOW_POLL_GUARD_S = 0.70
 EMOTE_SETTLE_S = 1.5
 ACTOR_EMOTE_NUMS = {
     "start_timeout_ms": 5000.0,
@@ -420,13 +421,25 @@ def _start_roam(ctx, aid):
     )
 
 
-def _start_emote(ctx, aid):
+def _start_emote(ctx, aid, finish_timeout_ms=None):
+    nums = dict(ACTOR_EMOTE_NUMS)
+    if finish_timeout_ms is not None:
+        nums["finish_timeout_ms"] = float(finish_timeout_ms)
     return _actor_call(
         ctx,
         "act_emote_run",
         strs={"actor_id": aid, "emote_key": "clap", "test_case": "normal"},
-        nums=dict(ACTOR_EMOTE_NUMS),
+        nums=nums,
     )
+
+
+def _first_emote_finish_ms(index, n_emotes):
+    """Desfase de fase entre actores de gesto: el primer job del actor k vence antes (k/n de ciclo) y los
+    reinicios ya salen escalonados; asi no caen a la vez los deficits de varios actores (inc2: 1+2 > 2 en 2,5 s)."""
+    base = float(ACTOR_EMOTE_NUMS["finish_timeout_ms"])
+    if n_emotes <= 1 or index <= 0:
+        return base
+    return base * (1.0 - EMOTE_PHASE_FRACTION * float(index) / float(n_emotes - 1))
 
 
 class _ActorDriver:
@@ -508,7 +521,7 @@ class _ActorDriver:
                     self.failed.append(f"roam:{aid}:{out.status}/{out.reason}")
                 self.roams.append({"actor_id": aid, "job": job})
             else:
-                out = _start_emote(self.ctx, aid)
+                out = _start_emote(self.ctx, aid, _first_emote_finish_ms(len(self.emotes), self.n_emotes))
                 job = str(out.payload.get("str", {}).get("job") or "") if out.status == "done" else ""
                 if not job:
                     self.failed.append(f"emote:{aid}:{out.status}/{out.reason}")
@@ -518,8 +531,6 @@ class _ActorDriver:
                     "next_poll": time.monotonic() + EMOTE_FIRST_POLL_S,
                     "next_start": time.monotonic(),
                 })
-                if len(self.emotes) < self.n_emotes:
-                    time.sleep(EMOTE_STAGGER_S)
         if self.emotes:
             # La orden de gesto tarda en reflejarse en el EmoteManager del actor recien creado:
             # sin este asentamiento las primeras filas de la ventana salian sin callback 1101

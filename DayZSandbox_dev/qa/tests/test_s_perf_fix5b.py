@@ -82,8 +82,10 @@ class EmoteChainGapTests(unittest.TestCase):
     def test_restart_waits_delay_and_window_poll_has_priority(self):
         from qa import s_perf_run as r
         self.assertGreaterEqual(r.EMOTE_RESTART_DELAY_S, 0.2)
-        self.assertGreaterEqual(r.WINDOW_POLL_GUARD_S, 0.3)
-        self.assertGreaterEqual(r.EMOTE_STAGGER_S, 1.0)
+        self.assertGreaterEqual(r.WINDOW_POLL_GUARD_S, 0.6)
+        self.assertEqual(r._first_emote_finish_ms(0, 2), 15000.0)
+        self.assertEqual(r._first_emote_finish_ms(1, 2), 7500.0)
+        self.assertEqual(r._first_emote_finish_ms(0, 1), 15000.0)
         src = open(r.__file__, encoding="utf-8").read()
         self.assertNotIn("driver.maintain(allow_new=terminal is None", src)
         self.assertGreaterEqual(src.count("if _maintain_ok():"), 4)
