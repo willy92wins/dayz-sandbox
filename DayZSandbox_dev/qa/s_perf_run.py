@@ -54,12 +54,15 @@ TERMINAL_STATES = ("done", "stopped", "failed", "expired")
 ACTOR_ROAM_VIRTUAL_MS = 50000000.0
 ACTOR_ROAM_SAMPLE_MS = 20000.0
 ACTOR_ROAM_RADIUS_M = 6.0
-ACTOR_EMOTE_POLL_S = 0.15
+ACTOR_EMOTE_POLL_S = 0.10
 # El clap dura ~3 s: no se sondea el job antes de EMOTE_FIRST_POLL_S (libera el slot del peer) y despues cada 0,15 s.
 EMOTE_FIRST_POLL_S = 2.0
 # Reinicio del gesto: no antes de EMOTE_RESTART_DELAY_S tras ver el terminal (el reinicio inmediato dejo 6 s con el gesto
 # activo sin callback 1101, partida real 04:19) y escalonado entre actores de gesto para que no venzan a la vez.
 EMOTE_RESTART_DELAY_S = 0.35
+# Si el job termino SIN limpieza completada (clap aun vivo: cleanup_tick_ms == 0), no se reinicia enseguida: un clap nuevo no
+# se crea mientras el viejo vive (job 'sin start' de 5 s). Se espera este margen y el siguiente job lleva su propio cancel.
+EMOTE_UNCLEAN_WAIT_S = 1.5
 EMOTE_STAGGER_S = 1.4  # historico (sin uso): el desfase ahora va en el finish_timeout del primer job (EMOTE_PHASE_FRACTION)
 EMOTE_PHASE_FRACTION = 0.5
 # Los sondeos de la ventana (cadena 2000+500 ms de PRF-03) tienen prioridad: sin mantenimiento de gestos si toca sondeo.
@@ -67,6 +70,7 @@ WINDOW_POLL_GUARD_S = 0.70
 EMOTE_SETTLE_S = 1.5
 ACTOR_EMOTE_NUMS = {
     "start_timeout_ms": 5000.0,
+    "cancel_retry_ms": 400.0,  # la sonda reintenta Cancel() cada 400 ms hasta limpiar (<=3,5 s mas): el motor ignora a veces el cancel
     "finish_timeout_ms": 6000.0,  # ciclos de ~7 s: el oraculo sellado exige >=1 completion por cuarto de 15 s (partida #9: 15 s dejaba cuartos sin completion)
     "sample_step_ms": 250.0,
 }
@@ -429,7 +433,16 @@ def _record_emote_cycle(ctx, job, out, actor_id):
         for rw in rows:
             if float(rw.get("cancel_req_tick_ms") or 0.0) > 0.0 or not pick:
                 pick = rw
+        cr = float(pick.get("cancel_req_tick_ms") or 0.0)
+        cl = float(pick.get("cleanup_tick_ms") or 0.0)
+        en = float(pick.get("end_tick_ms") or 0.0)
+        job_end = float(nums.get("end_tick_ms") or 0.0)
+        term = en if en > 0.0 else job_end
         row.update({
+            # Cronometria del cancel (peticion -> terminal real, en ms): evidencia para el Auditor si un cuarto queda sin terminal.
+            "cancel_clean_b": 1 if (cr > 0.0 and cl > 0.0) else 0,
+            "cancel_to_cleanup_ms": (cl - cr) if (cr > 0.0 and cl > 0.0) else None,
+            "cancel_to_end_ms": (term - cr) if (cr > 0.0 and term > 0.0) else None,
             "state": str(payload.get("str", {}).get("state", "")),
             "pages_n": pages,
             "rows_total_n": nums.get("rows_total_n"),
@@ -450,6 +463,7 @@ def _record_emote_cycle(ctx, job, out, actor_id):
         ctx.record_scenario(row)
     except Exception:  # idem: un fallo al escribir la fila no impide job_free (Sol H4)
         pass
+    return row
 
 
 def _job_state(out):
@@ -600,10 +614,13 @@ class _ActorDriver:
                         st["job"] = ""
                         st["next_start"] = now + 0.1
                     elif state in TERMINAL_STATES:
-                        _record_emote_cycle(self.ctx, st["job"], out, st["actor_id"])
+                        cyc = _record_emote_cycle(self.ctx, st["job"], out, st["actor_id"]) or {}
                         _free_job(self.ctx, st["job"])
                         st["job"] = ""
                         st["next_start"] = now + EMOTE_RESTART_DELAY_S
+                        if cyc.get("cancel_req_tick_ms") and not cyc.get("cancel_clean_b"):
+                            # terminal sin limpieza: el clap viejo puede seguir vivo; no se pide otro encima (job sin start de 5 s)
+                            st["next_start"] = now + EMOTE_UNCLEAN_WAIT_S
             if not st["job"] and allow_new and now >= st["next_start"]:
                 out = _start_emote(self.ctx, st["actor_id"])
                 job = str(out.payload.get("str", {}).get("job") or "") if out.status == "done" else ""

@@ -6,6 +6,7 @@ const string DSBX_QA_ACT_HEAVY_CLASS = "WoodenLog";
 const string DSBX_QA_ACT_SEED_CLASS = "Armband_Red";
 const string DSBX_QA_ACT_SEED_SLOT = "Armband";
 const float DSBX_QA_ACT_ARRIVE_M = 1.5;
+const float DSBX_QA_ACT_CANCEL_RETRY_WAIT_MS = 3500.0;
 const int DSBX_QA_ACT_OBS_MAX_ROWS = 14;
 
 class DSBX_QA_ActorRec : Managed
@@ -170,6 +171,10 @@ class DSBX_QA_EmoReq : Managed
 	string m_State;
 	string m_EndCause;
 	float m_StartTimeoutMs;
+	// S-perf (opt-in, 0 = desactivado, comportamiento S3 intacto): reintenta la cancelacion cada m_CancelRetryMs mientras la
+	// limpieza no este completa y espera hasta CANCEL_RETRY_WAIT_MS antes de dar el job por no limpiado.
+	float m_CancelRetryMs;
+	float m_LastCancelRetry;
 	float m_FinishTimeoutMs;
 	float m_StepMs;
 	float m_PostWatchMs;
@@ -230,6 +235,8 @@ class DSBX_QA_EmoReq : Managed
 		m_State = "pedido";
 		m_EndCause = "none";
 		m_StartTimeoutMs = 5000.0;
+		m_CancelRetryMs = 0.0;
+		m_LastCancelRetry = 0.0;
 		m_FinishTimeoutMs = 15000.0;
 		m_StepMs = 250.0;
 		m_PostWatchMs = 0.0;
@@ -2287,6 +2294,8 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 		float stepF = 250.0;
 		float postWatchF = -1.0;
 		float combatWaitF = 5000.0;
+		float cancelRetryF = 0.0;
+		float cancelRetryTmp;
 		float startTmp;
 		float finishTmp;
 		float stepTmp;
@@ -2311,6 +2320,15 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 		if (GetNum(args, "combat_wait_ms", combatTmp))
 		{
 			combatWaitF = combatTmp;
+		}
+		if (GetNum(args, "cancel_retry_ms", cancelRetryTmp))
+		{
+			cancelRetryF = cancelRetryTmp;
+		}
+		if (!m_Probe.IsFiniteF(cancelRetryF) || cancelRetryF < 0.0)
+		{
+			Reject(res, "bad_args");
+			return;
 		}
 		if (!m_Probe.IsFiniteF(startTimeoutF) || !m_Probe.IsFiniteF(finishTimeoutF) || !m_Probe.IsFiniteF(stepF) || !m_Probe.IsFiniteF(postWatchF) || !m_Probe.IsFiniteF(combatWaitF))
 		{
@@ -2382,6 +2400,7 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 			req.m_PlayEmoteId = emoteId + 1;
 		}
 		req.m_StartTimeoutMs = startTimeoutF;
+		req.m_CancelRetryMs = cancelRetryF;
 		req.m_FinishTimeoutMs = finishTimeoutF;
 		req.m_StepMs = stepF;
 		req.m_CombatWaitMs = combatWaitF;
@@ -3091,7 +3110,31 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 			}
 			else
 			{
-				if (now - req.m_CancelReqTick >= 1000.0 + req.m_PostWatchMs)
+				float cancelWaitMs = 1000.0 + req.m_PostWatchMs;
+				if (req.m_CancelRetryMs > 0.0)
+				{
+					// S-perf: la cancelacion puede ser ignorada por el motor (clap vivo tras Cancel()): se reintenta acotado.
+					cancelWaitMs = cancelWaitMs + DSBX_QA_ACT_CANCEL_RETRY_WAIT_MS;
+					float lastTry = req.m_LastCancelRetry;
+					if (lastTry <= 0.0)
+					{
+						lastTry = req.m_CancelReqTick;
+					}
+					if (now - lastTry >= req.m_CancelRetryMs && now - req.m_CancelReqTick < cancelWaitMs)
+					{
+						req.m_LastCancelRetry = now;
+						DSBX_QA_ActorRegistry.Get().SetEmote(req.m_Actor, 0);
+						if (req.m_Actor)
+						{
+							EmoteManager emRetry = req.m_Actor.GetEmoteManager();
+							if (emRetry && emRetry.m_Callback)
+							{
+								emRetry.m_Callback.Cancel();
+							}
+						}
+					}
+				}
+				if (now - req.m_CancelReqTick >= cancelWaitMs)
 				{
 					// La limpieza no llegó a completarse: se aborta la vigilancia (el evaluador lo verá).
 					req.m_Phase = "settled";
