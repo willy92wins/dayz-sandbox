@@ -88,7 +88,7 @@ class EmoteChainGapTests(unittest.TestCase):
         self.assertEqual(r._first_emote_finish_ms(0, 1), base)
         src = open(r.__file__, encoding="utf-8").read()
         self.assertNotIn("driver.maintain(allow_new=terminal is None", src)
-        self.assertGreaterEqual(src.count("if _maintain_ok():"), 4)
+        self.assertGreaterEqual(src.count("if _maintain_ok():") + src.count("if _maintain_ok_main():"), 4)
 
 
 if __name__ == "__main__":

@@ -67,6 +67,10 @@ EMOTE_STAGGER_S = 1.4  # historico (sin uso): el desfase ahora va en el finish_t
 EMOTE_PHASE_FRACTION = 0.5
 # Los sondeos de la ventana (cadena 2000+500 ms de PRF-03) tienen prioridad: sin mantenimiento de gestos si toca sondeo.
 WINDOW_POLL_GUARD_S = 0.70
+# #13: un pase de maintain (read+record+start+free, ~1.2 s) que empieza justo antes de un checkpoint lo retrasa y deja un par de
+# cadencias fuera de [4000, 6000] ms (partida #12: inc2 criatura 154 'creature_motion_unresolved_by_snapshots'). Fuera de los snapshots
+# (durante ellos maintain sigue vivo por poll_cb) no se empieza un pase si el siguiente checkpoint vence en menos de esto.
+SNAP_PRE_GUARD_S = 1.3
 EMOTE_SETTLE_S = 1.5
 ACTOR_EMOTE_NUMS = {
     "start_timeout_ms": 5000.0,
@@ -733,6 +737,14 @@ def _run_window(ctx, fixture, step_id, *, fault=None, expected_sig=None,
     def _maintain_ok():
         return (next_poll - time.monotonic()) > WINDOW_POLL_GUARD_S
 
+    def _maintain_ok_main():
+        # bucle principal (no dentro de un snapshot): ademas del guard del poll, respeta el checkpoint proximo
+        if not _maintain_ok():
+            return False
+        if cp_idx < len(cp_times) and (cp_times[cp_idx] - time.monotonic()) < SNAP_PRE_GUARD_S:
+            return False
+        return True
+
     def _allow_new():
         return terminal is None or str(terminal.payload.get("str", {}).get("state") or "") == "done"
 
@@ -785,7 +797,7 @@ def _run_window(ctx, fixture, step_id, *, fault=None, expected_sig=None,
             cp_idx += 1
             continue
 
-        if _maintain_ok():
+        if _maintain_ok_main():
             driver.maintain(allow_new=_allow_new())
         time.sleep(0.03)
 
