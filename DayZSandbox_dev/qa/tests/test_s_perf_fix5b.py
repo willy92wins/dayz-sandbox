@@ -83,9 +83,9 @@ class EmoteChainGapTests(unittest.TestCase):
         from qa import s_perf_run as r
         self.assertGreaterEqual(r.EMOTE_RESTART_DELAY_S, 0.2)
         self.assertGreaterEqual(r.WINDOW_POLL_GUARD_S, 0.6)
-        self.assertEqual(r._first_emote_finish_ms(0, 2), 15000.0)
-        self.assertEqual(r._first_emote_finish_ms(1, 2), 7500.0)
-        self.assertEqual(r._first_emote_finish_ms(0, 1), 15000.0)
+        base = float(r.ACTOR_EMOTE_NUMS["finish_timeout_ms"])  # #12: ya no es 15 s (0da68e5: 5 s)`n        self.assertEqual(r._first_emote_finish_ms(0, 2), base)
+        self.assertEqual(r._first_emote_finish_ms(1, 2), base * (1.0 - r.EMOTE_PHASE_FRACTION))
+        self.assertEqual(r._first_emote_finish_ms(0, 1), base)
         src = open(r.__file__, encoding="utf-8").read()
         self.assertNotIn("driver.maintain(allow_new=terminal is None", src)
         self.assertGreaterEqual(src.count("if _maintain_ok():"), 4)

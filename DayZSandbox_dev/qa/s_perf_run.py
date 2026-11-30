@@ -59,7 +59,7 @@ ACTOR_EMOTE_POLL_S = 0.10
 EMOTE_FIRST_POLL_S = 2.0
 # Reinicio del gesto: no antes de EMOTE_RESTART_DELAY_S tras ver el terminal (el reinicio inmediato dejo 6 s con el gesto
 # activo sin callback 1101, partida real 04:19) y escalonado entre actores de gesto para que no venzan a la vez.
-EMOTE_RESTART_DELAY_S = 0.35
+EMOTE_RESTART_DELAY_S = 0.2
 # Si el job termino SIN limpieza completada (clap aun vivo: cleanup_tick_ms == 0), no se reinicia enseguida: un clap nuevo no
 # se crea mientras el viejo vive (job 'sin start' de 5 s). Se espera este margen y el siguiente job lleva su propio cancel.
 EMOTE_UNCLEAN_WAIT_S = 1.5
@@ -604,6 +604,7 @@ class _ActorDriver:
     def maintain(self, allow_new):
         now = time.monotonic()
         for st in self.emotes:
+            pending_free = ""
             if st["job"]:
                 if now >= st["next_poll"]:
                     out = _read_job(self.ctx, st["job"])
@@ -615,20 +616,24 @@ class _ActorDriver:
                         st["next_start"] = now + 0.1
                     elif state in TERMINAL_STATES:
                         cyc = _record_emote_cycle(self.ctx, st["job"], out, st["actor_id"]) or {}
-                        _free_job(self.ctx, st["job"])
+                        # #12: el job_free va DESPUES de pedir el gesto siguiente (cada operacion de puente son ~0.3 s de hueco
+                        # sin clap; partida #11: huecos de 1.0-1.9 s entre fin de un clap y el siguiente, fuera de la zona de ciclo).
+                        pending_free = st["job"]
                         st["job"] = ""
                         st["next_start"] = now + EMOTE_RESTART_DELAY_S
                         if cyc.get("cancel_req_tick_ms") and not cyc.get("cancel_clean_b"):
                             # terminal sin limpieza: el clap viejo puede seguir vivo; no se pide otro encima (job sin start de 5 s)
                             st["next_start"] = now + EMOTE_UNCLEAN_WAIT_S
-            if not st["job"] and allow_new and now >= st["next_start"]:
+            if not st["job"] and allow_new and time.monotonic() >= st["next_start"]:
                 out = _start_emote(self.ctx, st["actor_id"])
                 job = str(out.payload.get("str", {}).get("job") or "") if out.status == "done" else ""
                 if job:
                     st["job"] = job
-                    st["next_poll"] = now + EMOTE_FIRST_POLL_S
+                    st["next_poll"] = time.monotonic() + EMOTE_FIRST_POLL_S
                 else:
-                    st["next_start"] = now + 0.1
+                    st["next_start"] = time.monotonic() + 0.1
+            if pending_free:
+                _free_job(self.ctx, pending_free)
 
     def finish(self):
         for r in self.roams:
