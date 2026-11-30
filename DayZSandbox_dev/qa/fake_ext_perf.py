@@ -1120,11 +1120,14 @@ class PerfFakeExt(FakeExt):
             self.fps_now = float(STEP_FPS[self.current_step])
         else:
             self.fps_now = 60.0
-        self.sim_frame += dt_s * self.fps_now
-        try:
-            self.peer.frame = int(self.sim_frame)
-        except Exception:
-            pass
+        # Solo con banco de S-perf activo: el fake de S-perf lleva su propio reloj de frames. Sin banco, no pisa
+        # peer.frame (advance_frame de los tests de S-mapa/S-toma lo incrementa y el sampler lo devolvia a 0).
+        if self.window is not None or self.current_step in STEP_FPS:
+            self.sim_frame += dt_s * self.fps_now
+            try:
+                self.peer.frame = int(self.sim_frame)
+            except Exception:
+                pass
         w = self.window
         if w is not None and w.get("env_mode") == "expired" and not w.get("expired_done"):
             w["expired_done"] = True
