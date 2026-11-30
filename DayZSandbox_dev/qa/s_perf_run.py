@@ -855,7 +855,7 @@ def _n6_final_has_no_own_entities(final):
     num = (getattr(last, "payload", None) or {}).get("num") or {}
     for key in ("roots_alive_n", "entities_alive_n"):
         try:
-            if int(num.get(key, -1)) != 0:
+            if float(num.get(key, -1)) != 0.0:
                 return False
         except (TypeError, ValueError):
             return False

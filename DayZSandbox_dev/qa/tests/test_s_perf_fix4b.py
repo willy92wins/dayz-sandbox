@@ -1671,3 +1671,21 @@ class TestFix4ProbeRegressions(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class N6FinalFloatTolerance(unittest.TestCase):
+    """Premortem Neon 02:20: el puente real puede serializar contadores Enforce como float/str ("0.0")."""
+
+    def _final(self, v):
+        from types import SimpleNamespace
+        last = SimpleNamespace(status="done", payload={"num": {"roots_alive_n": v, "entities_alive_n": v}})
+        return {"last": last, "rows": []}
+
+    def test_zero_as_float_or_string_is_empty(self):
+        from qa import s_perf_run as r
+        for v in (0, 0.0, "0", "0.0"):
+            self.assertTrue(r._n6_final_has_no_own_entities(self._final(v)), v)
+
+    def test_nonzero_or_garbage_is_not_empty(self):
+        from qa import s_perf_run as r
+        for v in (1, 0.5, "1.0", "x", None):
+            self.assertFalse(r._n6_final_has_no_own_entities(self._final(v)), v)
