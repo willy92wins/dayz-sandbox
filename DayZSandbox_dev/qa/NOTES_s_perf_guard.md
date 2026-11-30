@@ -187,6 +187,12 @@ Medido en sonda con el puente del test nuevo (escenario exacto de Sol r6): pre-s
 cp, 0 sondeos entre paginas y hueco maximo 2121 ms. En el nominal y hasta 3 paginas lentas PRF-03
 sigue pasando; el unico patron que lo pierde es 5 x 507 ms, por el limite fisico de §5.
 
+Ronda 12 (P1 de Sol r7): la clausula de frescura de ronda 11 omitia el pre-sondeo si el ultimo sondeo tenia
+< 507 ms (490 ms en el repro, con 910 ms a `next_poll`), y con paginas [507, 507, 507, 270, 270] (suma 2061 ms)
+el hueco salia 2551 ms > 2500 ms. Fix minimo, sin constantes nuevas ni cambios de cotas: el pre-sondeo del cp
+final se emite SIEMPRE que cabe, condicion solo `now + MAINT_OP_GUARD_S < window_end_min`; con `L_pre` = 400 ms
+el hueco del repro queda 400 + 2061 = 2461 ms y 0 sondeos entre paginas (test nuevo, rojo 2551 ms -> verde).
+
 Por que `next_poll` tras el poll y no antes: fijarlo antes consume el tiempo del propio sondeo (0,20 s; hasta
 0,507 s en Willy) del periodo de 1,0 s, dejando solo 0,80 s hasta el siguiente sondeo y una rendija de
 mantenimiento de 0,10 s tras la guarda de 0,70 s (y segundos enteros perdidos con sondeos >=300 ms).
@@ -555,6 +561,11 @@ por op y `deadline=_maintenance_deadline()`); `FreeAfterStartTests` (act_emote_r
   un sondeo por encima de PRF-03, porque el runner no puede interrumpir una pagina ya emitida.
   En el checkpoint final la reserva usa `pages_n` conocido tras p0; si p0 no devuelve `done`,
   `_snap_all` corta sin `poll_cb` y no hay pase que reservar en ese snapshot.
+- Ronda 12, cota fisica de PRF-03 en el cp final: `L_pre + suma de paginas <= 2,5 s`, donde
+  `L_pre` es la duracion del pre-sondeo (el siguiente sondeo se emite tras la ultima pagina,
+  sin sondeos entre paginas). Un patron pasa PRF-03 si y solo si esa suma cabe: el de Sol r7
+  ([507, 507, 507, 270, 270] = 2061 ms, `L_pre` = 400 ms) da 2461 ms y pasa; 5 x 507 ms da
+  2735..3042 ms y no pasa (ver el limite fisico siguiente).
 - Ronda 11, limite fisico con `FINAL_CP_LEAD_S = 1,2 s` (teorema de Neon9 §3; sustituye
   al residual de ronda 10, que ya no existe: sin sondeo de emergencia ningun sondeo entre
   paginas puede ver el terminal): con 5 x 507 ms y sondeo de ventana de hasta 507 ms,

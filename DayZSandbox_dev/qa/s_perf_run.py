@@ -1048,18 +1048,16 @@ def _run_window(ctx, fixture, step_id, *, fault=None, expected_sig=None,
                         time.sleep(0.03)
                         continue
                     if cp_idx == len(cp_times) - 1:
-                        # Ronda 11 (Neon9 §3): pre-sondeo justo antes del
-                        # _snap_all final si el ultimo sondeo ya no es
-                        # fresco (toca por programacion o lleva >= una
-                        # pagina de snapshot emitido: _maintain_ok mira el
-                        # fin del sondeo, no su emision, y un sondeo previo
-                        # lento de 507 ms omitia el pre-sondeo de ronda 10
-                        # con last_poll_issue ya viejo, Sol r6) y solo si
-                        # cabe entero antes de window_end_min (ningun
-                        # sondeo puede alcanzar el fin de ventana: entre
-                        # paginas no se sondea, asi PRF-02 queda seguro).
+                        # Ronda 12 (Sol r7): pre-sondeo justo antes del
+                        # _snap_all final SIEMPRE que cabe entero antes
+                        # de window_end_min (ningun sondeo puede alcanzar
+                        # el fin de ventana: entre paginas no se sondea,
+                        # asi PRF-02 queda seguro). Sin clausula de
+                        # frescura: con 490 ms de edad (< SNAP_PAGE_RESERVE_S)
+                        # y 910 ms a next_poll la de ronda 11 lo omitia y
+                        # el hueco salia 2551 ms > 2500 ms (Sol r7).
                         now = time.monotonic()
-                        if (not _maintain_ok() or now - last_poll_issue >= SNAP_PAGE_RESERVE_S) and now + MAINT_OP_GUARD_S < window_end_min:
+                        if now + MAINT_OP_GUARD_S < window_end_min:
                             _poll_if_due(force=True)
                             if fatal:
                                 break
