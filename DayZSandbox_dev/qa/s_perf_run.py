@@ -65,11 +65,6 @@ EMOTE_PHASE_FRACTION = 0.5
 # Los sondeos de la ventana (cadena 2000+500 ms de PRF-03) tienen prioridad: sin mantenimiento de gestos si toca sondeo.
 WINDOW_POLL_GUARD_S = 0.70
 EMOTE_SETTLE_S = 1.5
-# Variante C (Neon, Auditor "mejor a largo plazo"): un solo job de gesto por actor y escalon, sin BeginCancel dentro de la
-# medicion. El finish_timeout de 15 s del default cancelaba el gesto cada ciclo (huecos de 1,1-2,5 s y ~40 % de reinicios
-# sin 'start', partidas reales #6/#7). El job vive mas que el escalon (apply + asentamiento + ventana ~100 s) y lo para
-# finish() despues de la lectura posterior a la ventana (job running, como el ROAM).
-EMOTE_FINISH_MS = 300000.0
 ACTOR_EMOTE_NUMS = {
     "start_timeout_ms": 5000.0,
     "finish_timeout_ms": 15000.0,
@@ -576,7 +571,7 @@ class _ActorDriver:
                     self.failed.append(f"roam:{aid}:{out.status}/{out.reason}")
                 self.roams.append({"actor_id": aid, "job": job})
             else:
-                out = _start_emote(self.ctx, aid, EMOTE_FINISH_MS)
+                out = _start_emote(self.ctx, aid, _first_emote_finish_ms(len(self.emotes), self.n_emotes))
                 job = str(out.payload.get("str", {}).get("job") or "") if out.status == "done" else ""
                 if not job:
                     self.failed.append(f"emote:{aid}:{out.status}/{out.reason}")
@@ -610,7 +605,7 @@ class _ActorDriver:
                         st["job"] = ""
                         st["next_start"] = now + EMOTE_RESTART_DELAY_S
             if not st["job"] and allow_new and now >= st["next_start"]:
-                out = _start_emote(self.ctx, st["actor_id"], EMOTE_FINISH_MS)
+                out = _start_emote(self.ctx, st["actor_id"])
                 job = str(out.payload.get("str", {}).get("job") or "") if out.status == "done" else ""
                 if job:
                     st["job"] = job
