@@ -570,6 +570,7 @@ class PerfFakeExt(FakeExt):
                 return ("rejected", "spawn_failed:infected:0", wire.empty_payload())
         counts = {"objects_n": obj_n, "infected_n": inf_n, "animals_n": ani_n, "actors_n": act_n}
         self._spawn_scene(counts, ward_n)
+        self._register_bench_actors(act_n)
         self.scene_t0_ms = float(self.peer.local_ms())
         self.current_step = step
         alive = self._scene_counts()
@@ -851,6 +852,15 @@ class PerfFakeExt(FakeExt):
                     {"idx": idx, "parent": idx, "alive": True, "slot": slot}
                 )
             idx += 1
+
+    def _register_bench_actors(self, actors_n):
+        if not actors_n:
+            return
+        for ext in getattr(self.peer, "exts", None) or []:
+            register = getattr(ext, "bench_register", None)
+            if register is not None:
+                register(int(actors_n))
+                return
 
     def _alive_children(self, parent_idx):
         return sum(1 for c in self.children if c["alive"] and c["parent"] == parent_idx)

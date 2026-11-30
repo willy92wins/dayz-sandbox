@@ -18,6 +18,23 @@ modded class eAIBase
 	{
 		return m_eAI_TargetPositionIsFinal;
 	}
+
+	// Despierta la FSM si está en Dormant. eAIState_Dormant.OnEntry hace unit.DisableSimulation(true)
+	// (eaistate_dormant.c:8) y la transición a PlayEmote solo existe desde
+	// Idle/TraversingWaypoints/FollowFormation/Flank (fsm/master.xml:423-433), así que con la FSM dormida
+	// Expansion_SetEmote deja m_Expansion_EmoteID sin consumidor. 1.9.84 no expone un wake dedicado: la
+	// vía pública que usa el propio LoadFSM es eAIFSM.StartDefault() (eAIBase.c:662-669), que pasa por
+	// eAIState_Dormant.OnExit -> unit.DisableSimulation(false) (eaistate_dormant.c:11-17). Solo actúa si
+	// el estado actual es Dormant: nunca reinicia una FSM que ya está en Idle/Fighting/PlayEmote.
+	void DsbxWakeActor(string why)
+	{
+		if (!m_FSM || !m_FSM.IsInState("Dormant"))
+		{
+			return;
+		}
+		Print("[DSBX_QA_DIAG] wake why=" + why + " actor=" + ToString());
+		m_FSM.StartDefault();
+	}
 }
 
 class DSBX_QA_ExpansionBackend : DSBX_QA_ActorBackend
@@ -57,6 +74,9 @@ class DSBX_QA_ExpansionBackend : DSBX_QA_ActorBackend
 		eAIFaction passive = new eAIFactionPassive();
 		eAIGroup group = eAIGroup.CreateGroup(passive);
 		ai.SetGroup(group);
+		// El actor puede nacer ya en Dormant; despertarlo deja la FSM en Idle (master.xml:8) y lista
+		// para evaluar la transición a PlayEmote (master.xml:423-433) en cuanto haya gesto pendiente.
+		ai.DsbxWakeActor("create");
 		return ai;
 	}
 
@@ -140,6 +160,9 @@ class DSBX_QA_ExpansionBackend : DSBX_QA_ActorBackend
 		vector p = pos;
 		p[1] = g_Game.SurfaceY(pos[0], pos[2]);
 		ai.GetGroup().AddWaypoint(p);
+		// Cada nuevo destino re-despierta: el actor vuelve a Dormant ~550 ms después si no hay
+		// jugadores/combate y, dormido, el FSM no consume el waypoint del grupo.
+		ai.DsbxWakeActor("waypoint");
 		return true;
 	}
 
@@ -151,6 +174,8 @@ class DSBX_QA_ExpansionBackend : DSBX_QA_ActorBackend
 			return false;
 		}
 		// Nunca ROAMING ni ROAMING_LOCAL (CX-02): el deambular acotado es propio de Sandbox.
+		// También se despierta aquí: cambiar el comportamiento de un grupo dormido no lo pone en marcha.
+		ai.DsbxWakeActor("behaviour");
 		if (mode == "HALT")
 		{
 			ai.GetGroup().SetWaypointBehaviour(eAIWaypointBehavior.HALT);
@@ -196,8 +221,22 @@ class DSBX_QA_ExpansionBackend : DSBX_QA_ActorBackend
 		{
 			return;
 		}
+		// Re-despierta en cada petición: el actor vuelve a Dormant ~550 ms después de despertar si no
+		// hay jugadores/cCombate, y StartDefault solo rearma el FSM (no cancela el gesto pendiente).
+		ai.DsbxWakeActor("setemote");
 		// Sin autoCancel: la petición queda pendiente hasta que el FSM pueda ejecutarla o la retiremos con id 0.
 		ai.Expansion_SetEmote(emoteId, false, 0);
+	}
+
+	override bool WakeActor(PlayerBase actor)
+	{
+		eAIBase ai = eAIBase.Cast(actor);
+		if (!ai)
+		{
+			return false;
+		}
+		ai.DsbxWakeActor("roam_tick");
+		return true;
 	}
 
 	override int PendingEmote(PlayerBase actor)

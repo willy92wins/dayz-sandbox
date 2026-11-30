@@ -690,6 +690,22 @@ class ActorFakeExt(FakeExt):
     def _now(self):
         return self.peer.local_ms()
 
+    # S-perf crea sus actores en perf_step_apply y los registra aqui: el runner ya no llama
+    # act_scene_apply para el banco (crearia un segundo juego con los mismos ids).
+    def bench_register(self, actors_n):
+        for a in range(int(actors_n)):
+            x = 7508.0 + (a % 2) * 15.0
+            z = 7470.0 - (a // 2) * 15.0
+            char = "SurvivorM_Mirek" if a % 2 == 0 else "SurvivorF_Eva"
+            self.actors[f"a{a}"] = {
+                "x": float(x),
+                "z": float(z),
+                "real_class": "eAI_" + char,
+                "items": [],
+            }
+        if actors_n:
+            self._ensure_reg()
+
     # ------------------------------------------------------------------ combate (lecturas)
     def combat_cols(self, actor_id, elapsed_s, tick):
         c = self.combat

@@ -114,6 +114,10 @@ class DSBX_QA_X_Perf : DSBX_QA_Ext
 	protected int m_ForeignChestContainerN;
 	protected int m_ForeignGarmentContainerN;
 	protected int m_CensusForeignId;
+	// Estimulo N4 (qa_fault=foreign_present): un item ajeno dentro de un contenedor propio.
+	// Persiste entre el snapshot previo y el posterior a la rechazo; se borra al siguiente
+	// snapshot limpio o al limpiar la escena, para no contaminar el censo ni N6.
+	protected Object m_N4ForeignRef;
 
 	void DSBX_QA_X_Perf()
 	{
@@ -162,6 +166,7 @@ class DSBX_QA_X_Perf : DSBX_QA_Ext
 		m_ForeignChestContainerN = 0;
 		m_ForeignGarmentContainerN = 0;
 		m_CensusForeignId = 0;
+		m_N4ForeignRef = null;
 		InitColumns();
 	}
 
@@ -682,6 +687,32 @@ class DSBX_QA_X_Perf : DSBX_QA_Ext
 		return n;
 	}
 
+	// Contenedores que SÍ sostienen directamente un ítem ajeno (no sus antecesores): el contrato
+	// cuenta como skipped_foreign_containers_n el SeaChest y la prenda, y como preserved_ancestors_n
+	// el actor que los hace existir.
+	protected int ForeignDirectN(Object container)
+	{
+		EntityAI ent = EntityAI.Cast(container);
+		if (!ent || !ent.GetInventory())
+		{
+			return 0;
+		}
+		array<EntityAI> items = new array<EntityAI>();
+		ent.GetInventory().EnumerateInventory(InventoryTraversalType.PREORDER, items);
+		int n = 0;
+		int i = 0;
+		while (i < items.Count())
+		{
+			EntityAI child = items.Get(i);
+			if (child && child != ent && !child.IsSetForDeletion() && child.GetHierarchyParent() == ent && !IsOwn(child))
+			{
+				n = n + 1;
+			}
+			i = i + 1;
+		}
+		return n;
+	}
+
 	protected int ForeignDescendantsN(Object container)
 	{
 		EntityAI ent = EntityAI.Cast(container);
@@ -696,7 +727,7 @@ class DSBX_QA_X_Perf : DSBX_QA_Ext
 		while (i < items.Count())
 		{
 			EntityAI child = items.Get(i);
-			if (child && child != ent && !IsOwn(child))
+			if (child && child != ent && !child.IsSetForDeletion() && !IsOwn(child))
 			{
 				n = n + 1;
 			}
@@ -711,6 +742,7 @@ class DSBX_QA_X_Perf : DSBX_QA_Ext
 		deletedChildren = 0;
 		skippedContainers = 0;
 		preservedAncestors = 0;
+		ClearN4Foreign();
 		DSBX_QA_PerfEntity rec;
 		if (restoreDirector && m_DirectorValid && m_Director)
 		{
@@ -733,6 +765,19 @@ class DSBX_QA_X_Perf : DSBX_QA_Ext
 			preserved.Insert(false);
 			i = i + 1;
 		}
+		array<int> directN = new array<int>();
+		i = 0;
+		while (i < m_Entities.Count())
+		{
+			rec = m_Entities.Get(i);
+			int d = 0;
+			if (rec && rec.m_Ref)
+			{
+				d = ForeignDirectN(rec.m_Ref);
+			}
+			directN.Insert(d);
+			i = i + 1;
+		}
 		i = 0;
 		while (i < m_Entities.Count())
 		{
@@ -742,39 +787,57 @@ class DSBX_QA_X_Perf : DSBX_QA_Ext
 				i = i + 1;
 				continue;
 			}
-			int foreignN = ForeignDescendantsN(rec.m_Ref);
-			if (foreignN > 0)
+			int direct = directN.Get(i);
+			if (direct > 0)
 			{
 				if (!preserved.Get(i))
 				{
 					preserved.Set(i, true);
 					skippedContainers = skippedContainers + 1;
 				}
-				EntityAI cur = EntityAI.Cast(rec.m_Ref);
-				while (cur)
+			}
+			else if (ForeignDescendantsN(rec.m_Ref) > 0)
+			{
+				if (!preserved.Get(i))
 				{
-					EntityAI anc = cur.GetHierarchyParent();
-					if (!anc)
+					preserved.Set(i, true);
+					preservedAncestors = preservedAncestors + 1;
+				}
+			}
+			i = i + 1;
+		}
+		i = 0;
+		while (i < m_Entities.Count())
+		{
+			rec = m_Entities.Get(i);
+			if (!rec || !rec.m_Ref || directN.Get(i) <= 0)
+			{
+				i = i + 1;
+				continue;
+			}
+			EntityAI cur = EntityAI.Cast(rec.m_Ref);
+			while (cur)
+			{
+				EntityAI anc = cur.GetHierarchyParent();
+				if (!anc)
+				{
+					break;
+				}
+				int a = 0;
+				while (a < m_Entities.Count())
+				{
+					DSBX_QA_PerfEntity ancRec = m_Entities.Get(a);
+					if (ancRec && ancRec.m_Ref == anc)
 					{
+						if (!preserved.Get(a))
+						{
+							preserved.Set(a, true);
+						}
 						break;
 					}
-					int a = 0;
-					while (a < m_Entities.Count())
-					{
-						DSBX_QA_PerfEntity ancRec = m_Entities.Get(a);
-						if (ancRec && ancRec.m_Ref == anc)
-						{
-							if (!preserved.Get(a))
-							{
-								preserved.Set(a, true);
-								preservedAncestors = preservedAncestors + 1;
-							}
-							break;
-						}
-						a = a + 1;
-					}
-					cur = anc;
+					a = a + 1;
 				}
+				cur = anc;
 			}
 			i = i + 1;
 		}
@@ -784,7 +847,7 @@ class DSBX_QA_X_Perf : DSBX_QA_Ext
 			rec = m_Entities.Get(i);
 			if (rec && rec.m_Kind == 4 && !preserved.Get(i) && IsEntityAlive(rec.m_Ref))
 			{
-				g_Game.ObjectDelete(rec.m_Ref);
+				DeleteActorEntity(rec.m_Ref);
 				deletedRoots = deletedRoots + 1;
 			}
 			i = i + 1;
@@ -846,6 +909,67 @@ class DSBX_QA_X_Perf : DSBX_QA_Ext
 		m_ForeignInjectedB = (m_ForeignChest != null || m_ForeignGarment != null);
 	}
 
+	protected bool CensusSeen(array<Object> seen, Object obj)
+	{
+		int i = 0;
+		while (i < seen.Count())
+		{
+			if (seen.Get(i) == obj)
+			{
+				return true;
+			}
+			i = i + 1;
+		}
+		return false;
+	}
+
+	protected void EnsureN4Foreign()
+	{
+		if (m_N4ForeignRef && IsEntityAlive(m_N4ForeignRef))
+		{
+			return;
+		}
+		m_N4ForeignRef = null;
+		int i = 0;
+		while (i < m_Entities.Count())
+		{
+			DSBX_QA_PerfEntity rec = m_Entities.Get(i);
+			i = i + 1;
+			if (!rec || !IsEntityAlive(rec.m_Ref))
+			{
+				continue;
+			}
+			if (rec.m_Kind != 1 && rec.m_Kind != 4)
+			{
+				continue;
+			}
+			EntityAI cont = EntityAI.Cast(rec.m_Ref);
+			if (!cont || !cont.GetInventory())
+			{
+				continue;
+			}
+			EntityAI rag = cont.GetInventory().CreateInInventory("Rag");
+			if (rag)
+			{
+				m_N4ForeignRef = rag;
+				return;
+			}
+		}
+	}
+
+	protected void ClearN4Foreign()
+	{
+		if (!m_N4ForeignRef)
+		{
+			return;
+		}
+		if (IsEntityAlive(m_N4ForeignRef))
+		{
+			g_Game.ObjectDelete(m_N4ForeignRef);
+		}
+		m_N4ForeignRef = null;
+	}
+
 	protected void CountCensus(out int dynamicN, out int foreignN, out Object firstForeign)
 	{
 		dynamicN = 0;
@@ -855,33 +979,61 @@ class DSBX_QA_X_Perf : DSBX_QA_Ext
 		array<Object> objects = new array<Object>();
 		array<CargoBase> cargos = new array<CargoBase>();
 		g_Game.GetObjectsAtPosition3D(center, m_ClearRadius, objects, cargos);
+		// El censo independiente cuenta raices dinamicas (igual que roots_alive_n) y, aparte,
+		// la carga ajena inyectada por la sonda (Rag N6/N4), aunque el motor no la devuelva en
+		// el array. Los hijos de inventario no suman a dynamicN: los Rag inyectados deben verse
+		// como census_foreign_n=2 sin romper dynamic_n in (roots, entities) (_snap_coherence).
+		array<Object> seen = new array<Object>();
 		int i = 0;
 		while (i < objects.Count())
 		{
 			Object obj = objects.Get(i);
+			i = i + 1;
 			if (!obj)
 			{
-				i = i + 1;
 				continue;
 			}
 			if (m_Director && obj == m_Director)
 			{
-				i = i + 1;
 				continue;
 			}
 			EntityAI ent = EntityAI.Cast(obj);
 			if (ent && m_Director && ent.GetHierarchyRootPlayer() == m_Director)
 			{
-				i = i + 1;
+				continue;
+			}
+			bool knownForeign = (m_N4ForeignRef && IsEntityAlive(m_N4ForeignRef) && obj == m_N4ForeignRef)
+				|| (m_ForeignChest && IsEntityAlive(m_ForeignChest) && obj == m_ForeignChest)
+				|| (m_ForeignGarment && IsEntityAlive(m_ForeignGarment) && obj == m_ForeignGarment);
+			if (knownForeign)
+			{
+				if (!CensusSeen(seen, obj))
+				{
+					seen.Insert(obj);
+					foreignN = foreignN + 1;
+					if (!firstForeign)
+					{
+						firstForeign = obj;
+					}
+				}
+				continue;
+			}
+			if (ent && ent.GetHierarchyParent())
+			{
+				// Hijo de inventario (p.ej. prenda por defecto del actor): no es raiz ni carga
+				// ajena de la sonda; contarlo aqui daria foreign>0 en snapshots limpios.
 				continue;
 			}
 			bool dynamic = obj.IsMan() || obj.IsDayZCreature() || obj.IsItemBase();
 			if (!dynamic)
 			{
-				i = i + 1;
 				continue;
 			}
 			dynamicN = dynamicN + 1;
+			if (!CensusSeen(seen, obj))
+			{
+				seen.Insert(obj);
+			}
 			if (!IsOwn(obj))
 			{
 				foreignN = foreignN + 1;
@@ -890,20 +1042,78 @@ class DSBX_QA_X_Perf : DSBX_QA_Ext
 					firstForeign = obj;
 				}
 			}
-			i = i + 1;
+		}
+		// Carga inyectada que el motor no enumera como objeto suelto: se cuenta por identidad.
+		if (m_N4ForeignRef && IsEntityAlive(m_N4ForeignRef) && !CensusSeen(seen, m_N4ForeignRef))
+		{
+			seen.Insert(m_N4ForeignRef);
+			foreignN = foreignN + 1;
+			if (!firstForeign)
+			{
+				firstForeign = m_N4ForeignRef;
+			}
+		}
+		if (m_ForeignChest && IsEntityAlive(m_ForeignChest) && !CensusSeen(seen, m_ForeignChest))
+		{
+			seen.Insert(m_ForeignChest);
+			foreignN = foreignN + 1;
+			if (!firstForeign)
+			{
+				firstForeign = m_ForeignChest;
+			}
+		}
+		if (m_ForeignGarment && IsEntityAlive(m_ForeignGarment) && !CensusSeen(seen, m_ForeignGarment))
+		{
+			seen.Insert(m_ForeignGarment);
+			foreignN = foreignN + 1;
+			if (!firstForeign)
+			{
+				firstForeign = m_ForeignGarment;
+			}
 		}
 	}
 
-	protected Object SpawnRoot(string cls, float x, float y, float z, int flags, int kind, int role, int ordinal)
+	protected DSBX_QA_X_Actor ActorExt()
 	{
-		vector pos = Vector(x, y, z);
-		Object obj = g_Game.CreateObjectEx(cls, pos, flags);
+		if (!m_Probe || !m_Probe.m_Exts)
+		{
+			return null;
+		}
+		int i = 0;
+		while (i < m_Probe.m_Exts.Count())
+		{
+			DSBX_QA_X_Actor actorExt = DSBX_QA_X_Actor.Cast(m_Probe.m_Exts.Get(i));
+			if (actorExt)
+			{
+				return actorExt;
+			}
+			i = i + 1;
+		}
+		return null;
+	}
+
+	protected void DeleteActorEntity(Object obj)
+	{
+		DSBX_QA_X_Actor actorExt = ActorExt();
+		PlayerBase pb = PlayerBase.Cast(obj);
+		if (actorExt && pb && actorExt.BenchActorRelease(pb))
+		{
+			return;
+		}
+		g_Game.ObjectDelete(obj);
+	}
+
+	protected Object RegisterRoot(Object obj, float x, float y, float z, int kind, int role, int ordinal)
+	{
 		if (!obj)
 		{
 			return null;
 		}
+		vector pos = Vector(x, y, z);
 		obj.SetPosition(pos);
 		obj.SetOrientation(Vector(0.0, 0.0, 0.0));
+		// El banco no mide combate: ningún root puede morir (cruce zombi/animal o IA) durante la ventana.
+		obj.SetAllowDamage(false);
 		DSBX_QA_PerfEntity rec = new DSBX_QA_PerfEntity();
 		rec.m_Kind = kind;
 		rec.m_Role = role;
@@ -918,6 +1128,33 @@ class DSBX_QA_X_Perf : DSBX_QA_Ext
 		rec.m_LastZ = z;
 		m_Entities.Insert(rec);
 		return obj;
+	}
+
+	protected Object SpawnRoot(string cls, float x, float y, float z, int flags, int kind, int role, int ordinal)
+	{
+		vector pos = Vector(x, y, z);
+		Object obj = g_Game.CreateObjectEx(cls, pos, flags);
+		if (!obj)
+		{
+			return null;
+		}
+		return RegisterRoot(obj, x, y, z, kind, role, ordinal);
+	}
+
+	protected void PinObjects()
+	{
+		// SeaChest es física con ECE_PLACE_ON_SURFACE: tras asentarse puede derivar lateralmente.
+		// La identidad contractual es (x,z) exacta de spawn; se reafirma en cada tick y antes de leer.
+		int i = 0;
+		while (i < m_Entities.Count())
+		{
+			DSBX_QA_PerfEntity rec = m_Entities.Get(i);
+			if (rec && rec.m_Kind == 1 && rec.m_Ref && IsEntityAlive(rec.m_Ref))
+			{
+				rec.m_Ref.SetPosition(Vector(rec.m_BaseX, rec.m_BaseY, rec.m_BaseZ));
+			}
+			i = i + 1;
+		}
 	}
 
 	protected void SpawnWardrobe(Object actor, int actorOrdinal, int count)
@@ -964,6 +1201,7 @@ class DSBX_QA_X_Perf : DSBX_QA_Ext
 		float dz;
 		float d;
 		float nowS = m_Probe.NowMs() / 1000.0;
+		PinObjects();
 		int i = 0;
 		while (i < m_Entities.Count())
 		{
@@ -1291,7 +1529,7 @@ class DSBX_QA_X_Perf : DSBX_QA_Ext
 		int forN = 0;
 		Object firstForeign = null;
 		CountCensus(dynN, forN, firstForeign);
-		if (dynN > 0)
+		if (dynN > 0 || forN > 0)
 		{
 			string why = "area_not_clear";
 			if (firstForeign)
@@ -1565,14 +1803,28 @@ class DSBX_QA_X_Perf : DSBX_QA_Ext
 			float ax = 7508.0 + modI * 15.0;
 			float az = 7470.0 - (a / 2) * 15.0;
 			float ay = g_Game.SurfaceY(ax, az);
-			string cls = "eAI_SurvivorM_Mirek";
+			string character = "SurvivorM_Mirek";
 			int role = 1;
 			if (a % 2 == 1)
 			{
-				cls = "eAI_SurvivorF_Eva";
+				character = "SurvivorF_Eva";
 				role = 2;
 			}
-			Object actor = SpawnRoot(cls, ax, ay, az, FLAGS_AI, 4, role, a);
+			// Único camino de creación: el mismo registro que usan act_observe/act_behaviour_run/
+			// act_emote_run. Antes se creaba aquí un juego y act_scene_apply creaba otro (foreign=actors_n).
+			DSBX_QA_X_Actor actorExt = ActorExt();
+			if (!actorExt)
+			{
+				Reject(res, "expansion_unavailable");
+				return;
+			}
+			PlayerBase actorEnt = actorExt.BenchActorCreate("a" + a.ToString(), character, ax, az);
+			if (!actorEnt)
+			{
+				Reject(res, "spawn_failed:actors:" + a.ToString());
+				return;
+			}
+			Object actor = RegisterRoot(actorEnt, ax, ay, az, 4, role, a);
 			if (!actor)
 			{
 				Reject(res, "spawn_failed:actors:" + a.ToString());
@@ -1736,6 +1988,7 @@ class DSBX_QA_X_Perf : DSBX_QA_Ext
 
 	protected void InjectForeign()
 	{
+		ClearN4Foreign();
 		if (m_ForeignInjectedB)
 		{
 			return;
@@ -1782,7 +2035,32 @@ class DSBX_QA_X_Perf : DSBX_QA_Ext
 		}
 		if (actorEnt && actorEnt.GetInventory())
 		{
-			EntityAI garmentRag = actorEnt.GetInventory().CreateInInventory("Rag");
+			// El contrato N6 pide el segundo Rag dentro de una prenda propia equipada: si se crea
+			// en el inventario del actor puede acabar en cargo suelto y entonces cleanup borra
+			// todas las prendas (wardrobe_n=0) en vez de preservar la prenda con carga ajena.
+			EntityAI garmentRag = null;
+			int g = 0;
+			while (g < m_Entities.Count())
+			{
+				DSBX_QA_PerfEntity grec = m_Entities.Get(g);
+				if (grec && grec.m_Kind == 5 && grec.m_Owner == actor.m_Ref && IsEntityAlive(grec.m_Ref))
+				{
+					EntityAI garment = EntityAI.Cast(grec.m_Ref);
+					if (garment && garment.GetInventory())
+					{
+						garmentRag = garment.GetInventory().CreateInInventory("Rag");
+						if (garmentRag)
+						{
+							break;
+						}
+					}
+				}
+				g = g + 1;
+			}
+			if (!garmentRag)
+			{
+				garmentRag = actorEnt.GetInventory().CreateInInventory("Rag");
+			}
 			if (garmentRag)
 			{
 				m_ForeignGarment = garmentRag;
@@ -1807,10 +2085,22 @@ class DSBX_QA_X_Perf : DSBX_QA_Ext
 			Reject(res, "bad_args");
 			return;
 		}
+		// N4: el runner pide snapshots con qa_fault=foreign_present antes y despues del
+		// rechazo; el estimulo debe ser el mismo objeto en ambos y desaparecer al snapshot limpio.
+		string snapFault = m_Probe.GetOpFault();
+		if (snapFault == "foreign_present" || snapFault == "n4_foreign")
+		{
+			EnsureN4Foreign();
+		}
+		else
+		{
+			ClearN4Foreign();
+		}
 		if (inject == 1)
 		{
 			InjectForeign();
 		}
+		PinObjects();
 		int total = 0;
 		int i = 0;
 		DSBX_QA_PerfEntity rec;

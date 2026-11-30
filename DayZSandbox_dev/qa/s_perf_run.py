@@ -57,8 +57,6 @@ ACTOR_EMOTE_NUMS = {
     "finish_timeout_ms": 15000.0,
     "sample_step_ms": 250.0,
 }
-ACTOR_CLASS_EVEN = "SurvivorM_Mirek"
-ACTOR_CLASS_ODD = "SurvivorF_Eva"
 
 DEFAULT_STEPS = {
     "base": {"k": 0, "objects_n": 0, "infected_n": 0, "animals_n": 0, "actors_n": 0,
@@ -322,7 +320,9 @@ def _snap_all(ctx, step_id, *, inject=0, fault=None, poll_cb=None):
     if poll_cb is not None:
         poll_cb()
     for page_idx in range(1, pages_n):
-        page = _snap_page(ctx, step_id, page_idx, inject, fault=fault)
+        # La inyección N6 se pide solo en la primera página del snapshot: repetirla en las
+        # siguientes hace que cada página declare foreign_injected_b=1 (el oráculo exige 0).
+        page = _snap_page(ctx, step_id, page_idx, 0, fault=fault)
         outcomes.append(page)
         if page.status != "done":
             break
@@ -371,21 +371,6 @@ def _actor_id(a):
     return f"a{int(a)}"
 
 
-def _actor_rows(actors_n):
-    rows = []
-    for a in range(int(actors_n)):
-        x, _y, z = s_perf_eval.spawn_pos_actor(a)
-        char = ACTOR_CLASS_EVEN if a % 2 == 0 else ACTOR_CLASS_ODD
-        rows.append({
-            "actor_id": _actor_id(a),
-            "character": char,
-            "wardrobe_spec": "",
-            "x_m": float(x),
-            "z_m": float(z),
-        })
-    return rows
-
-
 def _read_job(ctx, job):
     return f03_common.issue_one(ctx, "server", "job_read", wire.pack_payload({"job": job}, {"page_n": 0}))
 
@@ -425,7 +410,9 @@ class _ActorDriver:
     antes del primer checkpoint y un act_observe certificado por actor).
     ``maintain`` mantiene la cadena de gestos finitos de los actores impares
     mientras la ventana esta abierta. ``finish`` hace la lectura posterior a
-    la ventana de cada trabajo de ROAM (aun en running) y libera todo.
+    la ventana de cada trabajo de ROAM (aun en running) y para sus jobs; deja
+    vivos los actores para que N6 pueda inyectar en una prenda (el siguiente
+    apply o el cleanup los borra por el registro de la sonda).
     """
 
     def __init__(self, ctx, step_id, actors_n):
@@ -440,16 +427,9 @@ class _ActorDriver:
     def start(self):
         if self.actors_n <= 0:
             return
-        reset = _actor_call(self.ctx, "act_reset")
-        scene = _actor_call(
-            self.ctx,
-            "act_scene_apply",
-            strs={"cap_mode": "normal"},
-            nums={"props_n": 0.0},
-            ncols=["x_m", "z_m"],
-            scols=["actor_id", "character", "wardrobe_spec"],
-            rows=_actor_rows(self.actors_n),
-        )
+        # El banco ya creó y registró sus actores en perf_step_apply (m_Actor de la sonda).
+        # act_scene_apply crearía un segundo juego con los mismos ids (foreign=actors_n) y
+        # act_reset los borraría: aquí solo se certifica lo que ya existe.
         observe = _actor_call(
             self.ctx,
             "act_observe",
@@ -458,14 +438,14 @@ class _ActorDriver:
         self.ctx.record_scenario({
             "check": "actor_setup",
             "observe_op_id": observe.op_id,
-            "reset_op_id": reset.op_id,
-            "scene_op_id": scene.op_id,
+            "reset_op_id": "",
+            "scene_op_id": "",
             "step_id": self.step_id,
-            "scene_status": scene.status,
+            "scene_status": "bench",
             "observe_status": observe.status,
         })
-        if scene.status != "done" or observe.status != "done":
-            self.failed.append(f"setup:{scene.status}/{scene.reason}:{observe.status}/{observe.reason}")
+        if observe.status != "done":
+            self.failed.append(f"setup:{observe.status}/{observe.reason}")
             return
         self.setup_ok = True
         for a in range(self.actors_n):
@@ -536,8 +516,9 @@ class _ActorDriver:
                     time.sleep(0.1)
                 _free_job(self.ctx, job)
                 st["job"] = ""
-        if self.actors_n > 0:
-            _actor_call(self.ctx, "act_reset")
+        # Los actores del banco NO se borran aqui: el apply del siguiente escalon (o el cleanup
+        # de N6) los elimina por el registro de la sonda. Si se borraran, N6 se quedaria sin
+        # actor donde inyectar el Rag de la prenda (preserved_ancestors_n=1).
 
 
 def _run_window(ctx, fixture, step_id, *, fault=None, expected_sig=None,

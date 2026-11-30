@@ -62,6 +62,12 @@ class DSBX_QA_ActorBackend : Managed
 		return false;
 	}
 
+	// Despierta el motor del actor si está dormido. Debe ser no-op si ya está activo.
+	bool WakeActor(PlayerBase actor)
+	{
+		return false;
+	}
+
 	vector CurrentWaypoint(PlayerBase actor)
 	{
 		return vector.Zero;

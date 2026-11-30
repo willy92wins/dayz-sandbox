@@ -518,6 +518,68 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 		return null;
 	}
 
+	// S-perf: el banco crea sus actores por este único camino para que act_* y el censo vean
+	// exactamente los mismos objetos (sin duplicar el juego de act_scene_apply).
+	PlayerBase BenchActorCreate(string actorId, string character, float x, float z)
+	{
+		if (actorId == "" || FindActor(actorId))
+		{
+			return null;
+		}
+		if (!DSBX_QA_ActorRegistry.IsAvailable())
+		{
+			return null;
+		}
+		DSBX_QA_ActorBackend backend = DSBX_QA_ActorRegistry.Get();
+		string cls = backend.ResolveActorClass(character);
+		if (cls == "")
+		{
+			return null;
+		}
+		PlayerBase ent = backend.CreateActor(cls, Vector(x, 0.0, z));
+		if (!ent)
+		{
+			return null;
+		}
+		DSBX_QA_ActorRec rec = new DSBX_QA_ActorRec();
+		rec.m_Id = actorId;
+		rec.m_Character = character;
+		rec.m_Class = cls;
+		rec.m_Ent = ent;
+		rec.m_Pos0 = ent.GetPosition();
+		m_Actors.Insert(rec);
+		NoteMutation();
+		return ent;
+	}
+
+	// Borra un actor del banco liberando primero el grupo de Expansion: ObjectDelete a secas
+	// deja vivos a los eAIBase (fuga observada: actores ajenos en el censo de pasos siguientes).
+	bool BenchActorRelease(PlayerBase ent)
+	{
+		if (!ent)
+		{
+			return false;
+		}
+		DSBX_QA_ActorBackend backend = DSBX_QA_ActorRegistry.Get();
+		if (backend)
+		{
+			backend.ReleaseActor(ent);
+		}
+		int i = m_Actors.Count() - 1;
+		while (i >= 0)
+		{
+			DSBX_QA_ActorRec rec = m_Actors.Get(i);
+			if (rec && rec.m_Ent == ent)
+			{
+				m_Actors.RemoveOrdered(i);
+			}
+			i = i - 1;
+		}
+		g_Game.ObjectDelete(ent);
+		NoteMutation();
+		return true;
+	}
+
 	// Efecto sobre el mundo: cuenta una mutación global y, si es el primero de la orden, anota su tick.
 	void NoteEffect()
 	{
@@ -1849,6 +1911,12 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 		}
 		DSBX_QA_ActorBackend backend = DSBX_QA_ActorRegistry.Get();
 		float now = NowMs();
+		// Todo modo (ONCE/HOLD/LOOP/ROAM) se re-despierta en cada tick: un actor Dormant no consume el
+		// waypoint vigente y se congela (DisableSimulation) a los ~550 ms. WakeActor solo actua si esta Dormant.
+		if (backend)
+		{
+			backend.WakeActor(ent);
+		}
 		vector pos = ent.GetPosition();
 		bool first = !run.m_Started;
 		bool forceRow = false;
