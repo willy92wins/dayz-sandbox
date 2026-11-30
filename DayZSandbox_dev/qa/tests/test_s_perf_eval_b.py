@@ -101,9 +101,45 @@ class TestPrf02CycleWindows(unittest.TestCase):
 
     def test_b08_helpers(self):
         rows = [(1000.0, 1, None), (2000.0, 1, None), (3000.0, 1, None), (9000.0, 0, None)]
-        self.assertEqual(s_perf_eval_b._excused_cycle_rows(rows, [900.0]), set())      # 3 filas -> ninguna
-        self.assertEqual(s_perf_eval_b._excused_cycle_rows(rows[:2], [900.0]), {0, 1})  # 2 filas -> ambas
-        self.assertEqual(s_perf_eval_b._excused_cycle_rows(rows[:2], []), set())
+        self.assertEqual(s_perf_eval_b._excused_cycle_rows(rows, [900.0]), {})                  # 3 filas -> ninguna
+        self.assertEqual(s_perf_eval_b._excused_cycle_rows(rows[:2], [900.0]), {0: 1, 1: 1})    # 2 filas -> 1 unidad c/u
+        self.assertEqual(s_perf_eval_b._excused_cycle_rows(rows[:2], [900.0, 950.0]), {0: 2, 1: 2})  # 2 marcas
+        self.assertEqual(s_perf_eval_b._excused_cycle_rows(rows[:2], []), {})
+
+
+    def _inc2(self, mod, gaps, marks):
+        rows = T._build_window_rows("inc2")
+        for seq, pair in gaps.items():
+            rows[seq]["emote_active_actors_n"] = pair[0]
+            rows[seq]["emote_cb_cmd1101_actors_n"] = pair[1]
+        recs = [T._preflight_done()] + T._step_segment("inc2", rows=rows)
+        recs += [_mark_rec(m, job=f"emo-job-{i}") for i, m in enumerate(marks)]
+        with tempfile.TemporaryDirectory() as td:
+            v = _eval_b(recs, td, "inc2")
+            return T._chk(v, "PRF-02"), T._chk_detail(v, "PRF-02")
+
+    def test_b09_two_emote_actors_one_mark_does_not_hide_both_gaps(self):
+        rows = T._build_window_rows("inc2")
+        t10 = _tick(rows, 10)
+        # dos actores con hueco de 3 filas (deficit 2 por fila): una marca (3 filas) es invalida -> falla
+        st, d = self._inc2(s_perf_eval_b, {10: (0, 0), 11: (0, 0), 12: (0, 0)}, [t10 - 200.0])
+        self.assertEqual(st, "fail", d)
+
+    def test_b10_two_emote_actors_two_marks_two_rows_pass(self):
+        rows = T._build_window_rows("inc2")
+        t10 = _tick(rows, 10)
+        st, d = self._inc2(s_perf_eval_b, {10: (0, 0), 11: (0, 0)}, [t10 - 200.0, t10 - 100.0])
+        self.assertEqual(st, "pass", d)
+
+    def test_b11_two_emote_actors_one_mark_leaves_one_unit_per_row(self):
+        rows = T._build_window_rows("inc2")
+        t10 = _tick(rows, 10)
+        # deficit 2 en 2 filas, una marca: quedan 1+1 = 2 <= exp 2 (regla sellada), pasa; con 3 filas (b09) no
+        st, d = self._inc2(s_perf_eval_b, {10: (0, 0), 11: (0, 0)}, [t10 - 200.0])
+        self.assertEqual(st, "pass", d)
+        # sin marca: 2+2 = 4 > 2 falla
+        st, d = self._inc2(s_perf_eval_b, {10: (0, 0), 11: (0, 0)}, [])
+        self.assertEqual(st, "fail", d)
 
 
 if __name__ == "__main__":

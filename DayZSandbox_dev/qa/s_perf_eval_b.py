@@ -2098,19 +2098,22 @@ def _emote_cycle_marks(ops: list[dict[str, Any]]) -> list[float]:
     return sorted(marks)
 
 
-def _excused_cycle_rows(deficit_rows: list[tuple[float, int, Any]], marks: list[float]) -> set[int]:
-    """Indices (en deficit_rows) de filas con deficit>0 excusadas por una ventana de ciclo valida.
+def _excused_cycle_rows(deficit_rows: list[tuple[float, int, Any]], marks: list[float]) -> dict[int, int]:
+    """Unidades de deficit excusadas por fila (indice en deficit_rows -> unidades).
 
-    Una ventana de ciclo es [m, m + CYCLE_ZONE_MS] por marca m. Sus filas deficitarias se excusan solo si son
-    <= CYCLE_MAX_ROWS y su extension (ultima-primera tick_ms) <= CYCLE_MAX_SPAN_MS; si no, ninguna de la ventana."""
-    out: set[int] = set()
+    Una ventana de ciclo es [m, m + CYCLE_ZONE_MS] por marca m. Una marca es VALIDA si sus filas deficitarias son
+    <= CYCLE_MAX_ROWS y su extension (ultima-primera tick_ms) <= CYCLE_MAX_SPAN_MS; una marca valida excusa UNA unidad
+    de deficit en cada una de sus filas (un actor de gesto por ciclo), asi que con 2 actores hacen falta 2 marcas para
+    excusar el hueco de los dos. Una marca invalida no excusa nada."""
+    out: dict[int, int] = {}
     for _m in marks:
         _idx = [i for i, (t, d, _r) in enumerate(deficit_rows) if d > 0 and _m <= t <= _m + CYCLE_ZONE_MS]
         if not _idx:
             continue
         _ts = [deficit_rows[i][0] for i in _idx]
         if len(_idx) <= CYCLE_MAX_ROWS and (max(_ts) - min(_ts)) <= CYCLE_MAX_SPAN_MS:
-            out.update(_idx)
+            for i in _idx:
+                out[i] = out.get(i, 0) + 1
     return out
 
 
@@ -3581,7 +3584,7 @@ def evaluate(
                         _d = exp_emote_actors - min(int(_r["emote_active_actors_n"]), int(_r["emote_cb_cmd1101_actors_n"]))
                         _def.append((float(_r["tick_ms"]), max(0, _d), _r))
                 _cyc_ex = _excused_cycle_rows(_def, _emote_cycle_marks(ops))
-                _def = [(t, 0 if i in _cyc_ex else d, rr) for i, (t, d, rr) in enumerate(_def)]
+                _def = [(t, max(0, d - _cyc_ex.get(i, 0)), rr) for i, (t, d, rr) in enumerate(_def)]
                 _emote_bad = None
                 for _i in range(len(_def)):
                     _tot = 0
