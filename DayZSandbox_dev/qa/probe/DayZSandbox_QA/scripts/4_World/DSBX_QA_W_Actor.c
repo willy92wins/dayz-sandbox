@@ -86,6 +86,33 @@ class DSBX_QA_ActorBackend : Managed
 	{
 		return 0;
 	}
+
+	bool EngageThreat(PlayerBase actor, Object inf)
+	{
+		return false;
+	}
+
+	bool CombatActive(PlayerBase actor, Object inf)
+	{
+		return false;
+	}
+
+	bool FightingNow(PlayerBase actor)
+	{
+		if (!actor)
+		{
+			return false;
+		}
+		return actor.IsFighting();
+	}
+
+	void EndStickyEmote(PlayerBase actor)
+	{
+	}
+
+	void ClearFighting(PlayerBase actor)
+	{
+	}
 }
 
 class DSBX_QA_ActorRegistry
@@ -264,6 +291,23 @@ modded class EmoteManager
 	int DsbxGetCurrentGestureID()
 	{
 		return m_CurrentGestureID;
+	}
+
+	void DsbxEndAdditive()
+	{
+		if (!m_Callback)
+		{
+			return;
+		}
+		// clap ONETIME: INTERRUPT cierra con OnFinish(false) (p12).
+		// Resto ONETIME: END solo, la via normal de vanilla (EndCallbackCommand,
+		// emotemanager.c:848-858). FINISH no existe en estos grafos y, tras END,
+		// deja el cierre a medias (p13 S3-04 move never_finished).
+		if (m_CurrentGestureID == EmoteConstants.ID_EMOTE_CLAP)
+		{
+			m_Callback.InternalCommand(DayZPlayerConstants.CMD_ACTIONINT_INTERRUPT);
+		}
+		EndCallbackCommand();
 	}
 
 	override protected void CreateEmoteCallback(typename callbacktype, int id, int mask, bool fullbody)

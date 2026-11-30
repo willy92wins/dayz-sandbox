@@ -16,6 +16,7 @@ Modset: si junto a la configuracion del peer hay ``s3_modset.json`` con ``{"expa
 import json
 import math
 import os
+import re
 import threading
 from pathlib import Path
 
@@ -115,10 +116,39 @@ EMOTE_DRAIN_MS = 200.0
 EMOTE_DRAIN_INTERRUPT_MS = 40.0
 EMOTE_CLEANUP_MS = 50.0
 EMOTE_LATE_START_MS = 300.0
+DORMANT_SLEEP_MS = 550.0  # eAIState_Dormant.Guard(): sin waypoints ni jugadores, la FSM se duerme ~550 ms
 RETAIN_CAP = 256
 # r4: casos que no reciben job_stop: la sonda los cierra sola en "done" tras post_watch_ms de quietud
 # (brief §2.3 y §4 S4; s3_eval.py:2603-2631). Igual que TickEmote / SettleAfterCleanup en DSBX_QA_X_Actor.c.
 SELF_CLOSE_CASES = frozenset({"never_starts", "interrupt_between_samples", "stale_callback_isolation"})
+HOLD_CASES = frozenset({"never_starts", "cancel_before_start", "interrupt_between_samples"})
+HANDS_CLEAR_DELAY_TICKS = 2
+HOLD_CLEAR_MS = 1000.0
+WAIT_CLEAR_MS = 2500.0
+STICKY_FINISH_MS = 1800.0
+STICKY_RETRY_MS = 500.0
+STICKY_UNTIL_MS = 8000.0
+INV_WAIT_MS = 2000.0
+INV_BUSY_MS = 400.0
+CANPLAY_DIAG_MS = 1000.0
+STICKY_KEYS = frozenset({"clap", "move", "down", "come", "tauntthink"})
+FINITE_KEYS = frozenset({"nod", "shake", "shrug"})
+FINITE_FINISH_MS = 4000.0
+# Mini-sonda S3 (29-nov): con la FSM dormida a mitad el gesto queda congelado y no llega a su
+# OnFinish normal. nod/shrug/move/come duran mas que el letargo; shake/clap/down/tauntthink
+# terminan antes de que el Guard() de Dormant vuelva a dar SUCCESS (mini_server_diag.txt).
+DORMANT_FREEZE_KEYS = frozenset({"nod", "shrug", "move", "come"})
+
+
+def _dormant_sleep_ms():
+    raw = os.environ.get("DSBX_QA_DORMANT_MS", "").strip()
+    if not raw:
+        return DORMANT_SLEEP_MS
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        return DORMANT_SLEEP_MS
+
 
 CHARACTERS = frozenset(
     ["SurvivorM_" + n for n in (
@@ -139,7 +169,7 @@ ITEM_SLOT = {
 }
 DEFAULT_GEAR = (("Shoulder", "DefaultShoulderStrap"),)  # equipo con el que "nace" un actor (se barre)
 OBSTACLE = (4510.0, 4530.0, 10335.0, 10350.0)  # hangar: x0, x1, z0, z1 (inalcanzable desde el llano)
-URBAN_CENTER = (4600.0, 10300.0)
+URBAN_CENTER = (4400.0, 9800.0)
 FACTIONS = {"qa_hostile": "eAIFactionRaiders"}
 
 
@@ -164,6 +194,130 @@ def _load_catalog():
     for entry in data.get("catalog") or []:
         cat[entry["emote_key"]] = (int(entry["emote_id"]), int(entry["cmd_id"]))
     return cat
+
+
+def _probe_read(env_key, rel_path):
+    """Fuente real de la sonda: override por entorno o el fichero del worktree (None si ilegible)."""
+    override = os.environ.get(env_key, "").strip()
+    path = Path(override) if override else Path(__file__).resolve().parent / rel_path
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+_C_NOISE_RE = re.compile(
+    r"//[^\n]*|/\*.*?\*/|\"(?:\\.|[^\"\\])*\"", re.DOTALL)
+
+
+def _strip_c_comments_and_strings(src):
+    """Sustituye comentarios y literales de C por espacios conservando saltos de linea.
+
+    Una sola pasada: ``//...`` hasta fin de linea, ``/*...*/`` multilinea y literales
+    ``"..."`` con escapes. El texto devuelto tiene las mismas lineas/columnas utiles para
+    el analisis de delimitadores, pero sin ruido que pueda simular una llamada real.
+    """
+    def _blank(match):
+        return "".join(ch if ch == "\n" else " " for ch in match.group(0))
+
+    return _C_NOISE_RE.sub(_blank, src)
+
+
+def _balanced_body(src, header_re):
+    """Cuerpo ``{...}`` balanceado de la primera funcion cuyo encabezado casa header_re.
+
+    ``src`` debe venir ya limpio de comentarios/literales. Devuelve None si no aparece el
+    encabezado o si las llaves no quedan balanceadas.
+    """
+    match = header_re.search(src)
+    if not match:
+        return None
+    open_brace = src.find("{", match.end())
+    if open_brace < 0:
+        return None
+    depth = 0
+    for i in range(open_brace, len(src)):
+        ch = src[i]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return src[open_brace + 1:i]
+    return None
+
+
+def _probe_end_additive_mode():
+    """Como cierra DsbxEndAdditive de verdad: 'end', 'finish' (p13) o 'invalid'.
+
+    P1 (Sol): un fichero ilegible/faltante no puede tomar la rama cb_normal. Tampoco vale
+    el texto crudo: comentar ``// EndCallbackCommand();`` o dejarlo solo en un literal no
+    es una llamada real. Se limpia el ruido, se acota el cuerpo balanceado de
+    ``void DsbxEndAdditive()`` y se exige ``EndCallbackCommand(...)`` antes de clasificar
+    ``CMD_ACTIONINT_FINISH``. Sin llamada real el fake falla cerrado ('invalid': el gesto
+    queda colgado hasta el timeout, nunca se aprueba).
+    """
+    src = _probe_read("DSBX_QA_W_ACTOR", Path("probe") / "DayZSandbox_QA" / "scripts"
+                      / "4_World" / "DSBX_QA_W_Actor.c")
+    if src is None:
+        return "invalid"
+    clean = _strip_c_comments_and_strings(src)
+    body = _balanced_body(clean, re.compile(r"\bvoid\s+DsbxEndAdditive\s*\("))
+    if body is None:
+        return "invalid"
+    if not re.search(r"\bEndCallbackCommand\s*\(", body):
+        return "invalid"
+    if re.search(r"\bCMD_ACTIONINT_FINISH\b", body):
+        return "finish"
+    return "end"
+
+
+def _probe_end_additive_has_finish():
+    """Compatibilidad: True si el cierre no es el END real (incluye ''invalido'')."""
+    return _probe_end_additive_mode() != "end"
+
+
+def _probe_wakeup_info():
+    """Lee la sonda real para saber si DsbxWakeActor existe y quien lo llama.
+
+    El fake no usa un flag por defecto. ``create``/``setemote`` despiertan una vez, pero sin
+    jugadores la FSM vuelve a Dormant ~550 ms despues: si no hay un wake por tick (``tick``)
+    el actor se duerme a mitad de gesto y OnFinish normal nunca llega. ``tick`` se lee del
+    override de ``CurrentWaypoint``, que es la bomba que pide cada tick DSBX_QA_X_Actor.OnTick.
+    """
+    info = {"ok": False, "reason": "", "definition": False, "setemote": False, "create": False,
+            "tick": False}
+    sources = [
+        _probe_read("DSBX_QA_EXP_BACKEND", Path("probe") / "DayZSandbox_QA_Expansion" / "scripts"
+                    / "4_World" / "DSBX_QA_Exp_Backend.c"),
+        _probe_read("DSBX_QA_X_ACTOR", Path("probe") / "DayZSandbox_QA" / "scripts"
+                    / "5_Mission" / "DSBX_QA_X_Actor.c"),
+    ]
+    if sources[0] is None:
+        info["reason"] = "unreadable"
+        return info
+    for src in sources:
+        if src is None:
+            continue
+        define = src.find("void DsbxWakeActor(")
+        if define >= 0 and "StartDefault()" in src[define:define + 1200]:
+            info["definition"] = True
+        start = src.find("override void SetEmote(")
+        end = src.find("override int PendingEmote(", start)
+        if start >= 0 and end > start and "DsbxWakeActor(" in src[start:end]:
+            info["setemote"] = True
+        start = src.find("override PlayerBase CreateActor(")
+        end = src.find("override void ReleaseActor(", start)
+        if start >= 0 and end > start and "DsbxWakeActor(" in src[start:end]:
+            info["create"] = True
+        start = src.find("override vector CurrentWaypoint(")
+        end = src.find("override bool TargetPositionIsFinal(", start)
+        if start >= 0 and end > start and 'DsbxWakeActor("tick")' in src[start:end]:
+            info["tick"] = True
+    info["ok"] = bool(info["definition"] and info["setemote"])
+    if not info["ok"]:
+        info["reason"] = "missing_wakeup" if info["definition"] or info["setemote"] else "no_wakeup"
+    return info
 
 
 def _inside_obstacle(x, z):
@@ -195,6 +349,7 @@ class Beh:
         self.mode = mode
         self.threat = threat
         self.fault = fault
+        # Clave ausente: mismo contrato que GetNum/GetStr nuevos (conservan el default).
         self.step = float(args.get("sample_step_ms", 500.0))
         self.duration = float(args.get("duration_ms", 0.0))
         self.reach_timeout = float(args.get("reach_timeout_ms", 30000.0))
@@ -210,6 +365,7 @@ class Beh:
         self.carry = 0.0
         self.seq = 0
         self.next_sample = 0.0
+        self.last_emit_vt = None
         self.state = "en_ruta"
         self.done = False
         self.tidx = 0
@@ -304,6 +460,13 @@ class Beh:
             if self.vt >= self.duration:
                 self.done = True
         elif self.mode == "ROAM":
+            a = self.ext.actors.get(self.actor_id)
+            drift = float(a.get("drift_m") or 0.0) if a else 0.0
+            if drift > 0.0 and a is not None:
+                # p12: locomocion residual tras INTERRUPT de move saca al actor del radio.
+                self.p[0] = self.p0[0] + drift
+                a["drift_m"] = 0.0
+                a["x"], a["z"] = self.p[0], self.p[1]
             if self.fault != "roam_stand_still":
                 if self.dwell_until >= 0.0:
                     if self.vt >= self.dwell_until:
@@ -359,8 +522,10 @@ class Beh:
         while not self.done and self.carry >= VSTEP_MS:
             self.carry -= VSTEP_MS
             if self.vt >= self.next_sample:
-                n, s = self.row()
-                self.ext.jobs.append_row(self.jid, n, s)
+                if self.last_emit_vt is None or self.vt > self.last_emit_vt:
+                    n, s = self.row()
+                    self.ext.jobs.append_row(self.jid, n, s)
+                    self.last_emit_vt = self.vt
                 self.next_sample += self.step
             self._substep()
         if self.done:
@@ -368,6 +533,7 @@ class Beh:
                 return False  # r6: el trabajo sigue en marcha hasta su tiempo real minimo (lease corto)
             n, s = self.row()
             self.ext.jobs.append_row(self.jid, n, s)
+            self.last_emit_vt = self.vt
             return True
         return False
 
@@ -386,6 +552,7 @@ class Req:
         self.t_req = now
         self.step = float(args.get("sample_step_ms", 250.0))
         self.start_timeout = float(args.get("start_timeout_ms", 5000.0))
+        self.finish_timeout = float(args.get("finish_timeout_ms", 15000.0))
         self.post_watch = float(args.get("post_watch_ms", 3000.0))
         self.row_seq = 0
         self.periodic_seq = 0
@@ -404,7 +571,12 @@ class Req:
         self.pending = self.eid
         self.post_cb = 0
         self.foreign = 0
-        self.req_tick = now
+        # require_combat: como la sonda (TickWaitCombat) la peticion solo sale cuando el combate vigente esta acreditado
+        # (FSM de combate activo); hasta entonces req_tick_ms = 0 (partida da90e8c: FSM ~0.8 s tras AddTarget).
+        self.req_tick = 0.0 if case == "require_combat" else now
+        if self.req_tick > 0.0 and ext.wakeup.get("setemote"):
+            # IssueRequest -> SetEmote: el backend despierta la FSM una vez (DsbxWakeActor("setemote")).
+            ext.note_wake(self.actor_id, now)
         self.start_tick = 0.0
         self.cancel_tick = 0.0
         self.end_tick = 0.0
@@ -416,6 +588,8 @@ class Req:
         if case == "interrupt_between_samples":
             self.start_due = None
         self.finish_due = None
+        self.sticky_due = None
+        self.stuck_move_timeout_due = None
         self.drain_due = None
         self.cleanup_due = None
         self.late_due = None
@@ -430,10 +604,53 @@ class Req:
         self.interrupt_phase = 0
         self.interrupt_due = None
         self.canceled_label = ""
+        self.wait_hands = False
+        self.wait_clear = False
+        self.wait_inv = False
+        self.hold_deadline = 0.0
+        self.last_sticky_ms = 0.0
+        self.last_finite_ms = 0.0
+        self.last_canplay_diag = 0.0
+        self.inv_deadline = 0.0
+        self.finite_due = None
+        self.cleanup_row_done = False
+        self.dormant_retired = False
 
     # ------------------------------------------------------------------ lectura
     def can_play(self):
-        return 0 if self.blocked else 1
+        if self.blocked:
+            return 0
+        if self.ext.hands_item(self.actor_id) is not None:
+            return 0
+        if self.ext.inv_busy(self.actor_id):
+            return 0
+        if self.ext.cmd_mod(self.actor_id):
+            return 0
+        return 1
+
+    def _cleanup_ready(self):
+        if self.ext.hands_item(self.actor_id) is not None:
+            return False
+        if self.ext.inv_busy(self.actor_id):
+            return False
+        if self.ext.cmd_mod(self.actor_id):
+            return False
+        return True
+
+    def frozen(self, now):
+        """Gesto ligado que la FSM dormida deja de simular: no avanza a su OnFinish normal.
+
+        Solo nod/shrug/move/come duran mas que el letargo (~550 ms tras el wake); el resto
+        termina antes (DORMANT_FREEZE_KEYS). Una cancelacion pedida no se congela: el stop del
+        runner sigue cerrando por Cancel() (mini: nod move/shrug/come solo cerraron con el stop).
+        """
+        if self.key not in DORMANT_FREEZE_KEYS:
+            return False
+        if self.cancel_requested:
+            return False
+        if not (self.cb_present or self.playing):
+            return False
+        return self.ext.is_dormant(self.actor_id, now)
 
     def row(self, kind, now):
         self.row_seq += 1
@@ -451,7 +668,7 @@ class Req:
             self.row_seq, p_seq, ext.peer.frame, _r3(now), _r3(now - self.t_req), self.seq,
             self.cb, self.cb_max, self.eid, self.obs_id,
             self.cmd, self.anim_cmd, self.anim_state, self.on_finish,
-            raw, self.cancel_requested, 0, 0 if self.blocked else 1,
+            raw, self.cancel_requested, 0, 0 if self.ext.hands_item(self.actor_id) is not None else 1,
             self.can_play(), self.playing, self.cb_present, self.pending,
             self.post_cb, self.foreign, _r3(self.req_tick), _r3(self.start_tick),
             _r3(self.cancel_tick), _r3(self.end_tick), _r3(self.cleanup_tick), comb["fighting"],
@@ -521,16 +738,20 @@ class Req:
         if not no_clear:
             self.pending = 0
         if self.blocked:
-            self.blocked = False  # retira el objeto pesado de las manos
+            self.blocked = False
+        if self.ext.hands_item(self.actor_id) is not None:
+            self.ext.clear_hands(self.actor_id, processing=True)
         self.canceled_label = "agotado" if cause == "timeout" else "cancelado"
         if self.cb_present:
             self.drain_due = now + self.drain_ms
             self.state = "en_curso"
         else:
             self.state = self.canceled_label
-            self.cleanup_tick = now
             if self.pending != 0:
                 self.late_due = now + EMOTE_LATE_START_MS
+            if self._cleanup_ready():
+                self.cleanup_tick = now
+                self.cleanup_row_done = True
         self.emit("event", now)
 
     def on_finish_canceled(self, now):
@@ -545,12 +766,66 @@ class Req:
     def cleanup(self, now):
         self.playing = 0
         self.cb_present = 0
+        if not self._cleanup_ready():
+            return
         self.cleanup_tick = now
+        self.cleanup_row_done = True
         self.emit("event", now)
 
     # ------------------------------------------------------------------ avance
     def tick(self, now):
         ext = self.ext
+        if self.case == "require_combat" and self.req_tick == 0.0 and self.state == "pedido":
+            elapsed = (now - ext.combat_t0) / 1000.0 if ext.combat else 0.0
+            if ext.combat_cols(self.actor_id, elapsed, now)["fighting"] == 1.0:
+                self.req_tick = now
+                if ext.wakeup.get("setemote"):
+                    ext.note_wake(self.actor_id, now)
+                self.emit("event", now)
+        if self.wait_clear:
+            stuck = ext.leftover_never_clears and (now - self.t_req) < WAIT_CLEAR_MS
+            if stuck:
+                return
+            cmd_m = 1 if ext.cmd_mod(self.actor_id) else 0
+            if ext.leftover_never_clears:
+                ext.wait_clear_logs.append(
+                    "wait_clear timeout key=%s cb=1 playing=1 cmd_action=0 cmd_mod=%s"
+                    % (self.key, cmd_m))
+            ext.release_cmd_mod(self.actor_id, force=True)
+            self.playing = 0
+            self.cb_present = 0
+            self.wait_clear = False
+            if self.case in HOLD_CASES:
+                self.wait_hands = True
+                self.hold_deadline = now + HOLD_CLEAR_MS
+                return
+            self.emit("event", now)
+            return
+        if self.wait_hands:
+            held = ext.hands_item(self.actor_id)
+            if held is not None:
+                if now >= self.hold_deadline and self.job is not None:
+                    self.wait_hands = False
+                    ext.jobs.end_job(self.job, "failed", "spawn_failed:hands_busy")
+                return
+            if ext.create_in_hands(self.actor_id) is None:
+                self.wait_hands = False
+                if self.job is not None:
+                    ext.jobs.end_job(self.job, "failed", "spawn_failed:create_null")
+                return
+            self.wait_hands = False
+            self.emit("event", now)
+        if self.wait_inv:
+            if ext.inv_busy(self.actor_id) and now < self.inv_deadline:
+                return
+            self.wait_inv = False
+            if self.case != "require_combat":
+                self.req_tick = now
+                if ext.wakeup.get("setemote"):
+                    ext.note_wake(self.actor_id, now)
+                self.start_due = now + EMOTE_START_DELAY_MS
+                self.emit("event", now)
+            return
         if self.old_due is not None and now >= self.old_due:
             self.old_due = None
             self.foreign += 1
@@ -575,14 +850,89 @@ class Req:
             self.cancel(now, "timeout")
         if self.start_due is not None and now >= self.start_due and not self.cancel_requested:
             self.start_due = None
-            self.bind_callback(now)
-            if self.case == "normal":
-                self.finish_due = now + EMOTE_PLAY_MS
+            if ext.is_dormant(self.actor_id, now):
+                # fix19: FSM dormida -> Expansion_SetEmote deja exp_pending_id sin consumidor.
+                # El gesto no liga callback; la sonda lo retira en TickActive (start_timeout).
+                self.dormant_retired = True
+                ext.dormant_logs.append(
+                    "dormant key=%s case=%s cb=0 pending=%s" % (self.key, self.case, self.pending))
+            else:
+                if self.actor_id in ext.graph_poisoned:
+                    # p12: tras INTERRUPT de move, CanPlayEmote=1 pero PlayEmote no liga callback.
+                    pass
+                else:
+                    self.bind_callback(now)
+                # Igual que el motor: un gesto one-shot (p.ej. nod) termina solo; cancel_after_start
+                # tambien puede acabar antes del job_stop del runner.
+                if self.case in ("normal", "cancel_after_start"):
+                    if self.key in STICKY_KEYS:
+                        self.sticky_due = now + STICKY_FINISH_MS
+                    elif ext.finite_never_finishes and self.key in FINITE_KEYS:
+                        self.finite_due = now + FINITE_FINISH_MS
+                    else:
+                        self.finish_due = now + EMOTE_PLAY_MS
         if self.late_due is not None and now >= self.late_due:
             self.late_due = None
             self.bind_callback(now)
             self.finish_due = now + EMOTE_PLAY_MS
-        if self.finish_due is not None and now >= self.finish_due:
+        # Mini-sonda: sin wake por tick la FSM vuelve a Dormant a mitad del gesto y no avanza a su
+        # OnFinish normal; la sonda lo retira en finish_timeout y lo cierra en la quietud (dormant_retired).
+        frozen = self.frozen(now)
+        if frozen:
+            self.dormant_retired = True
+        if (self.sticky_due is not None and now >= self.sticky_due and self.on_finish == 0
+                and not frozen):
+            age = now - self.start_tick
+            if age <= STICKY_UNTIL_MS:
+                ext.sticky_logs.append(
+                    "sticky_finish key=%s rel=%s playing=%s fight=0" % (self.key, age, self.playing))
+                self.last_sticky_ms = now
+                self.sticky_due = now + STICKY_RETRY_MS
+                if not self.cancel_requested:
+                    # P1: si la sonda no manda el END real (bloque ausente/ilegible o sin
+                    # EndCallbackCommand), no se aprueba: el cierre queda colgado hasta el
+                    # finish_timeout, como p13. 'finish' solo afecta a move; 'invalid' a todo
+                    # gesto sticky no-clap.
+                    broken = ext.p13_move_end_finish_stuck and (
+                        self.key == "move" or (ext.end_additive_invalid and self.key != "clap"))
+                    if broken:
+                        # p13: END+FINISH no cierra move; sigue en_curso hasta finish_timeout
+                        # y alli cae en cb_canceled (fila agotado -> cancelado).
+                        if self.stuck_move_timeout_due is None:
+                            self.stuck_move_timeout_due = self.start_tick + self.finish_timeout
+                    # p12: INTERRUPT en move da OnFinish(true). clap INTERRUPT da cb_normal.
+                    elif ext.additive_interrupt_nonclap and self.key != "clap":
+                        self.on_finish_canceled(now)
+                        ext.graph_poisoned.add(self.actor_id)
+                        a = ext.actors.get(self.actor_id)
+                        if a is not None:
+                            a["drift_m"] = 40.0
+                    else:
+                        self.finish_normal(now)
+                        self.done_at = now + 100.0
+            else:
+                self.sticky_due = None
+        if (self.stuck_move_timeout_due is not None and self.on_finish == 0 and not frozen
+                and not self.cancel_requested and now >= self.stuck_move_timeout_due):
+            self.stuck_move_timeout_due = None
+            self.state = "agotado"
+            self.emit("event", now)
+            self.canceled_label = "cancelado"
+            self.on_finish_canceled(now)
+            self.done_at = now + 100.0
+        if self.finite_due is not None and now >= self.finite_due and self.on_finish == 0 and not frozen:
+            age = now - self.start_tick
+            if age >= FINITE_FINISH_MS and age <= STICKY_UNTIL_MS:
+                ext.finite_logs.append(
+                    "finite_finish key=%s rel=%s playing=%s" % (self.key, age, self.playing))
+                self.last_finite_ms = now
+                self.finite_due = now + STICKY_RETRY_MS
+                if not self.cancel_requested:
+                    self.finish_normal(now)
+                    self.done_at = now + 100.0
+            else:
+                self.finite_due = None
+        if self.finish_due is not None and now >= self.finish_due and not frozen:
             self.finish_due = None
             if self.cancel_requested:
                 self.playing = 0
@@ -591,7 +941,28 @@ class Req:
             else:
                 self.finish_normal(now)
                 self.done_at = now + 100.0
-        if self.case == "never_starts" and not self.cancel_requested and now >= self.t_req + self.start_timeout:
+        if (frozen and self.start_tick > 0.0 and self.on_finish == 0
+                and not self.cancel_requested
+                and now - self.start_tick >= self.finish_timeout):
+            # TickActive (DSBX_QA_X_Actor.c): sin OnFinish en finish_timeout la sonda pide cancelacion
+            # (agotado); en la partida real el stop de los 15 s cierra con pCanceled=1.
+            self.state = "agotado"
+            self.emit("event", now)
+            self.cancel(now, "timeout")
+        if self.start_tick <= 0.0 and self.req_tick > 0.0 and not self.cancel_requested and self.can_play() == 0:
+            if self.last_canplay_diag <= 0.0 or now - self.last_canplay_diag >= CANPLAY_DIAG_MS:
+                proc = 1 if ext.inv_busy(self.actor_id) else 0
+                cmd_m = 1 if ext.cmd_mod(self.actor_id) else 0
+                ext.canplay_logs.append(
+                    "can_play_false key=%s case=%s proc=%s cmd_mod=%s"
+                    % (self.key, self.case, proc, cmd_m))
+                self.last_canplay_diag = now
+        if (self.start_tick <= 0.0 and not self.cancel_requested
+                and self.case not in ("require_combat", "post_stop_watch")
+                and self.start_due is None and self.req_tick > 0.0
+                and now - self.req_tick >= self.start_timeout):
+            # TickActive: si el gesto no ligo callback en start_timeout (manos ocupadas o FSM
+            # dormida) la sonda lo retira con BeginCancel(agotado, timeout).
             self.cancel(now, "timeout")
         if self.interrupt_due is not None and now >= self.interrupt_due:
             self.interrupt_due = None
@@ -603,7 +974,25 @@ class Req:
         if self.cleanup_due is not None and now >= self.cleanup_due:
             self.cleanup_due = None
             self.cleanup(now)
-        if self.case == "require_combat" and self.state == "pedido" and now >= self.t_req + 300.0:
+        if self.cancel_requested and not self.cleanup_row_done:
+            ext.release_cmd_mod(self.actor_id, force=True)
+            if not self.cb_present and self._cleanup_ready():
+                self.cleanup_tick = self.cancel_tick
+                self.cleanup_row_done = True
+                self.emit("event", now)
+            elif now - self.cancel_tick >= 1000.0 + self.post_watch:
+                cmd_m = 1 if ext.cmd_mod(self.actor_id) else 0
+                ext.cleanup_logs.append(
+                    "cleanup key=%s cmd_action=0 cmd_mod=%s"
+                    % (self.key, cmd_m))
+                if cmd_m:
+                    self.cause = "cmd_mod_stuck"
+                    ext.cleanup_logs.append("cmd_mod_stuck key=%s cmd_mod=1" % self.key)
+                if self._cleanup_ready():
+                    self.cleanup_tick = now
+                self.cleanup_row_done = True
+                self.emit("event", now)
+        if self.case == "require_combat" and self.state == "pedido" and self.req_tick > 0.0 and now >= self.req_tick + 300.0:
             self.state = "rechazado"
             self.emit("event", now)
             self.done_at = now + 1000.0
@@ -637,6 +1026,8 @@ class ActorFakeExt(FakeExt):
         self.reg_tick = 0.0
         self.force_unavailable = False
         self.props_n = 0
+        self.tracked_props = []
+        self.foreign_objects = []
         self.actors = {}
         self.env = {"frozen": 0.0, "hour": 12.0, "minute": 0.0, "fog": 0.0, "overcast": 0.0, "rain": 0.0}
         self.last = {}
@@ -653,6 +1044,25 @@ class ActorFakeExt(FakeExt):
         self._exp_cache = None
         self._flag_path = None
         self._ticks_n = 0
+        self.leftover_never_clears = False
+        self.leftover_cmd_mod_never_clears = False
+        self.leftover_cmd_mod_delete_fails = False
+        self.finite_never_finishes = False
+        self.sticky_logs = []
+        self.finite_logs = []
+        self.wait_clear_logs = []
+        self.canplay_logs = []
+        self.cleanup_logs = []
+        self.job_stop_idle_logs = []
+        self.additive_interrupt_nonclap = False
+        self.end_additive_mode = _probe_end_additive_mode()
+        self.end_additive_invalid = self.end_additive_mode == "invalid"
+        self.p13_move_end_finish_stuck = self.end_additive_mode != "end"
+        self.wakeup = _probe_wakeup_info()
+        self.wakeup_ok = bool(self.wakeup["ok"])
+        self.tick_wake = bool(self.wakeup.get("tick"))
+        self.dormant_logs = []
+        self.graph_poisoned = set()
 
     def _clear_last(self, op_id):
         self.last = {
@@ -707,15 +1117,131 @@ class ActorFakeExt(FakeExt):
         if actors_n:
             self._ensure_reg()
 
+    def is_dormant(self, aid, now):
+        """FSM dormida: sin waypoints y sin wake reciente.
+
+        eAIState_Dormant.Guard() solo deja dormir al actor quieto y sin waypoints
+        (eaistate_dormant.c:27-86); OnEntry hace DisableSimulation(true) (:8). Cada wake
+        (create/setemote/tick) reinicia el reloj: sin jugadores vuelve a dormir a los
+        ``DSBX_QA_DORMANT_MS`` (550 ms). El wake por tick de la sonda, si existe, lo mantiene
+        despierto mientras el gesto sigue vivo; sin el, el gesto se congela a mitad.
+        """
+        a = self.actors.get(aid)
+        if a is None:
+            return False
+        if a.get("waypoints"):
+            return False
+        last = a.get("last_wake", a.get("born", now))
+        return (now - last) >= _dormant_sleep_ms()
+
+    def note_wake(self, aid, now):
+        a = self.actors.get(aid)
+        if a is not None:
+            a["last_wake"] = now
+
+    def _req_keeps_awake(self, req):
+        """Peticion con gesto pendiente/en curso: el tick wake la mantiene despierta."""
+        if req.on_finish == 1 or req.cancel_requested:
+            return False
+        for jid in (req.job, req.post_job):
+            if jid is not None and self.jobs.get_state(jid) == "running":
+                return True
+        return False
+
+    def hands_item(self, aid):
+        a = self.actors.get(aid)
+        if a is None:
+            return None
+        return a.get("hands")
+
+    def inv_busy(self, aid):
+        a = self.actors.get(aid)
+        if a is None:
+            return False
+        until = a.get("inv_busy_until", 0.0)
+        return until > 0.0 and self._now() < until
+
+    def cmd_mod(self, aid):
+        a = self.actors.get(aid)
+        if a is None:
+            return False
+        return bool(a.get("cmd_mod"))
+
+    def release_cmd_mod(self, aid, force=False):
+        # leftover_cmd_mod_never_clears: FINISH/END/Cancel no sueltan (clap ONETIME).
+        # force=True = DeleteCommandModifier_Action.
+        if self.leftover_cmd_mod_delete_fails:
+            return
+        if self.leftover_cmd_mod_never_clears and not force:
+            return
+        a = self.actors.get(aid)
+        if a is None:
+            return
+        a["cmd_mod"] = 0
+
+    def clear_hands(self, aid, processing=False):
+        """El borrado no es inmediato: el slot sigue ocupado HANDS_CLEAR_DELAY_TICKS ticks."""
+        a = self.actors.get(aid)
+        if a is None:
+            return
+        if a.get("hands"):
+            a["hands_clear_left"] = HANDS_CLEAR_DELAY_TICKS
+        if processing:
+            a["inv_busy_until"] = self._now() + INV_BUSY_MS
+
+    def _advance_hands_clear(self):
+        for a in self.actors.values():
+            left = a.get("hands_clear_left")
+            if not left:
+                continue
+            a["hands_clear_left"] = left - 1
+            if a["hands_clear_left"] <= 0:
+                a["hands"] = None
+                a.pop("hands_clear_left", None)
+
+    def put_foreign(self, cls, *, inside_crate=False):
+        """Objeto ajeno al registro de la sonda: al lado o en cargo de WoodenCrate."""
+        rec = {"cls": cls, "alive": True, "loc": "world"}
+        if inside_crate:
+            crate = next((p for p in self.tracked_props if p["cls"] == "WoodenCrate"), None)
+            if crate is None:
+                raise AssertionError("no WoodenCrate tracked")
+            rec["loc"] = "cargo"
+            crate["cargo"].append(rec)
+        self.foreign_objects.append(rec)
+        return rec
+
+    def attach_ex(self, actor, slot, item):
+        """CreateAttachmentEx: en eAI Headgear y Armband fallan (RPT/apply parcial b7da90b)."""
+        if slot in ("Headgear", "Armband"):
+            return False
+        actor["items"].append((slot, item))
+        return True
+
+    def attach_world(self, actor, slot, item):
+        """CreateObjectEx + LocalTakeEntityToTargetAttachmentEx."""
+        actor["items"].append((slot, item))
+        return True
+
+    def create_in_hands(self, aid):
+        """Replica CreateInHands: null si el slot sigue ocupado (C viejo sin espera)."""
+        a = self.actors.get(aid)
+        if a is None or a.get("hands"):
+            return None
+        a["hands"] = "WoodenLog"
+        return a["hands"]
+
     # ------------------------------------------------------------------ combate (lecturas)
     def combat_cols(self, actor_id, elapsed_s, tick):
         c = self.combat
         if c is None or c["actor_id"] != actor_id:
             return {"fighting": 0.0, "raised": 0.0, "actor_health": 100.0 if actor_id in self.actors else 0.0,
                     "inf_health": 0.0, "disp": 0.0, "obs_tick": 0.0, "faction": "", "infected_id": ""}
+        # Partida da90e8c: AddTarget inmediato, SetIsFightingFSM ~0.8 s despues; IsFighting() vanilla sigue 0.
+        fsm = 1.0 if elapsed_s >= 0.8 else 0.0
         return {
-            "fighting": 1.0,
-            "raised": 1.0,
+            "fighting": fsm,
+            "raised": fsm,
             "actor_health": _r3(max(1.0, 100.0 - 0.5 * elapsed_s)),
             "inf_health": _r3(max(1.0, 100.0 - 0.8 * elapsed_s)),
             "disp": _r3(0.3 * elapsed_s),
@@ -747,8 +1273,9 @@ class ActorFakeExt(FakeExt):
             return self._emote_run(op, args_unpacked)
         return ("rejected", "unknown_verb", wire.empty_payload())
 
-    def _bad(self):
-        return ("rejected", "bad_args", wire.empty_payload())
+    def _bad(self, suffix=""):
+        reason = "bad_args:" + suffix if suffix else "bad_args"
+        return ("rejected", reason, wire.empty_payload())
 
     def _env_freeze(self, au):
         nums = au["num"]
@@ -882,7 +1409,11 @@ class ActorFakeExt(FakeExt):
             return self._reject("expansion_unavailable")
         # etapa 3: efectos
         self._first_effect()
-        self.props_n += props_n
+        for i in range(props_n):
+            # Homologo de PropClass(i) en DSBX_QA_X_Actor.c: index 0 = WoodenCrate, resto Barrel_Green.
+            # El decorado nace vacio (cargo []); la sonda no mete cargo al crear.
+            self.tracked_props.append({"cls": "WoodenCrate" if i == 0 else "Barrel_Green", "cargo": []})
+        self.props_n = len(self.tracked_props)
         self.last["props"] += props_n
         self.mutations += props_n
         for key, env_key in (("hour_n", "hour"), ("minute_n", "minute"), ("fog", "fog"),
@@ -896,11 +1427,13 @@ class ActorFakeExt(FakeExt):
         fail_slot = strs.get("fail_slot", "")
         seed = float(nums.get("seed_pre_gear_b", 0.0)) == 1.0
         for aid, char, row, items in parsed:
+            born = self._now()
             a = {"x": float(row.get("x_m", 0.0)), "z": float(row.get("z_m", 0.0)), "real_class": "eAI_" + char,
-                 "items": list(DEFAULT_GEAR)}
+                 "items": list(DEFAULT_GEAR), "hands": None, "cmd_mod": 0,
+                 "born": born, "last_wake": born, "waypoints": 0}
             if seed:
-                a["items"].append(("Armband", "Armband_Red"))
-                seeded += 1
+                if self.attach_ex(a, "Armband", "Armband_Red") or self.attach_world(a, "Armband", "Armband_Red"):
+                    seeded += 1
             total += len(a["items"])
             if fault != "extra_default_gear":  # el defecto omite el barrido y deja el equipo previo
                 cleared += len(a["items"])
@@ -909,7 +1442,10 @@ class ActorFakeExt(FakeExt):
                 if fail_slot and slot == fail_slot and state == "observado":
                     state, failed = "parcial", f"{aid}:{slot}:{item}"
                     continue
-                a["items"].append((slot, item))
+                if not self.attach_ex(a, slot, item) and not self.attach_world(a, slot, item):
+                    if state == "observado":
+                        state, failed = "parcial", f"{aid}:{slot}:{item}"
+                    continue
             self.actors[aid] = a
             self.last["actors"] += 1
             self.mutations += 1
@@ -930,9 +1466,13 @@ class ActorFakeExt(FakeExt):
         for jid in list(self.behs):
             if self.jobs.get_state(jid) == "running":
                 self.jobs.end_job(jid, "stopped", "reset")
-        deleted_actors, deleted_props = len(self.actors), self.props_n
+        deleted_actors, deleted_props = len(self.actors), len(self.tracked_props)
         infected = 1 if self.combat is not None else 0
         self.actors.clear()
+        # p13: act_reset recrea el mundo; el grafo envenenado del actor anterior no sobrevive al reset.
+        self.graph_poisoned.clear()
+        # Solo las entidades registradas (m_Props). No recorre cargo ni borra self.foreign_objects.
+        self.tracked_props.clear()
         self.props_n = 0
         self.combat = None
         self.force_unavailable = False
@@ -976,38 +1516,48 @@ class ActorFakeExt(FakeExt):
     def _behaviour_run(self, op, au):
         strs, nums, rows = au["str"], au["num"], au["rows"]
         aid, mode = strs.get("actor_id"), strs.get("mode")
-        if not aid or not mode or "sample_step_ms" not in nums or float(nums["sample_step_ms"]) <= 0.0:
-            return self._bad()
-        if probe_resets_optional("threat_case") and "threat_case" not in strs:
-            return self._bad()
-        if probe_resets_optional("settle_window_ms") and "settle_window_ms" not in nums:
-            return self._bad()
-        # La sonda exige radiusF > 0 (X_Actor.c:1642): con la lectura desnuda de :1634, omitir radius_m deja radiusF a cero.
-        if probe_resets_optional("radius_m") and "radius_m" not in nums:
-            return self._bad()
-        if "radius_m" in nums and float(nums["radius_m"]) <= 0.0:
-            return self._bad()
+        if not aid or not mode or "sample_step_ms" not in nums:
+            return self._bad("core")
+        step = float(nums["sample_step_ms"])
+        if step <= 0.0:
+            return self._bad("step")
         threat = strs.get("threat_case", "none")
         if threat not in ("none", "require_threat"):
-            return self._bad()
+            return self._bad("threat")
         if mode not in ("ONCE", "HOLD", "LOOP", "ROAM"):
             return ("rejected", "unknown_mode", wire.empty_payload())
         if aid not in self.actors:
             return ("rejected", "unknown_actor", wire.empty_payload())
         if not self._available():
             return ("rejected", "expansion_unavailable", wire.empty_payload())
+        # Clave ausente: default (GetNum nuevo no machaca; el C viejo ponía 0).
+        duration_f = float(nums.get("duration_ms", 0.0))
+        reach_f = float(nums.get("reach_timeout_ms", 30000.0))
+        settle_f = float(nums.get("settle_window_ms", 10000.0))
+        radius_f = float(nums.get("radius_m", 15.0))
+        seed_f = float(nums.get("seed_n", 1.0))
+        if radius_f <= 0.0 or settle_f <= 0.0 or seed_f < 0.0:
+            return self._bad("nums")
         wps = [(float(r["wp_x_m"]), float(r["wp_z_m"])) for r in rows if "wp_x_m" in r and "wp_z_m" in r]
-        if mode == "ONCE" and not wps:
-            return self._bad()
-        if mode == "LOOP" and len(wps) < 2:
-            return self._bad()
-        if mode in ("HOLD", "LOOP", "ROAM") and float(nums.get("duration_ms", 0.0)) <= 0.0:
-            return self._bad()
+        # Entrada vieja de la partida: ONCE con rows=0 / sin wp_* se rechaza (el C lo hacia con rows != 1).
+        if mode == "ONCE" and (reach_f <= 0.0 or len(wps) < 1):
+            return self._bad("once_shape")
+        if mode == "LOOP" and (duration_f <= 0.0 or len(wps) < 2):
+            return self._bad("loop_shape")
+        if mode in ("HOLD", "ROAM") and duration_f <= 0.0:
+            return self._bad("hold_duration")
+        ncol = list(au.get("ncol") or [])
+        if rows and ("wp_x_m" not in ncol or "wp_z_m" not in ncol):
+            return self._bad("wp_cols")
         jid = op["op_id"]
         err = self.jobs.start_job(self, jid, "actor:" + aid, list(B_NCOLS), list(B_SCOLS), 4, 4096,
                                   900000.0, "stop")
         if err:
+            if err == "bad_args":
+                return ("rejected", "bad_args:job", wire.empty_payload())
             return ("rejected", err, wire.empty_payload())
+        if wps:
+            self.actors[aid]["waypoints"] = 1
         self.behs[jid] = Beh(self, jid, aid, mode, threat, nums, wps, op.get("qa_fault", ""))
         return ("done", "", self.jobs.fill_start_read(jid, "actor:" + aid))
 
@@ -1035,8 +1585,14 @@ class ActorFakeExt(FakeExt):
         resource = "actor:" + aid
         if case == "post_stop_watch":
             prev = self.actor_reqs.get(aid)
-            if prev is None or prev.post_claimed or not prev.cancel_requested:
-                return self._bad()
+            if prev is None:
+                return self._bad("no_req")
+            if not prev.cancel_requested:
+                return self._bad("no_cancel")
+            if prev.job is not None and self.jobs.get_state(prev.job) == "running":
+                return self._bad("job_attached")
+            if prev.post_claimed:
+                return self._bad("no_req")
             err = self.jobs.start_job(self, jid, resource, list(E_NCOLS), list(E_SCOLS), 4, 4096, 900000.0, "stop")
             if err:
                 return ("rejected", err, wire.empty_payload())
@@ -1054,9 +1610,28 @@ class ActorFakeExt(FakeExt):
             return ("done", "", self.jobs.fill_start_read(jid, resource))
         if case == "require_combat" and (self.combat is None or self.combat["actor_id"] != aid):
             return ("rejected", "bad_args", wire.empty_payload())
+        prev_req = self.actor_reqs.get(aid)
+        leftover_cb = (
+            (prev_req is not None and prev_req.playing and prev_req.on_finish == 0)
+            or self.cmd_mod(aid)
+        )
+        if leftover_cb and self.leftover_never_clears:
+            a = self.actors.get(aid)
+            if a is not None:
+                a["cmd_mod"] = 1
+        if leftover_cb and not self.leftover_never_clears:
+            # EndStickyEmote only (FINISH). No ServerRequestEmoteCancel: that juncture
+            # would interrupt the next clap after it binds.
+            prev_req.finish_normal(now)
+        if case != "require_combat" and self.combat and self.combat.get("actor_id") == aid:
+            self.combat = None
         err = self.jobs.start_job(self, jid, resource, list(E_NCOLS), list(E_SCOLS), 4, 4096, 900000.0, "stop")
         if err:
             return ("rejected", err, wire.empty_payload())
+        if case in HOLD_CASES:
+            # C arreglo r13: ClearHands no vacía el mismo tick; espera ticks (tope HOLD_CLEAR_MS).
+            # C viejo (fd1ba79): ClearHands + GetItemInHands + CreateInHands en el mismo frame -> spawn_failed.
+            self.clear_hands(aid)
         self.req_counter += 1
         req = Req(self, self.req_counter, aid, key, case, op.get("qa_fault", ""), now, nums)
         req.job = jid
@@ -1066,10 +1641,20 @@ class ActorFakeExt(FakeExt):
             req.old_cb = self.cb_counter
             req.cb_max = self.cb_counter
             req.old_due = now + 500.0
+        if leftover_cb:
+            req.wait_clear = True
+        if case not in HOLD_CASES and case != "require_combat" and case != "post_stop_watch" and self.inv_busy(aid):
+            req.wait_inv = True
+            req.inv_deadline = now + INV_WAIT_MS
+            req.start_due = None
+        if case in HOLD_CASES and not leftover_cb:
+            req.wait_hands = True
+            req.hold_deadline = now + HOLD_CLEAR_MS
         self.reqs[req.seq] = req
         self.actor_reqs[aid] = req
         self.job_reqs[jid] = req
-        req.emit("event", now)
+        if not req.wait_hands and not req.wait_clear:
+            req.emit("event", now)
         return ("done", "", self.jobs.fill_start_read(jid, resource))
 
     # ------------------------------------------------------------------ ticks
@@ -1088,6 +1673,12 @@ class ActorFakeExt(FakeExt):
             self._graceful_exit()
         now = self._now()
         dt_ms = float(timeslice_s) * 1000.0
+        self._advance_hands_clear()
+        if self.tick_wake:
+            # Bomba de despertar por tick: el actor de cada gesto vivo no vuelve a Dormant.
+            for wk in self.reqs.values():
+                if self._req_keeps_awake(wk):
+                    self.note_wake(wk.actor_id, now)
         for jid in list(self.behs):
             beh = self.behs[jid]
             if self.jobs.get_state(jid) != "running":
@@ -1108,11 +1699,13 @@ class ActorFakeExt(FakeExt):
                     self.jobs.end_job(j, "failed", "lease_expired")
             req.tick(now)
             if req.job is not None and self.jobs.get_state(req.job) == "running":
-                quiet = req.quiet_since() if req.case in SELF_CLOSE_CASES else None
+                quiet = (req.quiet_since()
+                         if req.case in SELF_CLOSE_CASES or req.dormant_retired else None)
                 if req.done_at is not None and now >= req.done_at:
                     self.jobs.end_job(req.job, "done", "")
                 elif quiet is not None and now - quiet >= req.post_watch:
                     # r4: vigilancia de quietud cumplida: ultima muestra y cierre en "done" sin job_stop.
+                    # last_tick debe ser >= cleanup + QUIET_MIN_MS (p12: 2999 < 3000).
                     req.emit("periodic", now)
                     self.jobs.end_job(req.job, "done", "")
                 elif now - req.t_req >= 60000.0:
@@ -1129,10 +1722,19 @@ class ActorFakeExt(FakeExt):
     def on_job_end(self, job_id, state, reason):
         self.behs.pop(job_id, None)
         req = self.job_reqs.get(job_id)
+        if req is not None:
+            self.graph_poisoned.discard(req.actor_id)
+            a = self.actors.get(req.actor_id)
+            if a is not None:
+                a["drift_m"] = 0.0
         if req is None or job_id != req.job:
             return
-        # parada o fallo: la limpieza de seguridad corre siempre (retira la peticion y el objeto pesado)
-        if state in ("stopped", "failed", "expired") and not req.cancel_requested:
+        # parada o fallo: no re-cancela un job ya parado/limpiado (S3-08 cancel_in_stopped_job).
+        if state in ("stopped", "failed", "expired"):
+            if req.cancel_requested or req.cleanup_row_done or req.cleanup_tick > 0.0:
+                self.job_stop_idle_logs.append(
+                    "job_stop_already_idle key=%s case=%s" % (req.key, req.case))
+                return
             req.cancel(self._now(), "stop")
 
     def on_rpc(self, rpc_type, payload):

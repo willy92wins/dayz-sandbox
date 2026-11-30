@@ -62,18 +62,18 @@
     },
     "roam_urban_center": {
       "mode": "ROAM",
-      "x_m": 4600.0,
-      "z_m": 10300.0,
+      "x_m": 4400.0,
+      "z_m": 9800.0,
       "radius_m": 15.0,
       "buildings_near_min": 3
     },
     "roam_open_center": {
       "mode": "ROAM",
-      "x_m": 4400.0,
-      "z_m": 9800.0,
+      "x_m": 4600.0,
+      "z_m": 10300.0,
       "radius_m": 15.0,
       "buildings_near_max": 2,
-      "note": "campo abierto sin edificios en 60 m"
+      "note": "partida 6 4c7cb29: buildings_near_n=0 aqui, 10 en (4400,9800); nombres alineados al censo"
     },
     "hold_origin": {
       "mode": "HOLD",

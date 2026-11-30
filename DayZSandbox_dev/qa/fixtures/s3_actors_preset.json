@@ -3,7 +3,7 @@
   "props": [
     {
       "prop_id": "prop_1",
-      "class": "Land_Chair_1",
+      "class": "WoodenCrate",
       "x_m": 4522.0,
       "z_m": 10322.0
     },

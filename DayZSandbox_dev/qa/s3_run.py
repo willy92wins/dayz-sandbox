@@ -255,6 +255,13 @@ def _started(row):
             and (row["anim_state_n"] != 0 or row["emote_state"] == "en_curso" or row["on_finish_called_b"] == 1))
 
 
+def _playing(row):
+    """Gesto ya ligado y aun en curso (sin OnFinish): el stop de cancel_after_start tiene que llegar aqui."""
+    return (_started(row) and row.get("emote_state") == "en_curso"
+            and float(row.get("end_tick_ms") or 0.0) == 0.0
+            and float(row.get("on_finish_called_b") or 0.0) != 1.0)
+
+
 def _rec(ctx, tags, row):
     for tag in tags:
         payload = dict(row)
@@ -494,17 +501,35 @@ def step_s4_positive(ctx, fx, fault=None):
     # r3: el rechazo de un gesto desconocido lo juzga S3-08 (fila ``unknown_emote`` de step_s4_negatives); aqui seria
     # un arranque act_emote_run que ninguna fila nombra y que nadie lee, asi que no se lanza.
     unknown = None
-    info = {}
+    info = {"clean": True}
     for key in EMOTE_KEYS:
         out = _need(_emote(ctx, key, "normal", fault=(fault if key == "nod" else None)), f"emote {key}")
         _wait_terminal(ctx, out.op_id, 60.0)
         pages, rows, _ = _finish_job(ctx, out)
         _rec(ctx, ("S3-04",), {"kind": "emote", "emote_key": key, "actor_id": "actor_1",
                                "start_op_id": out.op_id, "page_op_ids": pages})
-        if key == "nod":
-            info = {"expected_emote_id": rows[-1]["expected_emote_id"],
-                    "observed_emote_id": rows[-1]["observed_emote_id"]}
+        # p13: move termino en cancelado (o agotado) y dejo el comando sin ligar el siguiente
+        # PlayEmote; down/come/tauntthink quedaron pedido->agotado y cancel_after_start sin stop.
+        if (not rows or rows[-1].get("emote_state") != "terminado"
+                or rows[-1].get("raw_p_canceled_b") != 0):
+            info["clean"] = False
+        if key == "nod" and rows:
+            info["expected_emote_id"] = rows[-1]["expected_emote_id"]
+            info["observed_emote_id"] = rows[-1]["observed_emote_id"]
     return unknown, info
+
+
+def _step_s4(ctx, fx):
+    """S4 positivo -> (si el actor quedo sucio) reset+escena -> S4 negativo.
+
+    p13: move:never_finished dejo cmd_mod/callback vivos y S3-08/S3-09 heredaron
+    pedido->agotado (stop_no_enq). No se fuerza un stop falso: se aisla el actor.
+    """
+    _unknown, info = step_s4_positive(ctx, fx)
+    if not info.get("clean", True):
+        _need(_reset(ctx), "S4 isolation reset")
+        _need(_scene(ctx, fx, props=2, actors=2), "S4 isolation scene")
+    step_s4_negatives(ctx, fx, ALL_CHECK_TAGS, {})
 
 
 def _stop_and_read(ctx, out):
@@ -516,6 +541,17 @@ def _stop_and_read(ctx, out):
 def _post_watch(ctx, key, actor="actor_1"):
     out = _need(_emote(ctx, key, "post_stop_watch",
                        {"post_watch_ms": 3000.0, "sample_step_ms": 250.0}, actor=actor), "post_stop_watch")
+    _wait_terminal(ctx, out.op_id, 30.0)
+    pages, rows, _ = _finish_job(ctx, out)
+    return out, pages, rows
+
+
+def _try_post_watch(ctx, key, actor="actor_1"):
+    """post_stop_watch; si el gesto ya cerro sin cancel, el oraculo juzga (missing/fail), no aborta el runner."""
+    out = _emote(ctx, key, "post_stop_watch",
+                 {"post_watch_ms": 3000.0, "sample_step_ms": 250.0}, actor=actor)
+    if out.status != "done":
+        return None
     _wait_terminal(ctx, out.op_id, 30.0)
     pages, rows, _ = _finish_job(ctx, out)
     return out, pages, rows
@@ -552,6 +588,7 @@ def step_s4_negatives(ctx, fx, tags, faults, full=True):
             raise RuntimeError(f"unknown emote: {unknown.status}/{unknown.reason}")
     key = "nod"
     obs = {}
+    cancel_after_key = "clap"
 
     # never_starts: el objeto pesado bloquea las manos; vence start_timeout_ms, la sonda retira la peticion, vigila
     # post_watch_ms desde la limpieza y cierra el trabajo sola en "done". Sin job_stop y sin post_stop_watch: la sonda
@@ -570,14 +607,30 @@ def step_s4_negatives(ctx, fx, tags, faults, full=True):
     post = _post_watch(ctx, key)
     _rec(ctx, tags, _case_row("cancel_before_start", "actor_1", out, pages, stop, post))
 
-    # cancel_after_start: el gesto empieza (callback ligado) y el stop llega despues
-    out = _need(_emote(ctx, key, "cancel_after_start", fault=faults.get("cancel_after_start")),
+    # cancel_after_start: stop en cuanto hay fila en curso (no esperar a OnFinish ni a un plazo fijo).
+    # Si el gesto one-shot ya termino, no se aborta con bad_args: se registra y el oraculo dice missing/fail.
+    out = _need(_emote(ctx, cancel_after_key, "cancel_after_start", fault=faults.get("cancel_after_start")),
                 "cancel_after_start")
-    _poll_rows(ctx, out.op_id, _started, 10.0)
-    stop, pages, rows = _stop_and_read(ctx, out)
-    post = _post_watch(ctx, key)
-    _rec(ctx, tags, _case_row("cancel_after_start", "actor_1", out, pages, stop, post))
-    obs["cancel_after_start"] = post[2][-1]
+    playing = _poll_rows(ctx, out.op_id, _playing, 10.0)
+    if playing is None:
+        peek = _job_read(ctx, out.op_id, 0)
+        st = peek.payload["str"].get("state") if peek.status == "done" else ""
+        if st in f03_common.TERMINAL_JOB_STATES:
+            pages, rows, _ = _finish_job(ctx, out)
+            _rec(ctx, tags, _case_row("cancel_after_start", "actor_1", out, pages))
+            obs["cancel_after_start"] = rows[-1]
+        else:
+            stop, pages, rows = _stop_and_read(ctx, out)
+            post = _try_post_watch(ctx, key)
+            _rec(ctx, tags, _case_row("cancel_after_start", "actor_1", out, pages, stop, post))
+            obs["cancel_after_start"] = (post[2][-1] if post else rows[-1])
+    else:
+        stop, pages, rows = _stop_and_read(ctx, out)
+        post = _try_post_watch(ctx, key)
+        if post is None:
+            raise RuntimeError("post_stop_watch: rejected after in-course stop")
+        _rec(ctx, tags, _case_row("cancel_after_start", "actor_1", out, pages, stop, post))
+        obs["cancel_after_start"] = post[2][-1]
 
     if full and "S3-08" in tags:
         # interrupt_between_samples: la sonda arranca y cancela entre dos muestras periodicas y cierra sola en "done"
@@ -615,8 +668,15 @@ def step_s5(ctx, fx, fault=None):
     pages, rows, _ = _finish_job(ctx, out)
     _rec(ctx, ("S3-07",), {"kind": "require_combat", "actor_id": "actor_2", "start_op_id": out.op_id,
                            "page_op_ids": pages, "stage_op_id": stage.op_id})
-    last = [r for r in rows if r["emote_state"] in ("terminado", "rechazado")][-1]
+    # Estados que la sonda puede dejar al cerrar require_combat (s3_eval.py:2569 acepta rechazado/agotado/cancelado):
+    # el runner solo describe lo observado; el veredicto es del evaluador, nunca un IndexError aqui.
+    closing = [r for r in rows if r["emote_state"] in ("terminado", "rechazado", "agotado", "cancelado")]
+    last = (closing or rows)[-1]
     return {"emote_state": last["emote_state"], "raw_p_canceled_b": last["raw_p_canceled_b"]}
+
+
+ROAM_DURATION_MS = 600000.0
+ROAM_WAIT_S = ROAM_DURATION_MS / 1000.0 + 120.0
 
 
 def step_s6(ctx, fx, fault=None):
@@ -625,11 +685,13 @@ def step_s6(ctx, fx, fault=None):
     _need(_scene(ctx, fx, props=2, actors=2, positions={"actor_1": urban, "actor_2": open_c}), "S6 scene")
     # P0 de cada ROAM: lectura real posterior a la escena (D5/D6; el centro se contrasta con la fixture).
     _need(_observe(ctx), "S6 P0")
-    nums = {"radius_m": 15.0, "duration_ms": 600000.0, "sample_step_ms": 5000.0}
+    nums = {"radius_m": 15.0, "duration_ms": ROAM_DURATION_MS, "sample_step_ms": 5000.0}
     a = _behaviour(ctx, "actor_1", "ROAM", nums=nums, fault=fault, wait=False)
     b = _behaviour(ctx, "actor_2", "ROAM", nums=nums, wait=False)
-    _wait_terminal(ctx, a.op_id, 120.0)
-    _wait_terminal(ctx, b.op_id, 120.0)
+    # El ROAM dura 10 min reales (S3-05: dtsum_ms >= 600000): la espera cubre la duracion mas un margen (partida 3 del
+    # 29-nov: 120 s cortaban el job vivo en S6).
+    _wait_terminal(ctx, a.op_id, ROAM_WAIT_S)
+    _wait_terminal(ctx, b.op_id, ROAM_WAIT_S)
     a_pages, a_rows, _ = _finish_job(ctx, a)
     b_pages, _b_rows, _ = _finish_job(ctx, b)
     _rec(ctx, ("S3-05",), {"kind": "roam_urban", "actor_id": "actor_1", "start_op_id": a.op_id,
@@ -684,19 +746,36 @@ def step_s8(ctx, fx, with_s3_11=True):
 
 
 # ------------------------------------------------------------------ partes
+def _fases_wanted():
+    raw = os.environ.get("DSBX_QA_FASES", "").strip()
+    if not raw:
+        return None
+    return [p.strip() for p in raw.split(",") if p.strip()]
+
+
 def _run_main(ctx, fx):
-    step_s0(ctx)
-    step_s1(ctx, fx)
-    step_s2_positive(ctx, fx)
-    step_s2_negatives(ctx, fx)
-    step_s3(ctx, fx)
-    step_s4_positive(ctx, fx)
-    step_s4_negatives(ctx, fx, ALL_CHECK_TAGS, {})
-    step_s5(ctx, fx)
-    step_s6(ctx, fx)
-    step_s7(ctx, fx)
-    step_s8(ctx, fx)
-    step_s9(ctx)
+    wanted = _fases_wanted()
+    steps = (
+        ("S0", lambda: step_s0(ctx)),
+        ("S1", lambda: step_s1(ctx, fx)),
+        ("S2", lambda: (step_s2_positive(ctx, fx), step_s2_negatives(ctx, fx))),
+        ("S3", lambda: step_s3(ctx, fx)),
+        ("S4", lambda: _step_s4(ctx, fx)),
+        ("S5", lambda: step_s5(ctx, fx)),
+        ("S6", lambda: step_s6(ctx, fx)),
+        ("S7", lambda: step_s7(ctx, fx)),
+        ("S8", lambda: step_s8(ctx, fx)),
+        ("S9", lambda: step_s9(ctx)),
+    )
+    names = {name for name, _fn in steps}
+    if wanted is not None:
+        unknown = [name for name in wanted if name not in names]
+        if unknown:
+            raise ValueError("DSBX_QA_FASES desconocidas: " + ",".join(unknown))
+    for name, fn in steps:
+        if wanted is not None and name not in wanted:
+            continue
+        fn()
 
 
 def _setup_scene(ctx, fx):
@@ -813,5 +892,11 @@ def run(args, evidence, argv):
         root["detail"] = "missing_exp_pbo"
         gate_core.write_json(base_dir / "verdict.json", root)
         return 2
+    part_arg = getattr(args, "part", "all") or "all"
+    if part_arg != "all":
+        # --part run (o un mutante): no agregar las doce partes; aggregate_spike daria missing_part.
+        root = verdicts[0]
+        gate_core.write_json(base_dir / "verdict.json", root)
+        return int(root.get("exit_code", 2))
     agg = f03_common.aggregate_spike(base_dir, SPIKE_ID)
     return int(agg["exit_code"])
