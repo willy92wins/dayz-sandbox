@@ -1,0 +1,107 @@
+{"check": "S0", "op_id": "2df01ed76476c41a-1", "reason": "no_director_player", "status": "rejected", "t_ms": 165582.321}
+{"check": "S0", "op_id": "2df01ed76476c41a-2", "reason": "no_director_player", "status": "rejected", "t_ms": 170681.433}
+{"check": "S0", "op_id": "2df01ed76476c41a-3", "reason": "", "status": "done", "t_ms": 176076.093}
+{"check": "S_step", "op_id": "2df01ed76476c41a-4", "reason": "", "status": "done", "step_id": "base", "t_ms": 176272.9}
+{"check": "window_start", "op_id": "2df01ed76476c41a-5", "reason": "", "status": "done", "step_id": "base", "t_ms": 176472.729}
+{"check": "job_free", "job": "2df01ed76476c41a-5", "op_id": "2df01ed76476c41a-117", "reason": "", "status": "done", "t_ms": 268675.704}
+{"check": "S_step", "op_id": "2df01ed76476c41a-118", "reason": "", "status": "done", "step_id": "fixture", "t_ms": 269102.443}
+{"check": "actor_setup", "observe_op_id": "2df01ed76476c41a-121", "observe_status": "done", "reset_op_id": "2df01ed76476c41a-119", "scene_op_id": "2df01ed76476c41a-120", "scene_status": "done", "step_id": "fixture", "t_ms": 269602.041}
+{"check": "window_start", "op_id": "2df01ed76476c41a-124", "reason": "", "status": "done", "step_id": "fixture", "t_ms": 270201.201}
+{"check": "job_free", "job": "2df01ed76476c41a-123", "op_id": "2df01ed76476c41a-135", "reason": "", "status": "done", "t_ms": 276302.047}
+{"check": "job_free", "job": "2df01ed76476c41a-136", "op_id": "2df01ed76476c41a-147", "reason": "", "status": "done", "t_ms": 282402.276}
+{"check": "job_free", "job": "2df01ed76476c41a-148", "op_id": "2df01ed76476c41a-159", "reason": "", "status": "done", "t_ms": 288602.004}
+{"check": "job_free", "job": "2df01ed76476c41a-160", "op_id": "2df01ed76476c41a-171", "reason": "", "status": "done", "t_ms": 294601.827}
+{"check": "job_free", "job": "2df01ed76476c41a-172", "op_id": "2df01ed76476c41a-186", "reason": "", "status": "done", "t_ms": 301202.174}
+{"check": "job_free", "job": "2df01ed76476c41a-187", "op_id": "2df01ed76476c41a-201", "reason": "", "status": "done", "t_ms": 307701.929}
+{"check": "job_free", "job": "2df01ed76476c41a-202", "op_id": "2df01ed76476c41a-216", "reason": "", "status": "done", "t_ms": 314001.758}
+{"check": "job_free", "job": "2df01ed76476c41a-217", "op_id": "2df01ed76476c41a-235", "reason": "", "status": "done", "t_ms": 321302.767}
+{"check": "job_free", "job": "2df01ed76476c41a-236", "op_id": "2df01ed76476c41a-250", "reason": "", "status": "done", "t_ms": 327701.674}
+{"check": "job_free", "job": "2df01ed76476c41a-251", "op_id": "2df01ed76476c41a-265", "reason": "", "status": "done", "t_ms": 334001.981}
+{"check": "job_free", "job": "2df01ed76476c41a-266", "op_id": "2df01ed76476c41a-284", "reason": "", "status": "done", "t_ms": 341302.026}
+{"check": "job_free", "job": "2df01ed76476c41a-285", "op_id": "2df01ed76476c41a-299", "reason": "", "status": "done", "t_ms": 347701.798}
+{"check": "job_free", "job": "2df01ed76476c41a-300", "op_id": "2df01ed76476c41a-314", "reason": "", "status": "done", "t_ms": 354001.689}
+{"check": "job_stop", "job": "2df01ed76476c41a-122", "op_id": "2df01ed76476c41a-333", "reason": "", "status": "done", "t_ms": 361301.777}
+{"check": "job_free", "job": "2df01ed76476c41a-122", "op_id": "2df01ed76476c41a-334", "reason": "", "status": "done", "t_ms": 361501.95}
+{"check": "job_free", "job": "2df01ed76476c41a-315", "op_id": "2df01ed76476c41a-336", "reason": "", "status": "done", "t_ms": 361901.64}
+{"check": "job_free", "job": "2df01ed76476c41a-124", "op_id": "2df01ed76476c41a-346", "reason": "", "status": "done", "t_ms": 363902.798}
+{"check": "S_step", "op_id": "2df01ed76476c41a-347", "reason": "", "status": "done", "step_id": "inc1", "t_ms": 364158.464}
+{"check": "actor_setup", "observe_op_id": "2df01ed76476c41a-350", "observe_status": "done", "reset_op_id": "2df01ed76476c41a-348", "scene_op_id": "2df01ed76476c41a-349", "scene_status": "done", "step_id": "inc1", "t_ms": 364703.67}
+{"check": "window_start", "op_id": "2df01ed76476c41a-354", "reason": "", "status": "done", "step_id": "inc1", "t_ms": 365503.274}
+{"check": "job_free", "job": "2df01ed76476c41a-352", "op_id": "2df01ed76476c41a-365", "reason": "", "status": "done", "t_ms": 371403.202}
+{"check": "job_free", "job": "2df01ed76476c41a-366", "op_id": "2df01ed76476c41a-377", "reason": "", "status": "done", "t_ms": 377603.577}
+{"check": "job_free", "job": "2df01ed76476c41a-378", "op_id": "2df01ed76476c41a-389", "reason": "", "status": "done", "t_ms": 383706.056}
+{"check": "job_free", "job": "2df01ed76476c41a-390", "op_id": "2df01ed76476c41a-401", "reason": "", "status": "done", "t_ms": 389906.237}
+{"check": "job_free", "job": "2df01ed76476c41a-402", "op_id": "2df01ed76476c41a-417", "reason": "", "status": "done", "t_ms": 396606.1}
+{"check": "job_free", "job": "2df01ed76476c41a-418", "op_id": "2df01ed76476c41a-433", "reason": "", "status": "done", "t_ms": 403207.464}
+{"check": "job_free", "job": "2df01ed76476c41a-434", "op_id": "2df01ed76476c41a-449", "reason": "", "status": "done", "t_ms": 409707.513}
+{"check": "job_free", "job": "2df01ed76476c41a-450", "op_id": "2df01ed76476c41a-470", "reason": "", "status": "done", "t_ms": 416807.308}
+{"check": "job_free", "job": "2df01ed76476c41a-471", "op_id": "2df01ed76476c41a-486", "reason": "", "status": "done", "t_ms": 423007.335}
+{"check": "job_free", "job": "2df01ed76476c41a-487", "op_id": "2df01ed76476c41a-502", "reason": "", "status": "done", "t_ms": 429707.742}
+{"check": "job_free", "job": "2df01ed76476c41a-503", "op_id": "2df01ed76476c41a-523", "reason": "", "status": "done", "t_ms": 436806.89}
+{"check": "job_free", "job": "2df01ed76476c41a-524", "op_id": "2df01ed76476c41a-539", "reason": "", "status": "done", "t_ms": 443007.057}
+{"check": "job_free", "job": "2df01ed76476c41a-540", "op_id": "2df01ed76476c41a-555", "reason": "", "status": "done", "t_ms": 449606.788}
+{"check": "job_stop", "job": "2df01ed76476c41a-351", "op_id": "2df01ed76476c41a-576", "reason": "", "status": "done", "t_ms": 456806.897}
+{"check": "job_free", "job": "2df01ed76476c41a-351", "op_id": "2df01ed76476c41a-577", "reason": "", "status": "done", "t_ms": 457007.038}
+{"check": "job_stop", "job": "2df01ed76476c41a-353", "op_id": "2df01ed76476c41a-579", "reason": "", "status": "done", "t_ms": 457406.845}
+{"check": "job_free", "job": "2df01ed76476c41a-353", "op_id": "2df01ed76476c41a-580", "reason": "", "status": "done", "t_ms": 457606.946}
+{"check": "job_free", "job": "2df01ed76476c41a-556", "op_id": "2df01ed76476c41a-582", "reason": "", "status": "done", "t_ms": 458010.519}
+{"check": "job_free", "job": "2df01ed76476c41a-354", "op_id": "2df01ed76476c41a-592", "reason": "", "status": "done", "t_ms": 460006.964}
+{"check": "S_step", "op_id": "2df01ed76476c41a-593", "reason": "", "status": "done", "step_id": "inc2", "t_ms": 460285.087}
+{"check": "actor_setup", "observe_op_id": "2df01ed76476c41a-596", "observe_status": "done", "reset_op_id": "2df01ed76476c41a-594", "scene_op_id": "2df01ed76476c41a-595", "scene_status": "done", "step_id": "inc2", "t_ms": 460809.175}
+{"check": "window_start", "op_id": "2df01ed76476c41a-601", "reason": "", "status": "done", "step_id": "inc2", "t_ms": 461810.547}
+{"check": "job_free", "job": "2df01ed76476c41a-598", "op_id": "2df01ed76476c41a-615", "reason": "", "status": "done", "t_ms": 467509.256}
+{"check": "job_free", "job": "2df01ed76476c41a-600", "op_id": "2df01ed76476c41a-618", "reason": "", "status": "done", "t_ms": 468109.944}
+{"check": "job_free", "job": "2df01ed76476c41a-616", "op_id": "2df01ed76476c41a-632", "reason": "", "status": "done", "t_ms": 473610.937}
+{"check": "job_free", "job": "2df01ed76476c41a-619", "op_id": "2df01ed76476c41a-636", "reason": "", "status": "done", "t_ms": 474414.361}
+{"check": "job_free", "job": "2df01ed76476c41a-633", "op_id": "2df01ed76476c41a-650", "reason": "", "status": "done", "t_ms": 479614.577}
+{"check": "job_free", "job": "2df01ed76476c41a-637", "op_id": "2df01ed76476c41a-654", "reason": "", "status": "done", "t_ms": 480414.489}
+{"check": "job_free", "job": "2df01ed76476c41a-651", "op_id": "2df01ed76476c41a-668", "reason": "", "status": "done", "t_ms": 485722.496}
+{"check": "job_free", "job": "2df01ed76476c41a-655", "op_id": "2df01ed76476c41a-672", "reason": "", "status": "done", "t_ms": 486523.356}
+{"check": "job_free", "job": "2df01ed76476c41a-669", "op_id": "2df01ed76476c41a-686", "reason": "", "status": "done", "t_ms": 491722.275}
+{"check": "job_free", "job": "2df01ed76476c41a-673", "op_id": "2df01ed76476c41a-696", "reason": "", "status": "done", "t_ms": 493724.654}
+{"check": "job_free", "job": "2df01ed76476c41a-687", "op_id": "2df01ed76476c41a-712", "reason": "", "status": "done", "t_ms": 498327.166}
+{"check": "job_free", "job": "2df01ed76476c41a-697", "op_id": "2df01ed76476c41a-718", "reason": "", "status": "done", "t_ms": 499925.896}
+{"check": "job_free", "job": "2df01ed76476c41a-713", "op_id": "2df01ed76476c41a-735", "reason": "", "status": "done", "t_ms": 504826.121}
+{"check": "job_free", "job": "2df01ed76476c41a-719", "op_id": "2df01ed76476c41a-738", "reason": "", "status": "done", "t_ms": 505425.825}
+{"check": "job_free", "job": "2df01ed76476c41a-736", "op_id": "2df01ed76476c41a-758", "reason": "", "status": "done", "t_ms": 511225.978}
+{"check": "job_free", "job": "2df01ed76476c41a-739", "op_id": "2df01ed76476c41a-761", "reason": "", "status": "done", "t_ms": 511828.349}
+{"check": "job_free", "job": "2df01ed76476c41a-759", "op_id": "2df01ed76476c41a-778", "reason": "", "status": "done", "t_ms": 516725.975}
+{"check": "job_free", "job": "2df01ed76476c41a-762", "op_id": "2df01ed76476c41a-781", "reason": "", "status": "done", "t_ms": 517326.167}
+{"check": "job_free", "job": "2df01ed76476c41a-779", "op_id": "2df01ed76476c41a-804", "reason": "", "status": "done", "t_ms": 523429.766}
+{"check": "job_free", "job": "2df01ed76476c41a-782", "op_id": "2df01ed76476c41a-807", "reason": "", "status": "done", "t_ms": 524028.511}
+{"check": "job_free", "job": "2df01ed76476c41a-805", "op_id": "2df01ed76476c41a-826", "reason": "", "status": "done", "t_ms": 529732.542}
+{"check": "job_free", "job": "2df01ed76476c41a-808", "op_id": "2df01ed76476c41a-829", "reason": "", "status": "done", "t_ms": 530332.74}
+{"check": "job_free", "job": "2df01ed76476c41a-827", "op_id": "2df01ed76476c41a-849", "reason": "", "status": "done", "t_ms": 536130.616}
+{"check": "job_free", "job": "2df01ed76476c41a-830", "op_id": "2df01ed76476c41a-852", "reason": "", "status": "done", "t_ms": 536729.902}
+{"check": "job_free", "job": "2df01ed76476c41a-850", "op_id": "2df01ed76476c41a-869", "reason": "", "status": "done", "t_ms": 541632.24}
+{"check": "job_free", "job": "2df01ed76476c41a-853", "op_id": "2df01ed76476c41a-872", "reason": "", "status": "done", "t_ms": 542232.179}
+{"check": "job_free", "job": "2df01ed76476c41a-870", "op_id": "2df01ed76476c41a-895", "reason": "", "status": "done", "t_ms": 548332.973}
+{"check": "job_free", "job": "2df01ed76476c41a-873", "op_id": "2df01ed76476c41a-898", "reason": "", "status": "done", "t_ms": 548933.567}
+{"check": "job_stop", "job": "2df01ed76476c41a-597", "op_id": "2df01ed76476c41a-914", "reason": "", "status": "done", "t_ms": 553332.187}
+{"check": "job_free", "job": "2df01ed76476c41a-597", "op_id": "2df01ed76476c41a-915", "reason": "", "status": "done", "t_ms": 553533.601}
+{"check": "job_stop", "job": "2df01ed76476c41a-599", "op_id": "2df01ed76476c41a-917", "reason": "", "status": "done", "t_ms": 553932.894}
+{"check": "job_free", "job": "2df01ed76476c41a-599", "op_id": "2df01ed76476c41a-918", "reason": "", "status": "done", "t_ms": 554132.094}
+{"check": "job_free", "job": "2df01ed76476c41a-896", "op_id": "2df01ed76476c41a-920", "reason": "", "status": "done", "t_ms": 554531.51}
+{"check": "job_free", "job": "2df01ed76476c41a-899", "op_id": "2df01ed76476c41a-922", "reason": "", "status": "done", "t_ms": 554931.304}
+{"check": "job_free", "job": "2df01ed76476c41a-601", "op_id": "2df01ed76476c41a-932", "reason": "", "status": "done", "t_ms": 556931.363}
+{"check": "N1a", "op_id": "2df01ed76476c41a-938", "reason": "", "status": "done", "t_ms": 558132.115}
+{"check": "job_free", "job": "2df01ed76476c41a-938", "op_id": "2df01ed76476c41a-941", "reason": "", "status": "done", "t_ms": 558731.776}
+{"check": "N1b_preflight", "op_id": "2df01ed76476c41a-942", "reason": "modset_mismatch", "status": "rejected", "t_ms": 558931.952}
+{"check": "N1b_window", "op_id": "2df01ed76476c41a-943", "reason": "modset_mismatch", "status": "rejected", "t_ms": 559131.169}
+{"check": "N2", "op_id": "2df01ed76476c41a-944", "reason": "wrong_role:client", "status": "rejected", "t_ms": 559262.16}
+{"check": "budget_at_cap", "op_id": "2df01ed76476c41a-945", "reason": "", "status": "done", "t_ms": 559331.111}
+{"check": "N5", "expected": "budget_exceeded:objects", "op_id": "2df01ed76476c41a-946", "reason": "budget_exceeded:objects", "status": "rejected", "t_ms": 559530.966}
+{"check": "N5", "expected": "budget_exceeded:infected", "op_id": "2df01ed76476c41a-947", "reason": "budget_exceeded:infected", "status": "rejected", "t_ms": 559730.931}
+{"check": "N5", "expected": "budget_exceeded:animals", "op_id": "2df01ed76476c41a-948", "reason": "budget_exceeded:animals", "status": "rejected", "t_ms": 559931.074}
+{"check": "N5", "expected": "budget_exceeded:actors", "op_id": "2df01ed76476c41a-949", "reason": "budget_exceeded:actors", "status": "rejected", "t_ms": 560131.897}
+{"check": "N5", "expected": "budget_exceeded:wardrobe_per_actor", "op_id": "2df01ed76476c41a-950", "reason": "budget_exceeded:wardrobe_per_actor", "status": "rejected", "t_ms": 560331.175}
+{"check": "N5", "expected": "budget_exceeded:children_total", "op_id": "2df01ed76476c41a-951", "reason": "budget_exceeded:children_total", "status": "rejected", "t_ms": 560530.903}
+{"check": "N5", "expected": "budget_exceeded:combined_roots", "op_id": "2df01ed76476c41a-952", "reason": "budget_exceeded:combined_roots", "status": "rejected", "t_ms": 560731.068}
+{"check": "N5", "expected": "budget_exceeded:combined_entities", "op_id": "2df01ed76476c41a-953", "reason": "budget_exceeded:combined_entities", "status": "rejected", "t_ms": 560931.164}
+{"check": "N4", "clean_snap": "2df01ed76476c41a-969", "op_id": "2df01ed76476c41a-959", "post_snap": "2df01ed76476c41a-964", "pre_snap": "2df01ed76476c41a-958", "reason": "area_not_clear:eAI_SurvivorM_Mirek", "status": "rejected", "t_ms": 564132.581}
+{"check": "S_clean", "op_id": "2df01ed76476c41a-985", "reason": "", "status": "done", "step_id": "cleanup", "t_ms": 567348.079}
+{"action": "bench_reset_foreign", "ev": "operator_timeout", "step": "bench_reset_foreign", "t_ms": 867565.688}
+{"check": "bench_reset_foreign", "ok": false, "reason": "operator_timeout", "t_ms": 867565.783}
+{"check": "S_clean", "op_id": "2df01ed76476c41a-988", "reason": "", "status": "done", "step_id": "cleanup", "t_ms": 867828.305}
+{"after_partial": "2df01ed76476c41a-986", "before": "2df01ed76476c41a-979", "c1": "2df01ed76476c41a-985", "c2": "2df01ed76476c41a-988", "check": "N6", "final": "2df01ed76476c41a-989", "inj": "2df01ed76476c41a-984", "retirement": "2df01ed76476c41a-987", "t_ms": 868028.174}
+{"check": "S_clean", "op_id": "2df01ed76476c41a-991", "reason": "", "status": "done", "step_id": "cleanup", "t_ms": 868427.108}

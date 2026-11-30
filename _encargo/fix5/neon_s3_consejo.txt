@@ -1,0 +1,59 @@
+### 1) Diagnóstico
+
+- **Real vs. fake:** Todo el código Enforce que va a DayZ (`DsbxWakeActor`/`StartDefault`, `BeginCancel` sin `EndStickyEmote` en `stop`, `DsbxEndAdditive` con `EndCallbackCommand()` y revisión estática) **ya tiene APTO de Sol** ([sol_s3fix19b_response.txt](file:///C:/tmp/dsbx-m1-noche/neon/s3b/snap/sol_s3fix19b_response.txt#L4-L7)). El bloqueo de `fix19b` vive **100% en 10 líneas del fake offline** ([fake_ext_actor.py](file:///C:/tmp/dsbx-m1-noche/neon/s3b/snap/fake_ext_actor.py#L170-L191)):
+  1. `_probe_end_additive_mode()` busca substrings sobre texto crudo: comentar `// EndCallbackCommand();` en [DSBX_QA_W_Actor.c](file:///C:/tmp/dsbx-m1-noche/neon/s3b/snap/DSBX_QA_W_Actor.c#L304) sigue matcheando `"EndCallbackCommand("`.
+  2. Comprueba `CMD_ACTIONINT_FINISH` **antes** que `EndCallbackCommand(`: sustituir `END` por `FINISH` devuelve `"finish"` en vez de `"invalid"`, y en [fake_ext_actor.py](file:///C:/tmp/dsbx-m1-noche/neon/s3b/snap/fake_ext_actor.py#L779-L780) `"finish"` solo bloquea `move`, dejando `down/come/tauntthink` en `cb_normal`.
+- **Techo razonable (NO parser):** Estamos en el borde exacto del *whack-a-mole*. Corregir esos dos fallos objetivos es barato (~15 líneas) y sí merece `fix19c`. **No** conviene construir un parser de Enforce ni analizar flujo de control (`if (false)`, `return;` previo, wrappers, `#ifdef`): el fake no ejecuta DayZ, solo evita regresiones groseras. **Techo suficiente:** limpiar comentarios (`//`, `/*...*/`) y literales (`"..."`), acotar el cuerpo `{...}` de `void DsbxEndAdditive()`, y exigir `\bEndCallbackCommand\s*\(` **antes** de clasificar `\bCMD_ACTIONINT_FINISH\b`.
+
+---
+
+### 2) Camino más corto a cerrar
+
+1. **DeepSeek (`fix19c`, ~15 min):** Parche quirúrgico solo en `fake_ext_actor.py` + 4 tests unitarios en `test_s3_impl_safety.py`. Cero cambios en `.c` ni en `s3_eval.py`.
+2. **Sol (revisión delta de 1 sola pasada):** Verifica únicamente P1 contra la lista cerrada de §3 → emite **APTO offline**.
+3. **Commit del RP + rebase al fix del Auditor en `s3_eval.py`:** Resuelve de golpe `git_dirty` (`r20_e/f`, [RECIBO.md](file:///C:/tmp/dsbx-m1-noche/neon/s3b/snap/RECIBO.md#L143-L147)) y el oráculo `cancel_requested_b`.
+4. **Cierre real:** Cuando Steam se desbloquee, correr la mini-sonda real `S0,S1,S4,S5` con los criterios de [RECIBO.md](file:///C:/tmp/dsbx-m1-noche/neon/s3b/snap/RECIBO.md#L184-L192). Si Steam/Auditor siguen bloqueados al acabar el paso 3, **sellar asíntota offline** y esperar sin abrir `fix19d`.
+
+---
+
+### 3) Regla de parada para Sol
+
+**Lista cerrada de contraejemplos para `fix19c` (P1 únicamente; puntos 2–5 ya cerrados):**
+1. Código actual de `DSBX_QA_W_Actor.c` → modo `"end"`, `cb_normal` en sticky.
+2. Borrar `EndCallbackCommand();` → `"invalid"`, ningún sticky no-`clap` da `cb_normal`.
+3. Comentar `// EndCallbackCommand();` o `/* EndCallbackCommand(); */` → `"invalid"`.
+4. Dejar `"EndCallbackCommand()"` solo en un string literal → `"invalid"`.
+5. Sustituir `EndCallbackCommand();` por `CMD_ACTIONINT_FINISH` → `"invalid"` (fallan `move`, `down`, `come` y `tauntthink`).
+6. Mantener `EndCallbackCommand();` **y** añadir `CMD_ACTIONINT_FINISH` → `"finish"` (`move` atascado p13).
+7. Fichero ausente/ilegible → `"invalid"`.
+
+**Criterio de APTO:** Si pasan los 7 casos sin regresión en P2–P5, **APTO**. Fuera de alcance en el fake: mutaciones adversariales de flujo de control (`if (false)`, `return` temprano, wrappers, preprocesador).
+
+**Cuándo declarar asíntota:** Si tras `fix19c` Sol vuelve a pedir complejidad de parser/AST sobre el fake, o si la rama ya es APTO offline pero la partida real sigue bloqueada por Steam/Auditor → **declarar asíntota offline sellada**; no iterar más el fake.
+
+---
+
+### 4) Brief para DeepSeek (`fix19c`)
+
+- **Objetivo:** Cerrar el único NO APTO de Sol (P1 en `_probe_end_additive_mode`) sin tocar código de juego.
+- **Ficheros a tocar (SOLO estos dos):**
+  - `DayZSandbox_dev/qa/fake_ext_actor.py`
+  - `DayZSandbox_dev/qa/tests/test_s3_impl_safety.py`
+- **Pasos:**
+  1. Añadir helper `_strip_c_comments_and_strings(src)` (regex de una pasada que sustituye `//...`, `/*...*/` y `"..."` con escapes por espacio) y extraer el cuerpo `{...}` balanceado de `void DsbxEndAdditive(` sobre el texto limpio.
+  2. En `_probe_end_additive_mode()`, comprobar **primero** `re.search(r"\bEndCallbackCommand\s*\(", body)` → si no está, retornar `"invalid"`. **Después**, si aparece `re.search(r"\bCMD_ACTIONINT_FINISH\b", body)`, retornar `"finish"`; si no, `"end"`.
+  3. En `TestS3Fix19EndFailClosed`, añadir tests para: línea comentada (`//` y `/* */`), literal de texto, reemplazo por `CMD_ACTIONINT_FINISH` verificando `move/down/come/tauntthink` (nunca `cb_normal`), y `END`+`FINISH`→`"finish"`.
+- **Qué NO tocar:** Ningún `.c` (`DSBX_QA_W_Actor.c`, `DSBX_QA_X_Actor.c`, `DSBX_QA_Exp_Backend.c`), `s3_eval.py`, `_probe_wakeup_info()`, `test_s3_offline.py`, ni hacer commit.
+- **Aceptación:** `pytest qa/tests/test_s3_impl_safety.py -q` en verde al 100% + `pytest qa/tests/test_s3_offline.py -q -k S3Fix19DormantE2E` en verde.
+
+---
+
+### 5) Qué pedir al Auditor y riesgos residuales
+
+- **Al Auditor:**
+  1. Entregar y marcar el commit base del arreglo de `s3_eval.py:1934-1971` (`cancel_requested_b` + impedir `cb_normal` en el mismo tick de cancelación, [RECIBO.md](file:///C:/tmp/dsbx-m1-noche/neon/s3b/snap/RECIBO.md#L169-L172)) para rebasar `ds/s3-fix19`.
+  2. Si Steam sigue bloqueando el portátil tras `fix19c` APTO, **sellar asíntota offline** hasta disponibilidad de ejecución real.
+- **Riesgos residuales (solo cerrables en DayZ real):**
+  - Compilación Enforce/PBO no ejecutada aún.
+  - Falta evidencia en vivo de que `m_FSM.StartDefault()` saca a la eAI de `Dormant` antes de `Expansion_SetEmote` y de que `EndCallbackCommand()` cierra `move` limpiamente en motor real.
+  - Los 2 fallos `r20_e/f` (`git_dirty`) deben reconfirmarse verdes tras el commit limpio del RP.
