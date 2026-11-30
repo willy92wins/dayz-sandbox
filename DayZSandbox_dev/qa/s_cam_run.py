@@ -421,6 +421,55 @@ def _bgr_standard_deviation(bgr: bytes, w: int, h: int) -> float:
     return math.sqrt(sum((v - mean) ** 2 for v in vals) / len(vals))
 
 
+def _bgr_mean_std(bgr: bytes, w: int, h: int):
+    """(media, desviacion) de luminancia del centro del cuadro (muestreado)."""
+    x0, x1, y0, y1 = w // 4, 3 * w // 4, h // 4, 3 * h // 4
+    step_x = max(1, (x1 - x0) // 32)
+    step_y = max(1, (y1 - y0) // 18)
+    vals = []
+    for y in range(y0, y1, step_y):
+        for x in range(x0, x1, step_x):
+            o = (y * w + x) * 3
+            if o + 2 < len(bgr):
+                vals.append(0.114 * bgr[o] + 0.587 * bgr[o + 1] + 0.299 * bgr[o + 2])
+    if not vals:
+        return (0.0, 0.0)
+    mean = sum(vals) / len(vals)
+    return (mean, math.sqrt(sum((v - mean) ** 2 for v in vals) / len(vals)))
+
+
+def _frame_is_blank(bgr: bytes, w: int, h: int) -> bool:
+    """Cuadro blanco/negro liso en el centro (cliente DayZ sin presentar: partidas S-cam #7/#8)."""
+    mean, std = _bgr_mean_std(bgr, w, h)
+    return std < 3.0 and (mean > 235.0 or mean < 8.0)
+
+
+def _unblank_window(hwnd, out_path, attempt):
+    """Fuerza al cliente a presentar de nuevo: minimizar/restaurar, primer plano y empujon de raton de 1 px."""
+    if not hasattr(ctypes, "windll") or not hwnd:
+        return
+    user32 = ctypes.windll.user32
+    try:
+        user32.ShowWindow(hwnd, 6)  # SW_MINIMIZE
+        time.sleep(0.8)
+        user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        time.sleep(0.8)
+        focus_window(hwnd)
+        try:
+            ctypes.windll.kernel32.SetThreadExecutionState(0x80000003)
+        except (AttributeError, OSError):
+            pass
+        user32.mouse_event(0x0001, 1, 0, 0, 0)  # MOUSEEVENTF_MOVE
+        user32.mouse_event(0x0001, -1, 0, 0, 0)
+        time.sleep(1.5)
+        diag_path = os.path.join(os.path.dirname(str(out_path)) or ".", "capture_diag.jsonl")
+        with open(diag_path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"file": os.path.basename(str(out_path)), "unblank_attempt": attempt,
+                                 "client": _window_info(hwnd)}, sort_keys=True) + "\n")
+    except OSError:
+        pass
+
+
 def _dayz_process_windows():
     """Ventanas de nivel superior de procesos DayZDiag_x64.exe, sin filtrar titulo ni visibilidad.
 
@@ -647,17 +696,23 @@ def capture_window(hwnd, out_path) -> tuple[int, int]:
     modes = ("screen", "client")
     if os.environ.get("DSBX_QA_CAPTURE_PRINTWINDOW") == "1":
         modes = ("printwindow", "screen", "client")
-    for mode in modes:
-        try:
-            cand = _capture_bgr(hwnd, w, h, mode)
-        except (RuntimeError, OSError) as exc:
-            last_err = exc
-            continue
-        if bgr is None:
-            bgr = cand
-        if _bgr_standard_deviation(cand, w, h) >= 1.0:
-            bgr = cand
+    for unblank in range(4):
+        bgr = None
+        for mode in modes:
+            try:
+                cand = _capture_bgr(hwnd, w, h, mode)
+            except (RuntimeError, OSError) as exc:
+                last_err = exc
+                continue
+            if bgr is None:
+                bgr = cand
+            if _bgr_standard_deviation(cand, w, h) >= 1.0:
+                bgr = cand
+                break
+        if bgr is None or not _frame_is_blank(bgr, w, h) or unblank == 3:
             break
+        _unblank_window(hwnd, out_path, unblank + 1)
+        hwnd = _ensure_window_on_top(hwnd, out_path)
     if bgr is None:
         raise RuntimeError(f"capture_window failed: {last_err}")
     write_bmp24(out_path, w, h, bgr)
