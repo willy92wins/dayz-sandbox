@@ -1,0 +1,63 @@
+{
+ "candidates": [
+  {
+   "center_x_m": 2400.0,
+   "center_z_m": 1580.625,
+   "coarse_land_y_m": 1.28,
+   "coarse_prominence_m": 0.28,
+   "expected_k_star": 8,
+   "feature_kind": "coast_ns",
+   "point_id": "R2A03",
+   "roi_px": [
+    632,
+    3670,
+    647,
+    3685
+   ],
+   "source_detail": "M1 certificado +-2 celdas alrededor del centro cert de la fixture",
+   "world_roi_m": [
+    2370.0,
+    1541.25,
+    2426.25,
+    1597.5
+   ]
+  },
+  {
+   "center_x_m": 12480.0,
+   "center_z_m": 3290.625,
+   "coarse_land_y_m": 2.62,
+   "coarse_prominence_m": 1.62,
+   "expected_k_star": 8,
+   "feature_kind": "coast_ns",
+   "point_id": "R2A31",
+   "roi_px": [
+    3320,
+    3211,
+    3335,
+    3226
+   ],
+   "source_detail": "M1 certificado +-2 celdas alrededor del centro cert de la fixture",
+   "world_roi_m": [
+    12450.0,
+    3262.5,
+    12506.25,
+    3318.75
+   ]
+  }
+ ],
+ "criterion": {
+  "coast_k": [
+   3,
+   13
+  ],
+  "max_land_y_m": 8.0,
+  "min_sep_from_certified_m": 500.0,
+  "prominence_min_m": 0.2,
+  "sea_class_m": 1.0
+ },
+ "grid_ops_n": 128,
+ "grid_step_m": 480.0,
+ "note": "M1 (Auditor 03:31): centros 3290.625 / 1580.625; +-2 celdas = 3283.125-3298.125 / 1573.125-1588.125",
+ "ok": true,
+ "source_bridge": "C:\\tmp\\dsbx-sp-smapa-fix2\\_encargo\\r13\\ref\\evidence_smapa_20261128\\run\\samples\\bridge.jsonl (fallback: rejilla real, no b473de4)"
+}
