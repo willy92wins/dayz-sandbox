@@ -418,6 +418,83 @@ def _bgr_standard_deviation(bgr: bytes, w: int, h: int) -> float:
     return math.sqrt(sum((v - mean) ** 2 for v in vals) / len(vals))
 
 
+def _dayz_process_windows():
+    """Ventanas de nivel superior de procesos DayZDiag_x64.exe, sin filtrar titulo ni visibilidad.
+
+    Devuelve dicts con hwnd, titulo, visible, iconic, rect (w, h). El servidor
+    tambien es DayZDiag_x64.exe: su consola ('Console version') se descarta.
+    """
+    if not hasattr(ctypes, "windll"):
+        return []
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    out = []
+    names = {}
+
+    def _image(pid):
+        if pid in names:
+            return names[pid]
+        name = ""
+        h = kernel32.OpenProcess(0x1000, False, pid)
+        if h:
+            buf = ctypes.create_unicode_buffer(1024)
+            size = wintypes.DWORD(1024)
+            if kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+                name = buf.value
+            kernel32.CloseHandle(h)
+        names[pid] = name
+        return name
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def _cb(hwnd, _lparam):
+        if user32.GetWindow(hwnd, 4):  # GW_OWNER: solo ventanas sin dueno
+            return True
+        pid = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if not pid.value or not _image(int(pid.value)).lower().endswith("dayzdiag_x64.exe"):
+            return True
+        n = user32.GetWindowTextLengthW(hwnd)
+        buf = ctypes.create_unicode_buffer(max(n, 0) + 1)
+        user32.GetWindowTextW(hwnd, buf, n + 1)
+        title = buf.value
+        if "console" in title.lower() or "server" in title.lower():
+            return True
+        rect = wintypes.RECT()
+        user32.GetWindowRect(hwnd, ctypes.byref(rect))
+        out.append(
+            {
+                "hwnd": int(hwnd),
+                "title": title,
+                "visible": bool(user32.IsWindowVisible(hwnd)),
+                "iconic": bool(user32.IsIconic(hwnd)),
+                "w": int(rect.right - rect.left),
+                "h": int(rect.bottom - rect.top),
+            }
+        )
+        return True
+
+    user32.EnumWindows(_cb, 0)
+    return out
+
+
+def _restore_dayz_window_by_process():
+    """HWND del cliente por proceso (sin titulo ni visibilidad); lo restaura si esta oculto/minimizado."""
+    cands = [c for c in _dayz_process_windows() if c["w"] >= 640 and c["h"] >= 360]
+    if not cands:
+        cands = [c for c in _dayz_process_windows() if c["iconic"] or not c["visible"]]
+    if not cands:
+        return None
+    cands.sort(key=lambda c: c["w"] * c["h"], reverse=True)
+    best = cands[0]
+    user32 = ctypes.windll.user32
+    if best["iconic"]:
+        user32.ShowWindow(best["hwnd"], 9)  # SW_RESTORE
+    elif not best["visible"]:
+        user32.ShowWindow(best["hwnd"], 8)  # SW_SHOWNA
+    time.sleep(0.5)
+    return best["hwnd"]
+
+
 def _visible_window_titles(limit: int = 20) -> str:
     """Titulos de las ventanas visibles (diagnostico cuando falta la de DayZ)."""
     if not hasattr(ctypes, "windll"):
@@ -456,8 +533,16 @@ def capture_window(hwnd, out_path) -> tuple[int, int]:
             if hwnd:
                 break
             time.sleep(0.5)
+        if not hwnd:
+            # Consejo Opus+Neon: la ventana puede estar oculta, minimizada o sin titulo.
+            hwnd = _restore_dayz_window_by_process()
     if not hasattr(ctypes, "windll") or not hwnd:
-        raise RuntimeError("capture_window requires a valid Win32 HWND; visibles: " + _visible_window_titles())
+        raise RuntimeError(
+            "capture_window requires a valid Win32 HWND; visibles: "
+            + _visible_window_titles()
+            + "; dayz_proceso: "
+            + repr(_dayz_process_windows())
+        )
     user32 = ctypes.windll.user32
     focus_window(hwnd)
 
