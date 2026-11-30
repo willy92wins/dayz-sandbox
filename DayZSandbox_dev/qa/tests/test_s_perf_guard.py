@@ -511,6 +511,10 @@ class GuardConstantsTests(unittest.TestCase):
                         run_src.index('"perf_window_start"'))
         final_branch = run_src.split("if cp_idx == len(cp_times) - 1:")[1].split("_snap_all(ctx, step_id, poll_cb=_snap_cb)")[0]
         self.assertNotIn("now - last_poll_issue >= SNAP_PAGE_RESERVE_S", final_branch)
+        # Ronda 13 (Neon10 camino A): el pre-sondeo se omite solo si ya
+        # hay un sondeo emitido en o despues de cp-LOOP_TICK_S (ese ya
+        # es el pre-sondeo); fuera de ese caso, ronda 12.
+        self.assertIn("last_poll_issue < cp_times[cp_idx] - LOOP_TICK_S", final_branch)
         self.assertIn("now + MAINT_OP_GUARD_S < window_end_min", final_branch)
         self.assertIn("_poll_if_due(force=True)", final_branch)
         self.assertIn("if fatal:", final_branch)
@@ -1137,6 +1141,108 @@ class _SolR7FinalCpBridge(_FinalCpPollGapBridge):
         return super().issue_one(ctx, peer, verb, payload, **kwargs)
 
 
+class _Neon10DoublePollFinalCpBridge(_FinalCpPollGapBridge):
+    """R13 (Neon10 camino A): sondeo ordinario emitido 1 ms antes de
+    cp_times[-1] con 400 ms, L_start 196 ms (window_end_min =
+    t0+89,804), pre-sondeo de 507 ms si dispara, p0 de cp11 rapido
+    (200 ms) y p0 de cp12 lento (507 ms). El sondeo anterior al
+    ordinario se fuerza a terminar en target-1,007 para que
+    next_poll caiga en target-0,007 y el tick de bucle emita el
+    ordinario en target-0,001."""
+
+    def issue_one(self, ctx, peer, verb, payload=None, **kwargs):
+        args = _norm_args(payload)
+        job = str((args.get("str") or {}).get("job") or "")
+        page_n = int((args.get("num") or {}).get("page_n", 0) or 0)
+        if verb == "perf_window_start":
+            self.draw_ms = lambda: 196.0
+            return FakeBridge.issue_one(self, ctx, peer, verb, payload, **kwargs)
+        if verb == "perf_snap" and self.cps:
+            target = self.cps[self.TARGET_CP_IDX]
+            self.SNAP_MS = (507.0 if page_n == 0 and self.clock.t >= target - 1e-6
+                            else 200.0)
+        if (verb == "job_read" and self.window_job and job == self.window_job
+                and self.cps and not _in_snapshot_cb()):
+            target = self.cps[self.TARGET_CP_IDX]
+            if target - 2.5 <= self.clock.t <= target - 1.5:
+                self._forced_lat_s = (target - 1.007) - self.clock.t
+                return _PollGapBridge.issue_one(self, ctx, peer, verb, payload, **kwargs)
+            if target - 0.10 <= self.clock.t <= target + 0.15:
+                self._forced_lat_s = 0.400
+                return _PollGapBridge.issue_one(self, ctx, peer, verb, payload, **kwargs)
+        return super().issue_one(ctx, peer, verb, payload, **kwargs)
+
+
+class _SolR8FinalCpBridge(_SolR7FinalCpBridge):
+    """R13 (Sol r8): como Sol r7 (ordinario 400 ms, paginas
+    [507, 507, 507, 270, 270]) pero el pre-sondeo, emitido ya en o
+    tras el cp final, dura 507 ms: hueco = 507 + 2061 = 2568 ms."""
+
+    def issue_one(self, ctx, peer, verb, payload=None, **kwargs):
+        args = _norm_args(payload)
+        job = str((args.get("str") or {}).get("job") or "")
+        if (verb == "job_read" and self.window_job and job == self.window_job
+                and self.cps and not _in_snapshot_cb()):
+            target = self.cps[self.TARGET_CP_IDX]
+            if self.clock.t >= target - 1e-9:
+                self._forced_lat_s = 0.507
+                return _PollGapBridge.issue_one(self, ctx, peer, verb, payload, **kwargs)
+        return super().issue_one(ctx, peer, verb, payload, **kwargs)
+
+
+class _Neon10OverflowFinalCpBridge(_FinalCpPollGapBridge):
+    """R13 (Neon10 camino B): cp11 con 4 paginas de 507 ms y
+    poll_cb tras cada una (sondeo 507 ms + mantenimiento): su cadena
+    (83914 -> 89811 ms) desborda cp12 (88800 ms) y al entrar en el cp
+    final now + MAINT_OP_GUARD_S >= window_end_min (L_start 196 ms),
+    asi que el pre-sondeo se omite con el ultimo sondeo ya viejo.
+    Paginas del cp final: 5 x 360 ms (suma 1800 ms)."""
+
+    def __init__(self, clock):
+        super().__init__(clock)
+        self._p0_seen = 0
+        self._active_cp = -1
+
+    def issue_one(self, ctx, peer, verb, payload=None, **kwargs):
+        args = _norm_args(payload)
+        page_n = int((args.get("num") or {}).get("page_n", 0) or 0)
+        if verb == "perf_window_start":
+            self.draw_ms = lambda: 196.0
+            return FakeBridge.issue_one(self, ctx, peer, verb, payload, **kwargs)
+        if verb == "perf_snap" and self.cps:
+            if page_n == 0:
+                self._active_cp = self._p0_seen
+                self._p0_seen += 1
+            self.SNAP_MS = (507.0 if self._active_cp == r.CP_COUNT - 2
+                            else 360.0 if self._active_cp == r.CP_COUNT - 1
+                            else 200.0)
+        return super().issue_one(ctx, peer, verb, payload, **kwargs)
+
+    def _snap(self, page_n):
+        out, job = super()._snap(page_n)
+        if page_n == 0 and self._active_cp == r.CP_COUNT - 2:
+            out.payload["num"]["pages_n"] = 4
+        return out, job
+
+
+class _P99FinalCpBridge(_SolR7FinalCpBridge):
+    """R13 (p99 Willy): paginas del cp final 5 x 214 ms y sondeos de
+    ventana (ordinario previo y pre-sondeo) de 214 ms."""
+
+    PAGE_MS_FINAL = (214.0, 214.0, 214.0, 214.0, 214.0)
+
+    def issue_one(self, ctx, peer, verb, payload=None, **kwargs):
+        args = _norm_args(payload)
+        job = str((args.get("str") or {}).get("job") or "")
+        if (verb == "job_read" and self.window_job and job == self.window_job
+                and self.cps and not _in_snapshot_cb()):
+            target = self.cps[self.TARGET_CP_IDX]
+            if target - 0.65 <= self.clock.t <= target + 0.65:
+                self._forced_lat_s = 0.214
+                return _PollGapBridge.issue_one(self, ctx, peer, verb, payload, **kwargs)
+        return super().issue_one(ctx, peer, verb, payload, **kwargs)
+
+
 class WindowPollGapTests(unittest.TestCase):
     """R8: ninguna op de mantenimiento puede empujar el sondeo de ventana por
     encima del limite PRF-03 (2,5 s entre emisiones), aunque el pase entre con
@@ -1528,6 +1634,165 @@ class WindowPollGapTests(unittest.TestCase):
             f"hueco entre sondeos de ventana {max(gaps)*1000:.0f} ms > "
             f"{PRF03_POLL_MAX_GAP_S*1000:.0f} ms (PRF-03) en el escenario Sol r7 "
             f"(gaps={[round(g*1000) for g in gaps[-4:]]})")
+
+
+    def test_final_checkpoint_neon10_double_poll_no_cadence_break(self):
+        # R13 (Neon10 camino A): sondeo ordinario emitido 1 ms antes de
+        # cp_times[-1] con 400 ms, L_start 196 ms, pre-sondeo de 507 ms
+        # si dispara, p0 de cp11 rapido y p0 de cp12 lento (507 ms).
+        # Sin el fix hay DOS sondeos de ventana en
+        # [cp_times[-1]-LOOP_TICK_S, inicio de p0 de cp12] y el hueco
+        # cp11->cp12 (tick_ms de page_n 0, como mide
+        # qa/s_perf_eval.py:2688-2698; en el puente, result de p0)
+        # supera 6000 ms -> PRF-02 missing.
+        bridge, result = self._run_bridge(_Neon10DoublePollFinalCpBridge)
+        self.assertFalse(result.get("fatal"), "ventana fatal en el escenario Neon10 A")
+        polls = [op for op in bridge.ops
+                 if op["verb"] == "job_read" and op["job"] == bridge.window_job]
+        snaps = [op for op in bridge.ops if op["verb"] == "perf_snap"]
+        target_cp = bridge.cps[_Neon10DoublePollFinalCpBridge.TARGET_CP_IDX]
+        self.assertAlmostEqual(target_cp - bridge.t0, 88.800, delta=0.01)
+        start_op = next(op for op in bridge.ops if op["verb"] == "perf_window_start")
+        self.assertAlmostEqual(start_op["result"] - start_op["issued"], 0.196, delta=1e-6)
+        p0s = [op for op in snaps if op["page_n"] == 0]
+        self.assertGreaterEqual(len(p0s), 2)
+        p0_cp11, p0_cp12 = p0s[-2], p0s[-1]
+        self.assertAlmostEqual(p0_cp11["result"] - p0_cp11["issued"], 0.200, delta=1e-6)
+        self.assertAlmostEqual(p0_cp12["result"] - p0_cp12["issued"], 0.507, delta=1e-6)
+        # Escenario: ordinario de 400 ms emitido ~1 ms antes del cp final.
+        ordinary = [op for op in polls
+                    if target_cp - 0.10 <= op["issued"] <= target_cp + 0.15]
+        self.assertEqual(len(ordinary), 1,
+                         f"ordinario esperado junto al cp final: "
+                         f"{[(round((op['issued']-bridge.t0)*1000), round((op['result']-bridge.t0)*1000)) for op in polls[-6:]]}")
+        self.assertAlmostEqual(ordinary[0]["result"] - ordinary[0]["issued"], 0.400, delta=1e-6)
+        self.assertAlmostEqual(ordinary[0]["issued"] - bridge.t0, 88.799, delta=0.05)
+        # Como mucho UN sondeo de ventana en la ventana del cp final.
+        in_window = [op for op in polls
+                     if target_cp - r.LOOP_TICK_S - 1e-9 <= op["issued"] < p0_cp12["issued"]]
+        self.assertLessEqual(
+            len(in_window), 1,
+            f"como mucho un sondeo de ventana en [cp-LOOP_TICK, p0 cp12]: "
+            f"{[(round((op['issued']-bridge.t0)*1000), round((op['result']-bridge.t0)*1000)) for op in in_window]}")
+        # Cadencia cp11->cp12 por tick de p0 <= 6000 ms (PRF-02).
+        cadence = p0_cp12["result"] - p0_cp11["result"]
+        self.assertLessEqual(
+            cadence, 6.0,
+            f"hueco cp11->cp12 (tick p0) {cadence*1000:.0f} ms > 6000 ms "
+            f"(PRF-02 missing, Neon10 camino A)")
+
+    def test_physical_limit_sol_r8_gap_equals_lpre_plus_pages(self):
+        """Limite fisico (Sol r8): NO aserta que PRF-03 pase; aserta la
+        formula del limite (hueco == L_pre + suma de paginas + ticks)
+        y que supera 2500 ms. Que el criterio cambie lo decide el
+        Auditor."""
+        bridge, result = self._run_bridge(_SolR8FinalCpBridge)
+        self.assertFalse(result.get("fatal"), "ventana fatal en el escenario Sol r8")
+        polls = [op for op in bridge.ops
+                 if op["verb"] == "job_read" and op["job"] == bridge.window_job]
+        snaps = [op for op in bridge.ops if op["verb"] == "perf_snap"]
+        target_cp = bridge.cps[_SolR8FinalCpBridge.TARGET_CP_IDX]
+        p0 = next(op for op in snaps if op["page_n"] == 0 and op["issued"] >= target_cp - 1e-6)
+        pages = [op for op in snaps if p0["issued"] - 1e-6 <= op["issued"]
+                 and op["page_n"] in range(5)][:5]
+        self.assertEqual([op["page_n"] for op in pages], [0, 1, 2, 3, 4])
+        for op, ms in zip(pages, _SolR8FinalCpBridge.PAGE_MS_FINAL):
+            self.assertAlmostEqual(op["result"] - op["issued"], ms / 1000.0, delta=1e-6)
+        between = [op for op in polls
+                   if p0["issued"] - 1e-9 <= op["issued"] < pages[-1]["result"]]
+        self.assertEqual(between, [], "sin sondeos entre paginas del cp final (Sol r8)")
+        pre = [op for op in polls if op["issued"] < p0["issued"]][-1]
+        self.assertAlmostEqual(pre["result"] - pre["issued"], 0.507, delta=1e-6)
+        nxt = next(op for op in polls if op["issued"] >= pages[-1]["result"] - 1e-9)
+        gap = nxt["issued"] - pre["issued"]
+        pages_sum = sum(op["result"] - op["issued"] for op in pages)
+        ticks = p0["issued"] - pre["result"]
+        self.assertAlmostEqual(
+            gap, 0.507 + pages_sum + ticks, delta=r.LOOP_TICK_S,
+            msg=f"hueco {gap*1000:.0f} ms != L_pre 507 + paginas "
+                f"{pages_sum*1000:.0f} + ticks {ticks*1000:.0f} (limite fisico Sol r8)")
+        self.assertGreater(
+            gap, PRF03_POLL_MAX_GAP_S,
+            f"el limite fisico debe superar PRF-03 aqui: {gap*1000:.0f} ms")
+
+    def test_physical_limit_neon10_cp11_overflow_gap_equals_age_plus_pages(self):
+        """Limite fisico (Neon10 camino B): cp11 desborda cp12 y el
+        pre-sondeo se omite por window_end_min. NO aserta que PRF-03
+        pase; aserta la formula (hueco == edad del ultimo sondeo al
+        emitir p0 del cp final + suma de paginas + ticks) y que
+        supera 2500 ms. Que el criterio cambie lo decide el Auditor."""
+        bridge, result = self._run_bridge(_Neon10OverflowFinalCpBridge)
+        self.assertFalse(result.get("fatal"), "ventana fatal en el escenario Neon10 B")
+        polls = [op for op in bridge.ops
+                 if op["verb"] == "job_read" and op["job"] == bridge.window_job]
+        snaps = [op for op in bridge.ops if op["verb"] == "perf_snap"]
+        target_cp = bridge.cps[_Neon10OverflowFinalCpBridge.TARGET_CP_IDX]
+        start_op = next(op for op in bridge.ops if op["verb"] == "perf_window_start")
+        self.assertAlmostEqual(start_op["result"] - start_op["issued"], 0.196, delta=1e-6)
+        window_end_min = start_op["issued"] + (r.WARMUP_MS + r.DURATION_MS) / 1000.0
+        p0s = [op for op in snaps if op["page_n"] == 0]
+        p0_cp11, p0_cp12 = p0s[-2], p0s[-1]
+        # cp11: 4 paginas de 507 ms y cadena que termina tras cp12.
+        cp11_pages = [op for op in snaps
+                      if p0_cp11["issued"] - 1e-6 <= op["issued"] < p0_cp12["issued"]
+                      and op["issued"] < target_cp + 1.5][:4]
+        self.assertEqual([op["page_n"] for op in cp11_pages], [0, 1, 2, 3])
+        for op in cp11_pages:
+            self.assertAlmostEqual(op["result"] - op["issued"], 0.507, delta=1e-6)
+        self.assertGreater(p0_cp12["issued"], target_cp,
+                            "cp11 desborda cp12: el cp final entra tarde")
+        # Pre-sondeo omitido por window_end_min al entrar en el cp final.
+        self.assertGreaterEqual(p0_cp12["issued"] + r.MAINT_OP_GUARD_S, window_end_min,
+                                "el pre-sondeo no cabe antes de window_end_min")
+        last_poll = [op for op in polls if op["issued"] < p0_cp12["issued"]][-1]
+        age = p0_cp12["issued"] - last_poll["issued"]
+        pages = [op for op in snaps if p0_cp12["issued"] - 1e-6 <= op["issued"]
+                 and op["page_n"] in range(5)][:5]
+        self.assertEqual([op["page_n"] for op in pages], [0, 1, 2, 3, 4])
+        pages_sum = sum(op["result"] - op["issued"] for op in pages)
+        self.assertAlmostEqual(pages_sum, 1.800, delta=1e-6)
+        nxt = next(op for op in polls if op["issued"] >= pages[-1]["result"] - 1e-9)
+        gap = nxt["issued"] - last_poll["issued"]
+        ticks = nxt["issued"] - pages[-1]["result"]
+        self.assertAlmostEqual(
+            gap, age + pages_sum + ticks, delta=r.LOOP_TICK_S,
+            msg=f"hueco {gap*1000:.0f} ms != edad {age*1000:.0f} + paginas "
+                f"{pages_sum*1000:.0f} + ticks {ticks*1000:.0f} (limite fisico Neon10 B)")
+        self.assertGreater(
+            gap, PRF03_POLL_MAX_GAP_S,
+            f"el limite fisico debe superar PRF-03 aqui: {gap*1000:.0f} ms")
+
+    def test_physical_limit_p99_214ms_gap_within_prf03(self):
+        """Limite fisico, lado que si cabe (p99 Willy 214 ms, NOTES
+        seccion 1): paginas 5 x 214 ms con L_pre 214 ms y el sondeo
+        previo en su alineacion del escenario: hueco ==
+        L_pre + suma de paginas + ticks <= 2500 ms. Que el criterio
+        cambie lo decide el Auditor."""
+        bridge, result = self._run_bridge(_P99FinalCpBridge)
+        self.assertFalse(result.get("fatal"), "ventana fatal en el escenario p99")
+        polls = [op for op in bridge.ops
+                 if op["verb"] == "job_read" and op["job"] == bridge.window_job]
+        snaps = [op for op in bridge.ops if op["verb"] == "perf_snap"]
+        target_cp = bridge.cps[_P99FinalCpBridge.TARGET_CP_IDX]
+        p0 = next(op for op in snaps if op["page_n"] == 0 and op["issued"] >= target_cp - 1e-6)
+        pages = [op for op in snaps if p0["issued"] - 1e-6 <= op["issued"]
+                 and op["page_n"] in range(5)][:5]
+        self.assertEqual([op["page_n"] for op in pages], [0, 1, 2, 3, 4])
+        for op in pages:
+            self.assertAlmostEqual(op["result"] - op["issued"], 0.214, delta=1e-6)
+        pre = [op for op in polls if op["issued"] < p0["issued"]][-1]
+        self.assertAlmostEqual(pre["result"] - pre["issued"], 0.214, delta=1e-6)
+        nxt = next(op for op in polls if op["issued"] >= pages[-1]["result"] - 1e-9)
+        gap = nxt["issued"] - pre["issued"]
+        pages_sum = sum(op["result"] - op["issued"] for op in pages)
+        ticks = (p0["issued"] - pre["result"]) + (nxt["issued"] - pages[-1]["result"])
+        self.assertAlmostEqual(
+            gap, 0.214 + pages_sum + ticks, delta=r.LOOP_TICK_S,
+            msg=f"hueco {gap*1000:.0f} ms != L_pre 214 + paginas "
+                f"{pages_sum*1000:.0f} + ticks {ticks*1000:.0f} (p99)")
+        self.assertLessEqual(
+            gap, PRF03_POLL_MAX_GAP_S,
+            f"con ops a p99 214 ms el hueco debe caber en PRF-03: {gap*1000:.0f} ms")
 
 
 def _collect_sweep(make_draw, **e2e_kw):
