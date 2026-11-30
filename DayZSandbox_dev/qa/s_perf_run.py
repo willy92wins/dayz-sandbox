@@ -67,10 +67,37 @@ EMOTE_STAGGER_S = 1.4  # historico (sin uso): el desfase ahora va en el finish_t
 EMOTE_PHASE_FRACTION = 0.5
 # Los sondeos de la ventana (cadena 2000+500 ms de PRF-03) tienen prioridad: sin mantenimiento de gestos si toca sondeo.
 WINDOW_POLL_GUARD_S = 0.70
-# #13: un pase de maintain (read+record+start+free, ~1.2 s) que empieza justo antes de un checkpoint lo retrasa y deja un par de
-# cadencias fuera de [4000, 6000] ms (partida #12: inc2 criatura 154 'creature_motion_unresolved_by_snapshots'). Fuera de los snapshots
-# (durante ellos maintain sigue vivo por poll_cb) no se empieza un pase si el siguiente checkpoint vence en menos de esto.
-SNAP_PRE_GUARD_S = 1.3
+# Limite PRF-03 entre emisiones de sondeo de ventana: 2000+500 ms del oraculo
+# (qa/s_perf_eval.py:2998 y :3131; qa/s_perf_eval_b.py:3329 y :3462). Ronda 8:
+# la guarda por op respeta este LIMITE (no la programacion next_poll): un pase
+# puede seguir tras next_poll, pero ninguna op puede empujar el siguiente
+# sondeo por encima de el. Ver _maintenance_deadline.
+WINDOW_POLL_MAX_GAP_S = 2.5
+# Tick del bucle principal (time.sleep(0.03)): margen que _maintenance_deadline
+# resta al limite de sondeo para que la emision caiga dentro de PRF-03.
+LOOP_TICK_S = 0.03
+# Reserva por pagina de snapshot que corre inevitablemente entre el fin de un
+# pase de mantenimiento y el siguiente sondeo de ventana (ronda 9, Neon7 §2).
+# Derivada de la medicion, no elegida para pasar: maximo de "cualquier op de
+# la ventana (incl. sondeo de ventana y perf_snap)" en Willy = 507 ms (tabla
+# de NOTES_s_perf_guard.md §1, fila "cualquier op de la ventana", columna
+# Willy p50/p90/p99/max = 196/201/214/507). Una pagina perf_snap es esa clase
+# de op, asi que se reserva su maximo medido por cada pagina inevitable.
+SNAP_PAGE_RESERVE_S = 0.507
+# Guarda ADAPTATIVA POR OPERACION (PRF-02, S-perf guard-prf02; ronda 3: contra el siguiente checkpoint;
+# ronda 8: tambien contra el limite PRF-03 del sondeo, ver WINDOW_POLL_MAX_GAP_S).
+# Cada op de puente del mantenimiento de gestos
+# (job_read, page-read de _record_emote_cycle, act_emote_run, job_free) exige que falten al menos MAINT_OP_GUARD_S
+# hasta el siguiente checkpoint; si no cabe, la op (y las siguientes del pase) quedan para el
+# siguiente pase. El sondeo de ventana se sigue protegiendo al inicio del pase, con
+# WINDOW_POLL_GUARD_S (_maintain_ok / _maintain_ok_main), sin cambio de valor.
+# Derivacion: 507 ms (op de puente mas lenta medida en la ventana, Willy job_read) + 30 ms (tick
+# del bucle) + 63 ms de margen (~12 %) = 600 ms. La op mas lenta de mantenimiento es 263 ms: el margen real sobre
+# la op que se guarda es 2,3x. Una guarda fija por pase >= 1,6 s alargaba la zona y empeoraba PRF-02; esta acota
+# una sola op, asi que ningun pase puede solapar un checkpoint sea cual sea el numero de actores que cierran a la vez.
+MAINT_OP_GUARD_S = 0.6
+# Alias historico: ya NO es una guarda de pase de 1,3 s. Se conserva para no romper lectores del simbolo.
+SNAP_PRE_GUARD_S = MAINT_OP_GUARD_S
 EMOTE_SETTLE_S = 1.5
 ACTOR_EMOTE_NUMS = {
     "start_timeout_ms": 5000.0,
@@ -343,7 +370,11 @@ def _snap_all(ctx, step_id, *, inject=0, fault=None, poll_cb=None):
     if pages_n < 1:
         pages_n = 1
     if poll_cb is not None:
-        poll_cb()
+        # pages_n solo se conoce tras emitir p0 (viene en su payload): desde
+        # aqui las paginas restantes son conocidas y poll_cb las recibe para
+        # reservarlas en _maintenance_deadline (ronda 9). Antes de p0 no hay
+        # pase de mantenimiento via poll_cb, asi que no hay que estimarlas.
+        poll_cb(pages_n - 1)
     for page_idx in range(1, pages_n):
         # La inyección N6 se pide solo en la primera página del snapshot: repetirla en las
         # siguientes hace que cada página declare foreign_injected_b=1 (el oráculo exige 0).
@@ -353,7 +384,7 @@ def _snap_all(ctx, step_id, *, inject=0, fault=None, poll_cb=None):
             break
         rows.extend(page.payload.get("rows") or [])
         if poll_cb is not None:
-            poll_cb()
+            poll_cb(pages_n - 1 - page_idx)
     return {"outcomes": outcomes, "rows": rows, "last": outcomes[-1], "pages_n": pages_n}
 
 
@@ -531,6 +562,13 @@ class _ActorDriver:
         self.emotes = []
         self.setup_ok = False
         self.failed = []
+        # Cola de job_free diferidos: si el free no cabe en el presupuesto por operacion, queda aqui y se
+        # emite en un pase posterior (finish la vacia). Cada job entra una sola vez y se saca al emitirlo.
+        self._frees = []
+        # Regla #12 por actor: el free del job viejo de un actor limpio se retiene en st["pending_free"]
+        # hasta despues del act_emote_run del siguiente de ESE actor (ver maintain). _rr rota el actor
+        # inicial de cada pase para que un actor no robe siempre el presupuesto a los demas.
+        self._rr = 0
 
     def _observe_all(self):
         """Un act_observe de area (hasta OBS_AREA_MAX_ACTORS actores) o uno por actor.
@@ -598,6 +636,9 @@ class _ActorDriver:
                     "job": job,
                     "next_poll": time.monotonic() + EMOTE_FIRST_POLL_S,
                     "next_start": time.monotonic(),
+                    "pending_free": "",
+                    "pending_out": None,
+                    "pending_seen": 0.0,
                 })
         if self.emotes:
             # La orden de gesto tarda en reflejarse en el EmoteManager del actor recien creado:
@@ -605,76 +646,239 @@ class _ActorDriver:
             # (partida real 03:16: inc1 seq 0-1).
             time.sleep(EMOTE_SETTLE_S)
 
-    def maintain(self, allow_new):
-        now = time.monotonic()
-        for st in self.emotes:
-            pending_free = ""
-            if st["job"]:
+    @staticmethod
+    def _fits(deadline):
+        """True si una op de puente cabe completa antes del siguiente checkpoint."""
+        # Tolerancia 1e-9: el reloj es de coma flotante y un presupuesto exacto (p.ej. 0,6 tras leer)
+        # no debe bloquear una op por un ulp.
+        return deadline is None or (deadline - time.monotonic()) >= MAINT_OP_GUARD_S - 1e-9
+
+    def _queue_free(self, job):
+        # Dedup: un job ya en la cola o retenido como pending_free de un actor no entra dos veces.
+        if not job or job in self._frees:
+            return
+        if any((st.get("pending_free") or "") == job for st in self.emotes):
+            return
+        self._frees.append(job)
+
+    def _flush_frees(self, deadline=None):
+        """Emite los job_free diferidos que quepan. Saca el job de la cola ANTES de emitirlo (exactamente
+        una vez, tambien si _free_job lanza). Un fallo en un free no pierde los siguientes: se sigue
+        vaciando la cola y se relanza la primera excepcion al final."""
+        first_exc = None
+        while self._frees and self._fits(deadline):
+            job = self._frees.pop(0)
+            try:
+                _free_job(self.ctx, job)
+            except Exception as exc:  # noqa: BLE001 - se relanza la primera tras vaciar
+                if first_exc is None:
+                    first_exc = exc
+        if first_exc is not None:
+            raise first_exc
+
+    def _release_pending_free(self, st):
+        """Tras el act_emote_run del siguiente de este actor, su free retenido pasa a la cola."""
+        job = st.get("pending_free") or ""
+        if job:
+            st["pending_free"] = ""
+            self._queue_free(job)
+
+    def _close_terminal(self, st, out, now, allow_new, seen_at=None):
+        """Record de un terminal ya leido (p0 en ``out``) y destino de su job_free.
+
+        Regla #12: en un terminal limpio con siguiente (allow_new) el free se retiene por actor en
+        ``st["pending_free"]`` hasta despues del act_emote_run del siguiente de ESE actor; ninguna otra
+        iteracion ni _flush_frees puede emitirlo antes. En las rutas sin siguiente (unclean wait,
+        timeout/lost lo gestiona el llamador, allow_new False, finish) el free va directo a la cola.
+        ``seen_at`` es el instante en que se vio el terminal (conservado en ``pending_seen`` al
+        guardar ``pending_out``): el reinicio limpio cuenta desde ahi, no desde la reanudacion;
+        el sucio cuenta EMOTE_UNCLEAN_WAIT_S completo desde ahora (reloj fresco tras las ops).
+        """
+        if seen_at is None:
+            seen_at = now
+        old = st["job"]
+        cyc = _record_emote_cycle(self.ctx, old, out, st["actor_id"]) or {}
+        st["pending_out"] = None
+        st["pending_seen"] = 0.0
+        st["job"] = ""
+        if cyc.get("cancel_req_tick_ms") and not cyc.get("cancel_clean_b"):
+            # terminal sin limpieza: el clap viejo puede seguir vivo; no se pide otro encima (job sin
+            # start de 5 s) y el free no espera a un siguiente que aun no se va a pedir.
+            st["next_start"] = time.monotonic() + EMOTE_UNCLEAN_WAIT_S
+            self._queue_free(old)
+        else:
+            st["next_start"] = seen_at + EMOTE_RESTART_DELAY_S
+            if allow_new:
+                st["pending_free"] = old
+            else:
+                self._queue_free(old)
+        return cyc
+
+    def maintain(self, allow_new, deadline=None):
+        """Un pase de mantenimiento de gestos con presupuesto POR OPERACION.
+
+        ``deadline`` es el instante del siguiente checkpoint (None = sin guarda, p.ej. en pruebas; el
+        sondeo de ventana lo protege WINDOW_POLL_GUARD_S al inicio del pase, no esta guarda). Antes de
+        cada op de puente se comprueba que quepa; si no, se corta el pase entero y lo que falte queda
+        para el siguiente pase. El estado por actor no se pierde: un read p0 cuyo record no cabe se
+        guarda en ``st["pending_out"]`` y se reanuda en el record sin re-leer p0, y el free retenido
+        por regla #12 vive en ``st["pending_free"]``. Los frees de la cola se emiten solo al final del
+        pase (_flush_frees fuera del bucle por actor), para no robar presupuesto a read/record/start
+        de otro actor.
+        """
+        ordered = self.emotes
+        if ordered:
+            now0 = time.monotonic()
+            # R7 (Neon6 §2): antes de la rotacion _rr, (a) starts pendientes (record ya
+            # hecho, next_start vencido) por next_start y (b) pending_out por pending_seen.
+            starts = sorted((st for st in ordered
+                             if not st.get("job") and allow_new
+                             and now0 >= (st.get("next_start") or 0.0)),
+                            key=lambda st: st.get("next_start") or 0.0)
+            start_ids = {id(st) for st in starts}
+            pending = sorted((st for st in ordered if id(st) not in start_ids
+                              and st.get("pending_out") is not None),
+                             key=lambda st: st.get("pending_seen") or 0.0)
+            start_idx = self._rr % len(ordered)
+            self._rr = start_idx + 1
+            rotated = ordered[start_idx:] + ordered[:start_idx]
+            done_ids = start_ids | {id(st) for st in pending}
+            ordered = starts + pending + [st for st in rotated if id(st) not in done_ids]
+        for st in ordered:
+            if not self._fits(deadline):
+                break
+            if st.get("pending_free") and not allow_new:
+                # Ruta sin siguiente: el free retenido ya no espera a un start.
+                self._release_pending_free(st)
+            now = time.monotonic()
+            if st.get("pending_out") is not None:
+                # Reanudar en el record sin re-leer p0 (el read ya se pago en un pase anterior).
+                out = st["pending_out"]
+                pages = 1
+                if out.status == "done":
+                    pages = int((out.payload.get("num", {}) or {}).get("pages_n", 1) or 1)
+                if pages > 1 and not self._fits(deadline):
+                    break
+                seen_at = st.get("pending_seen") or now
+                self._close_terminal(st, out, now, allow_new, seen_at=seen_at)
+            elif st["job"]:
                 if now >= st["next_poll"]:
+                    if not self._fits(deadline):
+                        break
                     out = _read_job(self.ctx, st["job"])
-                    st["next_poll"] = now + ACTOR_EMOTE_POLL_S
+                    st["next_poll"] = time.monotonic() + ACTOR_EMOTE_POLL_S
                     state = _job_state(out)
                     if out.status in ("timeout", "lost"):
-                        _free_job(self.ctx, st["job"])
+                        self._queue_free(st["job"])
                         st["job"] = ""
+                        st["pending_out"] = None
+                        st["pending_seen"] = 0.0
                         st["next_start"] = now + 0.1
                     elif state in TERMINAL_STATES:
-                        cyc = _record_emote_cycle(self.ctx, st["job"], out, st["actor_id"]) or {}
-                        # #12: el job_free va DESPUES de pedir el gesto siguiente (cada operacion de puente son ~0.3 s de hueco
-                        # sin clap; partida #11: huecos de 1.0-1.9 s entre fin de un clap y el siguiente, fuera de la zona de ciclo).
-                        pending_free = st["job"]
-                        st["job"] = ""
-                        st["next_start"] = now + EMOTE_RESTART_DELAY_S
-                        if cyc.get("cancel_req_tick_ms") and not cyc.get("cancel_clean_b"):
-                            # terminal sin limpieza: el clap viejo puede seguir vivo; no se pide otro encima (job sin start de 5 s)
-                            st["next_start"] = now + EMOTE_UNCLEAN_WAIT_S
+                        # _record_emote_cycle solo emite op de puente si hay mas de una pagina (lee la ultima).
+                        pages = 1
+                        if out.status == "done":
+                            pages = int((out.payload.get("num", {}) or {}).get("pages_n", 1) or 1)
+                        if pages > 1 and not self._fits(deadline):
+                            # No tirar el read p0: se reanuda en el record en el siguiente pase.
+                            # Se conserva tambien el instante en que se vio el terminal.
+                            st["pending_out"] = out
+                            st["pending_seen"] = now
+                            break
+                        self._close_terminal(st, out, now, allow_new)
             if not st["job"] and allow_new and time.monotonic() >= st["next_start"]:
+                if not self._fits(deadline):
+                    break
                 out = _start_emote(self.ctx, st["actor_id"])
                 job = str(out.payload.get("str", {}).get("job") or "") if out.status == "done" else ""
                 if job:
                     st["job"] = job
                     st["next_poll"] = time.monotonic() + EMOTE_FIRST_POLL_S
+                    # #12: solo ahora, tras pedir el siguiente de ESTE actor, su free viejo es emitible.
+                    self._release_pending_free(st)
                 else:
                     st["next_start"] = time.monotonic() + 0.1
-            if pending_free:
-                _free_job(self.ctx, pending_free)
+        self._flush_frees(deadline)
 
     def finish(self):
+        """Cierre robusto: un fallo en una op no deja sin liberar los demas jobs.
+
+        Cada id se limpia de su estado ANTES de su _free_job (nunca doble free, tambien
+        si _free_job lanza), se intenta el free de cada job aunque su read/stop falle,
+        se sigue con el resto y se relanza la primera excepcion al final.
+        """
+        errors = []
+
+        def _try(fn, *args):
+            try:
+                return fn(*args)
+            except Exception as exc:  # noqa: BLE001 - se relanza la primera al final
+                errors.append(exc)
+                return None
+
         for r in self.roams:
             job = r.get("job") or ""
             if job:
                 # lectura posterior a la ventana (aun running): es la que
                 # acredita la cobertura del trabajo ROAM; despues se para y
                 # se libera, ya terminal, para que job_free sea aceptado.
-                _read_job(self.ctx, job)
-                _stop_job(self.ctx, job)
-                _free_job(self.ctx, job)
                 r["job"] = ""
+                _try(_read_job, self.ctx, job)
+                _try(_stop_job, self.ctx, job)
+                _try(_free_job, self.ctx, job)
         for st in self.emotes:
             job = st.get("job") or ""
+            if job and st.get("pending_out") is not None:
+                # Record pendiente ya leido (p0): se registra sin re-leer y se libera (ruta finish,
+                # sin siguiente: el free directo es la excepcion de regla #12).
+                out = st["pending_out"]
+                st["pending_out"] = None
+                st["pending_seen"] = 0.0
+                st["job"] = ""
+                _try(_record_emote_cycle, self.ctx, job, out, st["actor_id"])
+                _try(_free_job, self.ctx, job)
+                job = ""
             if job:
-                deadline = time.monotonic() + 5.0
+                st["job"] = ""
                 out = None
-                while time.monotonic() < deadline:
-                    out = _read_job(self.ctx, job)
-                    if _job_state(out) in TERMINAL_STATES or out.status in ("timeout", "lost"):
-                        break
-                    time.sleep(0.1)
-                if _job_state(out) not in TERMINAL_STATES and out.status not in ("timeout", "lost"):
-                    # Ventana ya cerrada y el gesto aun vivo (le quedan hasta 15 s): se para como el ROAM, para que
-                    # job_free sea aceptado y el trabajo cuente como liberado observado (partida #7: job_free busy
-                    # dejaba sin cubrir el ultimo checkpoint del escalon).
-                    _stop_job(self.ctx, job)
+                try:
                     deadline = time.monotonic() + 5.0
                     while time.monotonic() < deadline:
                         out = _read_job(self.ctx, job)
                         if _job_state(out) in TERMINAL_STATES or out.status in ("timeout", "lost"):
                             break
                         time.sleep(0.1)
-                if _job_state(out) in TERMINAL_STATES:
-                    _record_emote_cycle(self.ctx, job, out, st["actor_id"])
-                _free_job(self.ctx, job)
-                st["job"] = ""
+                    if _job_state(out) not in TERMINAL_STATES and out.status not in ("timeout", "lost"):
+                        # Ventana ya cerrada y el gesto aun vivo (le quedan hasta 15 s): se para como el ROAM, para que
+                        # job_free sea aceptado y el trabajo cuente como liberado observado (partida #7: job_free busy
+                        # dejaba sin cubrir el ultimo checkpoint del escalon).
+                        _stop_job(self.ctx, job)
+                        deadline = time.monotonic() + 5.0
+                        while time.monotonic() < deadline:
+                            out = _read_job(self.ctx, job)
+                            if _job_state(out) in TERMINAL_STATES or out.status in ("timeout", "lost"):
+                                break
+                            time.sleep(0.1)
+                    if _job_state(out) in TERMINAL_STATES:
+                        _record_emote_cycle(self.ctx, job, out, st["actor_id"])
+                except Exception as exc:  # noqa: BLE001 - el free se intenta igualmente abajo
+                    errors.append(exc)
+                _try(_free_job, self.ctx, job)
+        # Los frees retenidos por regla #12 pasan a la cola (finish es ruta sin siguiente) y los
+        # frees diferidos de la cola se vacian antes de terminar (ni fuga ni doble free).
+        for st in self.emotes:
+            try:
+                self._release_pending_free(st)
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+            st["pending_out"] = None
+            st["pending_seen"] = 0.0
+        try:
+            self._flush_frees(None)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+        if errors:
+            raise errors[0]
         # Los actores del banco NO se borran aqui: el apply del siguiente escalon (o el cleanup
         # de N6) los elimina por el registro de la sonda. Si se borraran, N6 se quedaria sin
         # actor donde inyectar el Rag de la prenda (preserved_ancestors_n=1).
@@ -686,152 +890,197 @@ def _run_window(ctx, fixture, step_id, *, fault=None, expected_sig=None,
     steps = _steps(fixture)
     actors_n = int(steps[step_id]["actors_n"]) if step_id in steps else 0
     driver = _ActorDriver(ctx, step_id, actors_n)
-    driver.start()
-    start = f03_common.issue_one(
-        ctx,
-        "server",
-        "perf_window_start",
-        _window_args(fixture, step_id, expected_sig=expected_sig, warmup_ms=warmup_ms,
-                     duration_ms=duration_ms, sample_step_ms=sample_step_ms),
-        qa_fault=fault,
-    )
-    ctx.record_scenario({"check": "window_start", "op_id": start.op_id, "reason": start.reason,
-                         "status": start.status, "step_id": step_id})
-    if start.status != "done":
-        driver.finish()
-        if not single:
-            _write_technical(ctx, f"window_start_{start.status}_{start.reason}", step_id)
-        return {"start": start, "job": "", "rows": [], "terminal": None, "fatal": not single}
+    try:
+        driver.start()
+        start = f03_common.issue_one(
+            ctx,
+            "server",
+            "perf_window_start",
+            _window_args(fixture, step_id, expected_sig=expected_sig, warmup_ms=warmup_ms,
+                         duration_ms=duration_ms, sample_step_ms=sample_step_ms),
+            qa_fault=fault,
+        )
+        ctx.record_scenario({"check": "window_start", "op_id": start.op_id, "reason": start.reason,
+                             "status": start.status, "step_id": step_id})
+        if start.status != "done":
+            if not single:
+                _write_technical(ctx, f"window_start_{start.status}_{start.reason}", step_id)
+            return {"start": start, "job": "", "rows": [], "terminal": None, "fatal": not single}
 
-    job = str(start.payload.get("str", {}).get("job") or "")
-    poll_path = ctx.samples_dir / f"step_{step_id}_polls.jsonl"
-    t0 = time.monotonic()
-    deadline = t0 + WINDOW_DEADLINE_MS / 1000.0
-    poll_period_s = POLL_EVERY_MS / 1000.0
-    next_poll = t0
-    cp_times = []
-    if snapshots:
-        cp_times = [t0 + float(warmup_ms) / 1000.0 + cp * SNAP_EVERY_MS / 1000.0 for cp in range(CP_COUNT)]
-        cp_times = _final_cp_lead(cp_times)
-    cp_idx = 0
-    last_snap_start = None
-    terminal = None
-    fatal = False
-    deadline_stop = False
+        job = str(start.payload.get("str", {}).get("job") or "")
+        poll_path = ctx.samples_dir / f"step_{step_id}_polls.jsonl"
+        t0 = time.monotonic()
+        deadline = t0 + WINDOW_DEADLINE_MS / 1000.0
+        poll_period_s = POLL_EVERY_MS / 1000.0
+        next_poll = t0
+        cp_times = []
+        if snapshots:
+            cp_times = [t0 + float(warmup_ms) / 1000.0 + cp * SNAP_EVERY_MS / 1000.0 for cp in range(CP_COUNT)]
+            cp_times = _final_cp_lead(cp_times)
+        cp_idx = 0
+        last_snap_start = None
+        terminal = None
+        fatal = False
+        deadline_stop = False
 
-    def _poll_if_due(force=False):
-        nonlocal next_poll, terminal, fatal
-        now = time.monotonic()
-        if not force and now < next_poll:
-            return None
-        probe = _poll_job(ctx, job, step_id, poll_path)
-        next_poll = now + poll_period_s
-        if probe.status in ("timeout", "lost", "error"):
-            _write_technical(ctx, f"job_read_{probe.status}_{probe.reason}", step_id)
-            fatal = True
+        last_poll_issue = t0
+
+        def _poll_if_due(force=False):
+            nonlocal next_poll, terminal, fatal, last_poll_issue
+            now = time.monotonic()
+            if not force and now < next_poll:
+                return None
+            last_poll_issue = now
+            probe = _poll_job(ctx, job, step_id, poll_path)
+            next_poll = time.monotonic() + poll_period_s
+            if probe.status in ("timeout", "lost", "error"):
+                _write_technical(ctx, f"job_read_{probe.status}_{probe.reason}", step_id)
+                fatal = True
+                return probe
+            if probe.status == "done" and probe.payload.get("str", {}).get("state") in TERMINAL_STATES:
+                terminal = probe
             return probe
-        if probe.status == "done" and probe.payload.get("str", {}).get("state") in TERMINAL_STATES:
-            terminal = probe
-        return probe
 
-    def _maintain_ok():
-        return (next_poll - time.monotonic()) > WINDOW_POLL_GUARD_S
+        def _maintain_ok():
+            return (next_poll - time.monotonic()) > WINDOW_POLL_GUARD_S
 
-    def _maintain_ok_main():
-        # bucle principal (no dentro de un snapshot): ademas del guard del poll, respeta el checkpoint proximo
-        if not _maintain_ok():
-            return False
-        if cp_idx < len(cp_times) and (cp_times[cp_idx] - time.monotonic()) < SNAP_PRE_GUARD_S:
-            return False
-        return True
+        def _maintain_ok_main():
+            # bucle principal (no dentro de un snapshot): ademas del guard del poll, exige que al menos una op
+            # de puente quepa antes del siguiente checkpoint.
+            if not _maintain_ok():
+                return False
+            if cp_idx < len(cp_times) and (cp_times[cp_idx] - time.monotonic()) < MAINT_OP_GUARD_S:
+                return False
+            return True
 
-    def _allow_new():
-        return terminal is None or str(terminal.payload.get("str", {}).get("state") or "") == "done"
+        def _maintenance_deadline(snap_pages_reserved=0):
+            """Minimo entre el siguiente checkpoint y el limite PRF-03 del sondeo.
 
-    def _maintain_only():
-        # El snapshot final no lee el job de la ventana (cerraria la ventana), pero la cadena de gestos
-        # sigue: los snapshots duraban ~1-2 s sin mantenimiento y dejaban filas sin callback 1101.
-        if _maintain_ok():
-            driver.maintain(allow_new=_allow_new())
+            Se saltan los checkpoints ya vencidos (p.ej. el en curso dentro de un snapshot o el
+            de la rama SNAP_MIN_GAP_S). Ronda 8: el sondeo entra como LIMITE
+            (last_poll_issue + WINDOW_POLL_MAX_GAP_S - LOOP_TICK_S), no como su
+            programacion next_poll: un pase puede seguir tras next_poll, pero
+            ninguna op puede empujar la siguiente emision por encima de PRF-03.
+            Sin checkpoint futuro, manda solo el limite del sondeo.
+            Ronda 9 (Neon7 §2): se descuentan ademas las paginas de snapshot
+            que inevitablemente corren antes del siguiente sondeo
+            (snap_pages_reserved * SNAP_PAGE_RESERVE_S): en poll_cb de un
+            checkpoint no final, una pagina (si quedan); en _maintain_only
+            del checkpoint final, todas las que queden (no sondea entre
+            paginas). Sin paginas inevitables, reserva 0 (bucle principal).
+            """
+            now = time.monotonic()
+            poll_deadline = (last_poll_issue + WINDOW_POLL_MAX_GAP_S - LOOP_TICK_S
+                             - snap_pages_reserved * SNAP_PAGE_RESERVE_S)
+            for cp in cp_times[cp_idx:]:
+                if cp > now:
+                    return min(cp, poll_deadline)
+            return poll_deadline
 
-    def _poll_and_maintain():
-        _poll_if_due()
-        if _maintain_ok():
-            driver.maintain(allow_new=_allow_new())
+        def _allow_new():
+            return terminal is None or str(terminal.payload.get("str", {}).get("state") or "") == "done"
 
-    while True:
-        now = time.monotonic()
-        _poll_if_due()
-        if fatal:
-            break
-        if terminal is not None:
-            tstate = str(terminal.payload.get("str", {}).get("state") or "")
-            if tstate != "done" or cp_idx >= len(cp_times) or not snapshots:
-                break
-        if now > deadline:
-            _stop_job(ctx, job)
-            stop_deadline = now + 6.0
-            while time.monotonic() < stop_deadline:
-                probe = _poll_job(ctx, job, step_id, poll_path)
-                if probe.status == "done" and probe.payload.get("str", {}).get("state") in TERMINAL_STATES:
-                    terminal = probe
+        def _maintain_only(snap_pages_remaining=0):
+            # El snapshot final no lee el job de la ventana (cerraria la ventana), pero la cadena de gestos
+            # sigue: los snapshots duraban ~1-2 s sin mantenimiento y dejaban filas sin callback 1101.
+            # Ronda 9: sin sondeo entre paginas, todas las paginas restantes
+            # corren antes del siguiente sondeo: se reservan enteras.
+            if _maintain_ok():
+                driver.maintain(allow_new=_allow_new(),
+                                deadline=_maintenance_deadline(snap_pages_remaining))
+
+        def _poll_and_maintain(snap_pages_remaining=0):
+            _poll_if_due(force=not _maintain_ok())
+            if fatal:
+                return
+            if _maintain_ok():
+                # Ronda 9: si quedan paginas, una pagina corre antes del
+                # siguiente poll_cb (y su sondeo): se reserva una; si no
+                # quedan, el siguiente sondeo es el del bucle principal.
+                driver.maintain(allow_new=_allow_new(),
+                                deadline=_maintenance_deadline(
+                                    1 if snap_pages_remaining > 0 else 0))
+
+        try:
+            while True:
+                now = time.monotonic()
+                _poll_if_due()
+                now = time.monotonic()
+                if fatal:
                     break
-                time.sleep(0.05)
-            _write_technical(ctx, "wall_deadline_stop", step_id)
-            fatal = True
-            deadline_stop = True
-            break
+                if terminal is not None:
+                    tstate = str(terminal.payload.get("str", {}).get("state") or "")
+                    if tstate != "done" or cp_idx >= len(cp_times) or not snapshots:
+                        break
+                if now > deadline:
+                    _stop_job(ctx, job)
+                    stop_deadline = now + 6.0
+                    while time.monotonic() < stop_deadline:
+                        probe = _poll_job(ctx, job, step_id, poll_path)
+                        if probe.status == "done" and probe.payload.get("str", {}).get("state") in TERMINAL_STATES:
+                            terminal = probe
+                            break
+                        time.sleep(0.05)
+                    _write_technical(ctx, "wall_deadline_stop", step_id)
+                    fatal = True
+                    deadline_stop = True
+                    break
 
-        if cp_idx < len(cp_times) and now >= cp_times[cp_idx]:
-            if last_snap_start is not None and now < last_snap_start + SNAP_MIN_GAP_S:
-                if _maintain_ok():
-                    driver.maintain(allow_new=_allow_new())
+                if cp_idx < len(cp_times) and now >= cp_times[cp_idx]:
+                    if last_snap_start is not None and now < last_snap_start + SNAP_MIN_GAP_S:
+                        if _maintain_ok():
+                            driver.maintain(allow_new=_allow_new(), deadline=_maintenance_deadline())
+                        time.sleep(0.03)
+                        continue
+                    last_snap_start = now
+                    if cp_idx == len(cp_times) - 1:
+                        _snap_cb = _maintain_only
+                    else:
+                        _snap_cb = _poll_and_maintain
+                    _snap_all(ctx, step_id, poll_cb=_snap_cb)
+                    cp_idx += 1
+                    continue
+
+                if _maintain_ok_main():
+                    driver.maintain(allow_new=_allow_new(), deadline=_maintenance_deadline())
                 time.sleep(0.03)
-                continue
-            last_snap_start = now
-            if cp_idx == len(cp_times) - 1:
-                _snap_cb = _maintain_only
-            else:
-                _snap_cb = _poll_and_maintain
-            _snap_all(ctx, step_id, poll_cb=_snap_cb)
-            cp_idx += 1
-            continue
+        finally:
+            # Se liberan los jobs de gesto (y se vacia la cola de frees diferidos) pase lo que pase: fatal,
+            # wall_deadline_stop, ventana cerrada o una excepcion de puente dentro del bucle. Sin este finally
+            # una excepcion saltaba el finish de despues del bucle y dejaba jobs de gesto/ROAM sin liberar.
+            driver.finish()
+        rows = []
+        rows_total = 0
+        paged = {}
+        if terminal is not None:
+            state = terminal.payload.get("str", {}).get("state", "")
+            paged = _drain_job(ctx, job, step_id, poll_path)
+            rows = paged.get("rows") or []
+            rows_total = int(paged.get("num", {}).get("rows_total_n", len(rows)) or len(rows))
+            if state != "done":
+                _write_technical(ctx, f"job_{state}_{terminal.reason}", step_id)
+                fatal = True
+            elif rows_total < EXPECTED_ROWS or len(rows) < EXPECTED_ROWS:
+                _write_technical(ctx, "insufficient_samples", step_id,
+                                 f"rows_total_n={rows_total}, rows={len(rows)}")
+                fatal = True
+        else:
+            if not fatal:
+                _write_technical(ctx, "job_no_terminal", step_id)
+                fatal = True
 
-        if _maintain_ok_main():
-            driver.maintain(allow_new=_allow_new())
-        time.sleep(0.03)
-
-    driver.finish()
-    rows = []
-    rows_total = 0
-    paged = {}
-    if terminal is not None:
-        state = terminal.payload.get("str", {}).get("state", "")
-        paged = _drain_job(ctx, job, step_id, poll_path)
-        rows = paged.get("rows") or []
-        rows_total = int(paged.get("num", {}).get("rows_total_n", len(rows)) or len(rows))
-        if state != "done":
-            _write_technical(ctx, f"job_{state}_{terminal.reason}", step_id)
-            fatal = True
-        elif rows_total < EXPECTED_ROWS or len(rows) < EXPECTED_ROWS:
-            _write_technical(ctx, "insufficient_samples", step_id,
-                             f"rows_total_n={rows_total}, rows={len(rows)}")
-            fatal = True
-    else:
-        if not fatal:
-            _write_technical(ctx, "job_no_terminal", step_id)
-            fatal = True
-
-    if job:
-        _free_job(ctx, job)
-    return {
-        "start": start,
-        "job": job,
-        "rows": rows,
-        "terminal": terminal,
-        "fatal": fatal and not single,
-        "deadline_stop": deadline_stop,
-    }
+        if job:
+            _free_job(ctx, job)
+        return {
+            "start": start,
+            "job": job,
+            "rows": rows,
+            "terminal": terminal,
+            "fatal": fatal and not single,
+            "deadline_stop": deadline_stop,
+        }
+    finally:
+        driver.finish()
 
 
 def _cleanup(ctx, fixture, *, fault=None):
