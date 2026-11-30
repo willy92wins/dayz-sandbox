@@ -1,0 +1,69 @@
+....FFFF.......................................................................
+======================================================================
+FAIL: test_e2e_fake_ext_map_calibrate_rejects_req_x_and_handles_verbs (tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_e2e_fake_ext_map_calibrate_rejects_req_x_and_handles_verbs)
+Verifica en fake_ext_map.py el verbo map_feature_locate en calibrate y el rechazo bad_args si incluye req_x_m (N18).
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "C:\tmp\dsbx-sp-s-mapa-oraculo\DayZSandbox_dev\qa\tests\test_s_mapa_offline.py", line 4753, in test_e2e_fake_ext_map_calibrate_rejects_req_x_and_handles_verbs
+    self.assertEqual(bucket_bad[0]["reason"], "bad_args")
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 'unknown_verb' != 'bad_args'
+- unknown_verb
++ bad_args
+
+
+======================================================================
+FAIL: test_e2e_lease_expired_blocks_effects_and_allows_cleanup_e1 (tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_e2e_lease_expired_blocks_effects_and_allows_cleanup_e1)
+Sol 4 / E1 sobre la extension real: lease caducado -> error/lease_expired.
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "C:\tmp\dsbx-sp-s-mapa-oraculo\DayZSandbox_dev\qa\tests\test_s_mapa_offline.py", line 3638, in test_e2e_lease_expired_blocks_effects_and_allows_cleanup_e1
+    self.assertEqual(bucket[0]["status"], "done", bucket[0])
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 'rejected' != 'done'
+- rejected
++ done
+ : {'done_ms': 1000.0, 'dup': False, 'frame_done': 0, 'frame_recv': 0, 'op_id': 'e1-real-ok', 'read': {'fog': 0.0, 'frame': 0, 'has': [], 'pos': [0, 0, 0], 'rpc_log': [], 'tick_s': 0.0, 'y': 0.0, 'ypr': [0, 0, 0], 'sk': [], 'sv': [], 'nk': [], 'nv': [], 'ncol': [], 'ncell': [], 'scol': [], 'scell': [], 'rows': 0}, 'reason': 'unknown_verb', 'recv_ms': 1000.0, 'status': 'rejected'}
+
+======================================================================
+FAIL: test_e2e_m1_gate_spike_s_mapa_offline_full_and_evaluate_only (tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_e2e_m1_gate_spike_s_mapa_offline_full_and_evaluate_only)
+Ejecuta la corrida completa offline de S-mapa y su reevaluacion (--evaluate-only).
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "C:\tmp\dsbx-sp-s-mapa-oraculo\DayZSandbox_dev\qa\tests\test_s_mapa_offline.py", line 4696, in test_e2e_m1_gate_spike_s_mapa_offline_full_and_evaluate_only
+    self.assertEqual(rc, 0, "m1_gate.py spike S-mapa offline debe devolver 0 PASA")
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 2 != 0 : m1_gate.py spike S-mapa offline debe devolver 0 PASA
+
+======================================================================
+FAIL: test_e2e_probe_map_c_single_create_object_ex_and_implemented (tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_e2e_probe_map_c_single_create_object_ex_and_implemented)
+Verifica que DSBX_QA_X_Map.c implementa los verbos y contiene una unica llamada a CreateObjectEx(.
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "C:\tmp\dsbx-sp-s-mapa-oraculo\DayZSandbox_dev\qa\tests\test_s_mapa_offline.py", line 4786, in test_e2e_probe_map_c_single_create_object_ex_and_implemented
+    self.assertEqual(problems, [], f"DSBX_QA_X_Map.c: {problems}")
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: Lists differ: ['missing_code_token:"map_world_read"', 'm[395 chars]t:0'] != []
+
+First list contains 12 additional elements.
+First extra element 0:
+'missing_code_token:"map_world_read"'
+
++ []
+- ['missing_code_token:"map_world_read"',
+-  'missing_code_token:"map_feature_locate"',
+-  'missing_code_token:"map_place_ground"',
+-  'missing_code_token:SpawnTrackedObject',
+-  'missing_code_token:ObjectDelete',
+-  'missing_code_token:SurfaceY',
+-  'missing_code_token:SurfaceRoadY',
+-  'missing_code_token:SurfaceIsSea',
+-  'missing_code_token:SurfaceGetSeaLevel',
+-  'missing_code_token:RaycastRVProxy',
+-  'missing_code_token:RayCastBullet',
+-  'create_object_ex_count:0'] : DSBX_QA_X_Map.c: ['missing_code_token:"map_world_read"', 'missing_code_token:"map_feature_locate"', 'missing_code_token:"map_place_ground"', 'missing_code_token:SpawnTrackedObject', 'missing_code_token:ObjectDelete', 'missing_code_token:SurfaceY', 'missing_code_token:SurfaceRoadY', 'missing_code_token:SurfaceIsSea', 'missing_code_token:SurfaceGetSeaLevel', 'missing_code_token:RaycastRVProxy', 'missing_code_token:RayCastBullet', 'create_object_ex_count:0']
+
+----------------------------------------------------------------------
+Ran 79 tests in 452.873s
+
+FAILED (failures=4)

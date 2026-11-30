@@ -1,0 +1,1 @@
+Ronda 14 del oraculo de S-mapa. Lee y ejecuta el encargo de C:/tmp/dsbx-sp-s-mapa-oraculo/_encargo/r14/ENCARGO_r14_grok.md. Es tu unica instruccion. Rutas desde la raiz de este directorio, nunca ../ en bash. No hagas commits, no borres, no uses python -c ni heredoc.

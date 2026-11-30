@@ -1,0 +1,85 @@
+{
+  "argv": [
+    "spike",
+    "S-mapa",
+    "--both",
+    "--build",
+    "diag",
+    "--part",
+    "run",
+    "--oracle-commit",
+    "e5af606dc6322a02662d09d626f804f5339c647e",
+    "--pbo",
+    "C:\\dsbx-m1\\smapa_diag_e5af606\\paquete\\mods\\@DayZSandbox_QA\\Addons\\DayZSandbox_QA.pbo",
+    "--evidence",
+    "C:\\dsbx-m1\\resultados\\smapa_scam_partida_e5af606_20261130T023648Z\\evidence_smapa",
+    "--server-profile",
+    "C:\\dsbx-m1\\smapa_diag_e5af606\\paquete\\run_20261130T023648Z\\profiles\\server",
+    "--client-profile",
+    "C:\\dsbx-m1\\smapa_diag_e5af606\\paquete\\run_20261130T023648Z\\profiles\\client",
+    "--peer-timeout",
+    "600"
+  ],
+  "both": false,
+  "build": "diag",
+  "ended_utc": "2026-11-30T02:40:04Z",
+  "execution_identity": {
+    "fake_peer_pids": {
+      "client": null,
+      "server": null
+    },
+    "key_sha256": {
+      "client": "4bdbd071c5e7074f",
+      "server": "31df146a461096b9"
+    },
+    "peer_insts": {
+      "client": [],
+      "server": [
+        "9ec2c3405ecc49f1b1478351a72196fc"
+      ]
+    },
+    "port": 51220
+  },
+  "faults": [],
+  "harness": {
+    "git_dirty": false,
+    "git_head": "e5af606dc6322a02662d09d626f804f5339c647e",
+    "platform": "Windows-10-10.0.19045-SP0",
+    "python": "3.14.7"
+  },
+  "id": "S-mapa",
+  "identity": {
+    "build": "diag",
+    "git_dirty": false,
+    "git_head": "e5af606dc6322a02662d09d626f804f5339c647e",
+    "oracle_commit": "e5af606dc6322a02662d09d626f804f5339c647e",
+    "params": {
+      "hold_ms": 2000,
+      "lease_ms": 3000,
+      "probe_budget_log_poll_ms": 10,
+      "probe_budget_retry_ms": 1000,
+      "retry_ms": 2000,
+      "seed": 20261026,
+      "ttl_ms": 5000,
+      "wire_cap": 3500
+    },
+    "pbo_sha256": "adfc1435d71ee52a9dced524ad8f6020f0f4b635085458e376f4a036eab297da",
+    "peer_builds": {
+      "server": "diag"
+    },
+    "probe_stamp": "88d63c963d68af46",
+    "product_pbo_sha256": null
+  },
+  "kind": "spike",
+  "params": {
+    "hold_ms": 2000,
+    "lease_ms": 3000,
+    "port": 51220,
+    "retry_ms": 2000,
+    "run_id": "9b0a2c13",
+    "seed": 20261026,
+    "ttl_ms": 5000
+  },
+  "schema": "dsbx-qa-manifest/1",
+  "started_utc": "2026-11-30T02:39:48Z"
+}

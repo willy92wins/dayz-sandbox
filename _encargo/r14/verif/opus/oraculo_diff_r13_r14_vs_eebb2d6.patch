@@ -1,0 +1,465 @@
+﻿diff --git a/DayZSandbox_dev/qa/s_mapa_eval.py b/DayZSandbox_dev/qa/s_mapa_eval.py
+index 10dfec8..dc8bd34 100644
+--- a/DayZSandbox_dev/qa/s_mapa_eval.py
++++ b/DayZSandbox_dev/qa/s_mapa_eval.py
+@@ -120,6 +120,20 @@ SURFACE_IDS = ("P_GROUND", "P_OUT", "P_BRIDGE", "P_ROOF")
+ # z = 15360,0 - 3,75*v sobre un mundo de 15360,0 m.
+ GRID_STEP_M = 3.75
+ WORLD_SIZE_M = 15360.0
++# Marea observada por el motor (``SurfaceGetSeaLevel()``): el brief (adenda del
++# 24-nov) mide ``SurfaceGetSeaLevelMin()`` = 0,5 y ``SurfaceGetSeaLevelMax()`` =
++# 1,0.  Fuera de ese rango la lectura no es la marea del mundo.
++TIDE_MIN_M = 0.5
++TIDE_MAX_M = 1.0
++# Variacion maxima entre dos lecturas consecutivas de la misma parte.  En la
++# partida del 28-nov (r13) las 320 lecturas de ``map_world_read`` van de
++# 0,500004 a 0,999998 y el salto maximo entre ops consecutivas es 0,02515 m
++# (sinusoide de amplitud 0,25 m y periodo ~12,5 s).  0,05 m es casi el doble de
++# ese maximo entre ops ~0,2 s.  r14: el tope se normaliza por dt real
++# ``tick_ms`` (``g_Game.GetTime()``): max(0,05 m, 0,2 m/s * dt_s).  0,2 m/s
++# cubre la marea medida (~0,13 m/s = 0,25 m / (12,5/2) en el flanco).
++TIDE_MAX_STEP_M = 0.05
++TIDE_RATE_M_S = 0.2
+ # Clase contractual de la plantilla (§4.3, D5).  No basta con que la respuesta
+ # repita la clase pedida: el pedido y la observacion tienen que ser esta clase.
+ CONTRACT_CLASS = "Barrel_Green"
+@@ -175,17 +189,76 @@ def _same_num(val: object, ref: float, tol: float) -> bool:
+     return _is_finite_num(val) and abs(float(val) - float(ref)) <= tol
+ 
+ 
+-def _sea_tide_read_ok(val: object, level: float) -> bool:
+-    """La marea leida es un dato observado: con L=1,0 cae en [0,5; 1,0].
++def _sea_tide_read_ok(val: object, fixture_level: float) -> bool:
++    """La marea leida es un dato fisico plausible del motor.
+ 
+-    Con L=0,0 (certificacion de la r7) la lectura tiene que decir 0,0.
++    Acepta la marea observada en vez de exigir el nivel fijo de la fixture:
++    ``SurfaceGetSeaLevel()`` recorre [0,5; 1,0] (``SurfaceGetSeaLevelMin()`` y
++    ``Max()`` medidos, adenda del brief del 24-nov).  Se sigue admitiendo el 0,0
++    exacto cuando la fixture es la certificacion de la r7 (``fixture_level`` ==
++    0,0); no es una marea fisica, pero es el valor congelado de esa captura y el
++    brief lo mantiene mientras no lleguen los C2 y V3 nuevos.  Con la fixture a
++    1,0 el 0,0 no pasa.  NaN, infinito, negativos y el resto fuera de rango no
++    pasan.  La coherencia entre lecturas la juzga ``_sea_tide_sequence_ok``.
+     """
+     if not _is_finite_num(val):
+         return False
+     tide = float(val)
+-    if float(level) == 1.0:
+-        return 0.5 <= tide <= 1.0
+-    return abs(tide - 0.0) <= 1e-3
++    if TIDE_MIN_M <= tide <= TIDE_MAX_M:
++        return True
++    return float(fixture_level) == 0.0 and abs(tide) <= 1e-3
++
++
++def _tide_step_cap_m(dt_s: float) -> float:
++    """Tope de salto de marea para un intervalo ``dt_s`` (r14, C5).
++
++    ``max(TIDE_MAX_STEP_M, TIDE_RATE_M_S * dt_s)``.  Sin dt (None o no finito)
++    se usa solo el piso de 0,05 m.
++    """
++    if not math.isfinite(dt_s) or dt_s < 0.0:
++        return TIDE_MAX_STEP_M
++    return max(TIDE_MAX_STEP_M, TIDE_RATE_M_S * float(dt_s))
++
++
++def _sea_tide_sequence_ok(
++    readings: list[object],
++    fixture_level: float,
++    ticks_ms: list[object] | None = None,
++) -> bool:
++    """La marea de una parte es una sola trayectoria continua y plausible.
++
++    Cada lectura tiene que caer en el rango fisico (o ser el 0,0 heredado de la
++    certificacion de la r7).  El salto entre lecturas consecutivas no puede
++    superar ``_tide_step_cap_m(dt)``, con ``dt`` tomado de ``tick_ms`` de las
++    mismas ops (tiempo de motor ``g_Game.GetTime()``, el campo de tiempo real
++    que ya viaja en el payload de ``map_world_read``).  Sin ticks se aplica el
++    piso de 0,05 m (ops ~0,2 s).  Un salto por encima del tope no es la misma
++    marea y no puede sostener la geometria: INCONCLUSO, nunca FALLA.
++    """
++    if ticks_ms is not None and len(ticks_ms) != len(readings):
++        return False
++    prev: float | None = None
++    prev_tick: float | None = None
++    for i, val in enumerate(readings):
++        if not _sea_tide_read_ok(val, fixture_level):
++            return False
++        tide = float(val)
++        tick: float | None = None
++        if ticks_ms is not None:
++            tval = ticks_ms[i]
++            if not _is_finite_num(tval):
++                return False
++            tick = float(tval)
++        if prev is not None:
++            if tick is not None and prev_tick is not None:
++                cap = _tide_step_cap_m((tick - prev_tick) / 1000.0)
++            else:
++                cap = TIDE_MAX_STEP_M
++            if abs(tide - prev) > cap:
++                return False
++        prev = tide
++        prev_tick = tick
++    return True
+ 
+ 
+ def _sea_class_exact(y_m: float, sea_b: float, level: float) -> bool:
+@@ -1768,7 +1841,11 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
+     if cert_err is not None or reconstructed_certified is None:
+         return _inconclusive(cert_err or "unaccredited_fixture")
+ 
+-    # Enmienda del mar (24-nov): el nivel que clasifica es el de la fixture.
++    # Enmienda del mar (24-nov): el nivel que clasifica ``sea_b`` y reconstruye
++    # el rasgo certificado es el de la fixture, no la marea viva.  La fixture
++    # congela con que nivel se certificaron sus ``sea_b`` y sus coordenadas; la
++    # marea observada de cada lectura se valida aparte, en
++    # ``_sea_tide_sequence_ok``.
+     sea_level_m = float(fixture["sea_level_m"])
+ 
+     ops, ops_err = _extract_complete_ops(bridge_rows, build, expected_stamp)
+@@ -1924,6 +2001,8 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
+     grid_samples: dict[tuple[int, int], tuple[float, float]] = {}
+     patch_samples: dict[tuple[int, int, int], tuple[float, float]] = {}
+     land_heights: list[float] = []
++    tide_reads: list[object] = []
++    tide_ticks_ms: list[object] = []
+ 
+     for idx_g, oid in enumerate(grid_op_ids):
+         op = ops.get(oid)
+@@ -1943,8 +2022,8 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
+                 return _inconclusive("missing_world_read_scalars")
+         if abs(float(u_read["num"]["world_size_m"]) - 15360.0) > 1e-3:
+             return _inconclusive("world_geometry_mismatch")
+-        if not _sea_tide_read_ok(u_read["num"].get("sea_level_m"), sea_level_m):
+-            return _inconclusive("world_geometry_mismatch")
++        tide_reads.append(u_read["num"].get("sea_level_m"))
++        tide_ticks_ms.append(u_read["num"].get("tick_ms"))
+ 
+         r_glob = idx_g // 4
+         c_chunk = (idx_g % 4) * 8
+@@ -1995,8 +2074,8 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
+                 return _inconclusive("missing_world_read_scalars")
+         if abs(float(u_read["num"]["world_size_m"]) - 15360.0) > 1e-3:
+             return _inconclusive("world_geometry_mismatch")
+-        if not _sea_tide_read_ok(u_read["num"].get("sea_level_m"), sea_level_m):
+-            return _inconclusive("world_geometry_mismatch")
++        tide_reads.append(u_read["num"].get("sea_level_m"))
++        tide_ticks_ms.append(u_read["num"].get("tick_ms"))
+ 
+         p_idx = idx_p // 32
+         rem = idx_p % 32
+@@ -2032,6 +2111,9 @@ def evaluate(part_dir: Path | str, *, repo_root: Path | None = None) -> dict:
+             if sb == 0.0:
+                 land_heights.append(yv)
+ 
++    if not _sea_tide_sequence_ok(tide_reads, sea_level_m, tide_ticks_ms):
++        return _inconclusive("world_geometry_mismatch")
++
+     if len(grid_samples) != 1024 or len(patch_samples) != 1536:
+         return _inconclusive("incomplete_world_read_samples")
+ 
+diff --git a/DayZSandbox_dev/qa/tests/test_s_mapa_offline.py b/DayZSandbox_dev/qa/tests/test_s_mapa_offline.py
+index c636000..ba28e45 100644
+--- a/DayZSandbox_dev/qa/tests/test_s_mapa_offline.py
++++ b/DayZSandbox_dev/qa/tests/test_s_mapa_offline.py
+@@ -5640,7 +5640,12 @@ class SMapaOracleOfflineTests(unittest.TestCase):
+             self.assertEqual(v["reasons"], ["invalid_sea_classification"], v)
+ 
+     def test_r9_02_d_controles(self) -> None:
+-        """(d) Controles: fixture real con marea medida, y una fixture a 0,5."""
++        """(d) Controles: fixture real con marea medida, y una fixture a 0,5.
++
++        r13: la marea ya no se exige igual al nivel de la fixture; con la
++        fixture real (0,0) y la marea observada la parte pasa.  Una fixture con
++        un nivel que no es 0,0 ni 1,0 sigue sin acreditarse.
++        """
+         tide = self._measured_tides()[0]
+         with tempfile.TemporaryDirectory() as tmp:
+             preal = Path(tmp) / "r9_02d_real"
+@@ -5651,8 +5656,8 @@ class SMapaOracleOfflineTests(unittest.TestCase):
+                 read_sea_level_m=tide,
+             )
+             vreal = s_mapa_eval.evaluate(preal, repo_root=REPO_ROOT)
+-            self.assertEqual(vreal["exit_code"], 2, vreal)
+-            self.assertEqual(vreal["reasons"], ["world_geometry_mismatch"], vreal)
++            self.assertEqual(vreal["exit_code"], 0, vreal)
++            self.assertTrue(all(c["status"] == "pass" for c in vreal["checks"]), vreal)
+ 
+             base = gate_core.read_json(FIXTURE_PATH)
+             fx05 = _compute_stamped_fixture(
+@@ -5806,6 +5811,273 @@ class SMapaOracleOfflineTests(unittest.TestCase):
+             self.assertEqual(c3["status"], "fail")
+             self.assertEqual(c3["detail"], "cleanup_count_mismatch:V1:2->1")
+ 
++    def test_r13_01_marea_observada(self) -> None:
++        """r13: la marea observada de hoy (0,741 y 0,766) se acepta con la fixture en 0,0.
++
++        Reproduce la partida del 28-nov: la fixture certifica ``sea_level_m`` =
++        0,0 (r7) y el motor lee la marea dinamica.  Con el evaluador de
++        ``eebb2d6`` cada valor daba ``world_geometry_mismatch``; el control de la
++        r13 acepta la marea observada y la parte pasa.
++        """
++        for idx, tide in enumerate((0.7412644624710083, 0.766412615776062)):
++            with tempfile.TemporaryDirectory() as tmp:
++                pdir = Path(tmp) / f"r13_01_marea_{idx}"
++                _build_synthetic_part(
++                    pdir,
++                    git_head=self.real_git_head,
++                    probe_stamp=self.real_probe_stamp,
++                    read_sea_level_m=tide,
++                )
++                v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
++                self.assertEqual(v["exit_code"], 0, (tide, v))
++                self.assertTrue(all(c["status"] == "pass" for c in v["checks"]), (tide, v))
++
++    def test_r13_02_marea_basura(self) -> None:
++        """r13: NaN, infinito, negativos absurdos, fuera de rango y saltos no pasan."""
++        sequence_ok = s_mapa_eval._sea_tide_sequence_ok
++        self.assertTrue(sequence_ok([0.7412644624710083, 0.766412615776062], 0.0))
++        self.assertTrue(sequence_ok([0.5, 0.52, 0.55], 1.0))
++        # El 0,0 solo se admite como valor heredado de la certificacion r7.
++        self.assertTrue(sequence_ok([0.0], 0.0))
++        self.assertFalse(sequence_ok([0.0], 1.0), "0,0 con fixture 1,0")
++        for bad in (float("nan"), float("inf"), float("-inf"), -5.0, 1.2, None):
++            self.assertFalse(sequence_ok([bad], 0.0), bad)
++        self.assertFalse(sequence_ok([0.5, 1.0], 1.0), "salto de medio metro")
++        self.assertFalse(sequence_ok([0.7412644624710083, 0.95], 0.0), "salto de 0,209 m")
++
++    def test_r13_03_salto_incoherente_corta(self) -> None:
++        """r13: un salto de 0,741 a 0,95 entre dos ops de malla da world_geometry_mismatch."""
++        with tempfile.TemporaryDirectory() as tmp:
++            pdir = Path(tmp) / "r13_03_salto"
++            _build_synthetic_part(
++                pdir,
++                git_head=self.real_git_head,
++                probe_stamp=self.real_probe_stamp,
++                read_sea_level_m=0.7412644624710083,
++            )
++            rows = f03_common.read_jsonl(pdir / "samples" / "bridge.jsonl")
++            seen = 0
++            for _row, res, u in _iter_done_reads(rows):
++                if u["str"].get("mode_id") == "grid_row" and seen < 2:
++                    seen += 1
++                    if seen == 2:
++                        u["num"]["sea_level_m"] = 0.95
++                        _repack_read(res, u)
++            _write_jsonl(pdir / "samples" / "bridge.jsonl", rows)
++            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
++            self.assertEqual(v["exit_code"], 2, v)
++            self.assertEqual(v["reasons"], ["world_geometry_mismatch"], v)
++
++    def _stamp_world_read_tides_and_ticks(
++        self, pdir: Path, tides: list[float] | float, dt_ms: float, t0_ms: float = 1000.0
++    ) -> int:
++        """Pone sea_level_m y tick_ms de cada map_world_read done, en orden de jsonl."""
++        rows = f03_common.read_jsonl(pdir / "samples" / "bridge.jsonl")
++        n = 0
++        for _row, res, u in _iter_done_reads(rows):
++            mode = u["str"].get("mode_id")
++            if mode not in ("grid_row", "patch_row"):
++                continue
++            tide = tides[n] if isinstance(tides, list) else float(tides)
++            u["num"]["sea_level_m"] = float(tide)
++            u["num"]["tick_ms"] = float(t0_ms + n * dt_ms)
++            _repack_read(res, u)
++            n += 1
++        _write_jsonl(pdir / "samples" / "bridge.jsonl", rows)
++        return n
++
++    def test_r14_01_hueco_06s_salto_008_pasa(self) -> None:
++        """C5: marea honesta con huecos de 0,6 s y salto 0,08 m PASA (tope = 0,12 m)."""
++        with tempfile.TemporaryDirectory() as tmp:
++            pdir = Path(tmp) / "r14_01"
++            _build_synthetic_part(
++                pdir,
++                git_head=self.real_git_head,
++                probe_stamp=self.real_probe_stamp,
++                read_sea_level_m=0.64,
++            )
++            n = self._stamp_world_read_tides_and_ticks(pdir, 0.64, dt_ms=600.0)
++            rows = f03_common.read_jsonl(pdir / "samples" / "bridge.jsonl")
++            seen = 0
++            for _row, res, u in _iter_done_reads(rows):
++                if u["str"].get("mode_id") == "grid_row":
++                    seen += 1
++                    if seen == 2:
++                        u["num"]["sea_level_m"] = 0.72
++                        _repack_read(res, u)
++                        break
++            _write_jsonl(pdir / "samples" / "bridge.jsonl", rows)
++            self.assertGreaterEqual(n, 2)
++            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
++            self.assertEqual(v["exit_code"], 0, v)
++            self.assertTrue(all(c["status"] == "pass" for c in v["checks"]), v)
++
++    def test_r14_02_salto_sobre_tope_inconclusive(self) -> None:
++        """C5: salto 0,5 m (o por encima del tope) da INCONCLUSO, nunca FALLA."""
++        with tempfile.TemporaryDirectory() as tmp:
++            pdir = Path(tmp) / "r14_02"
++            _build_synthetic_part(
++                pdir,
++                git_head=self.real_git_head,
++                probe_stamp=self.real_probe_stamp,
++                read_sea_level_m=0.5,
++            )
++            self._stamp_world_read_tides_and_ticks(pdir, 0.5, dt_ms=200.0)
++            rows = f03_common.read_jsonl(pdir / "samples" / "bridge.jsonl")
++            seen = 0
++            for _row, res, u in _iter_done_reads(rows):
++                if u["str"].get("mode_id") == "grid_row":
++                    seen += 1
++                    if seen == 2:
++                        u["num"]["sea_level_m"] = 1.0
++                        _repack_read(res, u)
++                        break
++            _write_jsonl(pdir / "samples" / "bridge.jsonl", rows)
++            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
++            self.assertEqual(v["exit_code"], 2, v)
++            self.assertEqual(v["reasons"], ["world_geometry_mismatch"], v)
++            self.assertNotEqual(v["verdict"], "FALLA")
++            self.assertNotEqual(v["exit_code"], 1)
++
++    def test_r14_03_hueco_gt_04s_salto_bajo_no_falso_inconcluso(self) -> None:
++        """C5: hueco > 0,4 s con salto bajo el tope normalizado no da INCONCLUSO falso."""
++        with tempfile.TemporaryDirectory() as tmp:
++            pdir = Path(tmp) / "r14_03"
++            _build_synthetic_part(
++                pdir,
++                git_head=self.real_git_head,
++                probe_stamp=self.real_probe_stamp,
++                read_sea_level_m=0.64,
++            )
++            n = self._stamp_world_read_tides_and_ticks(pdir, 0.64, dt_ms=500.0)
++            rows = f03_common.read_jsonl(pdir / "samples" / "bridge.jsonl")
++            seen = 0
++            for _row, res, u in _iter_done_reads(rows):
++                if u["str"].get("mode_id") == "grid_row":
++                    seen += 1
++                    if seen == 2:
++                        u["num"]["sea_level_m"] = 0.72
++                        _repack_read(res, u)
++                        break
++            _write_jsonl(pdir / "samples" / "bridge.jsonl", rows)
++            self.assertGreaterEqual(n, 2)
++            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
++            self.assertEqual(v["exit_code"], 0, v)
++            self.assertTrue(all(c["status"] == "pass" for c in v["checks"]), v)
++
++    def test_r14_04_sea_b_siempre_1(self) -> None:
++        """Mutante sea_b siempre 1: una celda de tierra con sea_b=1 no puede pasar."""
++        fx = self._sea_level_1_fixture()
++        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
++            s_mapa_eval, "_load_frozen_fixture", return_value=copy.deepcopy(fx)
++        ):
++            pdir = Path(tmp) / "r14_04"
++            _build_synthetic_part(
++                pdir,
++                git_head=self.real_git_head,
++                probe_stamp=self.real_probe_stamp,
++                custom_fixture=fx,
++                read_sea_level_m=0.74,
++                fixture_sea_level_m=1.0,
++            )
++
++            def fn(u):
++                u["rows"][0]["y_m"] = 5.0
++                u["rows"][0]["sea_b"] = 1.0
++
++            self._edit_grid_read(pdir, fn)
++            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
++            self.assertEqual(v["exit_code"], 2, v)
++            self.assertEqual(v["reasons"], ["invalid_sea_classification"], v)
++
++    def test_r14_05_sea_b_siempre_0(self) -> None:
++        """Mutante sea_b siempre 0: una celda de mar con sea_b=0 no puede pasar."""
++        fx = self._sea_level_1_fixture()
++        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
++            s_mapa_eval, "_load_frozen_fixture", return_value=copy.deepcopy(fx)
++        ):
++            pdir = Path(tmp) / "r14_05"
++            _build_synthetic_part(
++                pdir,
++                git_head=self.real_git_head,
++                probe_stamp=self.real_probe_stamp,
++                custom_fixture=fx,
++                read_sea_level_m=0.74,
++                fixture_sea_level_m=1.0,
++            )
++
++            def fn(u):
++                u["rows"][0]["y_m"] = 0.2
++                u["rows"][0]["sea_b"] = 0.0
++
++            self._edit_grid_read(pdir, fn)
++            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
++            self.assertEqual(v["exit_code"], 2, v)
++            self.assertEqual(v["reasons"], ["invalid_sea_classification"], v)
++
++    def test_r14_06_sonda_vieja_entre_marea_y_1(self) -> None:
++        """Sonda vieja: y entre la marea de la lectura y 1,0 con sea_b segun la marea.
++
++        Fixture sintetica a 1,0 (A no recertifico C2/V3).  y=0,80, marea=0,64,
++        sea_b=0 (tierra segun SurfaceGetSeaLevel).  El oraculo exige mar
++        (y <= 1,0) -> INCONCLUSO invalid_sea_classification.
++        """
++        fx = self._sea_level_1_fixture()
++        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
++            s_mapa_eval, "_load_frozen_fixture", return_value=copy.deepcopy(fx)
++        ):
++            pdir = Path(tmp) / "r14_06"
++            _build_synthetic_part(
++                pdir,
++                git_head=self.real_git_head,
++                probe_stamp=self.real_probe_stamp,
++                custom_fixture=fx,
++                read_sea_level_m=0.64,
++                fixture_sea_level_m=1.0,
++            )
++
++            def fn(u):
++                u["rows"][0]["y_m"] = 0.80
++                u["rows"][0]["sea_b"] = 0.0
++                u["num"]["sea_level_m"] = 0.64
++
++            self._edit_grid_read(pdir, fn)
++            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
++            self.assertEqual(v["exit_code"], 2, v)
++            self.assertEqual(v["reasons"], ["invalid_sea_classification"], v)
++
++    def test_r14_07_marea_fuera_rango(self) -> None:
++        """Marea fuera de [0,5; 1,0] con fixture 1,0: INCONCLUSO world_geometry_mismatch."""
++        fx = self._sea_level_1_fixture()
++        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
++            s_mapa_eval, "_load_frozen_fixture", return_value=copy.deepcopy(fx)
++        ):
++            pdir = Path(tmp) / "r14_07"
++            _build_synthetic_part(
++                pdir,
++                git_head=self.real_git_head,
++                probe_stamp=self.real_probe_stamp,
++                custom_fixture=fx,
++                read_sea_level_m=1.2,
++                fixture_sea_level_m=1.0,
++            )
++            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
++            self.assertEqual(v["exit_code"], 2, v)
++            self.assertEqual(v["reasons"], ["world_geometry_mismatch"], v)
++
++    def test_r14_08_tope_unitario(self) -> None:
++        """Tope normalizado: 0,08 m / 0,6 s pasa; 0,5 m no; sin ticks el piso es 0,05 m."""
++        ok = s_mapa_eval._sea_tide_sequence_ok
++        cap = s_mapa_eval._tide_step_cap_m
++        self.assertAlmostEqual(cap(0.6), 0.12)
++        self.assertAlmostEqual(cap(0.2), 0.05)
++        self.assertTrue(ok([0.64, 0.72], 1.0, [0.0, 600.0]))
++        self.assertFalse(ok([0.5, 1.0], 1.0, [0.0, 200.0]))
++        self.assertFalse(ok([0.5, 1.0], 1.0))
++        self.assertTrue(ok([0.64, 0.72], 1.0, [0.0, 500.0]))
++        self.assertFalse(ok([0.64, 0.72], 1.0))
++
+ 
+ if __name__ == "__main__":
+     unittest.main()
++

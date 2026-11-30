@@ -1,0 +1,1 @@
+Nueva ronda (r13) sobre tu r12, commiteada como eebb2d6. Lee y ejecuta el encargo del fichero _encargo/r13/ENCARGO_r13_ds41.md de este directorio. Es tu unica instruccion. Usa siempre rutas desde la raiz de este directorio, nunca ../ en bash, y no leas nada fuera de el. No borres nada, no hagas commits y no uses python -c ni heredoc.

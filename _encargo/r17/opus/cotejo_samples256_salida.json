@@ -1,0 +1,42 @@
+{
+  "samples_path": "C:/tmp/dsbx-f03b-work/spikes/s-mapa-sonda/run_20261129T012637Z/datos/samples.json",
+  "samples_sha256": "ebfd0d1ce90a53181f7360150d6b761d42d1e0ec978a7716a8d97568dfcdb4b9",
+  "samples_sha256_ok": true,
+  "fixture_path": "DayZSandbox_dev/qa/fixtures/s_mapa_puntos.json",
+  "fixture_sha256": "9477707d8bfd542e152052835dab0cb7762350ceb24d64493110a0aad198aff3",
+  "sea_class_m": 1.0,
+  "parches": {
+    "C2": {
+      "roi_px": [
+        3960,
+        545,
+        3975,
+        560
+      ],
+      "celdas": 256,
+      "n_ym_not_unique": 0,
+      "n_y_sea_mismatch": 0,
+      "n_luma_mismatch": 0,
+      "n_ops_mismatch": 0,
+      "ok": true,
+      "detalle": []
+    },
+    "V3": {
+      "roi_px": [
+        3533,
+        1272,
+        3548,
+        1287
+      ],
+      "celdas": 256,
+      "n_ym_not_unique": 0,
+      "n_y_sea_mismatch": 0,
+      "n_luma_mismatch": 0,
+      "n_ops_mismatch": 0,
+      "ok": true,
+      "detalle": []
+    }
+  },
+  "ok": true,
+  "salida_sha256": "7ce6e7f2ed60fdeea7ae5199152a494af311f6cbfa01c6b5600caa3b69af279b"
+}

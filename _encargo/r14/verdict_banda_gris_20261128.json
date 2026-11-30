@@ -1,0 +1,50 @@
+{
+  "checks": [
+    {
+      "detail": "missing_independent_correspondence",
+      "id": "MAP-01",
+      "status": "missing"
+    },
+    {
+      "detail": "missing_independent_correspondence",
+      "id": "MAP-02",
+      "status": "missing"
+    },
+    {
+      "detail": "missing_independent_correspondence",
+      "id": "MAP-03",
+      "status": "missing"
+    },
+    {
+      "detail": "missing_independent_correspondence",
+      "id": "MAP-04",
+      "status": "missing"
+    },
+    {
+      "detail": "missing_independent_correspondence",
+      "id": "MAP-05",
+      "status": "missing"
+    },
+    {
+      "detail": "missing_independent_correspondence",
+      "id": "MAP-06",
+      "status": "missing"
+    },
+    {
+      "detail": "missing_independent_correspondence",
+      "id": "MAP-07",
+      "status": "missing"
+    }
+  ],
+  "error": null,
+  "etiqueta": "DIAGNOSTICO-BANDA-GRIS",
+  "exit_code": 2,
+  "id": "S-mapa",
+  "metrics": {},
+  "nota": "Atajo de diagnostico (opcion B). No cuenta como PASA ni cierra S-mapa. Celdas clasificadas con banda gris: 2560 de 2560.",
+  "reasons": [
+    "missing_independent_correspondence"
+  ],
+  "schema": "dsbx-qa-verdict/1",
+  "verdict": "INCONCLUSO"
+}

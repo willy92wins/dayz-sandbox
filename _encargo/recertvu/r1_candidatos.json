@@ -1,0 +1,283 @@
+{
+  "candidates": [
+    {
+      "center_x_m": 2400.0,
+      "center_z_m": 1680.0,
+      "coarse_land_y_m": 1.28,
+      "coarse_prominence_m": 0.28,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R1A01",
+      "roi_px": [
+        632,
+        3640,
+        647,
+        3655
+      ],
+      "source_detail": "grid_row col=5 r_cross=29",
+      "world_roi_m": [
+        2370.0,
+        1653.75,
+        2426.25,
+        1710.0
+      ]
+    },
+    {
+      "center_x_m": 9120.0,
+      "center_z_m": 1680.0,
+      "coarse_land_y_m": 2.28,
+      "coarse_prominence_m": 1.28,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R1A02",
+      "roi_px": [
+        2424,
+        3640,
+        2439,
+        3655
+      ],
+      "source_detail": "grid_row col=19 r_cross=29",
+      "world_roi_m": [
+        9090.0,
+        1653.75,
+        9146.25,
+        1710.0
+      ]
+    },
+    {
+      "center_x_m": 13200.0,
+      "center_z_m": 8640.0,
+      "coarse_land_y_m": 2.32,
+      "coarse_prominence_m": 1.32,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ew",
+      "point_id": "R1A03",
+      "roi_px": [
+        3512,
+        1784,
+        3527,
+        1799
+      ],
+      "source_detail": "grid_row r=14 c_cross=28",
+      "world_roi_m": [
+        13170.0,
+        8613.75,
+        13226.25,
+        8670.0
+      ]
+    },
+    {
+      "center_x_m": 12480.0,
+      "center_z_m": 3120.0,
+      "coarse_land_y_m": 2.62,
+      "coarse_prominence_m": 1.62,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R1A04",
+      "roi_px": [
+        3320,
+        3256,
+        3335,
+        3271
+      ],
+      "source_detail": "grid_row col=26 r_cross=26",
+      "world_roi_m": [
+        12450.0,
+        3093.75,
+        12506.25,
+        3150.0
+      ]
+    },
+    {
+      "center_x_m": 3840.0,
+      "center_z_m": 2160.0,
+      "coarse_land_y_m": 2.67,
+      "coarse_prominence_m": 1.67,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R1A05",
+      "roi_px": [
+        1016,
+        3512,
+        1031,
+        3527
+      ],
+      "source_detail": "grid_row col=8 r_cross=28",
+      "world_roi_m": [
+        3810.0,
+        2133.75,
+        3866.25,
+        2190.0
+      ]
+    },
+    {
+      "center_x_m": 5280.0,
+      "center_z_m": 1680.0,
+      "coarse_land_y_m": 2.93,
+      "coarse_prominence_m": 1.93,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R1A06",
+      "roi_px": [
+        1400,
+        3640,
+        1415,
+        3655
+      ],
+      "source_detail": "grid_row col=11 r_cross=29",
+      "world_roi_m": [
+        5250.0,
+        1653.75,
+        5306.25,
+        1710.0
+      ]
+    },
+    {
+      "center_x_m": 8160.0,
+      "center_z_m": 2640.0,
+      "coarse_land_y_m": 3.71,
+      "coarse_prominence_m": 2.71,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R1A07",
+      "roi_px": [
+        2168,
+        3384,
+        2183,
+        3399
+      ],
+      "source_detail": "grid_row col=17 r_cross=27",
+      "world_roi_m": [
+        8130.0,
+        2613.75,
+        8186.25,
+        2670.0
+      ]
+    },
+    {
+      "center_x_m": 11040.0,
+      "center_z_m": 2640.0,
+      "coarse_land_y_m": 4.53,
+      "coarse_prominence_m": 3.53,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R1A08",
+      "roi_px": [
+        2936,
+        3384,
+        2951,
+        3399
+      ],
+      "source_detail": "grid_row col=23 r_cross=27",
+      "world_roi_m": [
+        11010.0,
+        2613.75,
+        11066.25,
+        2670.0
+      ]
+    },
+    {
+      "center_x_m": 13680.0,
+      "center_z_m": 5280.0,
+      "coarse_land_y_m": 4.71,
+      "coarse_prominence_m": 3.71,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ew",
+      "point_id": "R1A09",
+      "roi_px": [
+        3640,
+        2680,
+        3655,
+        2695
+      ],
+      "source_detail": "grid_row r=21 c_cross=29",
+      "world_roi_m": [
+        13650.0,
+        5253.75,
+        13706.25,
+        5310.0
+      ]
+    },
+    {
+      "center_x_m": 13680.0,
+      "center_z_m": 11040.0,
+      "coarse_land_y_m": 4.97,
+      "coarse_prominence_m": 3.97,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ew",
+      "point_id": "R1A10",
+      "roi_px": [
+        3640,
+        1144,
+        3655,
+        1159
+      ],
+      "source_detail": "grid_row r=9 c_cross=29",
+      "world_roi_m": [
+        13650.0,
+        11013.75,
+        13706.25,
+        11070.0
+      ]
+    },
+    {
+      "center_x_m": 11520.0,
+      "center_z_m": 3120.0,
+      "coarse_land_y_m": 5.12,
+      "coarse_prominence_m": 4.12,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R1A11",
+      "roi_px": [
+        3064,
+        3256,
+        3079,
+        3271
+      ],
+      "source_detail": "grid_row col=24 r_cross=26",
+      "world_roi_m": [
+        11490.0,
+        3093.75,
+        11546.25,
+        3150.0
+      ]
+    },
+    {
+      "center_x_m": 13680.0,
+      "center_z_m": 4320.0,
+      "coarse_land_y_m": 5.51,
+      "coarse_prominence_m": 4.51,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ew",
+      "point_id": "R1A12",
+      "roi_px": [
+        3640,
+        2936,
+        3655,
+        2951
+      ],
+      "source_detail": "grid_row r=23 c_cross=29",
+      "world_roi_m": [
+        13650.0,
+        4293.75,
+        13706.25,
+        4350.0
+      ]
+    }
+  ],
+  "criterion": {
+    "coast_k": [
+      3,
+      13
+    ],
+    "max_land_y_m": 8.0,
+    "min_sep_from_certified_m": 500.0,
+    "prominence_min_m": 0.2,
+    "sea_class_m": 1.0
+  },
+  "grid_ops_n": 128,
+  "grid_step_m": 480.0,
+  "note": "coarse_* sale de la rejilla de 480 m; terrain_y/road_y/ray_hit_b/hit_y son PENDIENTES de medir a 3.75 m con map_place_ground en la partida real",
+  "ok": true,
+  "source_bridge": "C:\\tmp\\dsbx-sp-smapa-fix2\\_encargo\\r13\\ref\\evidence_smapa_20261128\\run\\samples\\bridge.jsonl (fallback: rejilla real, no b473de4)"
+}
