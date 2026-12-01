@@ -1,0 +1,187 @@
+{
+  "criteria": {
+    "C1": {
+      "metrics": {
+        "act-01": {
+          "metrics": {},
+          "reason": null,
+          "verdict": "PASA"
+        },
+        "act-02": {
+          "metrics": {},
+          "reason": null,
+          "verdict": "PASA"
+        }
+      },
+      "reason": null,
+      "verdict": "PASA"
+    },
+    "C2": {
+      "metrics": {
+        "once_impossible": {
+          "metrics": {
+            "judge_mark": {
+              "verdict": "FALLA",
+              "why": "inalcanzable"
+            },
+            "min_dist_m": 100.4987562112089,
+            "span_ms": 5100
+          },
+          "reason": null,
+          "verdict": "PASA"
+        },
+        "once_normal": {
+          "metrics": {
+            "marks": [
+              {
+                "drift_m": 0.0,
+                "mark_i": 0,
+                "t0": 57166,
+                "verdict": "PASA",
+                "why": null
+              },
+              {
+                "drift_m": 0.10501904589125705,
+                "mark_i": 1,
+                "t0": 61166,
+                "verdict": "PASA",
+                "why": null
+              }
+            ],
+            "samples_n": 45
+          },
+          "reason": null,
+          "verdict": "PASA"
+        }
+      },
+      "reason": null,
+      "verdict": "PASA"
+    },
+    "C3": {
+      "metrics": {
+        "catalog_8": {
+          "metrics": {
+            "EmoteClap": {
+              "metrics": {},
+              "reason": null,
+              "verdict": "PASA"
+            },
+            "EmoteCome": {
+              "metrics": {},
+              "reason": null,
+              "verdict": "PASA"
+            },
+            "EmoteDown": {
+              "metrics": {},
+              "reason": null,
+              "verdict": "PASA"
+            },
+            "EmoteMove": {
+              "metrics": {},
+              "reason": null,
+              "verdict": "PASA"
+            },
+            "EmoteNod": {
+              "metrics": {},
+              "reason": null,
+              "verdict": "PASA"
+            },
+            "EmoteShake": {
+              "metrics": {},
+              "reason": null,
+              "verdict": "PASA"
+            },
+            "EmoteShrug": {
+              "metrics": {},
+              "reason": null,
+              "verdict": "PASA"
+            },
+            "EmoteTauntThink": {
+              "metrics": {},
+              "reason": null,
+              "verdict": "PASA"
+            }
+          },
+          "reason": null,
+          "verdict": "PASA"
+        },
+        "reset_mid_gesture": {
+          "metrics": {
+            "actor_id": "eAI_SurvivorM_Mirek<0x0000024ACF36BC20> eAI_SurvivorM_Mirek:10",
+            "emote": "EmoteClap",
+            "post_other_cbs_n": 0,
+            "pre_cbs_n": 14,
+            "quiet_ms": 5891.651600017212
+          },
+          "reason": null,
+          "verdict": "PASA"
+        }
+      },
+      "reason": null,
+      "verdict": "PASA"
+    },
+    "C4": {
+      "metrics": {
+        "hold": {
+          "metrics": {
+            "max_drift_m": 0.0,
+            "samples_n": 27
+          },
+          "reason": null,
+          "verdict": "PASA"
+        },
+        "roam": {
+          "metrics": {
+            "max_dist_m": 12.711817493969995,
+            "path_m": 1929.5452606591903,
+            "samples_n": 1502,
+            "stops_n": 12
+          },
+          "reason": null,
+          "verdict": "PASA"
+        }
+      },
+      "reason": null,
+      "verdict": "PASA"
+    },
+    "C5": {
+      "metrics": {
+        "apply_rejected": {
+          "metrics": {
+            "code": "expansion_unavailable",
+            "delivered_orders_n": 1,
+            "errors_n": 2,
+            "http_status": 422
+          },
+          "reason": null,
+          "verdict": "PASA"
+        },
+        "hello_none": {
+          "metrics": {
+            "actor_engine": "none",
+            "epoch": "6d33e159bd624a4c95980f88f36aa777",
+            "inst": "d4bee968c63540daa14779b1b399307b"
+          },
+          "reason": null,
+          "verdict": "PASA"
+        }
+      },
+      "reason": null,
+      "verdict": "PASA"
+    },
+    "hello": {
+      "metrics": {
+        "actor_engine": "expansion",
+        "epoch": "769d0711788d4f7e8a1d0c0f4d35fe49",
+        "hellos_n": 1,
+        "inst": "29d1fbe6cf1a4a34b7c4a7cd753207eb",
+        "world_size": 15360
+      },
+      "reason": null,
+      "verdict": "PASA"
+    }
+  },
+  "exit_code": 0,
+  "schema": "dsbx-f3-verdict/1",
+  "verdict": "PASA"
+}
