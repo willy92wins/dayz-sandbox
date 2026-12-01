@@ -45,13 +45,21 @@ if __name__ == "__main__":
 
 class SnapshotPreGuardTests(unittest.TestCase):
     def test_main_loop_maintain_respects_next_checkpoint(self):
+        import inspect
         from qa import s_perf_run as r
         src = open(r.__file__, encoding='utf-8').read()
-        self.assertGreaterEqual(r.SNAP_PRE_GUARD_S, 1.0)
+        # #13 paso de guarda fija por pase (1,3 s) a guarda adaptativa por operacion (guard-prf02).
+        self.assertGreaterEqual(r.MAINT_OP_GUARD_S, 0.6)
+        self.assertAlmostEqual(r.SNAP_PRE_GUARD_S, r.MAINT_OP_GUARD_S)
         self.assertIn('def _maintain_ok_main', src)
-        self.assertIn('(cp_times[cp_idx] - time.monotonic()) < SNAP_PRE_GUARD_S', src)
+        self.assertIn('(cp_times[cp_idx] - time.monotonic()) < MAINT_OP_GUARD_S', src)
+        maintain = inspect.getsource(r._ActorDriver.maintain)
+        self.assertIn('if not self._fits(deadline):', maintain)
+        self.assertIn('_flush_frees', maintain)
+        window = inspect.getsource(r._run_window)
+        self.assertIn('deadline=_maintenance_deadline()', window)
         # dentro de un snapshot maintain sigue por poll_cb (_maintain_ok, sin guard de checkpoint)
-        body = src.split('def _poll_and_maintain')[1].split('while True:')[0]
+        body = window.split('def _poll_and_maintain')[1].split('while True:')[0]
         self.assertIn('_maintain_ok()', body)
         self.assertNotIn('_maintain_ok_main', body)
 
