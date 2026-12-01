@@ -17,14 +17,14 @@ NEXT_KEYS = ("act", "obj", "zmb", "ani", "cam")
 BEHAVIOURS = ("HOLD", "ONCE", "LOOP", "ROAM")
 DEFAULT_WARDROBES = ("partisano", "civil", "medica", "cazador")
 DEFAULT_EMOTES = (
-    "EmoteGreeting",
-    "EmotePoint",
-    "EmoteThumb",
-    "EmoteSurrender",
-    "EmoteSalute",
-    "EmoteFacepalm",
-    "EmoteTaunt",
-    "EmoteHeart",
+    "EmoteNod",
+    "EmoteShake",
+    "EmoteShrug",
+    "EmoteClap",
+    "EmoteMove",
+    "EmoteDown",
+    "EmoteCome",
+    "EmoteTauntThink",
 )
 
 ROOT_FIELDS = ("schema", "doc_id", "name", "map", "ambiente", "entities", "cameras", "next")

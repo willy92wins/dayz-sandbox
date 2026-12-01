@@ -107,3 +107,10 @@ Lo que aparece fuera del alcance de una tanda, o lo que un arbitraje aplaza, se 
 
 - 2026-11-28 F4 parte 1 (MAY, sin reproducir en partida): `DSBX_CamClient.Play` devuelve `""` (done) aunque `EnsureActiveCam` no consiga crear la `staticcamera`; la lectura diría `active 1` sin cámara. Comprobarlo en la medida de §7 del brief de F4 parte 1 antes de darle código propio.
 - 2026-11-28 F4 parte 1: ninguna regla estática caza una variable local declarada dos veces en la misma función (Enforce no compila). Se coló en `StartOrderExecution` (`string verb`), arreglado a mano. Candidata a regla M21. **Hecho 2026-11-28:** regla M21 en `test_mod_static.py` (caza la versión 8c0bba5 de `DSBX_Peer.c`), con su X4.
+
+## 2026-11-28 · F3-adaptador · la foto de actores no cabe en el cable con muchos gestos (Sol 6.2, N12)
+
+- **Qué pasa:** un actor con 64 gestos temporizados pasa la validación del documento y del actor (su orden mide 2 354 B), pero una foto válida con 192 eventos de éxito mide 7 211 B sin la envolvente, frente a `WIRE_CAP` = 3 500 B; tres actores así dan 576 eventos y superan el tope de 512 de `actor_wire.py:114`. El adaptador guarda los eventos desde la creación (`DSBX_ExpEngine.c`, `Gestures`).
+- **Por qué no se arregla aquí:** cambia la admisión de F3 (presupuesto de la foto además del de la orden, `scene_plan.py:403`); Guillermo lo dejó para otra PR (27-nov, «retoma» sobre la propuesta).
+- **Arreglo propuesto:** un negativo offline del tamaño agregado con la envolvente real y que la admisión de F3 mida también la foto peor (actores × eventos por gesto).
+- **Arreglado 2026-11-28** (F3-foto, PR #33): `_actor_errors` mide la foto peor de `actor.observe` con la envolvente del mod y rechaza con `actor_invalid` si pasa de `WIRE_CAP`.

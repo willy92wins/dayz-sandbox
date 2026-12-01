@@ -56,7 +56,7 @@ ACT01 = {
                 "TacticalGloves_Black", "BalaclavaMask_Black"],
     "a_behaviour": "ONCE", "a_roam_mm": 15000,
     "mk_x_mm": [6181000, 6185000], "mk_z_mm": [7635000, 7639000],
-    "g_emote": ["EmotePoint"], "g_at": [1], "g_t_ms": [-1],
+    "g_emote": ["EmoteShake"], "g_at": [1], "g_t_ms": [-1],
 }
 
 
@@ -167,7 +167,7 @@ class TestActorInvalid(unittest.TestCase):
 
     def test_demasiados_gestos(self):
         def m(d):
-            d["entities"][1]["gestures"] = [{"emote": "EmoteGreeting", "t": 1.0}] * 65
+            d["entities"][1]["gestures"] = [{"emote": "EmoteNod", "t": 1.0}] * 65
         self._one(m, "/entities/1/gestures")
 
     def test_once_sin_marcas(self):
@@ -192,7 +192,7 @@ class TestActorInvalid(unittest.TestCase):
 
     def test_at_en_hold(self):
         def m(d):
-            d["entities"][1]["gestures"] = [{"emote": "EmoteGreeting", "at": 1}]
+            d["entities"][1]["gestures"] = [{"emote": "EmoteNod", "at": 1}]
         self._one(m, "/entities/1/gestures/0/at")
 
     def test_t_negativo(self):
