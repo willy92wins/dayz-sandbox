@@ -42,7 +42,7 @@ def _actor(n, gestures, wardrobe="partisano"):
         "id": "act-%02d" % n, "kind": "actor", "cls": "SurvivorM_Mirek", "name": "A%d" % n,
         "x": 6176.0 + n, "z": 7632.0, "yaw": 35, "wardrobe": wardrobe, "behaviour": "HOLD",
         "roam": 15, "marks": [],
-        "gestures": [{"emote": "EmoteGreeting", "t": 0.5 * j} for j in range(gestures)],
+        "gestures": [{"emote": "EmoteNod", "t": 0.5 * j} for j in range(gestures)],
     }
 
 

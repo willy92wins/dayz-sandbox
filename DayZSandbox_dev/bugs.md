@@ -114,3 +114,9 @@ Lo que aparece fuera del alcance de una tanda, o lo que un arbitraje aplaza, se 
 - **Por qué no se arregla aquí:** cambia la admisión de F3 (presupuesto de la foto además del de la orden, `scene_plan.py:403`); Guillermo lo dejó para otra PR (27-nov, «retoma» sobre la propuesta).
 - **Arreglo propuesto:** un negativo offline del tamaño agregado con la envolvente real y que la admisión de F3 mida también la foto peor (actores × eventos por gesto).
 - **Arreglado 2026-11-28** (F3-foto, PR #33): `_actor_errors` mide la foto peor de `actor.observe` con la envolvente del mod y rechaza con `actor_invalid` si pasa de `WIRE_CAP`.
+
+## 2026-12-01 · `test_fake_mod.BR22ConfirmacionTardia.test_done_tardio_aplicado_observado_y_repetido_nada` falla a ratos
+
+- **Qué pasa:** el `wait_until(... sent_results ... >= 2, 15)` de `test_fake_mod.py:611` no llega a 2 resultados. En la nube, sola: 2 de 6 en `main` (`26456fd`) y 1 de 6 en la rama que junta #33, #35 y #32. Es anterior a esa rama.
+- **Por qué no se arregla aquí:** R20; la prueba es de F1b y la rama no toca el mod falso de ese camino.
+- **Arreglo propuesto:** averiguar por qué el segundo `done` tardío a veces no se reenvía (registrar `sent_results` al fallar).

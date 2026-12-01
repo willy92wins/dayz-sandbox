@@ -402,7 +402,7 @@ async function AC4(browser) {
 async function AC5(browser) {
   await clearScene();
   const marks = [{ x: 6180, z: 7630 }, { x: 6190, z: 7640 }, { x: 6200, z: 7650 }];
-  const [id] = await seedActors([{ marks, gestures: [{ emote: "EmotePoint", at: 3 }] }]);
+  const [id] = await seedActors([{ marks, gestures: [{ emote: "EmoteShake", at: 3 }] }]);
   const { context, page } = await openStudio(browser);
   try {
     const props = await selectEntity(page, id);
@@ -417,7 +417,7 @@ async function AC5(browser) {
     assert(JSON.stringify(names) === '["entity.marks","entity.gestures"]', "AC5(+): ops: " + JSON.stringify(names));
     const ent = snap.doc.entities.find((e) => e.id === id);
     assert(JSON.stringify(ent.marks) === JSON.stringify(marks.slice(1)), "AC5(+): marcas: " + JSON.stringify(ent.marks));
-    assert(JSON.stringify(ent.gestures) === JSON.stringify([{ emote: "EmotePoint", at: 2 }]), "AC5(+): gestos: " + JSON.stringify(ent.gestures));
+    assert(JSON.stringify(ent.gestures) === JSON.stringify([{ emote: "EmoteShake", at: 2 }]), "AC5(+): gestos: " + JSON.stringify(ent.gestures));
 
     // Negativa: la marca 2 la usa el gesto 1.
     const btn = sec.getByRole("button", { name: "Quitar marca 2" });
@@ -477,14 +477,14 @@ async function AC6(browser) {
       const o = document.querySelector('#f-gesture-1-when option[value="at"]');
       return o && !o.disabled;
     }, null, { timeout: 5000 });
-    await selectWithLease(page, "#f-gesture-1-emote", "EmoteSalute");
-    await waitForSnap((s) => s.doc.entities.find((e) => e.id === id).gestures[0].emote === "EmoteSalute", "AC6(+): EmoteSalute");
+    await selectWithLease(page, "#f-gesture-1-emote", "EmoteMove");
+    await waitForSnap((s) => s.doc.entities.find((e) => e.id === id).gestures[0].emote === "EmoteMove", "AC6(+): EmoteMove");
     await selectWithLease(page, "#f-gesture-1-when", "at");
     snap = await waitForSnap((s) => "at" in s.doc.entities.find((e) => e.id === id).gestures[0], "AC6(+): at");
     assert(!(await typeAndEnter(page, "#f-gesture-1-value", 1)), "AC6(+): valor 1 inválido");
     await sleep(300);
     ent = (await actorOf(id)).ent;
-    assert(JSON.stringify(ent.gestures) === JSON.stringify([{ emote: "EmoteSalute", at: 1 }]), "AC6(+): gesto final: " + JSON.stringify(ent.gestures));
+    assert(JSON.stringify(ent.gestures) === JSON.stringify([{ emote: "EmoteMove", at: 1 }]), "AC6(+): gesto final: " + JSON.stringify(ent.gestures));
 
     for (const bad of ["2", "0", "1.5"]) {
       const o = countOps(page);
@@ -495,7 +495,7 @@ async function AC6(browser) {
       await page.locator("#f-gesture-1-value").press("Escape").catch(() => {});
     }
     ent = (await actorOf(id)).ent;
-    assert(JSON.stringify(ent.gestures) === JSON.stringify([{ emote: "EmoteSalute", at: 1 }]), "AC6(-): el gesto cambió: " + JSON.stringify(ent.gestures));
+    assert(JSON.stringify(ent.gestures) === JSON.stringify([{ emote: "EmoteMove", at: 1 }]), "AC6(-): el gesto cambió: " + JSON.stringify(ent.gestures));
   } finally {
     await context.close().catch(() => {});
   }
@@ -504,7 +504,7 @@ async function AC6(browser) {
 // --- AC7 quitar gesto y deshacer --------------------------------------------
 async function AC7(browser) {
   await clearScene();
-  const gestures = [{ emote: "EmoteGreeting", t: 1.5 }, { emote: "EmoteHeart", t: 3 }];
+  const gestures = [{ emote: "EmoteNod", t: 1.5 }, { emote: "EmoteTauntThink", t: 3 }];
   const [id] = await seedActors([{ gestures }]);
   const { context, page } = await openStudio(browser);
   try {
@@ -528,9 +528,9 @@ async function AC7(browser) {
 async function AC8(browser) {
   await clearScene();
   const hostile = '<img src=x onerror="window.__x=1">';
-  const [id] = await seedActors([{ name: hostile, gestures: [{ emote: "EmoteSalute", t: 1 }] }]);
+  const [id] = await seedActors([{ name: hostile, gestures: [{ emote: "EmoteMove", t: 1 }] }]);
   const edit = (b) => {
-    b.emotes = b.emotes.filter((e) => e !== "EmoteSalute").concat(["<b>x</b>"]);
+    b.emotes = b.emotes.filter((e) => e !== "EmoteMove").concat(["<b>x</b>"]);
     b.wardrobe_items.partisano = (b.wardrobe_items.partisano || []).concat(["<i>y</i>"]);
   };
   const { context, page } = await openStudio(browser, (ctx) => routeCatalog(ctx, edit));
@@ -539,7 +539,7 @@ async function AC8(browser) {
     const text = await props.innerText();
     assert(text.includes(hostile), "AC8(+): el nombre hostil no se ve literal");
     const sel = props.locator("#f-gesture-1-emote");
-    assert((await sel.inputValue()) === "EmoteSalute", "AC8(+): el select no enseña EmoteSalute: " + (await sel.inputValue()));
+    assert((await sel.inputValue()) === "EmoteMove", "AC8(+): el select no enseña EmoteMove: " + (await sel.inputValue()));
     const optTexts = await sel.locator("option").evaluateAll((els) => els.map((e) => e.textContent));
     assert(optTexts.includes("<b>x</b>"), "AC8(+): la opción hostil no es literal: " + JSON.stringify(optTexts));
     const li = await props.locator("[data-wardrobe-items] li").evaluateAll((els) => els.map((e) => e.textContent.trim()));
