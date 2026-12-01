@@ -748,7 +748,10 @@ class DSBX_QA_X_Take : DSBX_QA_Ext
 		m_Jobs.AppendRow(jobId, n, s);
 	}
 
-	void RowCli(string jobId, string rowKind, string detail, float camB, float hudB, float quickFlagB, float quickVisB, float ackReqEpoch, float ackCurEpoch, float auxN, string ackReqTakeId, string ackReqState, string ackReqOrigin, string ackRespClass, string ackCurTakeId, string ackCurState, string ackCurOrigin)
+	// DayZDiag 1.30.164.423 limita los metodos a 16 argumentos ("Maximum arguments count 16 exceeded"): las 7 columnas
+	// de texto del ack (ReqTakeId, ReqState, ReqOrigin, RespClass, CurTakeId, CurState, CurOrigin) van en un array;
+	// null o elementos que falten se escriben como "" (mismas columnas y mismo orden que antes).
+	void RowCli(string jobId, string rowKind, string detail, float camB, float hudB, float quickFlagB, float quickVisB, float ackReqEpoch, float ackCurEpoch, float auxN, array<string> ackS)
 	{
 		array<float> n = new array<float>();
 		array<string> s = new array<string>();
@@ -788,13 +791,13 @@ class DSBX_QA_X_Take : DSBX_QA_Ext
 		n.Insert(auxN);
 		s.Insert(rowKind);
 		s.Insert(detail);
-		s.Insert(ackReqTakeId);
-		s.Insert(ackReqState);
-		s.Insert(ackReqOrigin);
-		s.Insert(ackRespClass);
-		s.Insert(ackCurTakeId);
-		s.Insert(ackCurState);
-		s.Insert(ackCurOrigin);
+		for (int ai = 0; ai < 7; ai++)
+		{
+			if (ackS && ai < ackS.Count())
+				s.Insert(ackS[ai]);
+			else
+				s.Insert("");
+		}
 		m_Jobs.AppendRow(jobId, n, s);
 	}
 	PlayerBase FindPlayerNear(vector pos, float radius)
@@ -1416,7 +1419,7 @@ class DSBX_QA_X_Take : DSBX_QA_Ext
 				}
 				if (m_CliWatchJobId != "")
 				{
-					RowCli(m_CliWatchJobId, "go_deliver", "", BoolF(m_CamActive), BoolF(m_HudHidden), 0.0, 0.0, 0.0, 0.0, go.m_DispatchFrame, "", "", "", "", "", "", "");
+					RowCli(m_CliWatchJobId, "go_deliver", "", BoolF(m_CamActive), BoolF(m_HudHidden), 0.0, 0.0, 0.0, 0.0, go.m_DispatchFrame, null);
 				}
 			}
 			i = i + 1;
@@ -1460,7 +1463,7 @@ class DSBX_QA_X_Take : DSBX_QA_Ext
 				m_SafetyExitFrame = FrameN();
 				if (m_CliWatchJobId != "")
 				{
-					RowCli(m_CliWatchJobId, "cli_safety_exit", "lease_expired", 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, m_SafetyLeaseAgeMs, "", "", "", "", "", "", "");
+					RowCli(m_CliWatchJobId, "cli_safety_exit", "lease_expired", 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, m_SafetyLeaseAgeMs, null);
 				}
 			}
 			return;
