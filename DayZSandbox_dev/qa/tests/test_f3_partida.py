@@ -52,6 +52,10 @@ def _peer_factory(bad: str | None = None):
             faults["cb_after_reset"] = True
         elif bad == "C3-inconcluso":
             faults["no_cb"] = True
+        elif bad == "C3-sin-spawn":
+            faults["no_exp_spawn"] = True
+        elif bad == "C4-hueco":
+            faults["roam_gap_ms"] = 1500
         peer = f3.FakePeer(catalog, faults=faults)
         if bad == "C1":
             # Una prenda de más en act-01 al nacer (equipo sin barrer).
@@ -73,6 +77,7 @@ class _DryCase(unittest.TestCase):
         td = tempfile.TemporaryDirectory(prefix="f3-partida-test-", dir=str(tmp_root))
         self.addCleanup(td.cleanup)
         out = Path(td.name) / "run"
+        self.run_out = out
         verdict = f3.run_dry(out, peer_factory=_peer_factory(bad))
         self.assertTrue((out / "verdict.json").is_file())
         on_disk = json.loads((out / "verdict.json").read_text(encoding="utf-8"))
@@ -116,6 +121,41 @@ class TestFakeQueSePortaMal(_DryCase):
     def test_c3_sin_observador_emote_cb_inconcluso(self):
         verdict = self.run_dry("C3-inconcluso")
         self.assertEqual(verdict["criteria"]["C3"]["verdict"], "INCONCLUSO")
+
+    def test_c3_ancla_exp_spawn_presente_y_pasa(self):
+        verdict = self.run_dry()
+        self.assertEqual(verdict["criteria"]["C3"]["verdict"], "PASA")
+        wa = self.run_out / "with_adapter"
+        reset = json.loads((wa / "c3_reset.json").read_text(encoding="utf-8"))
+        self.assertEqual(reset["actor_id_source"], "exp_spawn_ent")
+        self.assertTrue(reset["actor_id"])
+        self.assertNotEqual(reset["actor_id"], "0:0")
+        cbs = [json.loads(ln) for ln in
+               (wa / "emote_cb.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertTrue(cbs)
+        reset_t = float(reset["reset_op"]["t_ms"])
+        for ev in cbs:
+            self.assertEqual(ev["ev"], "bound")
+            self.assertGreaterEqual(ev["cb_inst_id"], 1)
+        self.assertTrue(any(float(ev["t_ms"]) <= reset_t for ev in cbs))
+        self.assertFalse(any(
+            ev["actor_id"] == reset["actor_id"] and float(ev["t_ms"]) > reset_t
+            for ev in cbs))
+
+    def test_c3_sin_lineas_exp_spawn_inconcluso(self):
+        verdict = self.run_dry("C3-sin-spawn")
+        self.assertEqual(verdict["criteria"]["C3"]["verdict"], "INCONCLUSO")
+        self.assertIn("ancla_identidad_actor_invalida",
+                      verdict["criteria"]["C3"]["reason"] or "")
+        reset = json.loads(
+            (self.run_out / "with_adapter" / "c3_reset.json")
+            .read_text(encoding="utf-8"))
+        self.assertNotIn("actor_id", reset)
+
+    def test_c4_roam_con_hueco_mayor_1000_no_pasa(self):
+        verdict = self.run_dry("C4-hueco")
+        self.assertNotEqual(verdict["criteria"]["C4"]["verdict"], "PASA")
+        self.assertEqual(verdict["criteria"]["C4"]["verdict"], "INCONCLUSO")
 
     def test_c4_hold_con_deriva_falla(self):
         verdict = self.run_dry("C4")

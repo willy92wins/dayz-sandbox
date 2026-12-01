@@ -28,13 +28,22 @@ HTTP entre el peer servidor y el bridge, cierre de procesos propios):
   (`app/backend/scene_live.py:775-783`), con args construidos por
   `app/backend/scene_plan.py:281` (`build_actor_orders`). Su resultado
   se recoge del tap (`/poll` + `/result`), igual que C1.
-- Campos `[ASSUMPTION]` del contrato que ningún verbo ni log emite
-  hoy: el ancla `actor_id` (`GetNetworkID` no se usa en el mod) y los
-  eventos `emote_cb.jsonl` (`EmoteCB.DsbxOnBound`,
-  `DayZSandbox_Expansion/scripts/4_World/DSBX_ExpEngine.c:864-877`,
-  no imprime nada). En modo real se omiten (el oráculo dará
-  INCONCLUSO en C3); el peer falso sí tiene entidades numeradas y un
-  observador, así que en seco se emiten desde su estado.
+- El ancla `actor_id` de C3 y los eventos `emote_cb.jsonl` salen del
+  script log del servidor del arranque 1: el adaptador imprime
+  `[DSBX] exp_spawn lid=<lid> ent=<ent> t=<tick>`
+  (`DayZSandbox_Expansion/scripts/4_World/DSBX_ExpEngine.c:376`) al
+  crear cada actor y `[DSBX] exp_emotecb lid=<lid|-> ent=<ent>
+  gesture=<id> inst=<n> t=<tick>` (`DSBX_ExpEngine.c:819`) en cada
+  `EmoteCB`. El runner parsea esas líneas (en seco, las del log falso
+  que emite `FakePeer` con el mismo formato) y traduce el `t=` (tick
+  del servidor, `TickInt()` = `GetTickTime()*1000`) a `t_ms` del arnés
+  con la correspondencia tick↔t_ms de las lecturas `actor.observe`:
+  cada muestra aporta el par (tick de la fila `row[9]`, `t_ms` del
+  arnés de esa misma lectura) y la traducción es `t_ms = tick +
+  mediana(t_ms - tick)` sobre todos los pares del arranque (ambos
+  relojes avanzan 1:1 en tiempo real; la mediana absorbe la latencia
+  de cada lectura). Sin líneas `exp_spawn` no hay ancla: `actor_id`
+  se omite y el oráculo da INCONCLUSO, como manda el contrato.
 
 Solo biblioteca estándar en los imports estáticos (gate
 `qa/tests/test_stdlib_only.py`); los módulos del producto y de `qa`
@@ -54,6 +63,7 @@ import io
 import json
 import math
 import os
+import re
 import secrets
 import socket
 import subprocess
@@ -116,8 +126,76 @@ EMOTE_IDS = {
 }
 
 IMPOSSIBLE_MARK = {"x": 6250.0, "z": 7700.0}  # qa/F3_EVIDENCIA.md §5.2
-SAMPLE_DT_MS = 500          # muestreo recomendado 2-5 Hz (contrato §5)
+SAMPLE_DT_MS = 500          # paso virtual del peer falso por lectura
+SAMPLE_PERIOD_S = 0.4       # muestreo real: 2,5 Hz (jueces: hueco máx 1000 ms)
 GLOBAL_BUDGET_S = 50 * 60   # duración total <= 50 min (encargo; ROAM incluido)
+
+# Líneas del adaptador en el script log del servidor (DSBX_ExpEngine.c:376,819).
+# `ent` puede contener espacios (ToString() de Enforce): se captura hasta el
+# siguiente campo, no hasta el primer blanco.
+_EXP_SPAWN_RE = re.compile(
+    r"\[DSBX\] exp_spawn lid=(?P<lid>\S+) ent=(?P<ent>.+?) t=(?P<t>\d+)")
+_EXP_EMOTECB_RE = re.compile(
+    r"\[DSBX\] exp_emotecb lid=(?P<lid>\S+) ent=(?P<ent>.+?)"
+    r" gesture=(?P<gesture>-?\d+) inst=(?P<inst>-?\d+) t=(?P<t>\d+)")
+
+
+def parse_exp_log(lines):
+    """Líneas exp_spawn/exp_emotecb -> ({lid: ent}, [(tick, lid, ent)], [cb]).
+
+    El `ent` de `exp_spawn` es el ancla estable del actor durante la vida
+    de esa entidad (cada Spawn recrea la entidad, DSBX_ExpEngine.c:334-347,
+    así que el historial por tick dice qué ent estaba vigente en cada
+    instante; el dict guarda el último de cada lid). En `exp_emotecb` con
+    `lid=-` (el actor ya no está) manda el `ent` de la propia línea, que es
+    el de esa entidad y puede coincidir con el ancla del lid reseteado.
+    """
+    spawns: dict[str, str] = {}
+    spawn_hist: list = []
+    cbs: list[dict] = []
+    for line in lines or []:
+        m = _EXP_SPAWN_RE.search(str(line))
+        if m:
+            ent = m.group("ent").strip()
+            spawns[m.group("lid")] = ent
+            spawn_hist.append((int(m.group("t")), m.group("lid"), ent))
+            continue
+        m = _EXP_EMOTECB_RE.search(str(line))
+        if m:
+            cbs.append({
+                "lid": m.group("lid"), "ent": m.group("ent").strip(),
+                "gesture_id": int(m.group("gesture")),
+                "cb_inst_id": int(m.group("inst")),
+                "tick_ms": int(m.group("t")),
+            })
+    return spawns, spawn_hist, cbs
+
+
+def spawn_ent_at(spawn_hist, lid: str, tick_ms: int):
+    """Ent del último exp_spawn de `lid` con tick <= `tick_ms` (o None)."""
+    ent = None
+    for tick, hist_lid, hist_ent in spawn_hist:
+        if hist_lid == lid and tick <= tick_ms:
+            ent = hist_ent
+    return ent
+
+
+def tick_offset_ms(anchors):
+    """Offset tick->t_ms del arnés: mediana de (t_ms - tick) de los pares.
+
+    `anchors` son los pares (tick de servidor `row[9]`, t_ms del arnés) de
+    las lecturas `actor.observe` del arranque. Ambos relojes corren 1:1, así
+    que un solo offset basta; la mediana absorbe la latencia variable de
+    cada lectura. Sin pares no hay traducción posible (None).
+    """
+    if not anchors:
+        return None
+    offsets = sorted(float(h) - float(t) for t, h in anchors)
+    n = len(offsets)
+    mid = n // 2
+    if n % 2:
+        return offsets[mid]
+    return (offsets[mid - 1] + offsets[mid]) / 2.0
 
 
 def _utc_iso() -> str:
@@ -228,6 +306,10 @@ class Peer:
     def emote_cb_events(self) -> list:
         return []
 
+    def script_log_lines(self) -> list:
+        """Líneas del script log del servidor de este arranque (exp_*)."""
+        return []
+
     def idle(self, ms: float) -> None:
         """Deja pasar el tiempo (ventana post-reset) observando."""
         time.sleep(max(0.0, float(ms) / 1000.0))
@@ -265,6 +347,10 @@ class FakePeer(Peer):
         self._actor_ids: dict[str, str] = {}
         self._cb: list[dict] = []
         self._cb_next = 1
+        # Script log falso: las mismas líneas exp_spawn/exp_emotecb que el
+        # adaptador real imprime en el script_*.log (DSBX_ExpEngine.c:376,819),
+        # para que el runner las parsee por el mismo camino que en real.
+        self.script_log: list[str] = []
         self._gesture_seen = 0
         self._scheduled_emotes: dict[tuple, str] = {}
         self._op_n = 0
@@ -285,25 +371,24 @@ class FakePeer(Peer):
     def emote_cb_events(self) -> list:
         return [dict(ev) for ev in self._cb]
 
+    def script_log_lines(self) -> list:
+        return list(self.script_log)
+
     # -- pasos del mundo ----------------------------------------------------
     def _sync_cb(self) -> None:
-        if self.faults.get("no_cb"):
-            self._gesture_seen = len(self.engine.read()["gestures"])
-            return
         gestures = self.engine.read()["gestures"]
+        if self.faults.get("no_cb"):
+            self._gesture_seen = len(gestures)
+            return
         while self._gesture_seen < len(gestures):
             ev = gestures[self._gesture_seen]
             self._gesture_seen += 1
             if ev[2] == "requested":
                 emote = self._scheduled_emotes.get((ev[0], ev[1]))
-                self._cb.append({
-                    "t_ms": float(ev[3]),
-                    "ev": "bound",
-                    "actor_id": self._actor_ids.get(ev[0], "0:0"),
-                    "cb_inst_id": self._cb_next,
-                    "gesture_id": EMOTE_IDS.get(emote, 0),
-                    "cmd_id": 1,
-                })
+                self.script_log.append(
+                    "[DSBX] exp_emotecb lid=%s ent=%s gesture=%d inst=%d t=%d"
+                    % (ev[0], self._actor_ids.get(ev[0], "0:0"),
+                       EMOTE_IDS.get(emote, 0), self._cb_next, int(ev[3])))
                 self._cb_next += 1
 
     def _step(self, dt_ms: int) -> None:
@@ -311,17 +396,22 @@ class FakePeer(Peer):
         if self._post_reset_cb_at is not None and self.now_ms() >= self._post_reset_cb_at[0]:
             at, lid, emote = self._post_reset_cb_at
             self._post_reset_cb_at = None
-            self._cb.append({
-                "t_ms": float(at), "ev": "bound",
-                "actor_id": self._actor_ids.get(lid, "0:0"),
-                "cb_inst_id": self._cb_next,
-                "gesture_id": EMOTE_IDS.get(emote, 0), "cmd_id": 1,
-            })
+            # Tras el reset el actor ya no está en el motor: lid=- y el ent
+            # de la propia línea, como en DSBX_ExpEngine.c:814-819.
+            self.script_log.append(
+                "[DSBX] exp_emotecb lid=- ent=%s gesture=%d inst=%d t=%d"
+                % (self._actor_ids.get(lid, "0:0"),
+                   EMOTE_IDS.get(emote, 0), self._cb_next, int(at)))
             self._cb_next += 1
         self._sync_cb()
 
     def observe(self) -> dict:
-        self._step(SAMPLE_DT_MS)
+        dt = SAMPLE_DT_MS
+        if self.faults.get("roam_gap_ms"):
+            actor = self.engine._actors.get("act-01")
+            if actor is not None and actor.behaviour == "ROAM":
+                dt = int(self.faults["roam_gap_ms"])
+        self._step(dt)
         return copy.deepcopy(self.engine.read())
 
     def idle(self, ms: float) -> None:
@@ -361,6 +451,10 @@ class FakePeer(Peer):
                     "read": {"actors": [], "gestures": []}}
         if lid not in self._actor_ids:
             self._actor_ids[lid] = "12:%d" % (100 + len(self._actor_ids))
+        if not self.faults.get("no_exp_spawn"):
+            self.script_log.append(
+                "[DSBX] exp_spawn lid=%s ent=%s t=%d"
+                % (lid, self._actor_ids[lid], int(self.now_ms())))
         marks = [{"x": x / 1000.0, "z": z / 1000.0}
                  for x, z in zip(args["mk_x_mm"], args["mk_z_mm"])]
         if not self.faults.get("impossible_reachable"):
@@ -449,12 +543,44 @@ class RealPeer(Peer):
         self.tap = None
         self._thread = None
         self._doc_id = load_base_doc()["doc_id"]
+        # Tramo ya existente de cada script_*.log del perfil al arrancar
+        # este peer: solo se lee lo que el servidor escriba desde aquí
+        # (el perfil se reutiliza entre arranques y corridas).
+        self._log_offsets: dict[str, int] = {}
 
     def now_ms(self) -> float:
         return (time.monotonic() - self._t0) * 1000.0
 
+    def script_log_lines(self) -> list:
+        lines: list[str] = []
+        if not self.server_profile:
+            return lines
+        try:
+            paths = sorted(Path(self.server_profile).glob("script_*.log"))
+        except OSError:
+            return lines
+        for path in paths:
+            try:
+                data = path.read_bytes()
+            except OSError:
+                continue
+            start = self._log_offsets.get(str(path), 0)
+            if start > len(data):
+                start = 0
+            lines.extend(data[start:].decode("utf-8", errors="replace").splitlines())
+        return lines
+
     # -- arranque ------------------------------------------------------------
     def start(self, scene_doc: dict):
+        if self.server_profile:
+            try:
+                for path in Path(self.server_profile).glob("script_*.log"):
+                    try:
+                        self._log_offsets[str(path)] = path.stat().st_size
+                    except OSError:
+                        pass
+            except OSError:
+                pass
         server_mod = _app_module("app.backend.server")
         store_mod = _app_module("app.backend.store")
         tap_mod = _load_file_module("f2p_tap_f3", QA_DIR / "live" / "f2p_tap.py")
@@ -685,28 +811,71 @@ class RealPeer(Peer):
 
 class Runner:
     def __init__(self, run_dir: Path, peer_factory, *, catalog=None,
-                 sample_sleep_s: float = 0.0, deadline_s: float = GLOBAL_BUDGET_S):
+                 sample_period_s: float = 0.0, deadline_s: float = GLOBAL_BUDGET_S):
         self.run_dir = Path(run_dir)
         self.peer_factory = peer_factory
         self.catalog = catalog if catalog is not None else load_catalog()
         self.base_doc = load_base_doc()
-        self.sample_sleep_s = float(sample_sleep_s)
+        # Periodo entre inicios de lectura (0 en seco: el reloj es virtual y
+        # cada observe() avanza SAMPLE_DT_MS). En real, 0,4 s = 2,5 Hz, por
+        # encima del 1 Hz que exigen judge_hold/judge_roam (hueco <= 1000 ms
+        # entre ticks consecutivos de las muestras).
+        self.sample_period_s = float(sample_period_s)
         self._wall_t0 = time.monotonic()
         self.deadline_s = float(deadline_s)
+        # Pares (tick de servidor, t_ms del arnés) de cada actor.observe del
+        # arranque: la correspondencia con la que se traduce el t= del
+        # script log a t_ms (ver tick_offset_ms).
+        self._tick_anchors: list = []
 
     def _over_deadline(self) -> bool:
         return (time.monotonic() - self._wall_t0) > self.deadline_s
 
+    def _note_anchor(self, read, t_ms: float) -> None:
+        if not isinstance(read, dict):
+            return
+        for row in read.get("actors") or []:
+            if isinstance(row, list) and len(row) > 9 \
+                    and isinstance(row[9], (int, float)) \
+                    and not isinstance(row[9], bool):
+                self._tick_anchors.append((float(row[9]), float(t_ms)))
+
     def _obs_line(self, peer, read) -> dict:
-        return {"kind": "observe", "t_ms": float(peer.now_ms()),
+        t_ms = float(peer.now_ms())
+        self._note_anchor(read, t_ms)
+        return {"kind": "observe", "t_ms": t_ms,
                 "verb": "actor.observe", "status": "done",
                 "read": copy.deepcopy(read)}
 
+    def _pace(self, slot: list) -> None:
+        """Espera hasta el siguiente inicio pautado sin acumular retraso.
+
+        `slot[0]` es el instante monotónico del siguiente inicio. Si una
+        lectura tardó más que el periodo, el hueco perdido se descarta
+        (slot = ahora) en vez de encadenar lecturas de recuperación: el
+        ritmo se reanuda desde ahora y ninguna deuda se arrastra.
+        """
+        if self.sample_period_s <= 0:
+            return
+        slot[0] += self.sample_period_s
+        delay = slot[0] - time.monotonic()
+        if delay > 0:
+            time.sleep(delay)
+        else:
+            slot[0] = time.monotonic()
+
     def _sample(self, peer, lid, *, min_span_ms=None, until=None,
                 max_wall_s=180.0, max_steps=None):
-        """Muestrea `actor.observe` y devuelve las líneas `observe`."""
+        """Muestrea `actor.observe` a >= 1 Hz y devuelve líneas `observe`.
+
+        Los inicios de lectura van pautados cada `sample_period_s` desde un
+        reloj absoluto (ver `_pace`), así el hueco entre ticks de muestras
+        consecutivas queda muy por debajo de los 1000 ms de los jueces
+        aunque cada lectura tarde.
+        """
         lines = []
         wall0 = time.monotonic()
+        slot = [wall0]
         first_tick = None
         steps = 0
         while True:
@@ -720,8 +889,7 @@ class Runner:
                     # no es una muestra nueva y rompería la serie creciente.
                     if time.monotonic() - wall0 > max_wall_s or self._over_deadline():
                         break
-                    if self.sample_sleep_s:
-                        time.sleep(self.sample_sleep_s)
+                    self._pace(slot)
                     continue
             lines.append(self._obs_line(peer, read))
             if row is not None:
@@ -736,8 +904,7 @@ class Runner:
                 break
             if time.monotonic() - wall0 > max_wall_s or self._over_deadline():
                 break
-            if self.sample_sleep_s:
-                time.sleep(self.sample_sleep_s)
+            self._pace(slot)
         return lines
 
     # -- fases ---------------------------------------------------------------
@@ -758,6 +925,7 @@ class Runner:
             return
 
         wa = boot_dir
+        self._tick_anchors = []
         # C1: apply de la escena básica (act-01 y act-02).
         _st, _body, records, _dl = peer.apply_doc(doc)
         write_jsonl(wa / "c1_apply.jsonl", records)
@@ -832,11 +1000,9 @@ class Runner:
             final_read = lines[-1]["read"] if lines else peer.observe()
             trial = {"kind": "gesture_trial", "emote": emote, "lid": "act-01",
                      "gi": 0, "t_ms": float(peer.now_ms()), "read": final_read}
-            aid = peer.actor_id("act-01")
-            if aid is not None:
-                trial["actor_id"] = aid
             trials.append(trial)
-        write_jsonl(wa / "c3_gestures.jsonl", trials)
+        # c3_gestures.jsonl se escribe tras el reset, cuando ya se ha leído
+        # el script log y se conoce el ent de exp_spawn de cada lid.
 
         # C4 HOLD: act-02 lleva HOLD desde la escena base; 10 s de muestreo.
         hold_lines = self._sample(peer, "act-02", min_span_ms=10000,
@@ -862,11 +1028,13 @@ class Runner:
         peer.apply_actor(actor_order_for(rdoc2, "act-01", self.catalog))
         pre = None
         wall0 = time.monotonic()
+        slot = [wall0]
         pre_steps = 0
         while time.monotonic() - wall0 < 60.0 and pre_steps < 120 \
                 and not self._over_deadline():
             pre_steps += 1
             read = peer.observe()
+            self._note_anchor(read, float(peer.now_ms()))
             evs = gesture_events(read, "act-01", 0)
             states = [ev[2] for ev in evs]
             if "requested" in states and not any(
@@ -875,16 +1043,28 @@ class Runner:
                 pre = {"t_ms": float(peer.now_ms()), "status": "done",
                        "read": copy.deepcopy(read)}
                 break
-            if self.sample_sleep_s:
-                time.sleep(self.sample_sleep_s)
+            self._pace(slot)
         if pre is None:
             read = peer.observe()
+            self._note_anchor(read, float(peer.now_ms()))
             pre = {"t_ms": float(peer.now_ms()), "status": "done",
                    "read": copy.deepcopy(read)}
         reset_op = peer.reset_scene()
         start_t = float(pre["t_ms"])
         if reset_op is not None:
+            # Ventana de observación tras el reset: >= 5000 ms (§6 regla 3).
             peer.idle(5500.0)
+        # Script log del arranque 1 (en real, el tramo nuevo de los
+        # script_*.log del perfil; en seco, el log falso del peer): ancla
+        # actor_id = ent de exp_spawn del lid y eventos EmoteCB con el t=
+        # del servidor traducido a t_ms del arnés (tick_offset_ms).
+        spawns, spawn_hist, raw_cbs = parse_exp_log(peer.script_log_lines())
+        offset = tick_offset_ms(self._tick_anchors)
+        for trial in trials:
+            if trial["lid"] in spawns:
+                trial["actor_id"] = spawns[trial["lid"]]
+        write_jsonl(wa / "c3_gestures.jsonl", trials)
+        if reset_op is not None:
             reset_doc = {
                 "lid": "act-01", "gi": 0, "emote": "EmoteClap",
                 "pre_reset_observe": pre,
@@ -892,13 +1072,29 @@ class Runner:
                 "observe_window": {"start_t_ms": start_t,
                                    "end_t_ms": float(peer.now_ms())},
             }
-            aid = peer.actor_id("act-01")
-            if aid is not None:
-                reset_doc["actor_id"] = aid
+            if "act-01" in spawns:
+                reset_doc["actor_id"] = spawns["act-01"]
+                reset_doc["actor_id_source"] = "exp_spawn_ent"
             write_json(wa / "c3_reset.json", reset_doc)
-        cb = peer.emote_cb_events()
-        if cb:
-            write_jsonl(wa / "emote_cb.jsonl", cb)
+        if offset is not None:
+            cb_events = []
+            for raw in raw_cbs:
+                # Con lid conocido manda el ent del exp_spawn de ese lid
+                # vigente en el tick del evento; con lid=- (actor ya fuera
+                # del motor) manda el ent de la propia línea, que puede ser
+                # el del actor reseteado.
+                actor_id = raw["ent"] if raw["lid"] == "-" else (
+                    spawn_ent_at(spawn_hist, raw["lid"], raw["tick_ms"])
+                    or raw["ent"])
+                cb_events.append({
+                    "t_ms": float(raw["tick_ms"]) + offset,
+                    "ev": "bound",
+                    "actor_id": actor_id,
+                    "cb_inst_id": int(raw["cb_inst_id"]),
+                    "gesture_id": int(raw["gesture_id"]),
+                })
+            if cb_events:
+                write_jsonl(wa / "emote_cb.jsonl", cb_events)
 
     def run(self, manifest: dict) -> Path:
         self.run_dir.mkdir(parents=True, exist_ok=True)
@@ -989,7 +1185,7 @@ def run_dry(out_dir: Path, *, peer_factory=None) -> dict:
             return FakePeer(catalog)
         return _FakeBoot2Peer(catalog)
 
-    runner = Runner(out_dir, factory, catalog=catalog, sample_sleep_s=0.0)
+    runner = Runner(out_dir, factory, catalog=catalog, sample_period_s=0.0)
     runner.run(manifest)
     return f3_eval().evaluate(out_dir)
 
@@ -1094,7 +1290,8 @@ def run_real(args) -> dict:
 
     factory.wall_t0 = time.monotonic()
     try:
-        runner = Runner(out_dir, factory, catalog=catalog, sample_sleep_s=0.35)
+        runner = Runner(out_dir, factory, catalog=catalog,
+                        sample_period_s=SAMPLE_PERIOD_S)
         # El manifiesto se escribe al final de Runner.run; se construye
         # aquí con los boots ya conocidos tras cada arranque mediante un
         # cierre diferido: Runner.run lo recibe por referencia y los
