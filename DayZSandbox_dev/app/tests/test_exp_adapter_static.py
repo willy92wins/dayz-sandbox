@@ -1,4 +1,4 @@
-"""Comprobacion estatica del adaptador DayZSandbox_Expansion/ (F3-adaptador §6 y §13.2, reglas E1-E13)."""
+"""Comprobacion estatica del adaptador DayZSandbox_Expansion/ (F3-adaptador §6 y §13.2, reglas E1-E14)."""
 
 import json
 import re
@@ -825,6 +825,40 @@ def check_e13(adapter_dir: Path, core_dir: Path) -> list[str]:
     return violations
 
 
+def check_e14(adapter_dir: Path, core_dir: Path) -> list[str]:
+    """E14 partida F3 r3: ROAM con dos marcas como S3 y log de identidad para el C3 de reset.
+
+    SendRoamDest: ClearWaypoints, AddWaypoint(posición actual), AddWaypoint(dest), ONCE (S3 SendRoamDest).
+    Spawn imprime "[DSBX] exp_spawn lid=" con ent=ai.ToString(); OnBound imprime "[DSBX] exp_emotecb lid="
+    con ent=player.ToString() antes de salir por actor desconocido (el reset ya lo quitó del mapa).
+    """
+    adapter_dir = Path(adapter_dir)
+    eng_path = adapter_dir / "scripts/4_World/DSBX_ExpEngine.c"
+    if not eng_path.is_file():
+        return ["E14: falta scripts/4_World/DSBX_ExpEngine.c"]
+    code = _read_stripped(eng_path)
+    engine_body = _find_class_body(code, "DSBX_ExpansionEngine")
+    if not engine_body:
+        return ["E14: falta DSBX_ExpansionEngine"]
+    violations = []
+    roam_body = _find_method_body(engine_body, "SendRoamDest")
+    if not re.search(
+        r"group\.ClearWaypoints\s*\(\s*\)\s*;\s*group\.AddWaypoint\s*\(\s*rec\.m_Ai\.GetPosition\s*\(\s*\)\s*\)\s*;"
+        r"\s*group\.AddWaypoint\s*\(\s*dest\s*\)\s*;",
+        roam_body,
+    ):
+        violations.append("E14: SendRoamDest debe mandar dos marcas: rec.m_Ai.GetPosition() y dest")
+    spawn_body = _find_method_body(engine_body, "Spawn")
+    if not re.search(r'Print\s*\(\s*"\[DSBX\] exp_spawn lid="\s*\+\s*lid\s*\+\s*" ent="\s*\+\s*ai\.ToString\s*\(\s*\)', spawn_body):
+        violations.append('E14: Spawn debe imprimir "[DSBX] exp_spawn lid=" + lid + " ent=" + ai.ToString()')
+    bound_body = _find_method_body(engine_body, "OnBound")
+    m_print = re.search(r'Print\s*\(\s*"\[DSBX\] exp_emotecb lid="\s*\+\s*lidLog\s*\+\s*" ent="\s*\+\s*player\.ToString\s*\(\s*\)', bound_body)
+    m_ret = re.search(r"if\s*\(\s*!\s*rec\s*\)\s*\{\s*return\s*;", bound_body)
+    if not m_print or not m_ret or m_print.start() > m_ret.start():
+        violations.append('E14: OnBound debe imprimir "[DSBX] exp_emotecb lid=" ... " ent=" + player.ToString() antes de salir por !rec')
+    return violations
+
+
 ALL_CHECKS = {
     "E1": check_e1,
     "E2": check_e2,
@@ -839,11 +873,12 @@ ALL_CHECKS = {
     "E11": check_e11,
     "E12": check_e12,
     "E13": check_e13,
+    "E14": check_e14,
 }
 
 
 class TestExpAdapterStatic(unittest.TestCase):
-    """Reglas estaticas E1-E13 sobre DayZSandbox_Expansion/ y DayZSandbox/."""
+    """Reglas estaticas E1-E14 sobre DayZSandbox_Expansion/ y DayZSandbox/."""
 
     def test_e1_forma(self):
         self.assertEqual(check_e1(ADAPTER_DIR, CORE_DIR), [])
@@ -883,6 +918,9 @@ class TestExpAdapterStatic(unittest.TestCase):
 
     def test_e13_despertar(self):
         self.assertEqual(check_e13(ADAPTER_DIR, CORE_DIR), [])
+
+    def test_e14_partida_r3(self):
+        self.assertEqual(check_e14(ADAPTER_DIR, CORE_DIR), [])
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""Mutantes X1..X37 de antitautologia para F3-adaptador (§7 y §13.2, reglas E1-E13 y M19)."""
+"""Mutantes X1..X40 de antitautologia para F3-adaptador (§7 y §13.2, reglas E1-E14 y M19)."""
 
 import re
 import shutil
@@ -350,6 +350,33 @@ MUTANTS = (
         r'if \(!m_FSM \|\| !m_FSM\.IsInState\("Dormant"\)\)',
         "if (!m_FSM)",
         "E13",
+        None,
+    ),
+    (
+        "X38",
+        "ROAM con una sola marca (sin la posicion actual)",
+        "DayZSandbox_Expansion/scripts/4_World/DSBX_ExpEngine.c",
+        r"\n\t\tgroup\.AddWaypoint\(rec\.m_Ai\.GetPosition\(\)\);",
+        "",
+        "E14",
+        None,
+    ),
+    (
+        "X39",
+        "Spawn sin el log exp_spawn",
+        "DayZSandbox_Expansion/scripts/4_World/DSBX_ExpEngine.c",
+        r'\n\t\tPrint\("\[DSBX\] exp_spawn[^\n]*',
+        "",
+        "E14",
+        None,
+    ),
+    (
+        "X40",
+        "OnBound imprime solo si el actor sigue en el mapa (despues de salir por !rec)",
+        "DayZSandbox_Expansion/scripts/4_World/DSBX_ExpEngine.c",
+        r'(\n\t\tPrint\("\[DSBX\] exp_emotecb[^\n]*)(\n\t\tif \(!rec\)\n\t\t\{\n\t\t\treturn;\n\t\t\})',
+        r"\2\1",
+        "E14",
         None,
     ),
 )

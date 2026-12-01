@@ -314,6 +314,8 @@ class DSBX_ExpansionEngine : DSBX_ActorEngine
 		rec.m_MarkSt = "moving";
 		eAIGroup group = rec.m_Ai.GetGroup();
 		group.ClearWaypoints();
+		// Como S3 (SendRoamDest de DSBX_QA_X_Actor.c): ONCE con dos marcas, la posición actual y el destino.
+		group.AddWaypoint(rec.m_Ai.GetPosition());
 		group.AddWaypoint(dest);
 		group.SetWaypointBehaviour(eAIWaypointBehavior.ONCE);
 	}
@@ -371,6 +373,7 @@ class DSBX_ExpansionEngine : DSBX_ActorEngine
 		rec.m_Gestures = new array<ref DSBX_ExpGesture>();
 		rec.m_Events = new array<ref DSBX_ExpEvent>();
 		m_Actors.Set(lid, rec);
+		Print("[DSBX] exp_spawn lid=" + lid + " ent=" + ai.ToString() + " t=" + TickInt().ToString());
 		if (items)
 		{
 			int i = 0;
@@ -808,6 +811,12 @@ class DSBX_ExpansionEngine : DSBX_ActorEngine
 	void OnBound(PlayerBase player, int cbInstId, int gestureId, int cmdId)
 	{
 		DSBX_ExpActor rec = FindByPlayer(player);
+		string lidLog = "-";
+		if (rec)
+		{
+			lidLog = rec.m_Lid;
+		}
+		Print("[DSBX] exp_emotecb lid=" + lidLog + " ent=" + player.ToString() + " gesture=" + gestureId.ToString() + " inst=" + cbInstId.ToString() + " t=" + TickInt().ToString());
 		if (!rec)
 		{
 			return;
