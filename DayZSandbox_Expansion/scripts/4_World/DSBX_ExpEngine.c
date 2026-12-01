@@ -1,4 +1,18 @@
 #ifdef EXPANSIONMODAI
+// Un actor en Dormant (eaistate_dormant.c: DisableSimulation(true)) no anda ni acaba gestos, y sin jugador cerca
+// entra a los ~550 ms. Como el DsbxWakeActor de S3: solo si está en Dormant, por StartDefault (la vía de LoadFSM).
+modded class eAIBase
+{
+	void DsbxExpWake()
+	{
+		if (!m_FSM || !m_FSM.IsInState("Dormant"))
+		{
+			return;
+		}
+		m_FSM.StartDefault();
+	}
+}
+
 class DSBX_ExpConst
 {
 	static const float REACH_M = 1.5;
@@ -277,6 +291,7 @@ class DSBX_ExpansionEngine : DSBX_ActorEngine
 		g.m_BoundInst = 0;
 		g.m_RequestedMs = NowMs();
 		g.m_St = "requested";
+		rec.m_Ai.DsbxExpWake();
 		rec.m_Ai.Expansion_SetEmote(g.m_EmoteId, false, 0);
 		Emit(rec, g.m_Gi, "requested", "");
 	}
@@ -336,6 +351,7 @@ class DSBX_ExpansionEngine : DSBX_ActorEngine
 		eAIFaction passive = new eAIFactionPassive();
 		eAIGroup group = eAIGroup.CreateGroup(passive);
 		ai.SetGroup(group);
+		ai.DsbxExpWake();
 		SweepAttachments(ai);
 		DSBX_ExpActor rec = new DSBX_ExpActor();
 		rec.m_Ai = ai;
@@ -750,6 +766,7 @@ class DSBX_ExpansionEngine : DSBX_ActorEngine
 			{
 				continue;
 			}
+			rec.m_Ai.DsbxExpWake();
 			vector pos = rec.m_Ai.GetPosition();
 			TickMarks(rec, pos);
 			TickRoam(rec, pos);

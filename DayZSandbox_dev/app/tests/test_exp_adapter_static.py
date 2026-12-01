@@ -1,4 +1,4 @@
-"""Comprobacion estatica del adaptador DayZSandbox_Expansion/ (F3-adaptador §6 y §13.2, reglas E1-E12)."""
+"""Comprobacion estatica del adaptador DayZSandbox_Expansion/ (F3-adaptador §6 y §13.2, reglas E1-E13)."""
 
 import json
 import re
@@ -777,6 +777,54 @@ def check_e12(adapter_dir: Path, core_dir: Path) -> list[str]:
     return violations
 
 
+def check_e13(adapter_dir: Path, core_dir: Path) -> list[str]:
+    """E13 despertar: un actor de Expansion en Dormant (DisableSimulation) no anda ni acaba gestos.
+
+    S3 lo midió en partida (DSBX_QA_Exp_Backend.c, DsbxWakeActor): se despierta al crear, en cada Tick y antes
+    de Expansion_SetEmote, y solo si la FSM está en Dormant (eAIFSM.StartDefault, como LoadFSM).
+    """
+    adapter_dir = Path(adapter_dir)
+    eng_path = adapter_dir / "scripts/4_World/DSBX_ExpEngine.c"
+    if not eng_path.is_file():
+        return ["E13: falta scripts/4_World/DSBX_ExpEngine.c"]
+
+    code = _read_stripped(eng_path)
+    violations = []
+    ai_body = _find_class_body(code, "eAIBase") if re.search(r"\bmodded\s+class\s+eAIBase\b", code) else ""
+    if not ai_body:
+        violations.append("E13: falta modded class eAIBase")
+    wake_body = _find_method_body(ai_body, "DsbxExpWake") if ai_body else ""
+    if not re.search(
+        r'if\s*\(\s*!\s*m_FSM\s*\|\|\s*!\s*m_FSM\.IsInState\s*\(\s*"Dormant"\s*\)\s*\)\s*\{\s*return\s*;\s*\}\s*m_FSM\.StartDefault\s*\(\s*\)\s*;',
+        wake_body,
+    ):
+        violations.append('E13: DsbxExpWake debe volver si la FSM no está en "Dormant" y si no, m_FSM.StartDefault();')
+
+    engine_body = _find_class_body(code, "DSBX_ExpansionEngine")
+    if not engine_body:
+        return violations + ["E13: falta DSBX_ExpansionEngine"]
+
+    tick_body = _find_method_body(engine_body, "Tick")
+    m_wake = re.search(r"\brec\.m_Ai\.DsbxExpWake\s*\(\s*\)\s*;", tick_body)
+    m_pos = re.search(r"\brec\.m_Ai\.GetPosition\s*\(", tick_body)
+    if not m_wake or not m_pos or m_wake.start() > m_pos.start():
+        violations.append("E13: Tick debe llamar a rec.m_Ai.DsbxExpWake(); antes de leer la posición")
+
+    spawn_body = _find_method_body(engine_body, "Spawn")
+    m_group = re.search(r"\bai\.SetGroup\s*\(\s*group\s*\)\s*;", spawn_body)
+    m_swake = re.search(r"\bai\.DsbxExpWake\s*\(\s*\)\s*;", spawn_body)
+    if not m_group or not m_swake or m_swake.start() < m_group.start():
+        violations.append("E13: Spawn debe llamar a ai.DsbxExpWake(); después de ai.SetGroup(group);")
+
+    fire_body = _find_method_body(engine_body, "FireGesture")
+    m_fwake = re.search(r"\brec\.m_Ai\.DsbxExpWake\s*\(\s*\)\s*;", fire_body)
+    m_emote = re.search(r"\brec\.m_Ai\.Expansion_SetEmote\s*\(", fire_body)
+    if not m_fwake or not m_emote or m_fwake.start() > m_emote.start():
+        violations.append("E13: FireGesture debe llamar a rec.m_Ai.DsbxExpWake(); antes de Expansion_SetEmote")
+
+    return violations
+
+
 ALL_CHECKS = {
     "E1": check_e1,
     "E2": check_e2,
@@ -790,11 +838,12 @@ ALL_CHECKS = {
     "E10": check_e10,
     "E11": check_e11,
     "E12": check_e12,
+    "E13": check_e13,
 }
 
 
 class TestExpAdapterStatic(unittest.TestCase):
-    """Reglas estaticas E1-E12 sobre DayZSandbox_Expansion/ y DayZSandbox/."""
+    """Reglas estaticas E1-E13 sobre DayZSandbox_Expansion/ y DayZSandbox/."""
 
     def test_e1_forma(self):
         self.assertEqual(check_e1(ADAPTER_DIR, CORE_DIR), [])
@@ -831,6 +880,9 @@ class TestExpAdapterStatic(unittest.TestCase):
 
     def test_e12_parada(self):
         self.assertEqual(check_e12(ADAPTER_DIR, CORE_DIR), [])
+
+    def test_e13_despertar(self):
+        self.assertEqual(check_e13(ADAPTER_DIR, CORE_DIR), [])
 
 
 if __name__ == "__main__":

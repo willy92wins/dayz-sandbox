@@ -1,4 +1,4 @@
-"""Mutantes X1..X33 de antitautologia para F3-adaptador (§7 y §13.2, reglas E1-E12 y M19)."""
+"""Mutantes X1..X37 de antitautologia para F3-adaptador (§7 y §13.2, reglas E1-E13 y M19)."""
 
 import re
 import shutil
@@ -314,6 +314,42 @@ MUTANTS = (
         r'(peer\.FinishEntry\(entry,\s*"rejected",\s*"expansion_unavailable",\s*"\{\}"\);\s*)return;',
         r"\1",
         "M19",
+        None,
+    ),
+    (
+        "X34",
+        "Tick sin rec.m_Ai.DsbxExpWake();",
+        "DayZSandbox_Expansion/scripts/4_World/DSBX_ExpEngine.c",
+        r"\n\t\t\trec\.m_Ai\.DsbxExpWake\(\);(\n\t\t\tvector pos)",
+        r"\1",
+        "E13",
+        None,
+    ),
+    (
+        "X35",
+        "Spawn sin ai.DsbxExpWake();",
+        "DayZSandbox_Expansion/scripts/4_World/DSBX_ExpEngine.c",
+        r"\n\t\tai\.DsbxExpWake\(\);",
+        "",
+        "E13",
+        None,
+    ),
+    (
+        "X36",
+        "FireGesture sin rec.m_Ai.DsbxExpWake(); antes de Expansion_SetEmote",
+        "DayZSandbox_Expansion/scripts/4_World/DSBX_ExpEngine.c",
+        r"\n\t\trec\.m_Ai\.DsbxExpWake\(\);(\n\t\trec\.m_Ai\.Expansion_SetEmote)",
+        r"\1",
+        "E13",
+        None,
+    ),
+    (
+        "X37",
+        "DsbxExpWake despierta aunque la FSM no este en Dormant",
+        "DayZSandbox_Expansion/scripts/4_World/DSBX_ExpEngine.c",
+        r'if \(!m_FSM \|\| !m_FSM\.IsInState\("Dormant"\)\)',
+        "if (!m_FSM)",
+        "E13",
         None,
     ),
 )
