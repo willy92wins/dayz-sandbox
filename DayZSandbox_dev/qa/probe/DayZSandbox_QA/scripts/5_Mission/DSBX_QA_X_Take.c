@@ -2478,3 +2478,13 @@ class DSBX_QA_X_Take : DSBX_QA_Ext
 		AddStr(res.read, "take_origin", m_ActiveOrigin);
 	}
 }
+
+// Acceso de solo lectura a la barra rapida del HUD para la lectura de S-toma (IngameHud.m_QuickbarWidget es protected,
+// P:/scripts/5_mission/gui/ingamehud.c:28). No cambia nada del HUD.
+modded class IngameHud
+{
+	Widget DsbxGetQuickbarWidget()
+	{
+		return m_QuickbarWidget;
+	}
+}
