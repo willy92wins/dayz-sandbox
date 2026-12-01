@@ -808,7 +808,7 @@ class DSBX_QA_X_Take : DSBX_QA_Ext
 			return nearPlayer;
 		}
 		array<Object> objs = new array<Object>();
-		array<Object> proxies = new array<Object>();
+		array<CargoBase> proxies = new array<CargoBase>();
 		g_Game.GetObjectsAtPosition(pos, radius, objs, proxies);
 		int i = 0;
 		while (i < objs.Count())
