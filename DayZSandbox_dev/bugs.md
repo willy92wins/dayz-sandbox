@@ -120,3 +120,9 @@ Lo que aparece fuera del alcance de una tanda, o lo que un arbitraje aplaza, se 
 - **Qué pasa:** el `wait_until(... sent_results ... >= 2, 15)` de `test_fake_mod.py:611` no llega a 2 resultados. En la nube, sola: 2 de 6 en `main` (`26456fd`) y 1 de 6 en la rama que junta #33, #35 y #32. Es anterior a esa rama.
 - **Por qué no se arregla aquí:** R20; la prueba es de F1b y la rama no toca el mod falso de ese camino.
 - **Arreglo propuesto:** averiguar por qué el segundo `done` tardío a veces no se reenvía (registrar `sent_results` al fallar).
+
+## 2026-12-01 · F3-adaptador · `DSBX_ExpansionEngine` se queda sin liberar al cerrar (P3)
+
+- **Qué pasa:** al cerrar DayZDiag 1.30.164.423 con la head de #43 sale «Leaked 'DSBX_ExpansionEngine' script instance (1x)». La referencia estática `s_Engine` de `DSBX_ActorEngineRegistry` no se suelta.
+- **Por qué no se arregla aquí:** R20; no afecta a la partida y solo se ve al cerrar.
+- **Arreglo propuesto:** soltar `s_Engine` en el cierre de la misión.

@@ -1147,7 +1147,7 @@ def check_m18(mod_dir: Path) -> list[str]:
             violations.append("M18: DSBX_ActorEngineRegistry.Register no coincide con §6")
         if get_m != "if (!s_Engine) s_Engine = new DSBX_ActorEngine(); return s_Engine;":
             violations.append("M18: DSBX_ActorEngineRegistry.Get no coincide con §6")
-        if name_m != 'if (Get().IsAvailable()) return Get().Name(); return "none";':
+        if name_m != 'string name = "none"; if (Get().IsAvailable()) name = Get().Name(); return name;':
             violations.append("M18: DSBX_ActorEngineRegistry.EngineName no coincide con §6")
 
     hello_body = _find_method_body(wire_code, "HelloBody")

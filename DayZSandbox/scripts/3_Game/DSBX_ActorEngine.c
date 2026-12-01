@@ -19,5 +19,5 @@ class DSBX_ActorEngineRegistry
 	protected static ref DSBX_ActorEngine s_Engine;
 	static void Register(DSBX_ActorEngine engine) { if (engine) s_Engine = engine; }
 	static DSBX_ActorEngine Get() { if (!s_Engine) s_Engine = new DSBX_ActorEngine(); return s_Engine; }
-	static string EngineName() { if (Get().IsAvailable()) return Get().Name(); return "none"; }
+	static string EngineName() { string name = "none"; if (Get().IsAvailable()) name = Get().Name(); return name; }
 }
