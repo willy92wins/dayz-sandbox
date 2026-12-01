@@ -153,7 +153,10 @@ try {
     $orchArgs = @('-B', $runnerPy, '--real', '--out', $out,
                   '--work-root', $WorkRoot,
                   '--server-ctl', $serverCtl, '--server-exe', $serverExe,
-                  '--server-args-with', $srvArgsWith, '--server-args-without', $srvArgsWithout,
+                  # PowerShell 5.1 no escapa las comillas internas al pasar argumentos a un exe nativo: sin \" el
+                  # argv de Python se parte en los espacios de "Program Files" (partida 01-dic: salida 2).
+                  '--server-args-with', $srvArgsWith.Replace('"', '\"'),
+                  '--server-args-without', $srvArgsWithout.Replace('"', '\"'),
                   '--mod-with', $modsWith, '--mod-without', $modsWithout,
                   '--working-dir', $serverBase, '--server-profile', $serverProfile,
                   '--core-pbo', $corePbo, '--adapter-pbo', $adapterPbo,
