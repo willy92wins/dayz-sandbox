@@ -214,3 +214,21 @@ Si P1 sale `falla` y la causa es la entrega (`cam_hi − cam_lo` o el propio `ca
     - `DayZSandbox_Expansion/scripts/4_World/DSBX_ExpEngine.c` (precarga, `TakeGo` y marcas). `test_exp_adapter_static.py` ya exige los overrides `TakePrepare`, `TakeGo` y `TakeMarks` (E3); el adaptador no añade otros overrides.
 - Sol: revisión de la implementación contra este brief y el oráculo, con los tests ejecutados.
 - Prohibido (R20): tocar `camera.play`, `camera.stop` o `camera.free` fuera de lo que pide §3.2, cambiar la forma de `take.read` o tocar `qa/`.
+
+## 8. Ronda 3: correcciones de la revisión de Sol (2026-12-02)
+
+Sol dio NO APTO a `a0f945b`/`4a0ac0b` (`plans/f5take2-sol.md`, reproducciones en `plans/f5take2-sol-repro/`). Esta sección manda sobre las anteriores donde choque. Cada arreglo es el mínimo que nombra Sol; nada más (R20, R25).
+
+- **SOL-02 (BLOQUEA), FTO y precarga.** Una toma `preparada` también caduca con el lease del hombre muerto y se cierra por `EndTake` (origen `hombre_muerto`). `EndTake` también se llama al sustituir una toma preparada por otra y en `Shutdown` de la misión. Si la precarga falla a mitad, se deshace en el acto (FTO restaurado, actores ya tocados devueltos con el `Stop` del adaptador) y se conserva `bad`. Invariante: tras cualquier final, `eAIBase.s_eAI_FTO` vuelve al valor guardado.
+- **SOL-01, actor que pierde el GO.** Antes de pasar a `rodando`, `take.go` comprueba que el motor y cada actor del elenco siguen vivos. Si alguno falla, rechaza con `actor_lost`, cierra con `EndTake` y no manda el RPC `TAKE_GO`. Las llamadas a `TakeGo` y el RPC siguen en el mismo tick.
+- **SOL-03, ARM antes de READY.** El backend reintenta `take.arm` solo si el rechazo es `cam_not_ready`: cada 250 ms y como mucho durante 3000 ms desde el primer rechazo. Después, `fallida/cam_not_ready` como hoy. Tests T19b y T19c.
+- **SOL-04, tecla Fin en `preparada`.** El servidor acepta `TAKE_STOP_KEY` también en `preparada`: cierra con `EndTake` (origen `juego`) y manda `TAKE_STOP_ACK`.
+- **SOL-05, final natural.** Con `TAKE_END(terminada)` el cliente no suelta la cámara: la suelta el `Tick` de `DSBX_CamClient` al llegar al final del camino. Con `parada` la suelta al momento, como ahora. Si el END llega antes de que arranque el camino, se cancela el GO pendiente.
+- **SOL-06, elenco de otra escena.** `take.prepare` usa solo los actores de la generación que valida `rev`/`hash`, no todos los `m_Lids` acumulados.
+- **SOL-07, Q4 verde en falso.** `halt=1` solo si el GO pasó de HALT a ONCE sin recargar el camino, o si el actor no tiene acción. HALT→LOOP, o un ONCE sin grupo, dan `halt=0`. Una toma con más de 8 actores se rechaza en `take.prepare` con `too_many_actors`, antes de tocar FTO ni actores.
+- **SOL-08, lectura tardía.** Cada `take.skew` pendiente se guarda por `take_id`, y su lectura cuenta aunque ya se haya preparado otra toma; el historial se ordena por toma. Test T19d.
+- **SOL-09, validador.** `valid_skew_read` devuelve `False` (nunca lanza) con `kind` de cualquier tipo y con un `take_id` que no se codifica en UTF-8. K1 ampliado.
+- **SOL-10, dos GO en vuelo.** `request_go_locked` rechaza con `take_state` si ya hay un `take.go` pendiente o en curso para esa toma, y el mod ignora un segundo GO en `rodando`. Test T19a.
+- **SOL-11 (PUEDE).** A `bugs.md`; no se toca en esta ronda.
+
+Aceptación: el oráculo entero en verde (incluidos T19 y K1 nuevos) y la re-revisión de Sol, que vuelve a correr sus reproducciones de Enforce (`flujo_enforce.cjs`) con las aserciones invertidas.

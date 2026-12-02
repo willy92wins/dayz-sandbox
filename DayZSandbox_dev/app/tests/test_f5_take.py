@@ -6,6 +6,7 @@ mod falso con la toma de `fake_take.py` y la cámara de `fake_camera.py`.
 import copy
 import hashlib
 import json
+import threading
 import time
 import unittest
 
@@ -491,6 +492,92 @@ class T18RevNuevo(SkewBase):
         self.full_take()
         t = self.full_take()
         self.assertEqual(t["variacion"]["tomas"], 3)
+
+
+class T19Sol(SkewBase):
+    """Revision de Sol de F5 parte 2 (plans/f5take2-sol.md): SOL-03, SOL-08 y SOL-10 en el backend."""
+
+    def _hold(self, verb, pred):
+        """Retiene la respuesta del mod falso a `verb` mientras pred(args) hasta liberar."""
+        entered, release = threading.Event(), threading.Event()
+        execute = self.fake.take.execute
+
+        def held(role, v, args):
+            res = execute(role, v, args)
+            if v == verb and pred(args) and res[0] == "done":
+                entered.set()
+                if not release.wait(5):
+                    raise RuntimeError("no se libero la respuesta retenida")
+            return res
+
+        self.fake.take.execute = held
+        return entered, release
+
+    def test_t19a_sol10_un_segundo_go_en_vuelo_se_rechaza_y_la_toma_rueda(self):
+        tid = self.armed("cam-l")
+        entered, release = self._hold("take.go", lambda a: True)
+        self.assertEqual(self.post("/api/take/go", {"take_id": tid})[0], 200)
+        try:
+            self.assertTrue(entered.wait(5), "el mod falso no ejecuto el primer GO")
+            status, res = self.post("/api/take/go", {"take_id": tid})
+        finally:
+            release.set()
+        self.assertEqual((status, res.get("code")), (409, "take_state"))
+        self.assertEqual(len(self.take_orders("take.go")), 1)
+        self.assertEqual(self.wait_state("rodando")["reason"], None)
+
+    def test_t19b_sol03_ready_tardio_se_reintenta_y_arma(self):
+        execute = self.fake.take.execute
+        held = []
+
+        def late_ready(role, verb, args):
+            res = execute(role, verb, args)
+            if verb == "take.cam_load" and res[0] == "done":
+                with self.fake.take._lock:
+                    held.append(self.fake.take.loaded)
+                    self.fake.take.loaded = None
+            elif verb == "take.arm" and res[:2] == ("rejected", "cam_not_ready") and held:
+                with self.fake.take._lock:
+                    self.fake.take.loaded = held.pop()
+            return res
+
+        self.fake.take.execute = late_ready
+        self.assertEqual(self.prepare()[0], 200)
+        self.wait_state("armada")
+        self.assertGreaterEqual(len(self.take_orders("take.arm")), 2)
+
+    def test_t19c_sol03_sin_ready_acaba_fallida_cam_not_ready(self):
+        execute = self.fake.take.execute
+
+        def never_ready(role, verb, args):
+            res = execute(role, verb, args)
+            if verb == "take.cam_load" and res[0] == "done":
+                with self.fake.take._lock:
+                    self.fake.take.loaded = None
+            return res
+
+        self.fake.take.execute = never_ready
+        self.assertEqual(self.prepare()[0], 200)
+        t = self.wait_state("fallida", timeout=15.0)
+        self.assertEqual(t["reason"], "cam_not_ready")
+
+    def test_t19d_sol08_la_lectura_tardia_de_la_toma_anterior_cuenta(self):
+        first = self.armed()
+        entered, release = self._hold("take.skew", lambda a: a["take_id"] == first)
+        self.assertEqual(self.post("/api/take/go", {"take_id": first})[0], 200)
+        try:
+            self.assertTrue(entered.wait(5), "el mod falso no leyo take.skew")
+            self.wait_state("terminada")
+            status, second = self.prepare()
+            self.assertEqual(status, 200, second)
+        finally:
+            release.set()
+        self.wait_state("armada")
+        self.assertEqual(self.post("/api/take/go", second)[0], 200)
+        self.wait_take(lambda t: t["desfase"] is not None, "desfase de la segunda")
+        third = self.full_take()
+        self.assertIsNotNone(third["variacion"], "se perdio la lectura tardia de la primera toma")
+        self.assertEqual(third["variacion"]["tomas"], 3)
 
 
 class V1Lecturas(unittest.TestCase):

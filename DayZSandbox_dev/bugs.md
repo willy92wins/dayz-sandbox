@@ -144,3 +144,9 @@ Lo que aparece fuera del alcance de una tanda, o lo que un arbitraje aplaza, se 
 - **Qué pasa:** el brief de F5 parte 2 (§3) solo comprueba en `take.prepare` la escena, las marcas y el director. Si el vestuario de un actor o el ambiente pedido no se aplicaron, la toma arranca igual.
 - **Por qué no se arregla aquí:** R20 y R25; el brief lo deja fuera para no frenar el GO, y B5 no lo necesita.
 - **Arreglo propuesto:** comprobar en `take.prepare` que el vestuario y `env.read` coinciden con la escena, y rechazar con un motivo propio, con prueba en el falso.
+
+## 2026-12-02 · F5.2 · CAM_ACK aunque falle la creación de la cámara (SOL-11, P3)
+
+- **Qué pasa:** si `EnsureActiveCam` devuelve `false`, `ApplyAt(0)` descarta el fallo, el arranque se da por activo y el cliente manda `TAKE_CAM_ACK` sin cámara. Lo señaló Sol en la revisión de F5 parte 2; no se reprodujo.
+- **Por qué no se arregla aquí:** R20; va con el fallo hermano de `Play` y `Free` (entrada de F4 de arriba).
+- **Arreglo propuesto:** acusar solo con la cámara activa y la primera pose aplicada.
