@@ -1,0 +1,191 @@
+{
+  "criteria": {
+    "cam01_pose": {
+      "metrics": {
+        "expected_y_abs_m": 310.87,
+        "fov_err_deg": 0.0,
+        "ori_err_deg": 0.0,
+        "play_pos_err_m": 83.139201,
+        "pos_err_m": 0.0,
+        "surface_y_m": 298.87,
+        "tol_deg": 0.5,
+        "tol_m": 0.05
+      },
+      "reason": null,
+      "verdict": "PASA"
+    },
+    "cam02_end": {
+      "metrics": {
+        "elapsed_ms": 6129.116,
+        "last_playing_cam_t_ms": 5998,
+        "max_ms": 6300.0,
+        "min_ms": 6000.0,
+        "prev_playing_elapsed_ms": 6021.116,
+        "transition_bracket_ms": 108.0
+      },
+      "reason": null,
+      "verdict": "PASA"
+    },
+    "cam02_path": {
+      "metrics": {
+        "first_cam_t_ms": 21,
+        "first_frame_view_lag": {
+          "cam_t_ms": 6,
+          "dist_to_player_m": 1.651993,
+          "fov_err_deg": 0.0,
+          "ori_err_deg": 27.700738,
+          "pos_err_m": 55.51118,
+          "sample_idx": 0,
+          "t_ms": 70692.651,
+          "view_sample_t_ms": 70692.651,
+          "view_time_delta_ms": 0.0
+        },
+        "last_cam_t_ms": 5998,
+        "max_cam_gap_ms": 24,
+        "max_fov_err_deg": 0.0,
+        "max_ori_err_deg": 0.159996,
+        "max_pos_err_m": 0.076587,
+        "max_wall_gap_ms": 24.0,
+        "samples_n": 898,
+        "sources": [
+          "client_frame_log"
+        ],
+        "total_rows_n": 900
+      },
+      "reason": null,
+      "verdict": "PASA"
+    },
+    "cam02_release": {
+      "metrics": {
+        "control_latency_max_ms": 108.0,
+        "control_latency_min_ms": 0.0,
+        "hud_restored": {
+          "aux_vis_mask": 113,
+          "hud_flags_mask": 64,
+          "hud_visible": true,
+          "quickbar_visible": true
+        },
+        "max_ms": 1000.0,
+        "obs_after_end_ms": 2061.0,
+        "post_samples_n": 26,
+        "release_latency_max_ms": 108.0,
+        "release_latency_min_ms": 0.0,
+        "t_end_ms": 76791.651,
+        "t_prev_playing_ms": 76683.651
+      },
+      "reason": null,
+      "verdict": "PASA"
+    },
+    "hud_hidden": {
+      "metrics": {
+        "active_samples_n": 943,
+        "cam01_samples_n": 44,
+        "cam02_samples_n": 899,
+        "cam02_span_ms": 5991.0,
+        "max_gap_ms": 24.0
+      },
+      "reason": null,
+      "verdict": "PASA"
+    },
+    "neg_bad_args": {
+      "metrics": {
+        "case_0": {
+          "metrics": {
+            "before_active": 0,
+            "before_cam_id": ""
+          },
+          "reason": null,
+          "verdict": "PASA"
+        }
+      },
+      "reason": null,
+      "verdict": "PASA"
+    },
+    "neg_busy": {
+      "metrics": {
+        "after_t_ms": 2032,
+        "attempted_cam_id": "cam-01",
+        "before_t_ms": 1623,
+        "playing_cam_id": "cam-02"
+      },
+      "reason": null,
+      "verdict": "PASA"
+    },
+    "stop_restore": {
+      "metrics": {
+        "control_restore_ms": 320.675,
+        "hud_restored": {
+          "aux_vis_mask": 113,
+          "hud_flags_mask": 64,
+          "hud_visible": true,
+          "quickbar_visible": true
+        },
+        "stop_rtt_ms": 295.786
+      },
+      "reason": null,
+      "verdict": "PASA"
+    },
+    "view_restore": {
+      "metrics": {
+        "active_cam_pos_tol_m": 1.0,
+        "active_min_dist_m": 10.0,
+        "after_cam02": {
+          "metrics": {
+            "active_samples_n": 904,
+            "max_active_player_dist_m": 65.591,
+            "max_dist_m": 65.609,
+            "max_ms": 1000.0,
+            "max_player_dist_m": 5.0,
+            "max_post_dist_m": 1.652,
+            "max_post_gap_ms": 16.0,
+            "min_cam_pose_err_m": 0.0,
+            "min_dist_m": 1.649,
+            "obs_after_end_ms": 2131.0,
+            "post_samples_n": 260,
+            "restore_dist_m": 1.649,
+            "restore_latency_max_ms": 126.0,
+            "restore_latency_min_ms": 18.0,
+            "restore_t_ms": 76809.651,
+            "t_end_ms": 76791.651,
+            "t_prev_ms": 76683.651
+          },
+          "reason": null,
+          "verdict": "PASA"
+        },
+        "after_stop": {
+          "metrics": {
+            "active_samples_n": 40,
+            "max_active_player_dist_m": 83.287,
+            "max_dist_m": 83.287,
+            "max_ms": 1000.0,
+            "max_player_dist_m": 5.0,
+            "max_post_dist_m": 1.651,
+            "max_post_gap_ms": 51.0,
+            "min_cam_pose_err_m": 0.0,
+            "min_dist_m": 1.65,
+            "obs_after_end_ms": 3440.163,
+            "post_samples_n": 329,
+            "restore_dist_m": 1.65,
+            "restore_latency_max_ms": 344.163,
+            "restore_latency_min_ms": 344.163,
+            "restore_t_ms": 79606.651,
+            "t_end_ms": 79262.488,
+            "t_prev_ms": 79262.488
+          },
+          "reason": null,
+          "verdict": "PASA"
+        },
+        "baseline_dist_m": 1.652,
+        "baseline_max_dist_m": 1.652,
+        "baseline_samples_n": 1365,
+        "max_ms": 1000.0,
+        "max_player_dist_m": 5.0
+      },
+      "reason": null,
+      "verdict": "PASA"
+    }
+  },
+  "exit_code": 0,
+  "schema": "dsbx-f4-verdict/1",
+  "verdict": "PASA"
+}
