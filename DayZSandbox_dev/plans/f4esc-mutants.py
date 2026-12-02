@@ -28,13 +28,14 @@ MUTANTS = [
     ("E7", "el control pendiente no vuelve nunca",
      "\t\t\tm_PendingRelease = false;\n\t\t\tSetPlayerControlDisabled(false);\n\t\t}\n\t\tif (m_Active)",
      "\t\t\tm_PendingRelease = false;\n\t\t}\n\t\tif (m_Active)"),
+    ("E8", "soltar la camara sin devolver la vista", "\t\t\t\t\tg_Game.SelectPlayer(null, viewer);\n", ""),
 ]
 
 
 def main():
     alive = []
     for mid, desc, old, new in MUTANTS:
-        rule = "M23" if mid in ("E5", "E6", "E7") else "M22"
+        rule = "M23" if mid in ("E5", "E6", "E7", "E8") else "M22"
         tmp = Path(tempfile.mkdtemp()) / "DayZSandbox"
         shutil.copytree(MOD, tmp)
         path = tmp / F

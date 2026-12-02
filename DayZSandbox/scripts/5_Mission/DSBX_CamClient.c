@@ -318,6 +318,13 @@ class DSBX_CamClient : DSBX_CamEngine
 			if (g_Game)
 			{
 				g_Game.ObjectDelete(m_Cam);
+				// Medido en Willy (2026-12-02): SetActive(false) y ObjectDelete no devuelven la vista del motor al
+				// jugador; volver a seleccionarlo en el cliente sí.
+				PlayerBase viewer = PlayerBase.Cast(g_Game.GetPlayer());
+				if (viewer)
+				{
+					g_Game.SelectPlayer(null, viewer);
+				}
 			}
 			m_Cam = null;
 		}

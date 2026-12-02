@@ -1395,6 +1395,12 @@ def check_m23(mod_dir: Path) -> list[str]:
         violations.append("M23: Play debe anular un m_PendingRelease previo")
     if not re.search(r"return\s+g_Game\.GetUIManager\s*\(\s*\)\.GetMenu\s*\(\s*\)\s*!=\s*null\s*;", _find_method_body(body, "IsMenuOpen")):
         violations.append("M23: IsMenuOpen debe mirar g_Game.GetUIManager().GetMenu() != null")
+    # Willy 2026-12-02: SetActive(false) y ObjectDelete no devuelven la vista; SelectPlayer(null, jugador) si.
+    destroy = _find_method_body(body, "DestroyCam")
+    m_del = re.search(r"g_Game\.ObjectDelete\s*\(\s*m_Cam\s*\)\s*;", destroy)
+    m_sel = re.search(r"if\s*\(\s*viewer\s*\)\s*\{\s*g_Game\.SelectPlayer\s*\(\s*null\s*,\s*viewer\s*\)\s*;", destroy)
+    if not m_del or not m_sel or m_sel.start() < m_del.start():
+        violations.append("M23: DestroyCam debe devolver la vista con g_Game.SelectPlayer(null, viewer) tras borrar la camara")
     return violations
 
 
