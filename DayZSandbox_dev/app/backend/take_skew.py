@@ -28,7 +28,12 @@ def valid_skew_read(read):
     if not isinstance(skew, dict) or set(skew) != _SKEW_KEYS:
         return False
     take_id = skew.get("take_id")
-    if not isinstance(take_id, str) or take_id == "" or len(take_id.encode("utf-8")) > 64:
+    if not isinstance(take_id, str) or take_id == "":
+        return False
+    try:
+        if len(take_id.encode("utf-8")) > 64:
+            return False
+    except UnicodeEncodeError:
         return False
     if not _valid_bounds(skew.get("cam_lo_ms"), skew.get("cam_hi_ms")):
         return False
@@ -43,7 +48,8 @@ def valid_skew_read(read):
         if not isinstance(aid, str) or aid == "" or aid in seen_actors:
             return False
         seen_actors.add(aid)
-        if a.get("kind") not in _KINDS:
+        kind = a.get("kind")
+        if not isinstance(kind, str) or kind not in _KINDS:
             return False
         if not _valid_bounds(a.get("lo_ms"), a.get("hi_ms")):
             return False

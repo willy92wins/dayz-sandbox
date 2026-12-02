@@ -152,10 +152,21 @@ class DSBX_TakeClient : DSBX_TakeEngine
 			}
 			if (m_HasLoaded && pEnd.param1 == m_LoadedEpoch && pEnd.param2 == m_LoadedTakeId)
 			{
-				ReleaseTakeCamera();
-				m_GoPendingStart = false;
-				m_TakeActive = false;
-				m_HasLoaded = false;
+				if (pEnd.param3 == "terminada")
+				{
+					m_GoPendingStart = false;
+					if (!m_TakeActive)
+					{
+						m_HasLoaded = false;
+					}
+				}
+				else
+				{
+					ReleaseTakeCamera();
+					m_GoPendingStart = false;
+					m_TakeActive = false;
+					m_HasLoaded = false;
+				}
 			}
 			return;
 		}

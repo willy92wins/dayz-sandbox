@@ -130,6 +130,43 @@ class DSBX_TakeServer : DSBX_TakeEngine
 		{
 			return "bad_args";
 		}
+
+		bool sceneOk = false;
+		string matchedDocId = "";
+		if (peer.m_Scene && peer.m_Scene.m_Scenes)
+		{
+			foreach (string docKey, DSBX_SceneState st : peer.m_Scene.m_Scenes)
+			{
+				if (st && st.m_Generation && st.m_Generation.m_Rev == args.rev && st.m_Generation.m_Hash == args.hash)
+				{
+					sceneOk = true;
+					matchedDocId = docKey;
+					break;
+				}
+			}
+		}
+		if (!sceneOk && peer.m_World && peer.m_World.GetGeneration())
+		{
+			DSBX_Generation wgen = peer.m_World.GetGeneration();
+			if (wgen.rev == args.rev && wgen.hash == args.hash)
+			{
+				sceneOk = true;
+			}
+		}
+		int candCount = 0;
+		if (sceneOk && peer.m_ActorOps)
+		{
+			candCount = peer.m_ActorOps.CountLidsForGeneration(matchedDocId, args.rev, args.hash);
+		}
+		if (candCount > 8)
+		{
+			return "too_many_actors";
+		}
+
+		if (m_State == "preparada")
+		{
+			EndTake("parada", "web");
+		}
 		if (m_TakeId != "")
 		{
 			m_PrevTakeId = m_TakeId;
@@ -161,39 +198,14 @@ class DSBX_TakeServer : DSBX_TakeEngine
 		m_DirectorUid = "";
 		m_ActorLids.Clear();
 
-		bool sceneOk = false;
-		if (peer.m_Scene && peer.m_Scene.m_Scenes)
-		{
-			foreach (string docKey, DSBX_SceneState st : peer.m_Scene.m_Scenes)
-			{
-				if (st && st.m_Generation && st.m_Generation.m_Rev == args.rev && st.m_Generation.m_Hash == args.hash)
-				{
-					sceneOk = true;
-					break;
-				}
-			}
-		}
-		if (!sceneOk && peer.m_World && peer.m_World.GetGeneration())
-		{
-			DSBX_Generation wgen = peer.m_World.GetGeneration();
-			if (wgen.rev == args.rev && wgen.hash == args.hash)
-			{
-				sceneOk = true;
-			}
-		}
 		if (!sceneOk)
 		{
 			m_Bad.Insert("scene");
 		}
 
-		if (peer.m_ActorOps && peer.m_ActorOps.m_Lids)
+		if (sceneOk && peer.m_ActorOps)
 		{
-			int li = 0;
-			while (li < peer.m_ActorOps.m_Lids.Count())
-			{
-				m_ActorLids.Insert(peer.m_ActorOps.m_Lids.Get(li));
-				li = li + 1;
-			}
+			peer.m_ActorOps.GetLidsForGeneration(matchedDocId, args.rev, args.hash, m_ActorLids);
 		}
 		bool marksOk = true;
 		if (m_ActorLids.Count() > 0)
@@ -256,6 +268,12 @@ class DSBX_TakeServer : DSBX_TakeEngine
 				string prepRes = prepEng.TakePrepare(m_ActorLids.Get(qi));
 				if (prepRes != "")
 				{
+					int ri = 0;
+					while (ri < qi)
+					{
+						prepEng.Stop(m_ActorLids.Get(ri));
+						ri = ri + 1;
+					}
 					m_Bad.Insert("marks");
 					break;
 				}
@@ -287,25 +305,60 @@ class DSBX_TakeServer : DSBX_TakeEngine
 
 	override string Go(DSBX_Peer peer, DSBX_Args args)
 	{
-		if (!peer || !args || args.take_id != m_TakeId || m_State != "armada")
+		if (!peer || !args || args.take_id != m_TakeId)
 		{
 			return "bad_state";
 		}
-		m_GoMs = peer.NowMs();
-		m_GoFrame = peer.GetTickFrame();
-		m_HadGo = true;
-		m_State = "rodando";
-		m_TMs = 0;
+		if (m_State == "rodando")
+		{
+			return "";
+		}
+		if (m_State != "armada")
+		{
+			return "bad_state";
+		}
 		DSBX_ActorEngine goEng = DSBX_ActorEngineRegistry.Get();
-		if (goEng && goEng.IsAvailable())
+		if (m_ActorLids.Count() > 0)
+		{
+			if (!goEng || !goEng.IsAvailable())
+			{
+				EndTake("parada", "web");
+				return "actor_lost";
+			}
+			int vi = 0;
+			while (vi < m_ActorLids.Count())
+			{
+				string vLid = m_ActorLids.Get(vi);
+				string vRow = goEng.State(vLid);
+				if (vRow.Length() == 0 || vRow.Get(0) != "[" || vRow.IndexOf(",null,null,null,null,null,") >= 0)
+				{
+					EndTake("parada", "web");
+					return "actor_lost";
+				}
+				vi = vi + 1;
+			}
+		}
+		float goMs = peer.NowMs();
+		int goFrame = peer.GetTickFrame();
+		if (m_ActorLids.Count() > 0)
 		{
 			int ai = 0;
 			while (ai < m_ActorLids.Count())
 			{
-				goEng.TakeGo(m_ActorLids.Get(ai), m_GoMs);
+				string goRes = goEng.TakeGo(m_ActorLids.Get(ai), goMs);
+				if (goRes != "")
+				{
+					EndTake("parada", "web");
+					return "actor_lost";
+				}
 				ai = ai + 1;
 			}
 		}
+		m_GoMs = goMs;
+		m_GoFrame = goFrame;
+		m_HadGo = true;
+		m_State = "rodando";
+		m_TMs = 0;
 		if (g_Game && m_DirectorIdentity)
 		{
 			Param3<string, string, string> pGo = new Param3<string, string, string>(m_Epoch, m_TakeId, m_ReadyCamHash);
@@ -551,7 +604,7 @@ class DSBX_TakeServer : DSBX_TakeEngine
 			{
 				return;
 			}
-			if (m_State == "armada" || m_State == "rodando")
+			if (m_State == "preparada" || m_State == "armada" || m_State == "rodando")
 			{
 				EndTake("parada", "juego");
 			}
@@ -583,7 +636,7 @@ class DSBX_TakeServer : DSBX_TakeEngine
 			}
 			m_TMs = elapsed;
 		}
-		if (m_State == "armada" || m_State == "rodando")
+		if (m_State == "preparada" || m_State == "armada" || m_State == "rodando")
 		{
 			DSBX_Peer peer = DSBX_Peer.s_ServerPeer;
 			if (peer && peer.IsLeaseExpired(now))
@@ -595,6 +648,7 @@ class DSBX_TakeServer : DSBX_TakeEngine
 
 	override void Shutdown()
 	{
+		EndTake("parada", "hombre_muerto");
 		if (m_DamageSaved && m_Director)
 		{
 			m_Director.SetAllowDamage(m_SavedAllowDamage);

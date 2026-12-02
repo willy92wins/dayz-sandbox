@@ -6,10 +6,81 @@
 class DSBX_ActorOps : Managed
 {
 	ref array<string> m_Lids;
+	ref map<string, string> m_LidDoc;
+	ref map<string, int> m_LidRev;
+	ref map<string, string> m_LidHash;
 
 	void DSBX_ActorOps()
 	{
 		m_Lids = new array<string>();
+		m_LidDoc = new map<string, string>();
+		m_LidRev = new map<string, int>();
+		m_LidHash = new map<string, string>();
+	}
+
+	int CountLidsForGeneration(string docId, int rev, string hash)
+	{
+		if (!m_Lids || !m_LidDoc || !m_LidRev || !m_LidHash)
+		{
+			return 0;
+		}
+		int cnt = 0;
+		int i = 0;
+		while (i < m_Lids.Count())
+		{
+			string lid = m_Lids.Get(i);
+			if (m_LidRev.Contains(lid) && m_LidHash.Contains(lid))
+			{
+				string recDoc = "";
+				if (m_LidDoc.Contains(lid))
+				{
+					recDoc = m_LidDoc.Get(lid);
+				}
+				int recRev = m_LidRev.Get(lid);
+				string recHash = m_LidHash.Get(lid);
+				bool docOk = (docId == "" || recDoc == docId);
+				if (docOk && recRev == rev && recHash == hash)
+				{
+					cnt = cnt + 1;
+				}
+			}
+			i = i + 1;
+		}
+		return cnt;
+	}
+
+	void GetLidsForGeneration(string docId, int rev, string hash, array<string> outLids)
+	{
+		if (!outLids)
+		{
+			return;
+		}
+		outLids.Clear();
+		if (!m_Lids || !m_LidDoc || !m_LidRev || !m_LidHash)
+		{
+			return;
+		}
+		int i = 0;
+		while (i < m_Lids.Count())
+		{
+			string lid = m_Lids.Get(i);
+			if (m_LidRev.Contains(lid) && m_LidHash.Contains(lid))
+			{
+				string recDoc = "";
+				if (m_LidDoc.Contains(lid))
+				{
+					recDoc = m_LidDoc.Get(lid);
+				}
+				int recRev = m_LidRev.Get(lid);
+				string recHash = m_LidHash.Get(lid);
+				bool docOk = (docId == "" || recDoc == docId);
+				if (docOk && recRev == rev && recHash == hash)
+				{
+					outLids.Insert(lid);
+				}
+			}
+			i = i + 1;
+		}
 	}
 
 	void StartOrder(DSBX_Peer peer, DSBX_CacheEntry entry)
@@ -69,6 +140,9 @@ class DSBX_ActorOps : Managed
 		{
 			m_Lids.Insert(args.a_lid);
 		}
+		m_LidDoc.Set(args.a_lid, args.doc_id);
+		m_LidRev.Set(args.a_lid, args.rev);
+		m_LidHash.Set(args.a_lid, args.hash);
 		array<vector> marks = new array<vector>();
 		for (int k = 0; k < args.mk_x_mm.Count(); k++)
 		{
@@ -102,6 +176,12 @@ class DSBX_ActorOps : Managed
 			if (res != "")
 			{
 				kept.Insert(lid);
+			}
+			else
+			{
+				m_LidDoc.Remove(lid);
+				m_LidRev.Remove(lid);
+				m_LidHash.Remove(lid);
 			}
 		}
 		m_Lids = kept;
