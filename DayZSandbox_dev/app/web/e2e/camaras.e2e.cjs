@@ -1,5 +1,6 @@
 "use strict";
 // Guion de F4-web (brief plans/2026-11-28-m1-f4-web-camaras-brief.md §4): las cámaras en el estudio.
+// CM9-CM13: cámara libre y poses del juego (brief plans/2026-12-01-m1-f4-camara-2-brief.md §5.2 y §6).
 // Lo corre app/tests/e2e_studio.py con DSBX_GUION=camaras. Cada fila imprime «CMn OK».
 // /api/camera* se simula con page.route: el arnés no tiene mod.
 const { chromium } = require("playwright");
@@ -12,7 +13,7 @@ if (!BASE || !HUMAN_KEY) {
   process.exit(2);
 }
 
-const ROW_ORDER = ["CM1", "CM2", "CM3", "CM4", "CM5", "CM6", "CM7", "CM8"];
+const ROW_ORDER = ["CM1", "CM2", "CM3", "CM4", "CM5", "CM6", "CM7", "CM8", "CM9", "CM10", "CM11", "CM12", "CM13"];
 function resolveSelectedRows() {
   const raw = process.env.DSBX_ONLY;
   if (!raw || !raw.trim()) return ROW_ORDER.slice();
@@ -506,7 +507,158 @@ async function CM8(browser) {
   }
 }
 
-const RUNNERS = { CM1, CM2, CM3, CM4, CM5, CM6, CM7, CM8 };
+// --- F4 parte 2: cámara libre y poses del juego ----------------------------------------
+const GROUND = 148100;
+const FREE_POSE = [6154000, 152300, 7610000, 28000, -35000, 50000];
+const MARK = (seq, pose) => [seq].concat(pose || FREE_POSE, [GROUND]);
+function freeState(marks, over) {
+  const seq = marks.length ? marks[marks.length - 1][0] : 0;
+  const cam = Object.assign({ active: 1, playing: 0, mode: "free", cam_id: "", t_ms: 0, dur_ms: 0,
+    pose: FREE_POSE.slice(), ground_mm: GROUND, mark_seq: seq, marks }, over || {});
+  return Object.assign({}, IDLE, { cam, age_ms: 100, last: { op_id: "rd-1", verb: "camera.free", status: "done", reason: null } });
+}
+// La pose de FREE_POSE como clave (D7): y = (y_abs − ground) / 1000.
+const FREE_KEY = { x: 6154, y: 4.2, z: 7610, yaw: 28, pitch: -35, fov: 50 };
+
+async function waitCam(id, pred, desc) {
+  const deadline = Date.now() + 5000;
+  let c = null;
+  while (Date.now() < deadline) {
+    c = await camOf(id);
+    if (c && pred(c)) return c;
+    await sleep(100);
+  }
+  throw new Error(desc + ": " + JSON.stringify(c && c.keys));
+}
+
+async function isDisabled(loc) {
+  return loc.evaluate((el) => !!(el.disabled || el.getAttribute("aria-disabled") === "true"));
+}
+
+// --- CM9 cámara libre en el juego -------------------------------------------------------
+async function CM9(browser) {
+  await clearScene();
+  const fake = { state: IDLE };
+  const { context, page } = await openStudio(browser, (ctx) => routeCamera(ctx, fake));
+  try {
+    const panel = await camerasPanel(page);
+    const ops = countOps(page);
+    await panel.locator("#cam-free").click();
+    fake.state = freeState([]);
+    await waitJuego(page, /^Cámara libre en el juego$/, "CM9(+) estado");
+    assert(canon(fake.posts) === canon([{ path: "/api/camera/free", body: {} }]), "CM9(+): POST " + JSON.stringify(fake.posts));
+    await sleep(300);
+    ops.stop();
+    assert(ops.n === 0, "CM9(-): la cámara libre tocó el documento");
+  } finally {
+    await context.close().catch(() => {});
+  }
+}
+
+// --- CM10 marcas del juego ----------------------------------------------------------------
+async function CM10(browser) {
+  await clearScene();
+  const [id] = await seedCameras([{ name: "Travelling", keys: CAMINO }]);
+  const fake = { state: freeState([MARK(1)]) };
+  const { context, page } = await openStudio(browser, (ctx) => routeCamera(ctx, fake));
+  try {
+    await selectCamera(page, id);
+    const panel = await activatePanel(page, "camaras");
+    const sec = panel.locator('[data-section="marcas"]');
+    await sec.locator('[data-mark="1"]').waitFor({ state: "visible", timeout: 5000 });
+    assert((await sec.innerText()).includes("Poses marcadas en el juego"), "CM10(+): falta el título de la sección");
+    fake.state = freeState([MARK(1), MARK(2, [6200000, 160000, 7700000, 90000, -10000, 40000])]);
+    await sec.locator('[data-mark="2"]').waitFor({ state: "visible", timeout: 5000 });
+    const order = await sec.locator("[data-mark]").evaluateAll((els) => els.map((e) => e.getAttribute("data-mark")));
+    assert(JSON.stringify(order) === '["2","1"]', "CM10(+): orden " + JSON.stringify(order));
+    assert((await sec.locator('[data-mark="2"]').getAttribute("data-mark-new")) === "true", "CM10(+): la marca nueva no se resalta");
+    assert((await sec.locator('[data-mark="1"]').getAttribute("data-mark-new")) !== "true", "CM10(-): la marca vieja se resalta");
+    const row1 = (await sec.locator('[data-mark="1"]').innerText()).replace(/\s+/g, " ");
+    assert(row1.includes("6154, 7610 · altura 4,2 m · FOV 50°"), "CM10(+): fila 1 = " + row1);
+    const ops = countOps(page);
+    await sec.locator('[data-mark-add="1"]').click();
+    const want = CAMINO.concat([Object.assign({ t: 7, focus: CAMINO[2].focus }, FREE_KEY)]);
+    const c = await waitCam(id, (x) => x.keys.length === 4, "CM10(+): clave añadida");
+    await sleep(300);
+    ops.stop();
+    assert(ops.n === 1 && ops.bodies[0].ops[0].name === "camera.set", "CM10(+): ops " + JSON.stringify(ops.bodies));
+    assert(canon(c.keys) === canon(want), "CM10(+): claves " + JSON.stringify(c.keys));
+  } finally {
+    await context.close().catch(() => {});
+  }
+}
+
+// --- CM11 añadir clave con la pose del juego ---------------------------------------------------
+async function CM11(browser) {
+  await clearScene();
+  const [id] = await seedCameras([{ name: "Travelling", keys: CAMINO }]);
+  const fake = { state: Object.assign({}, IDLE, { cam: Object.assign({}, freeState([]).cam, { active: 0, mode: "", pose: [0, 0, 0, 0, 0, 0], ground_mm: 0 }), age_ms: 100 }) };
+  const { context, page } = await openStudio(browser, (ctx) => routeCamera(ctx, fake));
+  try {
+    const props = await selectCamera(page, id);
+    const ops = countOps(page);
+    await props.locator("#cam-key-from-game").click();
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline && !(await props.innerText()).includes("Activa la cámara libre primero")) await sleep(100);
+    assert((await props.innerText()).includes("Activa la cámara libre primero"), "CM11(-): sin cámara activa no lo dice");
+    await sleep(300);
+    assert(ops.n === 0, "CM11(-): sin cámara activa mandó " + ops.n + " POST");
+    fake.state = freeState([]);
+    fake.posts.length = 0;
+    await props.locator("#cam-key-from-game").click();
+    const c = await waitCam(id, (x) => x.keys.length === 4, "CM11(+): clave añadida");
+    await sleep(300);
+    ops.stop();
+    assert(fake.posts.length >= 1 && canon(fake.posts[0]) === canon({ path: "/api/camera/read", body: {} }), "CM11(+): POST " + JSON.stringify(fake.posts));
+    assert(ops.n === 1, "CM11(+): POST de ops != 1: " + ops.n);
+    assert(canon(c.keys[3]) === canon(Object.assign({ t: 7, focus: CAMINO[2].focus }, FREE_KEY)), "CM11(+): clave " + JSON.stringify(c.keys[3]));
+  } finally {
+    await context.close().catch(() => {});
+  }
+}
+
+// --- CM12 usar la pose del juego en una clave -------------------------------------------------
+async function CM12(browser) {
+  await clearScene();
+  const [id] = await seedCameras([{ name: "Travelling", keys: CAMINO }]);
+  const fake = { state: freeState([]) };
+  const { context, page } = await openStudio(browser, (ctx) => routeCamera(ctx, fake));
+  try {
+    const props = await selectCamera(page, id);
+    const ops = countOps(page);
+    await props.locator('[data-key-take="2"]').click();
+    const c = await waitCam(id, (x) => x.keys[1].x === FREE_KEY.x, "CM12(+): pose sustituida");
+    await sleep(300);
+    ops.stop();
+    const want = [CAMINO[0], Object.assign({ t: CAMINO[1].t, focus: CAMINO[1].focus }, FREE_KEY), CAMINO[2]];
+    assert(ops.n === 1, "CM12(+): POST != 1: " + ops.n);
+    assert(canon(c.keys) === canon(want), "CM12(+): claves " + JSON.stringify(c.keys));
+  } finally {
+    await context.close().catch(() => {});
+  }
+}
+
+// --- CM13 sin cámara seleccionada ---------------------------------------------------------------
+async function CM13(browser) {
+  await clearScene();
+  const fake = { state: freeState([MARK(1)]) };
+  const { context, page } = await openStudio(browser, (ctx) => routeCamera(ctx, fake));
+  try {
+    const panel = await camerasPanel(page);
+    const add = panel.locator('[data-section="marcas"] [data-mark-add="1"]');
+    await add.waitFor({ state: "visible", timeout: 5000 });
+    assert(await isDisabled(add), "CM13(-): «Añadir a la cámara seleccionada» activo sin cámara");
+    const ops = countOps(page);
+    await add.click({ force: true }).catch(() => {});
+    await sleep(500);
+    ops.stop();
+    assert(ops.n === 0, "CM13(-): sin cámara mandó " + ops.n + " POST");
+  } finally {
+    await context.close().catch(() => {});
+  }
+}
+
+const RUNNERS = { CM1, CM2, CM3, CM4, CM5, CM6, CM7, CM8, CM9, CM10, CM11, CM12, CM13 };
 
 async function main() {
   const rows = resolveSelectedRows();

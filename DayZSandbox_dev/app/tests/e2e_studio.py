@@ -33,8 +33,8 @@ elif GUION == "actores":
     ALL_ROWS = ["AC%d" % i for i in range(1, 9)]
     SCRIPT = "actores.e2e.cjs"
 elif GUION == "camaras":
-    # F4-web §4: DSBX_GUION=camaras corre camaras.e2e.cjs con sus filas CM1-CM8.
-    ALL_ROWS = ["CM%d" % i for i in range(1, 9)]
+    # F4-web §4 y F4 parte 2 §6: DSBX_GUION=camaras corre camaras.e2e.cjs con sus filas CM1-CM13.
+    ALL_ROWS = ["CM%d" % i for i in range(1, 14)]
     SCRIPT = "camaras.e2e.cjs"
 elif GUION == "tomas":
     # F5 parte 1 §6: DSBX_GUION=tomas corre tomas.e2e.cjs con sus filas TM1-TM6.

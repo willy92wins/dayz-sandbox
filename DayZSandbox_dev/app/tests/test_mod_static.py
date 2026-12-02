@@ -29,12 +29,16 @@ EXPECTED_C_FILES = (
     "scripts/3_Game/DSBX_CamEngine.c",
     "scripts/5_Mission/DSBX_CamClient.c",
     "scripts/5_Mission/DSBX_Mission.c",
+    # Ambiente (brief 2026-12-02 §4): el clima del servidor.
+    "scripts/3_Game/DSBX_Env.c",
 )
 
 EXPECTED_REL_FILES = (
     "$PBOPREFIX$",
     "include.lst",
     "config.cpp",
+    # F4 parte 2 (D1): los controles de la camara libre.
+    "data/inputs.xml",
     *EXPECTED_C_FILES,
 )
 
@@ -1361,6 +1365,58 @@ def check_m21(mod_dir: Path) -> list[str]:
     return violations
 
 
+_M22_ACTIONS = ("UADsbxFcForward", "UADsbxFcBack", "UADsbxFcLeft", "UADsbxFcRight", "UADsbxFcUp",
+                "UADsbxFcDown", "UADsbxFcFaster", "UADsbxFcSlower", "UADsbxFcZoomIn", "UADsbxFcZoomOut",
+                "UADsbxFcMark", "UADsbxFcExit")
+_M22_CONSTS = (("int", "CAM_MAX_MARKS", "32"), ("float", "CAM_FREE_SPEED", "5.0"),
+               ("int", "CAM_FREE_POW_MIN", "-3"), ("int", "CAM_FREE_POW_MAX", "6"),
+               ("float", "CAM_FOV_STEP", "2.0"), ("float", "CAM_FOV_MIN", "10.0"), ("float", "CAM_FOV_MAX", "120.0"))
+
+
+def check_m22(mod_dir: Path) -> list[str]:
+    """F4 parte 2 (brief 2026-12-01 §4 y §6): camara libre, controles propios y marcas."""
+    violations = []
+    c_files = _read_stripped_c_files(mod_dir)
+    eng = c_files.get("scripts/3_Game/DSBX_CamEngine.c", "")
+    cli = c_files.get("scripts/5_Mission/DSBX_CamClient.c", "")
+    peer = c_files.get("scripts/3_Game/DSBX_Peer.c", "")
+    const = c_files.get("scripts/3_Game/DSBX_Const.c", "")
+    inputs_path = mod_dir / "data" / "inputs.xml"
+    if not inputs_path.is_file():
+        return ["M22: falta data/inputs.xml"]
+    xml = inputs_path.read_bytes().decode("utf-8", errors="replace")
+    for name in _M22_ACTIONS:
+        if not re.search(r'<input\s+name\s*=\s*"' + name + r'"', xml):
+            violations.append(f"M22: inputs.xml no declara {name}")
+    cfg_path = mod_dir / "config.cpp"
+    cfg = _strip_comments(cfg_path.read_bytes().decode("utf-8", errors="replace")) if cfg_path.is_file() else ""
+    if not re.search(r'\binputs\s*=\s*"DayZSandbox/data/inputs\.xml"\s*;', _find_class_body(cfg, "DayZSandbox")):
+        violations.append('M22: config.cpp debe enlazar inputs = "DayZSandbox/data/inputs.xml"; en CfgMods')
+    base = _find_class_body(eng, "DSBX_CamEngine")
+    if not re.search(r'return\s+"unknown_verb"\s*;', _find_method_body(base, "Free")):
+        violations.append('M22: DSBX_CamEngine.Free debe devolver "unknown_verb"')
+    const_body = _find_class_body(const, "DSBX_Const")
+    for typ, name, val in _M22_CONSTS:
+        if not re.search(r"\bconst\s+" + typ + r"\s+" + name + r"\s*=\s*" + re.escape(val) + r"\s*;", const_body):
+            violations.append(f"M22: falta const {typ} {name} = {val} en DSBX_Const")
+    cls = _find_class_body(cli, "DSBX_CamClient")
+    if not re.search(r"\bstring\s+Free\s*\(\s*\)", cls):
+        violations.append("M22: falta string Free() en DSBX_CamClient")
+    for tok in ("UADsbxFcMark", "UADsbxFcExit", "SurfaceY(", "DSBX_Const.CAM_MAX_MARKS",
+                "DSBX_Const.CAM_FREE_SPEED", "DSBX_Const.CAM_FREE_POW_MIN", "DSBX_Const.CAM_FREE_POW_MAX",
+                "DSBX_Const.CAM_FOV_STEP", "DSBX_Const.CAM_FOV_MIN", "DSBX_Const.CAM_FOV_MAX"):
+        if tok not in cli:
+            violations.append(f"M22: DSBX_CamClient.c debe usar {tok}")
+    for tok in ("FreeDebugCamera", "InterpolateTo"):
+        if tok in cli:
+            violations.append(f"M22: DSBX_CamClient.c no puede usar {tok}")
+    start = _find_method_body(peer, "StartOrderExecution")
+    client_block = _brace_block_after(start, "if (m_IsClient)")
+    if '"camera.free"' not in client_block or peer.count('"camera.free"') != client_block.count('"camera.free"'):
+        violations.append("M22: camera.free solo se despacha en la rama del cliente")
+    return violations
+
+
 _M23_REQUIRED = ("MissionWeather(false)", "SetWeatherUpdateFreeze(true)", "SetDate(", "GetActual()",
                  "GetSnowfall()", "SetSnowfallThresholds(", "SetWindSpeed(")
 _M23_ARGS_FIELDS = (("ref array<int>", "e_date"), ("int", "e_over_m"), ("int", "e_fog_m"), ("int", "e_rain_m"),
@@ -1437,6 +1493,7 @@ ALL_CHECKS = {
     "M19": check_m19,
     "M20": check_m20,
     "M21": check_m21,
+    "M22": check_m22,
     "M23": check_m23,
 }
 
@@ -1579,6 +1636,15 @@ class TestModStatic(unittest.TestCase):
         self._assert_only_rule_fails("scripts/5_Mission/DSBX_CamClient.c",
                                      "class DSBX_CamClient : DSBX_CamEngine", "class DSBX_CamClient : Managed", "M20")
         self._assert_only_rule_fails("scripts/3_Game/DSBX_Peer.c", '"camera.read"', '"camera.reed"', "M20")
+
+    def test_m22_camara_libre(self):
+        self.assertEqual(check_m22(REAL_MOD_DIR), [])
+
+    def test_x4_m22_cada_mutacion_tumba_solo_m22(self):
+        self._assert_only_rule_fails("data/inputs.xml", '"UADsbxFcMark"', '"UADsbxFcMarca"', "M22")
+        self._assert_only_rule_fails("config.cpp", 'inputs = "DayZSandbox/data/inputs.xml";', "", "M22")
+        self._assert_only_rule_fails("scripts/3_Game/DSBX_Const.c", "CAM_MAX_MARKS = 32;", "CAM_MAX_MARKS = 33;", "M22")
+        self._assert_only_rule_fails("scripts/3_Game/DSBX_Peer.c", '"camera.free"', '"camera.freee"', "M22")
 
     def test_m23_ambiente(self):
         self.assertEqual(check_m23(REAL_MOD_DIR), [])

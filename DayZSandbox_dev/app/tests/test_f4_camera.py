@@ -20,8 +20,11 @@ CAM02_ARGS = {
     "c_fov_mdeg": [42000, 36000, 30000],
     "c_focus_mm": [24000, 16000, 12000],
 }
-ZERO_CAM = {"active": 0, "playing": 0, "cam_id": "", "t_ms": 0, "dur_ms": 0,
-            "pose": [0, 0, 0, 0, 0, 0]}
+# F4 parte 2 §3: la lectura gana mode, ground_mm, mark_seq y marks.
+ZERO_CAM = {"active": 0, "playing": 0, "mode": "", "cam_id": "", "t_ms": 0, "dur_ms": 0,
+            "pose": [0, 0, 0, 0, 0, 0], "ground_mm": 0, "mark_seq": 0, "marks": []}
+FREE_POSE = [6154000, 152300, 7610000, 28000, -35000, 50000]
+GROUND_MM = 148100
 
 
 def _key(t, x=6100.0, y=2.0, z=7600.0, yaw=10, pitch=0, fov=40, focus=5):
@@ -316,8 +319,9 @@ class V1LecturaValida(unittest.TestCase):
         self.valid = valid_cam_read
 
     def good(self):
-        return {"cam": {"active": 1, "playing": 1, "cam_id": "cam-02", "t_ms": 10, "dur_ms": 6000,
-                        "pose": [6154000, -9999999, 7610000, 359999, -90000, 179999]}}
+        return {"cam": {"active": 1, "playing": 1, "mode": "path", "cam_id": "cam-02", "t_ms": 10,
+                        "dur_ms": 6000, "pose": [6154000, -9999999, 7610000, 359999, -90000, 179999],
+                        "ground_mm": 148100, "mark_seq": 0, "marks": []}}
 
     def test_v1_validas(self):
         self.assertTrue(self.valid(self.good()))
@@ -363,6 +367,150 @@ class V1LecturaValida(unittest.TestCase):
             {"cam": dict(ZERO_CAM, cam_id="cam-01")},
             {"cam": dict(ZERO_CAM, dur_ms=5)},
             {"cam": dict(ZERO_CAM, pose=[0, 0, 0, 0, 0, 1])},
+        ]
+        for i, r in enumerate(bad):
+            self.assertFalse(self.valid(r), (i, r))
+
+
+class K16Libre(CamBase):
+    """F4 parte 2 §3 y §5.1: `camera.free` al cliente, solo la persona."""
+
+    def test_k16_free_al_cliente_y_lectura_libre(self):
+        status, res = self.post("/api/camera/free")
+        self.assertEqual(status, 200, res)
+        st = self.wait_last(res["op_id"])
+        self.assertEqual(st["last"], {"op_id": res["op_id"], "verb": "camera.free", "status": "done",
+                                      "reason": None})
+        order = self.env.bridge.orders[(self.env.bridge.session, res["op_id"])]
+        self.assertEqual((order["role"], order["verb"], order["args"]), ("client", "camera.free", {"f2": 1}))
+        self.assertIn(res["op_id"], [o["op_id"] for o in self.fake.client.received_orders])
+        self.assertEqual(st["cam"], {"active": 1, "playing": 0, "mode": "free", "cam_id": "", "t_ms": 0,
+                                     "dur_ms": 0, "pose": FREE_POSE, "ground_mm": GROUND_MM,
+                                     "mark_seq": 0, "marks": []})
+
+
+class K17LibreCredenciales(CamBase):
+    def test_k17_la_ia_no_suelta_la_camara_libre(self):
+        status, res = self.post("/api/camera/free", key=AK)
+        self.assertEqual((status, res.get("code")), (403, "forbidden"))
+        self.assertEqual(self.cam_orders(), [])
+
+
+class K18LibreConCamino(CamBase):
+    def test_k18_free_con_un_camino_sonando_es_busy(self):
+        status, res = self.play("cam-02")
+        self.wait_last(res["op_id"])
+        status, res = self.post("/api/camera/free")
+        self.assertEqual(status, 200, res)
+        st = self.wait_last(res["op_id"])
+        self.assertEqual((st["last"]["status"], st["last"]["reason"]), ("rejected", "busy"))
+        self.assertEqual((st["cam"]["mode"], st["cam"]["cam_id"]), ("path", "cam-02"))
+        self.assertEqual(self.fake.camera.state()["mode"], "path")
+
+
+class K19PlayDesdeLibre(CamBase):
+    def test_k19_play_desde_libre_pasa_a_camino(self):
+        status, res = self.post("/api/camera/free")
+        self.wait_last(res["op_id"])
+        status, res = self.play("cam-02")
+        st = self.wait_last(res["op_id"])
+        self.assertEqual(st["last"]["status"], "done")
+        self.assertEqual((st["cam"]["mode"], st["cam"]["cam_id"], st["cam"]["playing"]), ("path", "cam-02", 1))
+
+
+class K20Marcas(CamBase):
+    def read(self):
+        status, res = self.post("/api/camera/read")
+        self.assertEqual(status, 200, res)
+        return self.wait_last(res["op_id"])["cam"]
+
+    def test_k20_marcas_hasta_32_y_stop_las_conserva(self):
+        status, res = self.post("/api/camera/free")
+        self.wait_last(res["op_id"])
+        for _ in range(3):
+            self.assertTrue(self.fake.camera.mark())
+        cam = self.read()
+        self.assertEqual(cam["mark_seq"], 3)
+        self.assertEqual(cam["marks"], [[n] + FREE_POSE + [GROUND_MM] for n in (1, 2, 3)])
+        for _ in range(30):
+            self.fake.camera.mark()
+        cam = self.read()
+        self.assertEqual((cam["mark_seq"], len(cam["marks"])), (33, 32))
+        self.assertEqual([m[0] for m in cam["marks"]], list(range(2, 34)))
+        status, res = self.post("/api/camera/stop")
+        cam = self.wait_last(res["op_id"])["cam"]
+        self.assertEqual((cam["active"], cam["mode"], cam["ground_mm"]), (0, "", 0))
+        self.assertEqual((cam["mark_seq"], len(cam["marks"])), (33, 32))
+
+
+class K21LibreSinEncolar(CamBase):
+    def test_k21_camera_busy_sin_encolar(self):
+        self.cut_client()
+        status, res = self.post("/api/camera/read")
+        self.assertEqual(status, 200, res)
+        status, res2 = self.post("/api/camera/free")
+        self.assertEqual((status, res2.get("code")), (409, "camera_busy"))
+        self.assertEqual(len(self.cam_orders()), 1)
+
+    def test_k21_client_not_in_game_sin_encolar(self):
+        self.fake.restart_peer("client", epoch="e" * 32)
+        self.assertTrue(wait_until(lambda: (self.env.bridge.peer("client") or {}).get("epoch") == "e" * 32))
+        self.assertFalse(self.env.bridge.client_in_world())
+        status, res = self.post("/api/camera/free")
+        self.assertEqual((status, res.get("code")), (409, "client_not_in_game"))
+        self.assertEqual(self.cam_orders(), [])
+
+
+class V2LecturaParte2(unittest.TestCase):
+    """F4 parte 2 §3: las reglas nuevas de `valid_cam_read`."""
+
+    def setUp(self):
+        from app.backend.camera_live import valid_cam_read
+        self.valid = valid_cam_read
+
+    def free(self):
+        return {"cam": {"active": 1, "playing": 0, "mode": "free", "cam_id": "", "t_ms": 0, "dur_ms": 0,
+                        "pose": list(FREE_POSE), "ground_mm": GROUND_MM, "mark_seq": 3,
+                        "marks": [[1] + FREE_POSE + [GROUND_MM], [3] + FREE_POSE + [GROUND_MM]]}}
+
+    def test_v2_validas_por_modo(self):
+        self.assertTrue(self.valid(self.free()))
+        self.assertTrue(self.valid({"cam": dict(ZERO_CAM)}))
+        idle_con_marcas = dict(ZERO_CAM, mark_seq=40, marks=[[n] + FREE_POSE + [0] for n in range(9, 41)])
+        self.assertTrue(self.valid({"cam": idle_con_marcas}))
+        path = {"cam": {"active": 1, "playing": 0, "mode": "path", "cam_id": "cam-01", "t_ms": 0, "dur_ms": 0,
+                        "pose": list(FREE_POSE), "ground_mm": -5, "mark_seq": 0, "marks": []}}
+        self.assertTrue(self.valid(path))
+
+    def test_v2_cada_regla_nueva_rota(self):
+        def mut(fn, base=None):
+            r = base() if base else self.free()
+            fn(r["cam"])
+            return r
+        idle = lambda: {"cam": dict(ZERO_CAM, marks=[])}  # noqa: E731
+        bad = [
+            mut(lambda c: c.pop("mode")),
+            mut(lambda c: c.pop("marks")),
+            mut(lambda c: c.update(mode="libre")),
+            mut(lambda c: c.update(mode="")),
+            mut(lambda c: c.update(mode="free"), idle),
+            mut(lambda c: c.update(mode="path"), idle),
+            mut(lambda c: c.update(playing=1)),
+            mut(lambda c: c.update(cam_id="cam-01")),
+            mut(lambda c: c.update(mode="path")),
+            mut(lambda c: c.update(ground_mm=1.5)),
+            mut(lambda c: c.update(ground_mm=True)),
+            mut(lambda c: c.update(ground_mm=1), idle),
+            mut(lambda c: c.update(mark_seq=True)),
+            mut(lambda c: c.update(mark_seq=2)),
+            mut(lambda c: c.update(marks=None)),
+            mut(lambda c: c["marks"].append([3] + FREE_POSE + [GROUND_MM])),
+            mut(lambda c: c["marks"].reverse()),
+            mut(lambda c: c["marks"].__setitem__(0, [1] + FREE_POSE)),
+            mut(lambda c: c["marks"].__setitem__(0, [1] + FREE_POSE + [1.0])),
+            mut(lambda c: c["marks"].__setitem__(0, [1, 0, 0, 0, 360000, 0, 50000, 0])),
+            mut(lambda c: c["marks"].__setitem__(0, [1, 0, 0, 0, 0, 0, 0, 0])),
+            mut(lambda c: c.update(mark_seq=40, marks=[[n] + FREE_POSE + [0] for n in range(8, 41)])),
         ]
         for i, r in enumerate(bad):
             self.assertFalse(self.valid(r), (i, r))

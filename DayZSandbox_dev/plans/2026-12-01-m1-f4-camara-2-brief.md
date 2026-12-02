@@ -64,7 +64,7 @@ Nada de esto copia código de `DayZSpectator` ni de otros mods (F1 del spec): es
 - `Play()` desde modo libre vale: sustituye la cámara libre por el camino.
 - `ReadJson()` construye la forma de §3.
 - D6 según el resultado de S-burbuja.
-- `config.cpp` enlaza `inputs.xml`.
+- `config.cpp` enlaza `inputs.xml` con `inputs = "DayZSandbox/data/inputs.xml";` dentro de `class DayZSandbox` de `CfgMods`; cada acción va como `<input name="UADsbxFc…">` en `inputs.xml`. El árbol de M1 gana `data/inputs.xml` (y `DSBX_Env.c` por el brief de ambiente: M1 se pone verde cuando entran los dos). El PBO se empaqueta con `-packonly`, así que el `.xml` entra sin tocar `include.lst`; la comparación del PBO con HEAD lo confirma en Willy.
 
 ## 5. El backend y la web
 
@@ -76,7 +76,7 @@ Nada de esto copia código de `DayZSpectator` ni de otros mods (F1 del spec): es
 ### 5.2 Web (panel Cámaras y Propiedades de F4-web)
 
 - `#cam-free`, «Cámara libre en el juego»: manda `POST /api/camera/free {}`. El estado del juego (`[data-cam-juego]`) gana un caso antes de «Quieta en…»: con `mode == "free"` dice «Cámara libre en el juego». La velocidad no viaja en la lectura y no se enseña.
-- `[data-section="marcas"]`, «Poses marcadas en el juego»: una fila `[data-mark="seq"]` por marca, la más nueva arriba, con «x, z · altura h m · FOV f°» y un botón `[data-mark-add="seq"]`, «Añadir a la cámara seleccionada» (desactivado sin cámara seleccionada). Añade la marca como clave nueva al final con `t` = último `t` + 1 y `focus` de la última clave. Las marcas con `seq` mayor que la última vista se resaltan.
+- `[data-section="marcas"]`, «Poses marcadas en el juego»: una fila `[data-mark="seq"]` por marca, la más nueva arriba, con «x, z · altura h m · FOV f°» (metros enteros para x y z, altura con un decimal y coma, FOV entero: «6154, 7610 · altura 4,2 m · FOV 50°») y un botón `[data-mark-add="seq"]`, «Añadir a la cámara seleccionada» (desactivado sin cámara seleccionada). Añade la marca como clave nueva al final con `t` = último `t` + 1 y `focus` de la última clave. Las marcas con `seq` mayor que el mayor visto en la primera lectura de la página se resaltan con `data-mark-new="true"`.
 - En Propiedades de una cámara:
   - `#cam-key-from-game`, «Añadir clave con la pose del juego»: manda `POST /api/camera/read {}`, espera una lectura con `age_ms` < 2 000 y `active == 1`, y añade la pose como en las marcas. Sin cámara del estudio activa, dice «Activa la cámara libre primero» y no cambia nada.
   - `[data-key-take="k"]`, «Usar la pose del juego»: igual, pero sustituye la pose de la clave `k` y conserva su `t` y su `focus`.
@@ -101,7 +101,7 @@ Oráculo de Claude, congelado, en rojo antes de implementar por la razón correc
   - **CM11** «Añadir clave con la pose del juego» con lectura fresca añade la clave; con `active 0` enseña «Activa la cámara libre primero» y no manda nada.
   - **CM12** «Usar la pose del juego» en la clave 2 conserva su `t` y su `focus`.
   - **CM13** sin cámara seleccionada, los botones de marcas están desactivados.
-- `app/tests/test_mod_static.py`, regla **M22**: `inputs.xml` existe, declara las doce acciones de D1 y `config.cpp` lo enlaza; `DSBX_CamClient` tiene `Free(`, `UADsbxFcMark`, `UADsbxFcExit`, `SurfaceY(` y las constantes de §4.1 por nombre; sigue sin `FreeDebugCamera` ni `InterpolateTo`. Su X: cada mutación tumba solo M22.
+- `app/tests/test_mod_static.py`, regla **M22**: `inputs.xml` existe, declara las doce acciones de D1 y `config.cpp` lo enlaza; `DSBX_CamClient` tiene `Free(`, `UADsbxFcMark`, `UADsbxFcExit`, `SurfaceY(` y las constantes de §4.1 por nombre; sigue sin `FreeDebugCamera` ni `InterpolateTo`. Su X: cada mutación tumba solo M22. La lectura de la parte 1 cambia de forma: `ZERO_CAM` y V1 de `test_f4_camera.py` se actualizan a las nueve claves y el falso (`fake_camera.py`) ya la produce.
 - Mutaciones después de implementar (`plans/f4cam2-mutants.py`).
 
 Gate: el offline entero de `reference-cloud-gate-m1`, en la nube.
