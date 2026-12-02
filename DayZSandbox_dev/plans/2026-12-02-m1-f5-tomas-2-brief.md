@@ -117,7 +117,7 @@ Es la regla de intervalos de S-toma (R5-N10), usando el propio GO como ping. No 
   2. baja el FTO a 0 y anota el valor que queda en `fto`;
   3. carga el camino del ONCE en HALT, sin moverlo.
 
-  El FTO es el parámetro de Expansion que usaron la sonda combinada v10 y S-perf. Neon lo localiza en `C:\tmp\dsbx-m1-noche\sondas\` (v10) o en la impl de S-perf. Si no lo encuentra, para y lo pregunta; no lo inventa.
+  El FTO es el estático global `eAIBase.s_eAI_FTO` (int, 2 por defecto, `eAIBase.c:31` de Expansion AI). La sonda combinada lo baja con `eAIBase.s_eAI_FTO = v;` (`DSBX_SondaComb_Exp.c:269`). Como afecta a toda la IA del servidor, TakePrepare guarda el valor previo y EndTake lo restaura, igual que allowDamage (enmienda del 2026-12-02 tras localizarlo en Willy).
 - **Movimiento:** el actor arrancó cuando se ha desplazado ≥ 0,05 m en XZ desde su posición en el tick del GO. Se muestrea en el `Tick` del adaptador, que ya recorre los actores. `lo_ms` es la última muestra por debajo y `hi_ms` la primera por encima, las dos contadas desde `go_ms`.
 - **Gesto:** el gesto arrancó cuando el callback pasa de `STATE_NONE` a otro estado (`OnState`, que el adaptador ya escucha). `lo_ms` es el tick anterior a ese cambio y `hi_ms` el tick del cambio.
 - La ventana es de 3000 ms desde el GO. Sin arranque dentro de ella, `-1, -1`.
