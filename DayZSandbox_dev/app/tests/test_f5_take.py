@@ -429,8 +429,10 @@ class T15Desfase(SkewBase):
 
 class T16Variacion(SkewBase):
     def test_t16_tres_tomas_pasan(self):
-        for _ in range(3):
+        for _ in range(2):
             t = self.full_take()
+            self.assertIsNone(t["variacion"])  # con menos de 3 tomas medidas no hay variacion (G6)
+        t = self.full_take()
         self.assertEqual(t["variacion"], {"tomas": 3, "actores": [
             {"actor_id": "a1", "lo_ms": 0, "hi_ms": 20, "veredicto": "pasa"},
             {"actor_id": "a2", "lo_ms": 0, "hi_ms": 14, "veredicto": "pasa"}]})
