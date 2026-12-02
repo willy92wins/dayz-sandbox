@@ -1819,11 +1819,15 @@ def _run_scam_s1(
     )
 
 
-def _poll_until_dtsum(ctx: f03_common.PartContext, job_id: str, target_ms: float, timeout_s: float = 12.0):
+def _poll_until_dtsum(ctx: f03_common.PartContext, job_id: str, target_ms: float, timeout_s: float = 12.0,
+                      hold: bool = False):
+    """Espera a que el camino llegue a target_ms. Con hold, la sonda lo detiene ella misma en ese punto: el puente tarda
+    100-250 ms por orden y una parada pedida al leer el estado llega tarde."""
     deadline = time.monotonic() + timeout_s
     last_out = None
+    payload = wire.pack_payload(scalars_num={"path_hold_at_ms": float(target_ms)}) if hold else wire.empty_payload()
     while time.monotonic() < deadline:
-        out = f03_common.issue_one(ctx, "client", "scam_state_read", wire.empty_payload())
+        out = f03_common.issue_one(ctx, "client", "scam_state_read", payload)
         last_out = out
         sk = out.payload["str"]
         nk = out.payload["num"]
@@ -2236,9 +2240,9 @@ def _run_dof_path_with_phases(
         qa_fault=qa_fault,
     )
     jid = str(start_out.payload["str"].get("job", ""))
-    targets = [(1, 0.0), (2, 1460.0), (3, 2960.0), (4, 5700.0)]
+    targets = [(1, 1.0), (2, 1500.0), (3, 3000.0), (4, 5750.0)]
     for k, target_ms in targets:
-        _poll_until_dtsum(ctx, jid, target_ms)
+        _poll_until_dtsum(ctx, jid, target_ms, hold=True)
         pre_step = f"{path_name}_t{k}_pre"
         post_k_step = f"{path_name}_t{k}_post"
         pre_out = _read_state(ctx, phase, pre_step, path_hold=1.0)
