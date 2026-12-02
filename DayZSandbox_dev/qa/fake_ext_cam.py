@@ -357,6 +357,7 @@ class CamFakeExt(FakeExt):
         self.fault_hud_forced = False
         self.engine_interp_switched = False
         self.path_hold = False
+        self.path_hold_at_ms = -1.0
         self.path_warmup_left = 0
         self.path_row0_emitted = False
         self.path_emit_frame = 0
@@ -376,6 +377,7 @@ class CamFakeExt(FakeExt):
         self.active_sample_job_id = ""
         self.path_fault = ""
         self.path_hold = False
+        self.path_hold_at_ms = -1.0
         self.path_warmup_left = 0
         self.path_row0_emitted = False
         self.path_emit_frame = 0
@@ -504,8 +506,13 @@ class CamFakeExt(FakeExt):
         nums = args_unpacked.get("num") or {}
         if "path_hold_b" in nums:
             self.path_hold = float(nums.get("path_hold_b") or 0.0) >= 0.5
+            self.path_hold_at_ms = -1.0
+        elif "path_hold_at_ms" in nums:
+            self.path_hold_at_ms = float(nums["path_hold_at_ms"])
+            self.path_hold = self.path_row0_emitted and self.path_dtsum_ms >= self.path_hold_at_ms
         elif verb != "scam_path_start":
             self.path_hold = False
+            self.path_hold_at_ms = -1.0
         self.path_warmup_left = 0
         fault = op.get("qa_fault", "")
         if fault == "cam_no_player":
@@ -1184,6 +1191,7 @@ class CamFakeExt(FakeExt):
         self.path_row0_emitted = False
         self.path_emit_frame = int(self.peer.frame)
         self.path_hold = True
+        self.path_hold_at_ms = -1.0
         self.path_warmup_left = 0
         return ("done", "", self.jobs.fill_start_read(op_id, "cam"))
 
@@ -1342,6 +1350,8 @@ class CamFakeExt(FakeExt):
             self.free_integrated_dt_s += step_dt
 
     def _tick_path_job(self, timeslice_s):
+        if self.path_hold_at_ms >= 0.0 and self.path_row0_emitted and self.path_dtsum_ms >= self.path_hold_at_ms:
+            self.path_hold = True
         if self.path_hold:
             return
         jid = self.active_cam_job_id
@@ -1356,12 +1366,13 @@ class CamFakeExt(FakeExt):
         if self.path_warmup_left > 0:
             self.path_warmup_left -= 1
             return
-        first_row = not self.path_row0_emitted
-        if first_row:
+        if not self.path_row0_emitted:
+            # Como la sonda real (DSBX_QA_X_Cam.c, TickPathJob): este tick solo emite la fila 0 y no suma su dt.
             k0 = self.path_keys[0]
             self._emit_path_row(jid, 0, 0.0, k0["focus_dist_m"])
             self.path_row0_emitted = True
             self.path_seq = 1
+            return
         self.path_dtsum_ms += float(timeslice_s) * 1000.0
         reached_end = self.path_dtsum_ms >= self.path_target_duration_ms
         t = self.path_duration_s if reached_end else min(self.path_dtsum_ms / 1000.0, self.path_duration_s)
@@ -1391,17 +1402,15 @@ class CamFakeExt(FakeExt):
                 qout = slerp_quat(ka["q"], kb["q"], u)
                 rot = quat_to_matrix(qout)
             fov = self.cam_fov if self.path_fault == "cam_frozen_fov" else _lerp(ka["fov_rad"], kb["fov_rad"], u)
-            if not first_row:
-                self._set_cam_pose(pos, rot, fov)
-            if self.path_fault != "cam_ignore_focus_keys" and not first_row:
+            self._set_cam_pose(pos, rot, fov)
+            if self.path_fault != "cam_ignore_focus_keys":
                 self._apply_cam_focus(calc_fdist, calc_fblur)
         else:
             pos = [_lerp(ka["pos"][i], kb["pos"][i], u) for i in range(3)]
             qout = slerp_quat(ka["q"], kb["q"], u)
             rot = quat_to_matrix(qout)
             fov = _lerp(ka["fov_rad"], kb["fov_rad"], u)
-            if not first_row:
-                self._set_cam_pose(pos, rot, fov)
+            self._set_cam_pose(pos, rot, fov)
             if not self.engine_interp_switched and nkeys >= 3 and t >= self.path_keys[1]["t_s"]:
                 self.engine_interp_switched = True
                 k2 = self.path_keys[2]
@@ -1412,9 +1421,8 @@ class CamFakeExt(FakeExt):
             self.hud_flags_mask &= ~(128 | 256 | 512)
             self.test_overlay_visible = True
 
-        if not first_row:
-            self._emit_path_row(jid, self.path_seq, self.path_dtsum_ms, calc_fdist)
-            self.path_seq += 1
+        self._emit_path_row(jid, self.path_seq, self.path_dtsum_ms, calc_fdist)
+        self.path_seq += 1
         if reached_end:
             self.jobs.end_job(jid, "done", "")
 

@@ -79,6 +79,8 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 	bool m_FaultHudForced;
 	bool m_EngineInterpSwitched;
 	bool m_PathHold;
+	// Parada automatica al llegar a este dtsum (ms); -1 = ninguna. La fija el arnes con path_hold_at_ms.
+	float m_PathHoldAtMs;
 	bool m_PathRow0Emitted;
 	int m_PathEmitFrame;
 	int m_PathWarmupLeft;
@@ -147,6 +149,7 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 		m_FaultHudForced = false;
 		m_EngineInterpSwitched = false;
 		m_PathHold = false;
+		m_PathHoldAtMs = -1.0;
 		m_PathRow0Emitted = false;
 		m_PathEmitFrame = 0;
 		m_PathWarmupLeft = 0;
@@ -257,6 +260,7 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 		m_ActiveSampleJobId = "";
 		m_PathFault = "";
 		m_PathHold = false;
+		m_PathHoldAtMs = -1.0;
 		m_PathWarmupLeft = 0;
 		m_PendingDestroyCameras = false;
 		m_PendingPreserveFocus = false;
@@ -1238,10 +1242,19 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 		if (GetNum(args, "path_hold_b", holdB))
 		{
 			m_PathHold = holdB >= 0.5;
+			m_PathHoldAtMs = -1.0;
+		}
+		else if (GetNum(args, "path_hold_at_ms", holdB))
+		{
+			// Con el puente a 100-250 ms por orden, parar al leer el estado dejaba las fases 130-300 ms tarde (partida del
+			// 2026-12-02). Repetir la misma orden mientras espera no suelta el camino.
+			m_PathHoldAtMs = holdB;
+			m_PathHold = m_PathRow0Emitted && m_PathDtSumMs >= holdB;
 		}
 		else if (verb != "scam_path_start")
 		{
 			m_PathHold = false;
+			m_PathHoldAtMs = -1.0;
 		}
 		string fault = m_Probe.GetOpFault();
 		PlayerBase player = null;
@@ -2244,6 +2257,7 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 		m_FaultHudForced = false;
 		m_EngineInterpSwitched = false;
 		m_PathHold = true;
+		m_PathHoldAtMs = -1.0;
 		// Warmup minimo: el hecho 2 solo necesita un frame para asentar la
 		// vista en la clave 0. 32 frames (~1.35 s a 24 FPS) alargaban el
 		// camino y hacian que el muestreo de S5 acabara antes del stop.
@@ -2491,6 +2505,10 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 
 	void TickPathJob(float timeslice)
 	{
+		if (m_PathHoldAtMs >= 0.0 && m_PathRow0Emitted && m_PathDtSumMs >= m_PathHoldAtMs)
+		{
+			m_PathHold = true;
+		}
 		if (m_PathHold)
 		{
 			return;
@@ -2723,6 +2741,7 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 			bool hudByJob = m_HudHiddenByJob;
 			m_ActiveCamJobId = "";
 			m_PathFault = "";
+			m_PathHoldAtMs = -1.0;
 			m_PathHold = false;
 			m_HudHiddenByJob = false;
 			m_PendingDestroyCameras = true;
