@@ -5,6 +5,8 @@ import {
   ApplyErrorInfo,
   CameraLiveSnapshot,
   CameraPlayError,
+  EnvApplyError,
+  EnvLiveSnapshot,
   CatalogResponse,
   TakeError,
   TakeLiveSnapshot,
@@ -154,6 +156,8 @@ export interface StudioState {
   tick: number;
   camLive: CameraLiveSnapshot | null;
   camPlayError: CameraPlayError | null;
+  envLive: EnvLiveSnapshot | null;
+  envApplyError: EnvApplyError | null;
   takeLive: TakeLiveSnapshot | null;
   takeError: TakeError | null;
 }
@@ -196,6 +200,8 @@ let state: StudioState = {
   tick: 0,
   camLive: null,
   camPlayError: null,
+  envLive: null,
+  envApplyError: null,
   takeLive: null,
   takeError: null,
 };
@@ -262,6 +268,8 @@ export function resetStudioState() {
     tick: 0,
     camLive: null,
     camPlayError: null,
+    envLive: null,
+    envApplyError: null,
     takeLive: null,
     takeError: null,
   };
@@ -881,7 +889,7 @@ export async function fetchCameraLive(): Promise<void> {
 }
 
 async function postCameraPath(
-  path: '/api/camera/play' | '/api/camera/stop',
+  path: '/api/camera/play' | '/api/camera/stop' | '/api/camera/free' | '/api/camera/read',
   body: Record<string, unknown>
 ): Promise<boolean> {
   if (state.sinBackend) return false;
@@ -936,6 +944,77 @@ export function playCamera(camId: string, key?: number): Promise<boolean> {
 
 export function stopCamera(): Promise<boolean> {
   return postCameraPath('/api/camera/stop', {});
+}
+
+export function freeCamera(): Promise<boolean> {
+  return postCameraPath('/api/camera/free', {});
+}
+
+export function readCamera(): Promise<boolean> {
+  return postCameraPath('/api/camera/read', {});
+}
+
+export async function fetchEnvLive(): Promise<void> {
+  if (state.sinBackend) return;
+  try {
+    const res = await fetch('/api/env', { credentials: 'same-origin' });
+    if (res.status === 401) {
+      handleSessionExpired();
+      return;
+    }
+    markBackendAlive();
+    const data = (await res.json().catch(() => null)) as EnvLiveSnapshot | null;
+    if (!data || typeof data !== 'object') return;
+    setState({ envLive: data });
+  } catch {
+    markBackendDown();
+  }
+}
+
+export async function applyEnv(): Promise<boolean> {
+  if (state.sinBackend) return false;
+  const docId = state.docInfo?.doc_id;
+  if (!docId) return false;
+  try {
+    const res = await fetch('/api/env/apply', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': localStorage.getItem('csrf') ?? '',
+      },
+      body: JSON.stringify({ doc_id: docId }),
+    });
+    if (res.status === 401) {
+      handleSessionExpired();
+      return false;
+    }
+    markBackendAlive();
+    const data = (await res.json().catch(() => null)) as {
+      ok?: boolean;
+      code?: string;
+      msg?: string;
+    } | null;
+    if (res.ok && data?.ok) {
+      setState({ envApplyError: null });
+      await fetchEnvLive();
+      return true;
+    }
+    setState({
+      envApplyError: {
+        code: data?.code ?? String(res.status),
+        msg: data?.msg ?? '',
+      },
+    });
+    await fetchEnvLive();
+    return false;
+  } catch {
+    markBackendDown();
+    setState({
+      envApplyError: { code: 'internal', msg: 'Sin conexión con el backend' },
+    });
+    return false;
+  }
 }
 
 export async function fetchTakeLive(): Promise<void> {

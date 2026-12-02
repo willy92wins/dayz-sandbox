@@ -8,8 +8,10 @@ import copy
 from app.backend.scene_plan import MAX_XZ_MM, MAX_Y_MM, m_to_mm, yaw_to_mdeg
 
 CAM_MAX_KEYS = 32
-CAM_VERBS = ("camera.play", "camera.stop", "camera.read")
-_CAM_KEYS = ("active", "playing", "cam_id", "t_ms", "dur_ms", "pose")
+CAM_MAX_MARKS = 32
+CAM_VERBS = ("camera.play", "camera.stop", "camera.read", "camera.free")
+_CAM_KEYS = ("active", "playing", "cam_id", "t_ms", "dur_ms", "pose",
+             "mode", "ground_mm", "mark_seq", "marks")
 _ARRAYS = ("c_t_ms", "c_x_mm", "c_y_mm", "c_z_mm", "c_yaw_mdeg",
            "c_pitch_mdeg", "c_fov_mdeg", "c_focus_mm")
 
@@ -18,8 +20,46 @@ def _is_int(val):
     return isinstance(val, int) and not isinstance(val, bool)
 
 
+def _pose_ok(pose):
+    if not isinstance(pose, list) or len(pose) != 6:
+        return False
+    if not all(_is_int(v) for v in pose):
+        return False
+    x, y, z, yaw, pitch, fov = pose
+    return (
+        0 <= yaw < 360000
+        and -90000 <= pitch <= 90000
+        and 0 < fov < 180000
+        and abs(y) <= MAX_Y_MM
+        and 0 <= x <= MAX_XZ_MM
+        and 0 <= z <= MAX_XZ_MM
+    )
+
+
+def _marks_ok(marks, mark_seq):
+    if not isinstance(marks, list) or len(marks) > CAM_MAX_MARKS:
+        return False
+    prev = None
+    last_seq = None
+    for item in marks:
+        if not isinstance(item, list) or len(item) != 8:
+            return False
+        if not all(_is_int(v) for v in item):
+            return False
+        seq = item[0]
+        if prev is not None and not seq > prev:
+            return False
+        prev = seq
+        last_seq = seq
+        if not _pose_ok(item[1:7]):
+            return False
+    if last_seq is not None and last_seq > mark_seq:
+        return False
+    return True
+
+
 def valid_cam_read(read):
-    """Forma de la lectura de camara (brief §3.3)."""
+    """Forma de la lectura de camara (F4 parte 1 §3.3 y parte 2 §3)."""
     if not isinstance(read, dict) or set(read) != {"cam"}:
         return False
     cam = read.get("cam")
@@ -37,22 +77,28 @@ def valid_cam_read(read):
     if not _is_int(t_ms) or not _is_int(dur_ms) or t_ms < 0 or dur_ms < 0 or t_ms > dur_ms:
         return False
     pose = cam.get("pose")
-    if not isinstance(pose, list) or len(pose) != 6:
+    mode = cam.get("mode")
+    ground_mm, mark_seq = cam.get("ground_mm"), cam.get("mark_seq")
+    if not _is_int(ground_mm) or not _is_int(mark_seq):
         return False
-    if not all(_is_int(v) for v in pose):
+    if mode not in ("", "path", "free"):
+        return False
+    if (mode == "") != (active == 0):
+        return False
+    if mode == "free" and (playing != 0 or cam_id != ""):
+        return False
+    if mode == "path" and cam_id == "":
+        return False
+    if not _marks_ok(cam.get("marks"), mark_seq):
         return False
     if active == 0:
-        return cam_id == "" and t_ms == 0 and dur_ms == 0 and pose == [0, 0, 0, 0, 0, 0]
-    x, y, z, yaw, pitch, fov = pose
-    return (
-        cam_id != ""
-        and 0 <= yaw < 360000
-        and -90000 <= pitch <= 90000
-        and 0 < fov < 180000
-        and abs(y) <= MAX_Y_MM
-        and 0 <= x <= MAX_XZ_MM
-        and 0 <= z <= MAX_XZ_MM
-    )
+        return (cam_id == "" and t_ms == 0 and dur_ms == 0
+                and pose == [0, 0, 0, 0, 0, 0] and ground_mm == 0)
+    if not _pose_ok(pose):
+        return False
+    if mode == "path":
+        return cam_id != ""
+    return True
 
 
 def _fail(code, msg, pointer=""):
@@ -188,6 +234,9 @@ class CameraLive:
 
     def request_read_locked(self):
         return self._enqueue_locked("camera.read", {"f2": 1})
+
+    def request_free_locked(self):
+        return self._enqueue_locked("camera.free", {"f2": 1})
 
     def request_play_locked(self, doc_id, cam_id, key=None):
         snap = self.backend.store.snapshot()

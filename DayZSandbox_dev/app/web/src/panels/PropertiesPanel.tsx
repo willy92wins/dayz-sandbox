@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   CameraKey,
   EntityKind,
@@ -12,20 +12,25 @@ import {
 import { KindGlyph } from '../icons';
 import {
   acquireFieldLease,
+  applyEnv,
   clearFieldErrorAndDraft,
   commitSceneOps,
   copySelectedCoordinates,
   deleteSelectedEntities,
   duplicateSelectedEntity,
+  fetchCameraLive,
+  fetchEnvLive,
   getState,
   NO_CHANGE,
   playCamera,
+  readCamera,
   releaseFieldLease,
   SceneOp,
   setFieldDraft,
   setState,
   useStudioStore,
 } from '../store';
+import { keyFromGameCam } from './CamerasPanel';
 import { keyLabel } from '../shortcuts';
 
 const FIELD_LABELS: Record<string, string> = {
@@ -42,6 +47,7 @@ const FIELD_LABELS: Record<string, string> = {
   niebla: 'Niebla',
   lluvia: 'Lluvia',
   viento: 'Viento (m/s)',
+  nieve: 'Nieve',
   wardrobe: 'Vestuario',
   behaviour: 'Comportamiento',
   roam: 'Radio',
@@ -64,6 +70,7 @@ const EDITABLE_AMBIENT_FIELDS = new Set([
   'niebla',
   'lluvia',
   'viento',
+  'nieve',
 ]);
 
 function resolveSchemaRef(
@@ -184,6 +191,33 @@ function gestureWire(
 ): { emote: string; at: number } | { emote: string; t: number } {
   if (typeof g.at === 'number') return { emote: g.emote, at: g.at };
   return { emote: g.emote, t: typeof g.t === 'number' ? g.t : 0 };
+}
+
+function envJuegoLabel(
+  error: { code: string; msg: string } | null,
+  live: {
+    env: unknown;
+    match: boolean | null;
+    diffs: string[];
+    last: { status: string; reason: string | null } | null;
+  } | null
+): string {
+  if (error) {
+    if (error.code === 'server_not_ready') return 'El servidor no está conectado';
+    if (error.code === 'env_busy') return 'Hay una orden de ambiente en curso';
+    return `No se pudo: ${error.msg}`;
+  }
+  const last = live?.last;
+  if (last && (last.status === 'rejected' || last.status === 'error')) {
+    return `El juego no lo aceptó (${last.reason})`;
+  }
+  if (last && last.status === 'dropped') return 'La orden no llegó al juego';
+  if (live?.match === true) return 'Aplicado y comprobado';
+  if (live?.match === false) {
+    return `Aplicado, pero no coincide: ${(live.diffs ?? []).join(', ')}`;
+  }
+  if (!live?.env) return 'Sin aplicar';
+  return 'Sin aplicar';
 }
 
 function rejectLocalField(targetId: string, field: string, rawValue: string): void {
@@ -363,9 +397,20 @@ export function PropertiesPanel() {
     sinBackend,
     keymap,
     pendingFocusField,
+    envLive,
+    envApplyError,
   } = useStudioStore();
+  const [fromGameMsg, setFromGameMsg] = useState('');
 
   const escapedKeyRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    void fetchEnvLive();
+    const id = window.setInterval(() => {
+      void fetchEnvLive();
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, []);
 
   useEffect(() => {
     if (!pendingFocusField) return;
@@ -1171,6 +1216,63 @@ export function PropertiesPanel() {
       });
     };
 
+    const waitGameCam = async () => {
+      await readCamera();
+      const deadline = Date.now() + 2000;
+      while (Date.now() < deadline) {
+        await fetchCameraLive();
+        const live = getState().camLive;
+        if (live?.cam && live.cam.active === 1 && live.age_ms != null && live.age_ms < 2000) {
+          return live.cam;
+        }
+        await new Promise((r) => window.setTimeout(r, 80));
+      }
+      return getState().camLive?.cam?.active === 1 && (getState().camLive?.age_ms ?? 9999) < 2000
+        ? getState().camLive!.cam
+        : null;
+    };
+
+    const addKeyFromGame = () => {
+      if (sinBackend) return;
+      void (async () => {
+        const gameCam = await waitGameCam();
+        if (!gameCam) {
+          setFromGameMsg('Activa la cámara libre primero');
+          return;
+        }
+        setFromGameMsg('');
+        void commitSceneOps('Añadir clave con la pose del juego', () => {
+          const cur = (getState().doc?.cameras ?? []).find((c) => c.id === cam.id);
+          if (!cur || !cur.keys.length) return NO_CHANGE;
+          const list = cur.keys.map(copyCameraKey);
+          const last = list[list.length - 1];
+          list.push(keyFromGameCam(gameCam, last.focus, last.t + 1));
+          return [{ name: 'camera.set', target: cam.id, args: { keys: list } }];
+        });
+      })();
+    };
+
+    const takePoseFromGame = (camId: string, idx: number) => {
+      if (sinBackend) return;
+      void (async () => {
+        const gameCam = await waitGameCam();
+        if (!gameCam) {
+          setFromGameMsg('Activa la cámara libre primero');
+          return;
+        }
+        setFromGameMsg('');
+        void commitSceneOps('Usar la pose del juego', () => {
+          const cur = (getState().doc?.cameras ?? []).find((c) => c.id === camId);
+          if (!cur || !cur.keys.length) return NO_CHANGE;
+          const list = cur.keys.map(copyCameraKey);
+          if (idx < 0 || idx >= list.length) return NO_CHANGE;
+          const prev = list[idx];
+          list[idx] = keyFromGameCam(gameCam, prev.focus, prev.t);
+          return [{ name: 'camera.set', target: camId, args: { keys: list } }];
+        });
+      })();
+    };
+
     const removeKey = (k: number) => {
       if (sinBackend || keys.length <= 1) return;
       void commitSceneOps(`Quitar clave ${k}`, () => {
@@ -1353,6 +1455,17 @@ export function PropertiesPanel() {
                     </button>
                     <button
                       type="button"
+                      className="btn sm"
+                      data-key-take={String(k)}
+                      disabled={sinBackend}
+                      onClick={() => {
+                        void takePoseFromGame(cam.id, k - 1);
+                      }}
+                    >
+                      Usar la pose del juego
+                    </button>
+                    <button
+                      type="button"
                       className="btn sm danger"
                       data-key-del={String(k)}
                       disabled={sinBackend || keys.length <= 1}
@@ -1374,7 +1487,17 @@ export function PropertiesPanel() {
               >
                 Añadir clave
               </button>
+              <button
+                type="button"
+                className="btn sm"
+                id="cam-key-from-game"
+                disabled={sinBackend}
+                onClick={addKeyFromGame}
+              >
+                Añadir clave con la pose del juego
+              </button>
             </div>
+            {fromGameMsg ? <div className="meta">{fromGameMsg}</div> : null}
           </div>
         </div>
       </div>
@@ -1581,9 +1704,66 @@ export function PropertiesPanel() {
             </span>
           </div>
           <div className="pgrid">
-            {ambEntries.map(([prop, propSchema]) =>
-              renderSchemaField('ambiente', prop, propSchema, doc.ambiente[prop])
-            )}
+            {ambEntries
+              .filter(([prop]) => prop !== 'nieve')
+              .map(([prop, propSchema]) =>
+                renderSchemaField('ambiente', prop, propSchema, doc.ambiente[prop])
+              )}
+            <label htmlFor="f-amb-nieve-on">Controlar la nieve</label>
+            <input
+              id="f-amb-nieve-on"
+              type="checkbox"
+              checked={'nieve' in doc.ambiente}
+              disabled={sinBackend}
+              onChange={(e) => {
+                const on = e.target.checked;
+                void commitSceneOps(
+                  on ? 'Controlar la nieve' : 'Sin nieve',
+                  [{ name: 'ambient.set', args: { nieve: on ? 0 : null } }]
+                );
+              }}
+            />
+            <label htmlFor="f-amb-nieve">Nieve</label>
+            <input
+              id="f-amb-nieve"
+              type="number"
+              className="f"
+              min={0}
+              max={1}
+              step={0.1}
+              value={typeof doc.ambiente.nieve === 'number' ? doc.ambiente.nieve : ''}
+              disabled={sinBackend || !('nieve' in doc.ambiente)}
+              onChange={(e) => {
+                const raw = e.target.value;
+                setFieldDraft('ambiente', 'nieve', raw);
+              }}
+              onBlur={() => {
+                const latest = getState().drafts['ambiente:nieve'];
+                if (latest === undefined) return;
+                void confirmFieldValue(
+                  'ambiente',
+                  'nieve',
+                  { type: 'number', minimum: 0, maximum: 1 },
+                  latest
+                );
+              }}
+            />
+          </div>
+          <div className="prop-actions">
+            <button
+              type="button"
+              className="btn sm primary"
+              id="amb-apply"
+              disabled={sinBackend}
+              onClick={() => {
+                void applyEnv();
+              }}
+            >
+              Aplicar ambiente al juego
+            </button>
+          </div>
+          <div className="worldline" data-env-juego>
+            {envJuegoLabel(envApplyError, envLive)}
           </div>
         </div>
 

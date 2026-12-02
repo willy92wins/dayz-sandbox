@@ -18,7 +18,7 @@ _PREFIX = {
 }
 _ACTOR_EXTRA = ("wardrobe", "behaviour", "roam", "marks", "gestures")
 _SET_FIELDS = ("cls", "name", "yaw", "wardrobe", "behaviour", "roam")
-_AMB_FIELDS = ("fecha", "hora", "nubes", "niebla", "lluvia", "viento")
+_AMB_FIELDS = ("fecha", "hora", "nubes", "niebla", "lluvia", "viento", "nieve")
 _FIXTURE = "fixtures/escena-basica-cine.json"
 
 
@@ -876,7 +876,13 @@ def _ambient(doc, i, args, fp):
     amb = doc.setdefault("ambiente", {})
     for key in _AMB_FIELDS:
         if key in args:
-            amb[key] = copy.deepcopy(args[key])
+            val = args[key]
+            if val is None:
+                if key != "nieve":
+                    return _fail("bad_op", "/ops/" + str(i) + "/args/" + key, "null no vale")
+                amb.pop("nieve", None)
+            else:
+                amb[key] = copy.deepcopy(val)
             fp.append((i, "ambiente", key))
     return None
 

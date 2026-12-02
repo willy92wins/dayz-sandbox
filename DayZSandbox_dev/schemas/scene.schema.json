@@ -95,6 +95,11 @@
           "type": "number",
           "minimum": 0,
           "maximum": 20
+        },
+        "nieve": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
         }
       }
     },
