@@ -44,7 +44,7 @@ Negativo (Claude): `free` con un camino sonando da `busy` sin efecto.
 
 - El spec mide en retail: repetir el bloque 1 y FC1 con DayZServer y cliente retail si DayZDiag pasa.
 - Mapa de invierno de NexoBases (pendiente de nombre): el bloque 1 se corre también en ese mapa, y se mira si sus valores fijos de fecha, nubes, niebla, lluvia y viento pelean con el clima del mod.
-- #43: que `Play` no devuelva `""` cuando falla crear la `staticcamera`, y que una cámara fija de una clave no dé 422 al preparar la toma [por verificar en código antes de la tanda].
+- #43: `Play` y `Free` dan `done` aunque falle crear la `staticcamera` (comprobado, en `bugs.md`); que una cámara fija de una clave no dé 422 al preparar la toma [por verificar].
 - Fuera de la tanda, para el plan del rodaje: segunda cuenta de Steam (05, 06, 08-10), Studio solo en `127.0.0.1` (no apunta a un NexoBases remoto), mapa 2D vanilla y reset frente a banderas y sacos persistentes.
 
 ## Salida
