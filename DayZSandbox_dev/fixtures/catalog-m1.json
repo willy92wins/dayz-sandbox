@@ -94,13 +94,13 @@
     ]
   },
   "emotes": [
-    "EmoteGreeting",
-    "EmotePoint",
-    "EmoteThumb",
-    "EmoteSurrender",
-    "EmoteSalute",
-    "EmoteFacepalm",
-    "EmoteTaunt",
-    "EmoteHeart"
+    "EmoteNod",
+    "EmoteShake",
+    "EmoteShrug",
+    "EmoteClap",
+    "EmoteMove",
+    "EmoteDown",
+    "EmoteCome",
+    "EmoteTauntThink"
   ]
 }

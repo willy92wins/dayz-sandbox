@@ -186,10 +186,10 @@ class TestFakeActorEngine(unittest.TestCase):
             engine = FakeActorEngine(self.catalog, FakeClock(0))
             engine.spawn("act-01", "SurvivorM_Mirek", p0["x"], p0["z"], 35, "partisano")
             engine.set_marks("act-01", [], "ROAM", 15)
-            engine.request_gesture("act-01", 0, "EmotePoint")
+            engine.request_gesture("act-01", 0, "EmoteShake")
             engine.spawn("act-02", "SurvivorF_Linda", 6189.0, 7638.0, 250, "civil")
             engine.set_marks("act-02", [], "HOLD", 15)
-            engine.request_gesture("act-02", 0, "EmoteGreeting")
+            engine.request_gesture("act-02", 0, "EmoteNod")
             return engine
 
         # Positivo: 10 min simulados -> PASA y todas las fotos con mark_i = -1.

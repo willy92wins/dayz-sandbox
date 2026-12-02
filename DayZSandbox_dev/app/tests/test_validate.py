@@ -172,11 +172,11 @@ class TestValidateA1(unittest.TestCase):
 
     def test_a1_negative_bad_ref_gesture_at_without_mark(self) -> None:
         doc_no_marks = self._clone_doc()
-        doc_no_marks["entities"][1]["gestures"] = [{"emote": "EmoteGreeting", "at": 1}]
+        doc_no_marks["entities"][1]["gestures"] = [{"emote": "EmoteNod", "at": 1}]
         self._assert_single_error(doc_no_marks, "bad_ref", "/entities/1/gestures/0/at")
 
         doc_exceed_marks = self._clone_doc()
-        doc_exceed_marks["entities"][0]["gestures"] = [{"emote": "EmotePoint", "at": 3}]
+        doc_exceed_marks["entities"][0]["gestures"] = [{"emote": "EmoteShake", "at": 3}]
         self._assert_single_error(doc_exceed_marks, "bad_ref", "/entities/0/gestures/0/at")
 
     def test_a1_negative_bad_order_camera_keys(self) -> None:
@@ -272,7 +272,7 @@ class TestValidateA1(unittest.TestCase):
                     {
                         "name": "entity.gestures",
                         "target": "act-02",
-                        "args": {"gestures": [{"emote": "EmoteGreeting", "at": 1}]},
+                        "args": {"gestures": [{"emote": "EmoteNod", "at": 1}]},
                     }
                 ],
                 [
