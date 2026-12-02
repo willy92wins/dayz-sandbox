@@ -757,7 +757,7 @@ class DSBX_CamClient : DSBX_CamEngine
 		string msg = "Pose " + seqN.ToString() + " marcada";
 		if (!m_MarkHint && g_Game)
 		{
-			Workspace ws = g_Game.GetWorkspace();
+			WorkspaceWidget ws = g_Game.GetWorkspace();
 			if (ws)
 			{
 				m_MarkHint = TextWidget.Cast(ws.CreateWidget(TextWidgetTypeID, 24, 48, 420, 32, WidgetFlags.VISIBLE, 0xffffffff, 0xffffffff, null));
