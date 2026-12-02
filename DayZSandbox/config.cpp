@@ -16,6 +16,7 @@ class CfgMods
 		dir = "DayZSandbox";
 		name = "DayZSandbox";
 		type = "mod";
+		inputs = "DayZSandbox/data/inputs.xml";
 		dependencies[] = {"Game", "Mission"};
 		class defs
 		{

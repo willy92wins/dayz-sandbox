@@ -69,6 +69,12 @@ class DSBX_Args
 	ref array<int> c_pitch_mdeg;
 	ref array<int> c_fov_mdeg;
 	ref array<int> c_focus_mm;
+	ref array<int> e_date;
+	int e_over_m;
+	int e_fog_m;
+	int e_rain_m;
+	int e_wind_mmps;
+	int e_snow_m;
 }
 
 class DSBX_Order

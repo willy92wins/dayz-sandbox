@@ -19,6 +19,23 @@ class DSBX_CamClient : DSBX_CamEngine
 	ref array<float> m_KeyQ1;
 	ref array<float> m_KeyQ2;
 	ref array<float> m_KeyQ3;
+	string m_Mode;
+	int m_FreePow;
+	float m_FreeYaw;
+	float m_FreePitch;
+	float m_FreeFovDeg;
+	vector m_FreePos;
+	int m_MarkSeqTotal;
+	ref array<int> m_MarkSeqArr;
+	ref array<int> m_MarkXMm;
+	ref array<int> m_MarkYMm;
+	ref array<int> m_MarkZMm;
+	ref array<int> m_MarkYawMdeg;
+	ref array<int> m_MarkPitchMdeg;
+	ref array<int> m_MarkFovMdeg;
+	ref array<int> m_MarkGroundMm;
+	float m_MarkHintLeft;
+	TextWidget m_MarkHint;
 
 	void DSBX_CamClient()
 	{
@@ -48,6 +65,23 @@ class DSBX_CamClient : DSBX_CamEngine
 		m_KeyQ1 = new array<float>();
 		m_KeyQ2 = new array<float>();
 		m_KeyQ3 = new array<float>();
+		m_Mode = "";
+		m_FreePow = 0;
+		m_FreeYaw = 0.0;
+		m_FreePitch = 0.0;
+		m_FreeFovDeg = 70.0;
+		m_FreePos = Vector(0, 0, 0);
+		m_MarkSeqTotal = 0;
+		m_MarkSeqArr = new array<int>();
+		m_MarkXMm = new array<int>();
+		m_MarkYMm = new array<int>();
+		m_MarkZMm = new array<int>();
+		m_MarkYawMdeg = new array<int>();
+		m_MarkPitchMdeg = new array<int>();
+		m_MarkFovMdeg = new array<int>();
+		m_MarkGroundMm = new array<int>();
+		m_MarkHintLeft = 0.0;
+		m_MarkHint = null;
 	}
 
 	override string Play(DSBX_Args args)
@@ -162,6 +196,7 @@ class DSBX_CamClient : DSBX_CamEngine
 		{
 			m_Playing = false;
 		}
+		m_Mode = "path";
 		return "";
 	}
 
@@ -180,6 +215,8 @@ class DSBX_CamClient : DSBX_CamEngine
 		m_CamId = "";
 		m_T = 0.0;
 		m_Dur = 0.0;
+		m_Mode = "";
+		HideMarkHint();
 		ClearKeys();
 		return "";
 	}
@@ -197,6 +234,8 @@ class DSBX_CamClient : DSBX_CamEngine
 		int yawMdeg = 0;
 		int pitchMdeg = 0;
 		int fovMdeg = 0;
+		int groundMm = 0;
+		string modeStr = "";
 		if (m_Active)
 		{
 			activeN = 1;
@@ -207,6 +246,7 @@ class DSBX_CamClient : DSBX_CamEngine
 			camId = m_CamId;
 			tMs = (int)Math.Round(m_T);
 			durMs = (int)Math.Round(m_Dur);
+			modeStr = m_Mode;
 			if (g_Game)
 			{
 				vector pos = g_Game.GetCurrentCameraPosition();
@@ -215,6 +255,7 @@ class DSBX_CamClient : DSBX_CamEngine
 				xMm = (int)Math.Round(pos[0] * 1000.0);
 				yMm = (int)Math.Round(pos[1] * 1000.0);
 				zMm = (int)Math.Round(pos[2] * 1000.0);
+				groundMm = (int)Math.Round(g_Game.SurfaceY(pos[0], pos[2]) * 1000.0);
 				float yawDeg = Math.Atan2(dir[0], dir[2]) * Math.RAD2DEG;
 				while (yawDeg < 0.0)
 				{
@@ -243,9 +284,12 @@ class DSBX_CamClient : DSBX_CamEngine
 				fovMdeg = (int)Math.Round(fovRad * Math.RAD2DEG * 1000.0);
 			}
 		}
+		string marksJson = BuildMarksJson();
 		string camIdJson = DSBX_Wire.WireText(camId);
+		string modeJson = DSBX_Wire.WireText(modeStr);
 		string body = "{\"cam\":{\"active\":" + activeN.ToString();
 		body = body + ",\"playing\":" + playingN.ToString();
+		body = body + ",\"mode\":" + modeJson;
 		body = body + ",\"cam_id\":" + camIdJson;
 		body = body + ",\"t_ms\":" + tMs.ToString();
 		body = body + ",\"dur_ms\":" + durMs.ToString();
@@ -254,12 +298,20 @@ class DSBX_CamClient : DSBX_CamEngine
 		body = body + "," + zMm.ToString();
 		body = body + "," + yawMdeg.ToString();
 		body = body + "," + pitchMdeg.ToString();
-		body = body + "," + fovMdeg.ToString() + "]}}";
+		body = body + "," + fovMdeg.ToString() + "]";
+		body = body + ",\"ground_mm\":" + groundMm.ToString();
+		body = body + ",\"mark_seq\":" + m_MarkSeqTotal.ToString();
+		body = body + ",\"marks\":" + marksJson + "}}";
 		return body;
 	}
 
 	override void Tick(float timeslice)
 	{
+		if (m_Mode == "free")
+		{
+			TickFree(timeslice);
+			return;
+		}
 		if (!m_Playing)
 		{
 			return;
@@ -273,6 +325,266 @@ class DSBX_CamClient : DSBX_CamEngine
 			return;
 		}
 		ApplyAt(m_T);
+	}
+
+	override string Free()
+	{
+		if (m_Playing)
+		{
+			return "busy";
+		}
+		if (!g_Game)
+		{
+			return "bad_args";
+		}
+		vector pos = g_Game.GetCurrentCameraPosition();
+		vector dir = g_Game.GetCurrentCameraDirection();
+		float yawDeg = Math.Atan2(dir[0], dir[2]) * Math.RAD2DEG;
+		float dy = dir[1];
+		if (dy < -1.0)
+		{
+			dy = -1.0;
+		}
+		if (dy > 1.0)
+		{
+			dy = 1.0;
+		}
+		float pitchDeg = Math.Asin(dy) * Math.RAD2DEG;
+		float fovDeg = Camera.GetCurrentFOV() * Math.RAD2DEG;
+		while (yawDeg < 0.0)
+		{
+			yawDeg = yawDeg + 360.0;
+		}
+		while (yawDeg >= 360.0)
+		{
+			yawDeg = yawDeg - 360.0;
+		}
+		if (pitchDeg < -89.0)
+		{
+			pitchDeg = -89.0;
+		}
+		if (pitchDeg > 89.0)
+		{
+			pitchDeg = 89.0;
+		}
+		if (fovDeg < DSBX_Const.CAM_FOV_MIN)
+		{
+			fovDeg = DSBX_Const.CAM_FOV_MIN;
+		}
+		if (fovDeg > DSBX_Const.CAM_FOV_MAX)
+		{
+			fovDeg = DSBX_Const.CAM_FOV_MAX;
+		}
+		m_FreePos = pos;
+		m_FreeYaw = yawDeg;
+		m_FreePitch = pitchDeg;
+		m_FreeFovDeg = fovDeg;
+		m_FreePow = 0;
+		bool firstActivation = !m_Active;
+		if (firstActivation)
+		{
+			HideHudAndSaveState();
+			SetPlayerControlDisabled(true);
+		}
+		vector ypr = Vector(m_FreeYaw, m_FreePitch, 0);
+		EnsureActiveCam(m_FreePos, ypr, m_FreeFovDeg * Math.DEG2RAD);
+		ApplyCamFocus(0.0, 0.0);
+		m_Active = true;
+		m_Playing = false;
+		m_CamId = "";
+		m_T = 0.0;
+		m_Dur = 0.0;
+		m_Mode = "free";
+		return "";
+	}
+
+	void TickFree(float timeslice)
+	{
+		if (!g_Game)
+		{
+			return;
+		}
+		Input userInp = g_Game.GetInput();
+		if (!userInp)
+		{
+			return;
+		}
+		if (userInp.LocalPress("UADsbxFcExit"))
+		{
+			Stop();
+			return;
+		}
+		if (userInp.LocalPress("UADsbxFcMark"))
+		{
+			AddCurrentMark();
+		}
+		if (userInp.LocalPress("UADsbxFcFaster"))
+		{
+			if (m_FreePow < DSBX_Const.CAM_FREE_POW_MAX)
+			{
+				m_FreePow = m_FreePow + 1;
+			}
+		}
+		if (userInp.LocalPress("UADsbxFcSlower"))
+		{
+			if (m_FreePow > DSBX_Const.CAM_FREE_POW_MIN)
+			{
+				m_FreePow = m_FreePow - 1;
+			}
+		}
+		if (userInp.LocalPress("UADsbxFcZoomIn"))
+		{
+			m_FreeFovDeg = m_FreeFovDeg - DSBX_Const.CAM_FOV_STEP;
+			if (m_FreeFovDeg < DSBX_Const.CAM_FOV_MIN)
+			{
+				m_FreeFovDeg = DSBX_Const.CAM_FOV_MIN;
+			}
+		}
+		if (userInp.LocalPress("UADsbxFcZoomOut"))
+		{
+			m_FreeFovDeg = m_FreeFovDeg + DSBX_Const.CAM_FOV_STEP;
+			if (m_FreeFovDeg > DSBX_Const.CAM_FOV_MAX)
+			{
+				m_FreeFovDeg = DSBX_Const.CAM_FOV_MAX;
+			}
+		}
+		float lookX = GetMouseState(MouseState.X);
+		float lookY = GetMouseState(MouseState.Y);
+		m_FreeYaw = m_FreeYaw + lookX * 0.15;
+		m_FreePitch = m_FreePitch - lookY * 0.15;
+		if (m_FreePitch < -89.0)
+		{
+			m_FreePitch = -89.0;
+		}
+		if (m_FreePitch > 89.0)
+		{
+			m_FreePitch = 89.0;
+		}
+		while (m_FreeYaw < 0.0)
+		{
+			m_FreeYaw = m_FreeYaw + 360.0;
+		}
+		while (m_FreeYaw >= 360.0)
+		{
+			m_FreeYaw = m_FreeYaw - 360.0;
+		}
+		float fwdAmt = userInp.LocalValue("UADsbxFcForward") - userInp.LocalValue("UADsbxFcBack");
+		float rightAmt = userInp.LocalValue("UADsbxFcRight") - userInp.LocalValue("UADsbxFcLeft");
+		float upAmt = userInp.LocalValue("UADsbxFcUp") - userInp.LocalValue("UADsbxFcDown");
+		float speed = DSBX_Const.CAM_FREE_SPEED * Math.Pow(2.0, m_FreePow);
+		float yawRad = m_FreeYaw * Math.DEG2RAD;
+		vector fwd = Vector(Math.Sin(yawRad), 0, Math.Cos(yawRad));
+		vector right = Vector(Math.Cos(yawRad), 0, -Math.Sin(yawRad));
+		m_FreePos = m_FreePos + fwd * (fwdAmt * speed * timeslice);
+		m_FreePos = m_FreePos + right * (rightAmt * speed * timeslice);
+		m_FreePos[1] = m_FreePos[1] + upAmt * speed * timeslice;
+		float groundY = g_Game.SurfaceY(m_FreePos[0], m_FreePos[2]);
+		if (m_FreePos[1] < groundY + 0.3)
+		{
+			m_FreePos[1] = groundY + 0.3;
+		}
+		vector yprFree = Vector(m_FreeYaw, m_FreePitch, 0);
+		EnsureActiveCam(m_FreePos, yprFree, m_FreeFovDeg * Math.DEG2RAD);
+		if (m_MarkHintLeft > 0.0)
+		{
+			m_MarkHintLeft = m_MarkHintLeft - timeslice;
+			if (m_MarkHintLeft <= 0.0)
+			{
+				HideMarkHint();
+			}
+		}
+	}
+
+	void AddCurrentMark()
+	{
+		int xMm = (int)Math.Round(m_FreePos[0] * 1000.0);
+		int yMm = (int)Math.Round(m_FreePos[1] * 1000.0);
+		int zMm = (int)Math.Round(m_FreePos[2] * 1000.0);
+		int yawMdeg = (int)Math.Round(m_FreeYaw * 1000.0);
+		if (yawMdeg >= 360000)
+		{
+			yawMdeg = 0;
+		}
+		int pitchMdeg = (int)Math.Round(m_FreePitch * 1000.0);
+		int fovMdeg = (int)Math.Round(m_FreeFovDeg * 1000.0);
+		int groundMm = 0;
+		if (g_Game)
+		{
+			groundMm = (int)Math.Round(g_Game.SurfaceY(m_FreePos[0], m_FreePos[2]) * 1000.0);
+		}
+		m_MarkSeqTotal = m_MarkSeqTotal + 1;
+		m_MarkSeqArr.Insert(m_MarkSeqTotal);
+		m_MarkXMm.Insert(xMm);
+		m_MarkYMm.Insert(yMm);
+		m_MarkZMm.Insert(zMm);
+		m_MarkYawMdeg.Insert(yawMdeg);
+		m_MarkPitchMdeg.Insert(pitchMdeg);
+		m_MarkFovMdeg.Insert(fovMdeg);
+		m_MarkGroundMm.Insert(groundMm);
+		while (m_MarkSeqArr.Count() > DSBX_Const.CAM_MAX_MARKS)
+		{
+			m_MarkSeqArr.RemoveOrdered(0);
+			m_MarkXMm.RemoveOrdered(0);
+			m_MarkYMm.RemoveOrdered(0);
+			m_MarkZMm.RemoveOrdered(0);
+			m_MarkYawMdeg.RemoveOrdered(0);
+			m_MarkPitchMdeg.RemoveOrdered(0);
+			m_MarkFovMdeg.RemoveOrdered(0);
+			m_MarkGroundMm.RemoveOrdered(0);
+		}
+		ShowMarkHint(m_MarkSeqTotal);
+	}
+
+	void ShowMarkHint(int seqN)
+	{
+		string msg = "Pose " + seqN.ToString() + " marcada";
+		if (!m_MarkHint && g_Game)
+		{
+			Workspace ws = g_Game.GetWorkspace();
+			if (ws)
+			{
+				m_MarkHint = TextWidget.Cast(ws.CreateWidget(TextWidgetTypeID, 24, 48, 420, 32, WidgetFlags.VISIBLE, 0xffffffff, 0xffffffff, null));
+			}
+		}
+		if (m_MarkHint)
+		{
+			m_MarkHint.SetText(msg);
+			m_MarkHint.Show(true);
+		}
+		m_MarkHintLeft = 1.5;
+	}
+
+	void HideMarkHint()
+	{
+		m_MarkHintLeft = 0.0;
+		if (m_MarkHint)
+		{
+			m_MarkHint.Show(false);
+		}
+	}
+
+	string BuildMarksJson()
+	{
+		string marksJson = "[";
+		int mi = 0;
+		while (mi < m_MarkSeqArr.Count())
+		{
+			if (mi > 0)
+			{
+				marksJson = marksJson + ",";
+			}
+			marksJson = marksJson + "[" + m_MarkSeqArr.Get(mi).ToString();
+			marksJson = marksJson + "," + m_MarkXMm.Get(mi).ToString();
+			marksJson = marksJson + "," + m_MarkYMm.Get(mi).ToString();
+			marksJson = marksJson + "," + m_MarkZMm.Get(mi).ToString();
+			marksJson = marksJson + "," + m_MarkYawMdeg.Get(mi).ToString();
+			marksJson = marksJson + "," + m_MarkPitchMdeg.Get(mi).ToString();
+			marksJson = marksJson + "," + m_MarkFovMdeg.Get(mi).ToString();
+			marksJson = marksJson + "," + m_MarkGroundMm.Get(mi).ToString() + "]";
+			mi = mi + 1;
+		}
+		marksJson = marksJson + "]";
+		return marksJson;
 	}
 
 	void ClearKeys()

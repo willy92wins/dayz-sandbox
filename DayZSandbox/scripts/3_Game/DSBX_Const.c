@@ -50,4 +50,11 @@ class DSBX_Const
 
 	const float CAM_FOCUS_BLUR = 1.0;
 	const int CAM_MAX_KEYS = 32;
+	const int CAM_MAX_MARKS = 32;
+	const float CAM_FREE_SPEED = 5.0;
+	const int CAM_FREE_POW_MIN = -3;
+	const int CAM_FREE_POW_MAX = 6;
+	const float CAM_FOV_STEP = 2.0;
+	const float CAM_FOV_MIN = 10.0;
+	const float CAM_FOV_MAX = 120.0;
 }

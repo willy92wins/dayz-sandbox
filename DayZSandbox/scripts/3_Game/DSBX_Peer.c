@@ -1275,6 +1275,20 @@ class DSBX_Peer : Managed
 					FinishEntry(entry, "done", "", readBody);
 					return;
 				}
+				if (camVerb == "camera.free")
+				{
+					string freeReason = engine.Free();
+					if (freeReason == "")
+					{
+						string freeRead = engine.ReadJson();
+						FinishEntry(entry, "done", "", freeRead);
+					}
+					else
+					{
+						FinishEntry(entry, "rejected", freeReason, "{}");
+					}
+					return;
+				}
 			}
 			FinishEntry(entry, "rejected", "unknown_verb", "{}");
 			return;
@@ -1307,6 +1321,28 @@ class DSBX_Peer : Managed
 					m_ActorOps.StartOrder(this, entry);
 					return;
 				}
+			}
+			if (verb == "env.apply")
+			{
+				DSBX_Env envApply = new DSBX_Env();
+				string applyReason = envApply.Apply(entry.m_Order.args);
+				if (applyReason == "")
+				{
+					string envRead = envApply.ReadJson();
+					FinishEntry(entry, "done", "", envRead);
+				}
+				else
+				{
+					FinishEntry(entry, "rejected", applyReason, "{}");
+				}
+				return;
+			}
+			if (verb == "env.read")
+			{
+				DSBX_Env envReader = new DSBX_Env();
+				string envBody = envReader.ReadJson();
+				FinishEntry(entry, "done", "", envBody);
+				return;
 			}
 			FinishEntry(entry, "rejected", "unknown_verb", "{}");
 			return;

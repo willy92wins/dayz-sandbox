@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>
+<modded_inputs>
+	<inputs>
+		<actions>
+			<input name="UADsbxFcForward" loc="">
+				<btn name="kW" />
+			</input>
+			<input name="UADsbxFcBack" loc="">
+				<btn name="kS" />
+			</input>
+			<input name="UADsbxFcLeft" loc="">
+				<btn name="kA" />
+			</input>
+			<input name="UADsbxFcRight" loc="">
+				<btn name="kD" />
+			</input>
+			<input name="UADsbxFcUp" loc="">
+				<btn name="kE" />
+			</input>
+			<input name="UADsbxFcDown" loc="">
+				<btn name="kQ" />
+			</input>
+			<input name="UADsbxFcFaster" loc="">
+				<btn name="mWheelUp" />
+			</input>
+			<input name="UADsbxFcSlower" loc="">
+				<btn name="mWheelDown" />
+			</input>
+			<input name="UADsbxFcZoomIn" loc="">
+				<btn name="kAdd" />
+			</input>
+			<input name="UADsbxFcZoomOut" loc="">
+				<btn name="kSubtract" />
+			</input>
+			<input name="UADsbxFcMark" loc="">
+				<btn name="kSpace" />
+			</input>
+			<input name="UADsbxFcExit" loc="">
+				<btn name="kBack" />
+			</input>
+		</actions>
+	</inputs>
+</modded_inputs>
