@@ -30,6 +30,14 @@ class ProbeTextTests(unittest.TestCase):
         self.assertNotIn("ROAM_LEG_MIN_M", PERF_C)
         self.assertNotIn("m_LegAnchor", PERF_C)
 
+    def test_probe_early_cut_is_off_when_s_perf_opts_in(self):
+        # fa9e8b5 (02-dic): el cierre anticipado de S3 cortaba el clap de S-perf a ~3 s y PRF-02 fallaba.
+        src = (Path(__file__).resolve().parents[1] / "probe" / "DayZSandbox_QA" / "scripts" / "5_Mission"
+               / "DSBX_QA_X_Actor.c").read_text(encoding="utf-8")
+        self.assertIn("bool cutEarly = req.m_OnFinish == 0 && req.m_CancelRetryMs <= 0.0;", src)
+        self.assertEqual(src.count("if (cutEarly && "), 2)
+        self.assertEqual(src.count("if (req.m_OnFinish == 0 && StickyAdditiveKey"), 0)
+
     def test_cancel_retry_is_opt_in(self) -> None:
         self.assertIn("m_CancelRetryMs = 0.0;", ACTOR_C)
         self.assertIn("req.m_CancelRetryMs > 0.0", ACTOR_C)
