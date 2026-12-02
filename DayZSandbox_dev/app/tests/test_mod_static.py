@@ -1390,7 +1390,7 @@ def check_m22(mod_dir: Path) -> list[str]:
             violations.append(f"M22: inputs.xml no declara {name}")
     cfg_path = mod_dir / "config.cpp"
     cfg = _strip_comments(cfg_path.read_bytes().decode("utf-8", errors="replace")) if cfg_path.is_file() else ""
-    if not re.search(r'\binputs\s*=\s*"DayZSandbox/data/inputs\.xml"\s*;', _find_class_body(cfg, "DayZSandbox")):
+    if not re.search(r'\binputs\s*=\s*"DayZSandbox/data/inputs\.xml"\s*;', _find_class_body(_find_class_body(cfg, "CfgMods"), "DayZSandbox")):
         violations.append('M22: config.cpp debe enlazar inputs = "DayZSandbox/data/inputs.xml"; en CfgMods')
     base = _find_class_body(eng, "DSBX_CamEngine")
     if not re.search(r'return\s+"unknown_verb"\s*;', _find_method_body(base, "Free")):

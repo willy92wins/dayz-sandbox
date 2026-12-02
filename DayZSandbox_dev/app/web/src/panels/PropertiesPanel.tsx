@@ -1759,7 +1759,7 @@ export function PropertiesPanel() {
                 void applyEnv();
               }}
             >
-              Aplicar ambiente al juego
+              Llevar el ambiente al juego
             </button>
           </div>
           <div className="worldline" data-env-juego>

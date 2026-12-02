@@ -1,5 +1,5 @@
 "use strict";
-// Guion del ambiente (brief plans/2026-12-02-m1-ambiente-brief.md §5.3 y §6): nieve y «Aplicar ambiente al juego».
+// Guion del ambiente (brief plans/2026-12-02-m1-ambiente-brief.md §5.3 y §6): nieve y «Llevar el ambiente al juego».
 // Lo corre app/tests/e2e_studio.py con DSBX_GUION=ambiente. Cada fila imprime «AMn OK».
 // /api/env* se simula con page.route: el arnés no tiene mod.
 const { chromium } = require("playwright");

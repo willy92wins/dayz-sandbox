@@ -126,3 +126,9 @@ Lo que aparece fuera del alcance de una tanda, o lo que un arbitraje aplaza, se 
 - **Qué pasa:** al cerrar DayZDiag 1.30.164.423 con la head de #43 sale «Leaked 'DSBX_ExpansionEngine' script instance (1x)». La referencia estática `s_Engine` de `DSBX_ActorEngineRegistry` no se suelta.
 - **Por qué no se arregla aquí:** R20; no afecta a la partida y solo se ve al cerrar.
 - **Arreglo propuesto:** soltar `s_Engine` en el cierre de la misión.
+
+## 2026-12-02 · Ambiente · `asked` cambia aunque el `apply` se rechace (P3)
+
+- **Qué pasa:** `EnvLive._enqueue_locked` guarda `asked` al encolar. Si el mod rechaza el `apply` (`weather_unavailable`, `bad_args`) o se descarta, `GET /api/env` juzga la lectura vieja contra lo pedido que nunca se aplicó y puede decir «no coincide». La web enseña antes el rechazo, así que hoy no se ve.
+- **Por qué no se arregla aquí:** R20; el brief no fija cuándo cambia `asked` y E8 solo mira `env`.
+- **Arreglo propuesto:** guardar `asked` solo cuando el `apply` termina `done`, con una prueba que lo fije.

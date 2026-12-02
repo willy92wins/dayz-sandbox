@@ -20,8 +20,10 @@ def _ready(bridge):
 
 
 class EnvBase(LiveBase):
+    BRIDGE_KW = None
+
     def setUp(self):
-        self.env = self.make_env()
+        self.env = self.make_env(bridge_kwargs=self.BRIDGE_KW) if self.BRIDGE_KW else self.make_env()
         self.fake = self.start(self.env)
         self.assertTrue(wait_until(lambda: _ready(self.env.bridge), 10), "servidor sin reconciliar")
 
@@ -148,15 +150,15 @@ class E6E7Juez(EnvBase):
 
     def test_e6_tolerancias_en_el_borde(self):
         self.set_ambiente(nieve=0.5)
-        self.fake.env.drift = {"over_m": 10, "wind_mmps": 100, "snow_m": 10}
+        self.fake.env.drift = {"over_m": 10, "fog_m": 10, "rain_m": 10, "wind_mmps": 100, "snow_m": 10}
         status, body = self.apply()
         st = self.wait_last(body["op_id"])
         self.assertIs(st["match"], True, st)
-        self.fake.env.drift = {"over_m": 11, "wind_mmps": 101, "snow_m": 11}
+        self.fake.env.drift = {"over_m": 11, "fog_m": 11, "rain_m": 11, "wind_mmps": 101, "snow_m": 11}
         status, body = self.post("/api/env/read")
         st = self.wait_last(body["op_id"])
         self.assertIs(st["match"], False)
-        self.assertEqual(st["diffs"], ["nubes", "viento", "nieve"])
+        self.assertEqual(st["diffs"], ["nubes", "niebla", "lluvia", "viento", "nieve"])
 
     def test_e7_hora_a_un_minuto_vale_y_a_dos_no(self):
         self.fake.env.drift = {"date": 1}
@@ -192,15 +194,22 @@ class E9Perdidas(EnvBase):
                                       "reason": "conexion_perdida"})
         self.assertIsNone(st["in_flight"])
 
+
+class E9Ttl(EnvBase):
+    # TTL por debajo de la lease: el servidor sigue sondeando (no se pierde) y la orden caduca.
+    BRIDGE_KW = {"ttl_ms": 400}
+
     def test_e9_ttl_vencido_es_sin_resultado(self):
-        self.cut_server()
+        self.fake.server.drop_results_for_verb.add("env.apply")
         status, body = self.apply()
         op_id = body["op_id"]
-        self.env.bridge.sweep(now=self.env.bridge._now() + 5.0)
+        time.sleep(0.6)
+        self.env.bridge.sweep()
         st = self.state()
         self.assertEqual(st["last"], {"op_id": op_id, "verb": "env.apply", "status": "dropped",
                                       "reason": "sin_resultado"})
         self.assertIsNone(st["in_flight"])
+        self.assertFalse(self.env.bridge.peer("server")["lost"])
 
 
 class E10LecturaRota(EnvBase):

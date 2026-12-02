@@ -9,7 +9,7 @@ Entra:
 - `ambiente.nieve`, opcional, número en [0, 1]. Si el documento no la trae, el Studio no toca la nevada del servidor (K3: no pelear con la estación de NexoBases).
 - Dos verbos de servidor: `env.apply` (aplica fecha, hora, nubes, niebla, lluvia, viento y, si viene, nieve, con el clima congelado) y `env.read` (lee lo actual).
 - Backend `env_live.py` con `POST /api/env/apply`, `POST /api/env/read` y `GET /api/env`, y un juez que compara lo leído con lo pedido (tolerancias de B7).
-- Web: campo «Nieve» en el inspector de Ambiente y botón «Aplicar ambiente al juego» con su estado.
+- Web: campo «Nieve» en el inspector de Ambiente y botón «Llevar el ambiente al juego» con su estado.
 
 No entra: aplicar el ambiente al arrancar una toma (F5 parte 2), descongelar el clima o volver al clima del servidor, multiplicador de tiempo, tormentas y rayos, niebla volumétrica, y la fachada MCP (la IA no aplica, I4; sí puede editar `nieve` porque es documento).
 
@@ -71,7 +71,7 @@ Mismo patrón que `camera_live.py`, con el peer `server`:
 
 - `#f-amb-nieve-on`, casilla «Controlar la nieve»: apagada si el documento no trae `nieve`. Al encenderla manda `ambient.set {"nieve": 0}`; al apagarla, `ambient.set {"nieve": null}`, que quita el campo.
 - `#f-amb-nieve`, número 0-1, activo solo con la casilla encendida.
-- `#amb-apply`, «Aplicar ambiente al juego»: `POST /api/env/apply`. Estado en `[data-env-juego]`, leyendo `GET /api/env` al pulsar y cada 1 000 ms mientras se ve:
+- `#amb-apply`, «Llevar el ambiente al juego» (no empieza por «Aplicar»: los guiones S y C esperan un solo botón «Aplicar…», el de la escena): `POST /api/env/apply`. Estado en `[data-env-juego]`, leyendo `GET /api/env` al pulsar y cada 1 000 ms mientras se ve:
   1. error de la última pulsación: `409 server_not_ready` → «El servidor no está conectado»; `409 env_busy` → «Hay una orden de ambiente en curso»; otro → «No se pudo: <msg>»;
   2. `last.status` `rejected` o `error` → «El juego no lo aceptó (<reason>)»; `dropped` → «La orden no llegó al juego»;
   3. `match == true` → «Aplicado y comprobado»;
