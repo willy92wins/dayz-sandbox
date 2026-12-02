@@ -1,7 +1,7 @@
 """Herramientas del tráiler (briefs 2026-12-02 ambiente y 2026-12-01 F4 parte 2): mutaciones T1-T16.
 
 Cada una se aplica, se corre solo lo que la debe matar y se restaura. Las del mod las cubren
-las X4 de M22 y M23 en test_mod_static.py.
+las X4 de M24 y M25 en test_mod_static.py.
 
 Uso, desde DayZSandbox_dev/ con NODE_PATH y PLAYWRIGHT_BROWSERS_PATH del gate:
     python3 plans/trailer-tools-mutants.py [T1,T5,...]
