@@ -4,6 +4,7 @@ class DSBX_Generation
 	string op_id;
 	int rev;
 	string hash;
+	bool spent;
 
 	void DSBX_Generation(string s, string opId, int r, string h)
 	{
@@ -11,6 +12,7 @@ class DSBX_Generation
 		op_id = opId;
 		rev = r;
 		hash = h;
+		spent = false;
 	}
 }
 

@@ -25,6 +25,8 @@ class DSBX_TakeServer : DSBX_TakeEngine
 	int m_CamLoMs;
 	int m_CamHiMs;
 	ref array<string> m_ActorLids;
+	ref DSBX_SceneGen m_TakeSceneGen;
+	ref DSBX_Generation m_TakeWorldGen;
 
 	string m_PrevTakeId;
 	bool m_PrevHadGo;
@@ -53,6 +55,8 @@ class DSBX_TakeServer : DSBX_TakeEngine
 		m_CamLoMs = -1;
 		m_CamHiMs = -1;
 		m_ActorLids = new array<string>();
+		m_TakeSceneGen = null;
+		m_TakeWorldGen = null;
 		m_PrevTakeId = "";
 		m_PrevHadGo = false;
 		m_PrevSkewJson = "";
@@ -98,6 +102,7 @@ class DSBX_TakeServer : DSBX_TakeEngine
 		m_State = targetState;
 		m_Origin = origin;
 		m_Bad.Clear();
+		bool stoppedActors = false;
 		DSBX_ActorEngine stopEng = DSBX_ActorEngineRegistry.Get();
 		if (stopEng && stopEng.IsAvailable())
 		{
@@ -105,9 +110,23 @@ class DSBX_TakeServer : DSBX_TakeEngine
 			while (si < m_ActorLids.Count())
 			{
 				stopEng.Stop(m_ActorLids.Get(si));
+				stoppedActors = true;
 				si = si + 1;
 			}
 		}
+		if (stoppedActors)
+		{
+			if (m_TakeSceneGen)
+			{
+				m_TakeSceneGen.m_Spent = true;
+			}
+			if (m_TakeWorldGen)
+			{
+				m_TakeWorldGen.spent = true;
+			}
+		}
+		m_TakeSceneGen = null;
+		m_TakeWorldGen = null;
 		if (m_DamageSaved && m_Director)
 		{
 			m_Director.SetAllowDamage(m_SavedAllowDamage);
@@ -133,6 +152,8 @@ class DSBX_TakeServer : DSBX_TakeEngine
 
 		bool sceneOk = false;
 		string matchedDocId = "";
+		DSBX_SceneGen matchedSceneGen = null;
+		DSBX_Generation matchedWorldGen = null;
 		if (peer.m_Scene && peer.m_Scene.m_Scenes)
 		{
 			foreach (string docKey, DSBX_SceneState st : peer.m_Scene.m_Scenes)
@@ -141,6 +162,7 @@ class DSBX_TakeServer : DSBX_TakeEngine
 				{
 					sceneOk = true;
 					matchedDocId = docKey;
+					matchedSceneGen = st.m_Generation;
 					break;
 				}
 			}
@@ -151,6 +173,7 @@ class DSBX_TakeServer : DSBX_TakeEngine
 			if (wgen.rev == args.rev && wgen.hash == args.hash)
 			{
 				sceneOk = true;
+				matchedWorldGen = wgen;
 			}
 		}
 		int candCount = 0;
@@ -166,6 +189,10 @@ class DSBX_TakeServer : DSBX_TakeEngine
 		if (m_State == "preparada")
 		{
 			EndTake("parada", "web");
+		}
+		if (sceneOk && ((matchedSceneGen && matchedSceneGen.m_Spent) || (matchedWorldGen && matchedWorldGen.spent)))
+		{
+			sceneOk = false;
 		}
 		if (m_TakeId != "")
 		{
@@ -197,6 +224,13 @@ class DSBX_TakeServer : DSBX_TakeEngine
 		m_DirectorIdentity = null;
 		m_DirectorUid = "";
 		m_ActorLids.Clear();
+		m_TakeSceneGen = null;
+		m_TakeWorldGen = null;
+		if (sceneOk)
+		{
+			m_TakeSceneGen = matchedSceneGen;
+			m_TakeWorldGen = matchedWorldGen;
+		}
 
 		if (!sceneOk)
 		{
