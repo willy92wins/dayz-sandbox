@@ -40,6 +40,13 @@ Brief `2026-12-01-m1-f4-camara-2-brief.md` §6.1. Claude arranca servidor y clie
 
 Negativo (Claude): `free` con un camino sonando da `busy` sin efecto.
 
+## Riesgos que la tanda debe mirar (revisión Neon del council, N6)
+
+- El spec mide en retail: repetir el bloque 1 y FC1 con DayZServer y cliente retail si DayZDiag pasa.
+- Mapa de invierno de NexoBases (pendiente de nombre): el bloque 1 se corre también en ese mapa, y se mira si sus valores fijos de fecha, nubes, niebla, lluvia y viento pelean con el clima del mod.
+- #43: que `Play` no devuelva `""` cuando falla crear la `staticcamera`, y que una cámara fija de una clave no dé 422 al preparar la toma [por verificar en código antes de la tanda].
+- Fuera de la tanda, para el plan del rodaje: segunda cuenta de Steam (05, 06, 08-10), Studio solo en `127.0.0.1` (no apunta a un NexoBases remoto), mapa 2D vanilla y reset frente a banderas y sacos persistentes.
+
 ## Salida
 
 Veredicto por bloque en este fichero, §Resultado. Si un bloque falla, se parte y se repite solo esa parte.
