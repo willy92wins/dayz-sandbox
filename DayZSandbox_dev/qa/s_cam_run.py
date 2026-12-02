@@ -244,37 +244,20 @@ def write_bmp24(path, width: int, height: int, bgr_bytes: bytes) -> Path:
 
 
 def find_dayz_window(title_substring: str = "DayZ"):
-    """Localiza el HWND de la ventana visible del cliente DayZ en Windows."""
+    """Localiza el HWND de la ventana visible del cliente DayZ en Windows.
+
+    Solo valen ventanas del PROCESO del juego (_dayz_process_windows). Por titulo no basta: en la partida del 02-dic
+    gano una ventana del Explorador en la carpeta "DayZ Projects" (mas grande que el juego), y las capturas, el foco
+    y las teclas fueron a ella.
+    """
     ensure_process_dpi_aware()
-    if not hasattr(ctypes, "windll"):
-        return None
-    user32 = ctypes.windll.user32
-    found = []
-
-    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-    def _enum_cb(hwnd, _lparam):
-        if not user32.IsWindowVisible(hwnd):
-            return True
-        length = user32.GetWindowTextLengthW(hwnd)
-        if length <= 0:
-            return True
-        buf = ctypes.create_unicode_buffer(length + 1)
-        user32.GetWindowTextW(hwnd, buf, length + 1)
-        title = buf.value
-        if title_substring.lower() in title.lower() and "server" not in title.lower():
-            rect = wintypes.RECT()
-            if user32.GetClientRect(hwnd, ctypes.byref(rect)):
-                w = rect.right - rect.left
-                h = rect.bottom - rect.top
-                if w >= 640 and h >= 360:
-                    found.append((w * h, int(hwnd)))
-        return True
-
-    user32.EnumWindows(_enum_cb, 0)
-    if not found:
-        return None
-    found.sort(reverse=True)
-    return found[0][1]
+    found = [
+        (c["w"] * c["h"], c["hwnd"])
+        for c in _dayz_process_windows()
+        if c["visible"] and not c["iconic"] and c["w"] >= 640 and c["h"] >= 360
+        and title_substring.lower() in c["title"].lower()
+    ]
+    return max(found)[1] if found else None
 
 
 def _is_window_foreground(hwnd) -> bool:
@@ -470,8 +453,11 @@ def _unblank_window(hwnd, out_path, attempt):
         pass
 
 
+_DAYZ_CLIENT_EXES = (r"\dayzdiag_x64.exe", r"\dayz_x64.exe")
+
+
 def _dayz_process_windows():
-    """Ventanas de nivel superior de procesos DayZDiag_x64.exe, sin filtrar titulo ni visibilidad.
+    """Ventanas de nivel superior de procesos del cliente (_DAYZ_CLIENT_EXES), sin filtrar titulo ni visibilidad.
 
     Devuelve dicts con hwnd, titulo, visible, iconic, rect (w, h). El servidor
     tambien es DayZDiag_x64.exe: su consola ('Console version') se descarta.
@@ -503,7 +489,7 @@ def _dayz_process_windows():
             return True
         pid = wintypes.DWORD(0)
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        if not pid.value or not _image(int(pid.value)).lower().endswith("dayzdiag_x64.exe"):
+        if not pid.value or not _image(int(pid.value)).lower().endswith(_DAYZ_CLIENT_EXES):
             return True
         n = user32.GetWindowTextLengthW(hwnd)
         buf = ctypes.create_unicode_buffer(max(n, 0) + 1)
