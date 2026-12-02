@@ -109,3 +109,7 @@ Servidor DayZDiag con el mod, Chernarus. Tres documentos: día despejado sin nie
 - **Lane A, Enforce:** §4. Ficheros: `DayZSandbox/scripts/3_Game/DSBX_Env.c` (nuevo), `DSBX_Messages.c`, `DSBX_Peer.c`.
 - **Lane B, Python y web:** §5. Ficheros: `app/backend/env_live.py` (nuevo), `app/backend/server.py`, `app/backend/bridge.py` (solo el enganche de resultados como la cámara), `app/backend/validate.py`, `schemas/scene.schema.json`, `app/web/src/` (inspector de Ambiente y tipos).
 - R25 y R20: nada fuera de esas listas; lo raro va a `bugs.md`.
+
+## Resultado
+
+2026-12-02: implementado por Grok (lanes A 1f34594 y B 388f0a5, 0,9 + 3,1 USD). Arreglos del oráculo de Claude: el botón pasa a «Llevar el ambiente al juego» (los guiones S y C esperan un solo «Aplicar…»), E9 TTL con el servidor vivo (con el servidor mudo gana la pérdida, `conexion_perdida`), y E6 cubre niebla y lluvia en el borde. Puerta en la nube verde (800 unitarias, build, P, S, C, AC, CM, TM, AM). Mutantes `plans/trailer-tools-mutants.py` T1-T10 10/10. Falta la tanda en partida (`2026-12-02-tanda-willy-trailer.md`, bloque 1).
