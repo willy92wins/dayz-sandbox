@@ -87,6 +87,11 @@ def ensure_process_dpi_aware():
     Orden: SetProcessDpiAwarenessContext(-4) PER_MONITOR_AWARE_V2, luego
     SetProcessDpiAwareness(2), luego SetProcessDPIAware. Idempotente; no
     falla si el host no tiene la API (offline/Linux).
+
+    Cada llamada cuenta solo si la API dice que si. El contexto es un HANDLE:
+    pasado como int, ctypes lo manda en 32 bits, la API devuelve 0 y el proceso
+    sigue viendo pixeles logicos; con escalado 150 % la captura sale desplazada
+    (partida S-cam del 02-dic en Willy).
     """
     global _DPI_AWARE_DONE, _DPI_AWARE_RESULT
     if _DPI_AWARE_DONE:
@@ -101,25 +106,25 @@ def ensure_process_dpi_aware():
     fn_ctx = getattr(user32, "SetProcessDpiAwarenessContext", None) if user32 else None
     if fn_ctx is not None:
         try:
-            fn_ctx(DPI_PER_MONITOR_AWARE_V2)
-            _DPI_AWARE_RESULT = "per_monitor_v2"
-            return _DPI_AWARE_RESULT
+            if fn_ctx(ctypes.c_void_p(DPI_PER_MONITOR_AWARE_V2)):
+                _DPI_AWARE_RESULT = "per_monitor_v2"
+                return _DPI_AWARE_RESULT
         except (OSError, AttributeError, TypeError, ValueError):
             pass
     fn_aware = getattr(shcore, "SetProcessDpiAwareness", None) if shcore else None
     if fn_aware is not None:
         try:
-            fn_aware(DPI_PROCESS_PER_MONITOR_AWARE)
-            _DPI_AWARE_RESULT = "per_monitor"
-            return _DPI_AWARE_RESULT
+            if fn_aware(DPI_PROCESS_PER_MONITOR_AWARE) == 0:  # S_OK
+                _DPI_AWARE_RESULT = "per_monitor"
+                return _DPI_AWARE_RESULT
         except (OSError, AttributeError, TypeError, ValueError):
             pass
     fn_legacy = getattr(user32, "SetProcessDPIAware", None) if user32 else None
     if fn_legacy is not None:
         try:
-            fn_legacy()
-            _DPI_AWARE_RESULT = "dpi_aware"
-            return _DPI_AWARE_RESULT
+            if fn_legacy():
+                _DPI_AWARE_RESULT = "dpi_aware"
+                return _DPI_AWARE_RESULT
         except (OSError, AttributeError, TypeError, ValueError):
             pass
     _DPI_AWARE_RESULT = "unavailable"
@@ -590,12 +595,15 @@ def _ensure_window_on_top(hwnd, out_path):
     Premortem Neon+Opus: una ventana ajena (consola, overlay, fantasma blanco 'DayZ') encima
     del cliente hace que BitBlt de pantalla capture esa ventana (S-cam #7: 21 BMP identicos,
     blancos). Si WindowFromPoint no devuelve el raiz hwnd, se restaura/pone TOPMOST y se
-    reintenta; cada intento queda en capture_diag.jsonl junto al BMP.
+    reintenta; cada intento queda en capture_diag.jsonl junto al BMP. Si tras los reintentos
+    sigue tapada se lanza RuntimeError: esa imagen no es del juego y daria un FALLA falso
+    (02-dic: un aviso del Firewall de Windows encima del cliente en 20 capturas).
     """
     if not hasattr(ctypes, "windll") or not hwnd:
         return hwnd
     user32 = ctypes.windll.user32
     diag_path = os.path.join(os.path.dirname(str(out_path)) or ".", "capture_diag.jsonl")
+    covered_by = None
     for attempt in range(6):
         try:
             rect = wintypes.RECT()
@@ -625,6 +633,7 @@ def _ensure_window_on_top(hwnd, out_path):
                 pass
             if ok:
                 return hwnd
+            covered_by = top
             user32.ShowWindow(hwnd, 9)  # SW_RESTORE
             user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040)  # TOPMOST, NOMOVE|NOSIZE|SHOWWINDOW
             focus_window(hwnd)
@@ -633,7 +642,14 @@ def _ensure_window_on_top(hwnd, out_path):
             if better and attempt >= 2:
                 hwnd = better
         except OSError:
+            covered_by = None
             break
+    if covered_by is not None:
+        info = _window_info(covered_by) if covered_by else {}
+        raise RuntimeError(
+            "ventana del juego tapada por "
+            + repr({k: info.get(k) for k in ("title", "class", "pid")})
+        )
     return hwnd
 
 

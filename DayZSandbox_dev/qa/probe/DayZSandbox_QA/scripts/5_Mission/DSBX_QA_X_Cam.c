@@ -508,8 +508,20 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 		m_SetFocusCallsN = m_SetFocusCallsN + 1;
 	}
 
+	// Desactivar y borrar la staticcamera no devuelve la vista: el motor sigue pintando desde su ultima pose. Medido el
+	// 2026-12-02 en DayZDiag 1.30.164.423 (10 formas de soltarla); seleccionar otra vez al jugador local la devuelve.
+	void ReturnViewToPlayer()
+	{
+		if (!g_Game || !g_Game.GetPlayer())
+		{
+			return;
+		}
+		g_Game.SelectPlayer(null, g_Game.GetPlayer());
+	}
+
 	void DestroyCameras()
 	{
+		bool hadCam = m_Cam != null;
 		if (m_Cam)
 		{
 			m_Cam.StopInterpolation();
@@ -532,10 +544,15 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 			}
 			m_CamTarget = null;
 		}
+		if (hadCam)
+		{
+			ReturnViewToPlayer();
+		}
 	}
 
 	void DestroyCamerasPreserveFocus()
 	{
+		bool hadCam = m_Cam != null;
 		if (m_Cam)
 		{
 			m_Cam.StopInterpolation();
@@ -555,6 +572,10 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 				g_Game.ObjectDelete(m_CamTarget);
 			}
 			m_CamTarget = null;
+		}
+		if (hadCam)
+		{
+			ReturnViewToPlayer();
 		}
 	}
 
