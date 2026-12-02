@@ -91,7 +91,7 @@ class K1Play(CamBase):
         self.assertIsNone(st["in_flight"])
         self.assertIsInstance(st["age_ms"], int)
 
-    def test_k2_el_camino_acaba_en_la_ultima_clave(self):
+    def test_k2_al_acabar_el_camino_la_camara_se_suelta(self):
         self.set_cameras([{"id": "cam-09", "name": "corto", "keys": [
             _key(0), _key(0.15, x=6101.0, yaw=-90), _key(0.3, x=6102.5, yaw=-12, fov=30)]}])
         status, body = self.play("cam-09")
@@ -101,8 +101,8 @@ class K1Play(CamBase):
         status, body = self.post("/api/camera/read")
         self.assertEqual(status, 200, body)
         cam = self.wait_last(body["op_id"])["cam"]
-        self.assertEqual((cam["active"], cam["playing"], cam["t_ms"], cam["dur_ms"]), (1, 0, 300, 300))
-        self.assertEqual(cam["pose"], [6102500, 2000, 7600000, 348000, 0, 30000])
+        # Guillermo, 2026-12-02: al acabar el recorrido la camara suelta sola y devuelve el control.
+        self.assertEqual((cam["active"], cam["playing"], cam["cam_id"], cam["t_ms"], cam["dur_ms"]), (0, 0, "", 0, 0))
 
     def test_k3_una_sola_clave_es_ir_a_una_pose(self):
         status, body = self.play("cam-01")

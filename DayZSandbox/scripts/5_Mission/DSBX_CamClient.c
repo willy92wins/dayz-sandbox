@@ -1,9 +1,12 @@
 class DSBX_CamClient : DSBX_CamEngine
 {
+	// Banderas que HideHudAndSaveState deja puestas: HUD_DISABLE 1, HUD_HIDE 2, VEHICLE_DISABLE 4, QUICKBAR_DISABLE 128, QUICKBAR_HIDE 256.
+	const int CAM_HUD_HIDDEN_BITS = 391;
 	Camera m_Cam;
 	bool m_Active;
 	bool m_Playing;
 	bool m_HudCaptured;
+	bool m_PendingRelease;
 	string m_CamId;
 	float m_T;
 	float m_Dur;
@@ -26,6 +29,7 @@ class DSBX_CamClient : DSBX_CamEngine
 		m_Active = false;
 		m_Playing = false;
 		m_HudCaptured = false;
+		m_PendingRelease = false;
 		m_CamId = "";
 		m_T = 0.0;
 		m_Dur = 0.0;
@@ -147,6 +151,7 @@ class DSBX_CamClient : DSBX_CamEngine
 		m_CamId = args.cam_id;
 		m_T = 0.0;
 		m_Dur = args.c_t_ms.Get(n - 1);
+		m_PendingRelease = false;
 		if (firstActivation)
 		{
 			HideHudAndSaveState();
@@ -173,7 +178,15 @@ class DSBX_CamClient : DSBX_CamEngine
 		}
 		DestroyCam();
 		RestoreHudSavedState();
-		SetPlayerControlDisabled(false);
+		// Con un menú abierto, el grupo "menu" también es del menú: el control vuelve cuando se cierre (Tick).
+		if (IsMenuOpen())
+		{
+			m_PendingRelease = true;
+		}
+		else
+		{
+			SetPlayerControlDisabled(false);
+		}
 		m_Active = false;
 		m_Playing = false;
 		m_HudCaptured = false;
@@ -260,6 +273,15 @@ class DSBX_CamClient : DSBX_CamEngine
 
 	override void Tick(float timeslice)
 	{
+		if (m_PendingRelease && !IsMenuOpen())
+		{
+			m_PendingRelease = false;
+			SetPlayerControlDisabled(false);
+		}
+		if (m_Active)
+		{
+			ReassertWhileActive();
+		}
 		if (!m_Playing)
 		{
 			return;
@@ -267,9 +289,8 @@ class DSBX_CamClient : DSBX_CamEngine
 		m_T = m_T + timeslice * 1000.0;
 		if (m_T >= m_Dur)
 		{
-			m_T = m_Dur;
-			ApplyAt(m_Dur);
-			m_Playing = false;
+			// Guillermo, 2026-12-02: al acabar el recorrido la cámara suelta sola y devuelve el control.
+			Stop();
 			return;
 		}
 		ApplyAt(m_T);
@@ -402,6 +423,15 @@ class DSBX_CamClient : DSBX_CamEngine
 			return null;
 		}
 		return mg.m_Hud;
+	}
+
+	bool IsMenuOpen()
+	{
+		if (!g_Game || !g_Game.GetUIManager())
+		{
+			return false;
+		}
+		return g_Game.GetUIManager().GetMenu() != null;
 	}
 
 	void SetPlayerControlDisabled(bool disabled)
@@ -605,14 +635,48 @@ class DSBX_CamClient : DSBX_CamEngine
 			if (vis)
 			{
 				vis.SetContextFlag(EHudContextFlags.INVENTORY_OPEN, false);
-				vis.SetContextFlag(EHudContextFlags.HUD_DISABLE, true);
-				vis.SetContextFlag(EHudContextFlags.HUD_HIDE, true);
-				vis.SetContextFlag(EHudContextFlags.VEHICLE_DISABLE, true);
-				vis.SetContextFlag(EHudContextFlags.QUICKBAR_DISABLE, true);
-				vis.SetContextFlag(EHudContextFlags.QUICKBAR_HIDE, true);
 			}
 		}
+		ApplyHiddenHudFlags();
 		ApplyAuxVisMask(0);
+	}
+
+	void ApplyHiddenHudFlags()
+	{
+		IngameHud hud = GetIngameHud();
+		if (!hud)
+		{
+			return;
+		}
+		IngameHudVisibility vis = hud.GetHudVisibility();
+		if (!vis)
+		{
+			return;
+		}
+		vis.SetContextFlag(EHudContextFlags.HUD_DISABLE, true);
+		vis.SetContextFlag(EHudContextFlags.HUD_HIDE, true);
+		vis.SetContextFlag(EHudContextFlags.VEHICLE_DISABLE, true);
+		vis.SetContextFlag(EHudContextFlags.QUICKBAR_DISABLE, true);
+		vis.SetContextFlag(EHudContextFlags.QUICKBAR_HIDE, true);
+	}
+
+	// Cerrar el menú de pausa (MissionGameplay.Continue) quita el grupo "menu", que es el mismo que pone
+	// PlayerControlDisable(INPUT_EXCLUDE_ALL), y el menú toca las banderas del HUD. Con la cámara activa se reponen.
+	void ReassertWhileActive()
+	{
+		MissionGameplay mg = GetMissionGameplay();
+		if (mg && !mg.IsInputExcludeActive("menu"))
+		{
+			mg.PlayerControlDisable(INPUT_EXCLUDE_ALL);
+		}
+		if ((ReadHudFlagsMask() & CAM_HUD_HIDDEN_BITS) != CAM_HUD_HIDDEN_BITS)
+		{
+			ApplyHiddenHudFlags();
+		}
+		if (ReadAuxVisMask() != 0)
+		{
+			ApplyAuxVisMask(0);
+		}
 	}
 
 	void RestoreHudSavedState()

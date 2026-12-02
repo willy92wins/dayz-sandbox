@@ -17,7 +17,7 @@ No entra (otras partes o fases): la cámara libre y «guardar pose» de B1 (F4 p
 ## 2. Decisiones de este brief (reversibles)
 
 - **D1. `y` de una clave es la altura sobre el terreno** en su `x, z`, como sugiere la fixture (`cam-03`, primer plano a 1,7 m). El mod la pasa a absoluta al empezar (`y_abs = SurfaceY(x, z) + y`) e interpola en absoluto. La pose leída lleva `y` absoluta. Si Guillermo prefiere altura absoluta, solo cambia esa suma.
-- **D2. El desenfoque es fijo**: `SetFocus(distancia, DSBX_Const.CAM_FOCUS_BLUR)` con `CAM_FOCUS_BLUR = 1.0`. El esquema solo tiene distancia.
+- **D2. El desenfoque es fijo**: `SetFocus(distancia, DSBX_Const.CAM_FOCUS_BLUR)` con `CAM_FOCUS_BLUR = 0.0` (era 1.0; la prueba visual del 2026-12-02 en Willy dio la imagen desenfocada, nitidez ~1,4 frente a 8-16). El esquema solo tiene distancia.
 - **D3. Rodar es de la persona** (spec, H1): `play` y `stop` solo con la credencial humana. Leer vale para las dos.
 - **D4. Una orden de cámara en vuelo como mucho.** Una segunda da `409 camera_busy`. Dentro del mod, un `play` con un camino sonando se rechaza con `busy` y el camino sigue (plan B2). Un camino que ya acabó no está sonando: un `play` nuevo lo sustituye.
 - **D5. Tope de 32 claves por cámara.** 32 claves caben de sobra en `WIRE_CAP`. El backend lo comprueba igualmente con `enqueue_order`.
@@ -180,3 +180,10 @@ Compilar en DayZDiag. Después, en partida: `play` de `cam-02` muestreado por fr
 - Mutaciones `plans/f4cam-mutants.py` F1-F12: 12/12 muertas.
 - Dudas de las lanes (`f4cam-dudas-a.md`, `f4cam-dudas-b.md`): yaw y pitch salen de la dirección como `Atan2(x, z)` y `Asin(y)`, y la pose se redondea con `Math.Round`. Queda abierta una: si no se puede crear la `staticcamera`, `Play` devuelve `""` igualmente. Va a la medida de §7.
 - Falta: compilar en DayZDiag y la medida de §7, en la tanda de partida con S-cam.
+
+## 10. Prueba visual del 2026-12-02 (Willy, producto 0b0c93b)
+
+- **Borroso:** `CAM_FOCUS_BLUR = 1.0` desenfocaba toda la imagen. Pasa a 0.0 (D2). Si hace falta profundidad de campo, que salga de un valor bajo medido con fotos.
+- **Esc:** al cerrar el menú de pausa, `MissionGameplay.Continue()` quita el grupo `"menu"` (el mismo que pone `PlayerControlDisable(INPUT_EXCLUDE_ALL)`) y la máscara del HUD perdía `QUICKBAR_DISABLE` (455 → 327). Con la cámara activa, `Tick` llama a `ReassertWhileActive()`: repone el corte si falta `"menu"`, las banderas ocultas (`CAM_HUD_HIDDEN_BITS = 391`) y los widgets sueltos. Regla M22 y mutantes `plans/f4esc-mutants.py` E1-E4.
+- **Fin del camino** (Guillermo, 2026-12-02): al acabar un camino con duración, la cámara suelta sola (`Tick` llama a `Stop()`) y devuelve el control. Una cámara de una sola clave (pose fija) sigue quieta hasta `stop`. La lectura tras el final es la de inactiva (K2 cambia).
+- **Parar con el menú abierto:** `Stop()` ya no devuelve el control mientras haya un menú abierto. El grupo `"menu"` es también del menú de pausa, y quitarlo con el menú en pantalla dejaba el control del jugador a medias (pista de Guillermo: pantalla o controlador «colgados»). Queda `m_PendingRelease` y `Tick` lo devuelve en cuanto se cierra el menú. Regla M23, mutantes E5-E7. **Sin probar en partida**: la pantalla casi negra durante unos 4 s puede tener otra causa; el hilo de M1 lo comprueba en la ronda 2.

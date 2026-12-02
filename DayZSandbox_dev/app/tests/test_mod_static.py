@@ -1293,8 +1293,8 @@ def check_m20(mod_dir: Path) -> list[str]:
         if not re.search(pat, args_body):
             violations.append(f"M20: DSBX_Args debe tener `{typ} {name};`")
     const_body = _find_class_body(const, "DSBX_Const")
-    if not re.search(r"\bconst\s+float\s+CAM_FOCUS_BLUR\s*=\s*1\.0\s*;", const_body):
-        violations.append("M20: falta const float CAM_FOCUS_BLUR = 1.0 en DSBX_Const")
+    if not re.search(r"\bconst\s+float\s+CAM_FOCUS_BLUR\s*=\s*0\.0\s*;", const_body):
+        violations.append("M20: falta const float CAM_FOCUS_BLUR = 0.0 en DSBX_Const (1.0 desenfocaba la imagen)")
     if not re.search(r"\bconst\s+int\s+CAM_MAX_KEYS\s*=\s*32\s*;", const_body):
         violations.append("M20: falta const int CAM_MAX_KEYS = 32 en DSBX_Const")
     # despacho solo en la rama del cliente y bajo f2 == 1
@@ -1347,6 +1347,57 @@ _M21_FUNC = re.compile(
     r"[A-Z]\w*(?:<[^>]*>)?)\s+)+(\w+)\s*\(([^)]*)\)\s*\n\t\{")
 
 
+def check_m22(mod_dir: Path) -> list[str]:
+    """F4 Esc: con la camara activa, cada Tick reaplica el corte de control y el HUD oculto.
+
+    MissionGameplay.Continue() quita el grupo "menu" (el mismo de PlayerControlDisable(INPUT_EXCLUDE_ALL)) y el
+    menu de pausa toca las banderas del HUD (QUICKBAR_DISABLE se pierde): partida de Willy, 2026-12-02.
+    """
+    cli = _read_stripped_c_files(mod_dir).get("scripts/5_Mission/DSBX_CamClient.c", "")
+    if not cli:
+        return ["M22: falta DSBX_CamClient.c"]
+    body = _find_class_body(cli, "DSBX_CamClient")
+    violations = []
+    tick = _find_method_body(body, "Tick")
+    m_re = re.search(r"if\s*\(\s*m_Active\s*\)\s*\{\s*ReassertWhileActive\s*\(\s*\)\s*;\s*\}", tick)
+    m_play = re.search(r"if\s*\(\s*!\s*m_Playing\s*\)", tick)
+    if not m_re or not m_play or m_re.start() > m_play.start():
+        violations.append("M22: Tick debe llamar a ReassertWhileActive() con m_Active antes de salir por !m_Playing")
+    rw = _find_method_body(body, "ReassertWhileActive")
+    if not re.search(r'if\s*\(\s*mg\s*&&\s*!\s*mg\.IsInputExcludeActive\s*\(\s*"menu"\s*\)\s*\)\s*\{\s*mg\.PlayerControlDisable\s*\(\s*INPUT_EXCLUDE_ALL\s*\)\s*;', rw):
+        violations.append('M22: ReassertWhileActive debe reaplicar PlayerControlDisable(INPUT_EXCLUDE_ALL) si falta el grupo "menu"')
+    if not re.search(r"if\s*\(\s*\(\s*ReadHudFlagsMask\s*\(\s*\)\s*&\s*CAM_HUD_HIDDEN_BITS\s*\)\s*!=\s*CAM_HUD_HIDDEN_BITS\s*\)\s*\{\s*ApplyHiddenHudFlags\s*\(\s*\)\s*;", rw):
+        violations.append("M22: ReassertWhileActive debe reaplicar ApplyHiddenHudFlags() si falta alguna bandera oculta")
+    if not re.search(r"\bconst\s+int\s+CAM_HUD_HIDDEN_BITS\s*=\s*391\s*;", body):
+        violations.append("M22: falta const int CAM_HUD_HIDDEN_BITS = 391 (1|2|4|128|256) en DSBX_CamClient")
+    if "ApplyHiddenHudFlags();" not in _find_method_body(body, "HideHudAndSaveState"):
+        violations.append("M22: HideHudAndSaveState debe usar ApplyHiddenHudFlags()")
+    return violations
+
+
+def check_m23(mod_dir: Path) -> list[str]:
+    """F4 fin y parada (Guillermo, 2026-12-02): al acabar un camino con duracion la camara suelta sola; parar
+    con un menu abierto no devuelve el control hasta que el menu se cierra (el menu es dueño del grupo "menu")."""
+    cli = _read_stripped_c_files(mod_dir).get("scripts/5_Mission/DSBX_CamClient.c", "")
+    if not cli:
+        return ["M23: falta DSBX_CamClient.c"]
+    body = _find_class_body(cli, "DSBX_CamClient")
+    violations = []
+    tick = _find_method_body(body, "Tick")
+    if not re.search(r"if\s*\(\s*m_T\s*>=\s*m_Dur\s*\)\s*\{[^}]*\bStop\s*\(\s*\)\s*;\s*return\s*;\s*\}", tick):
+        violations.append("M23: Tick debe llamar a Stop() al llegar al final del camino")
+    if not re.search(r"if\s*\(\s*m_PendingRelease\s*&&\s*!\s*IsMenuOpen\s*\(\s*\)\s*\)\s*\{\s*m_PendingRelease\s*=\s*false\s*;\s*SetPlayerControlDisabled\s*\(\s*false\s*\)\s*;", tick):
+        violations.append("M23: Tick debe devolver el control pendiente cuando no hay menu abierto")
+    stop = _find_method_body(body, "Stop")
+    if not re.search(r"if\s*\(\s*IsMenuOpen\s*\(\s*\)\s*\)\s*\{\s*m_PendingRelease\s*=\s*true\s*;\s*\}\s*else\s*\{\s*SetPlayerControlDisabled\s*\(\s*false\s*\)\s*;\s*\}", stop):
+        violations.append("M23: Stop con un menu abierto debe dejar m_PendingRelease en vez de devolver el control")
+    if "m_PendingRelease = false;" not in _find_method_body(body, "Play"):
+        violations.append("M23: Play debe anular un m_PendingRelease previo")
+    if not re.search(r"return\s+g_Game\.GetUIManager\s*\(\s*\)\.GetMenu\s*\(\s*\)\s*!=\s*null\s*;", _find_method_body(body, "IsMenuOpen")):
+        violations.append("M23: IsMenuOpen debe mirar g_Game.GetUIManager().GetMenu() != null")
+    return violations
+
+
 def check_m21(mod_dir: Path) -> list[str]:
     """Ninguna funcion declara dos veces el mismo nombre local (parametros incluidos)."""
     violations = []
@@ -1383,6 +1434,8 @@ ALL_CHECKS = {
     "M19": check_m19,
     "M20": check_m20,
     "M21": check_m21,
+    "M22": check_m22,
+    "M23": check_m23,
 }
 
 
@@ -1527,6 +1580,12 @@ class TestModStatic(unittest.TestCase):
 
     def test_m21_sin_locales_repetidas(self):
         self.assertEqual(check_m21(REAL_MOD_DIR), [])
+
+    def test_m22_camara_resiste_esc(self):
+        self.assertEqual(check_m22(REAL_MOD_DIR), [])
+
+    def test_m23_fin_y_parada_con_menu(self):
+        self.assertEqual(check_m23(REAL_MOD_DIR), [])
 
     def test_x4_m21_local_repetida(self):
         self._assert_only_rule_fails("scripts/3_Game/DSBX_Peer.c", "string camVerb = entry.m_Order.verb;",
