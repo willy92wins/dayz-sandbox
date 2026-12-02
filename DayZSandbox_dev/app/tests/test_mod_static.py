@@ -1794,6 +1794,22 @@ class TestModStatic(unittest.TestCase):
     def test_m26_la_toma(self):
         self.assertEqual(check_m26(REAL_MOD_DIR), [])
 
+    def test_x4_m26_cada_mutacion_tumba_solo_m26(self):
+        # F5 parte 2: mutaciones sobre la implementacion (Claude, tras la ronda 2 de Neon)
+        srv = "scripts/5_Mission/DSBX_TakeServer.c"
+        self._assert_only_rule_fails("scripts/3_Game/DSBX_Const.c", "DSBX_RPC_TAKE_END = 26111516;",
+                                     "DSBX_RPC_TAKE_END = 26111515;", "M26")
+        self._assert_only_rule_fails("data/inputs.xml", '"UADsbxTakeStop"', '"UADsbxTakeStopp"', "M26")
+        self._assert_only_rule_fails("scripts/3_Game/DSBX_ActorEngine.c", "string TakeMarks(string actorId)",
+                                     "string TakeMark(string actorId)", "M26")
+        self._assert_only_rule_fails(srv, "DSBX_RPC_TAKE_GO, pGo", "DSBX_RPC_TAKE_END, pGo", "M26")
+        self._assert_only_rule_fails(srv, "\t\t\tm_Director.SetAllowDamage(false);",
+                                     "\t\t\tm_Director.SetAllowDamage(true);", "M26")
+        self._assert_only_rule_fails_multi("scripts/3_Game/DSBX_Peer.c", [
+            ('|| verb == "take.skew")', ")"),
+            ('\t\t\t\telse if (verb == "take.skew")\n\t\t\t\t{\n\t\t\t\t\ttakeRead = takeSrv.SkewJson(entry.m_Order.args, takeReason);\n\t\t\t\t}\n', ""),
+        ], "M26")
+
     def test_m21_sin_locales_repetidas(self):
         self.assertEqual(check_m21(REAL_MOD_DIR), [])
 
