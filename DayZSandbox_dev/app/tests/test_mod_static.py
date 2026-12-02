@@ -1361,6 +1361,60 @@ def check_m21(mod_dir: Path) -> list[str]:
     return violations
 
 
+_M23_REQUIRED = ("MissionWeather(false)", "SetWeatherUpdateFreeze(true)", "SetDate(", "GetActual()",
+                 "GetSnowfall()", "SetSnowfallThresholds(", "SetWindSpeed(")
+_M23_ARGS_FIELDS = (("ref array<int>", "e_date"), ("int", "e_over_m"), ("int", "e_fog_m"), ("int", "e_rain_m"),
+                    ("int", "e_wind_mmps"), ("int", "e_snow_m"))
+_ENV_VERBS = ("env.apply", "env.read")
+
+
+def check_m23(mod_dir: Path) -> list[str]:
+    """Ambiente (brief 2026-12-02-m1-ambiente §4 y §6): DSBX_Env y su despacho en el servidor."""
+    violations = []
+    c_files = _read_stripped_c_files(mod_dir)
+    env = c_files.get("scripts/3_Game/DSBX_Env.c", "")
+    peer = c_files.get("scripts/3_Game/DSBX_Peer.c", "")
+    msg = c_files.get("scripts/3_Game/DSBX_Messages.c", "")
+    if not env:
+        return ["M23: falta DSBX_Env.c"]
+    if not re.search(r"\bclass\s+DSBX_Env\s*:\s*Managed\s*\{", env):
+        violations.append("M23: DSBX_Env debe heredar de Managed")
+    cls = _find_class_body(env, "DSBX_Env")
+    if not re.search(r"\bstring\s+Apply\s*\(\s*DSBX_Args\s+\w+\s*\)", cls):
+        violations.append("M23: falta string Apply(DSBX_Args args) en DSBX_Env")
+    if not re.search(r"\bstring\s+ReadJson\s*\(\s*\)", cls):
+        violations.append("M23: falta string ReadJson() en DSBX_Env")
+    for tok in _M23_REQUIRED:
+        if tok not in env:
+            violations.append(f"M23: DSBX_Env.c debe usar {tok}")
+    if "GetForecast()" in env:
+        violations.append("M23: DSBX_Env.c no puede leer GetForecast() (plan #19)")
+    # La nieve solo se toca bajo e_snow_m >= 0; leerla en ReadJson vale.
+    rest = env.replace(_find_method_body(cls, "ReadJson"), "", 1)
+    for m in list(re.finditer(r"e_snow_m\s*>=\s*0", rest))[::-1]:
+        block = _brace_block_after(rest[m.start():], m.group(0))
+        if block:
+            rest = rest.replace(block, "", 1)
+    if "GetSnowfall()" in rest:
+        violations.append("M23: GetSnowfall() fuera de ReadJson o de un bloque e_snow_m >= 0")
+    args_body = _find_class_body(msg, "DSBX_Args")
+    for typ, name in _M23_ARGS_FIELDS:
+        pat = r"(?m)^\s*" + r"\s+".join(map(re.escape, typ.split())) + r"\s+" + name + r"\s*;"
+        if not re.search(pat, args_body):
+            violations.append(f"M23: DSBX_Args debe tener `{typ} {name};`")
+    # Despacho: solo en el bloque f2 == 1 del servidor (el que despacha actor.*).
+    start = _find_method_body(peer, "StartOrderExecution")
+    client_block = _brace_block_after(start, "if (m_IsClient)")
+    anchor = "if (entry.m_Order.args && entry.m_Order.args.f2 == 1)"
+    server = start.replace(client_block, "", 1) if client_block else start
+    f2_block = _brace_block_after(server, anchor)
+    if not all(f'"{v}"' in f2_block for v in _ENV_VERBS) or "ReadJson()" not in f2_block:
+        violations.append("M23: el bloque f2 == 1 del servidor debe despachar env.apply y env.read")
+    if '"env.' in client_block or peer.count('"env.') != f2_block.count('"env.'):
+        violations.append("M23: env.* solo se despacha en el bloque f2 == 1 del servidor")
+    return violations
+
+
 ALL_CHECKS = {
     "M1": check_m1_forma,
     "M2": check_m2_tokens_prohibidos,
@@ -1383,6 +1437,7 @@ ALL_CHECKS = {
     "M19": check_m19,
     "M20": check_m20,
     "M21": check_m21,
+    "M23": check_m23,
 }
 
 
@@ -1524,6 +1579,20 @@ class TestModStatic(unittest.TestCase):
         self._assert_only_rule_fails("scripts/5_Mission/DSBX_CamClient.c",
                                      "class DSBX_CamClient : DSBX_CamEngine", "class DSBX_CamClient : Managed", "M20")
         self._assert_only_rule_fails("scripts/3_Game/DSBX_Peer.c", '"camera.read"', '"camera.reed"', "M20")
+
+    def test_m23_ambiente(self):
+        self.assertEqual(check_m23(REAL_MOD_DIR), [])
+
+    def test_x4_m23_cada_mutacion_tumba_solo_m23(self):
+        env = "scripts/3_Game/DSBX_Env.c"
+        self._assert_only_rule_fails(env, "MissionWeather(false)", "MissionWeather(true)", "M23")
+        self._assert_only_rule_fails(env, "SetWeatherUpdateFreeze(true)", "SetWeatherUpdateFreeze(false)", "M23")
+        self._assert_only_rule_fails(env, "SetSnowfallThresholds(", "SetSnowfallThresholdz(", "M23")
+        self._assert_only_rule_fails(env, "string ReadJson()", "string ReadJson()\n{\n\treturn \"\";\n}\nfloat Pronostico(Weather w) { return w.GetOvercast().GetForecast(); }\nstring ReadJsonViejo()", "M23")
+        self._assert_only_rule_fails(env, "class DSBX_Env : Managed", "class DSBX_Env", "M23")
+        self._assert_only_rule_fails("scripts/3_Game/DSBX_Messages.c",
+                                     "\tint e_snow_m;", "\tfloat e_snow_m;", "M23")
+        self._assert_only_rule_fails("scripts/3_Game/DSBX_Peer.c", '"env.read"', '"env.reed"', "M23")
 
     def test_m21_sin_locales_repetidas(self):
         self.assertEqual(check_m21(REAL_MOD_DIR), [])

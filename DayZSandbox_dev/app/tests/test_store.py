@@ -103,6 +103,28 @@ class StoreCase(unittest.TestCase):
     def move(self, target="obj-01", x=11.0, z=21.0):
         return {"name": "entity.move", "target": target, "args": {"x": x, "z": z}}
 
+    # Ambiente §5.2: `ambient.set` pone `nieve` y la quita con `null`; deshacer vuelve atrás.
+    def test_nieve_poner_y_quitar(self):
+        store = self.store()
+        doc_id = self.doc["doc_id"]
+        h0 = store.snapshot()["hash"]
+        res = store.commit(HUMAN, "n1", doc_id, 1, "Controlar la nieve", [{"name": "ambient.set", "args": {"nieve": 0}}])
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(store.snapshot()["doc"]["ambiente"]["nieve"], 0)
+        res = store.commit(HUMAN, "n2", doc_id, res["rev"], "Sin nieve", [{"name": "ambient.set", "args": {"nieve": None}}])
+        self.assertTrue(res["ok"], res)
+        snap = store.snapshot()
+        self.assertNotIn("nieve", snap["doc"]["ambiente"])
+        self.assertEqual(snap["hash"], h0)
+        self.assertTrue(store.undo(HUMAN, "n-u1", doc_id)["ok"])
+        self.assertEqual(store.snapshot()["doc"]["ambiente"]["nieve"], 0)
+
+    def test_nieve_null_solo_vale_para_nieve(self):
+        store = self.store()
+        res = store.commit(HUMAN, "n3", self.doc["doc_id"], 1, "Mal", [{"name": "ambient.set", "args": {"hora": None}}])
+        self.assertFalse(res["ok"], res)
+        self.assertNotIn("nieve", store.snapshot()["doc"]["ambiente"])
+
     def test_a5_undo_redo_restores_hash(self):
         store = self.store()
         doc_id = self.doc["doc_id"]
@@ -572,3 +594,4 @@ class StoreCase(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
