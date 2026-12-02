@@ -229,6 +229,7 @@ Sol dio NO APTO a `a0f945b`/`4a0ac0b` (`plans/f5take2-sol.md`, reproducciones en
 - **SOL-08, lectura tardía.** Cada `take.skew` pendiente se guarda por `take_id`, y su lectura cuenta aunque ya se haya preparado otra toma; el historial se ordena por toma. Test T19d.
 - **SOL-09, validador.** `valid_skew_read` devuelve `False` (nunca lanza) con `kind` de cualquier tipo y con un `take_id` que no se codifica en UTF-8. K1 ampliado.
 - **SOL-10, dos GO en vuelo.** `request_go_locked` rechaza con `take_state` si ya hay un `take.go` pendiente o en curso para esa toma, y el mod ignora un segundo GO en `rodando`. Test T19a.
+- **SOL-12, generación gastada.** Cuando `EndTake` para a los actores de una toma, su generación de escena queda gastada. Un `take.prepare` sobre una generación gastada no toca FTO ni actores y devuelve `bad=["scene"]`; volver a aplicar la escena crea una generación nueva (B6). Pedir otra toma con una `preparada` en el mod siempre cierra la preparada. `Stop` del adaptador no toca a un actor que la toma no llegó a precargar, y la generación solo se asocia a la toma cuando empieza la precarga. Una toma sin actores no gasta la generación.
 - **SOL-11 (PUEDE).** A `bugs.md`; no se toca en esta ronda.
 
 Aceptación: el oráculo entero en verde (incluidos T19 y K1 nuevos) y la re-revisión de Sol, que vuelve a correr sus reproducciones de Enforce (`flujo_enforce.cjs`) con las aserciones invertidas.

@@ -226,11 +226,6 @@ class DSBX_TakeServer : DSBX_TakeEngine
 		m_ActorLids.Clear();
 		m_TakeSceneGen = null;
 		m_TakeWorldGen = null;
-		if (sceneOk)
-		{
-			m_TakeSceneGen = matchedSceneGen;
-			m_TakeWorldGen = matchedWorldGen;
-		}
 
 		if (!sceneOk)
 		{
@@ -295,6 +290,8 @@ class DSBX_TakeServer : DSBX_TakeEngine
 
 		if (m_Bad.Count() == 0 && m_ActorLids.Count() > 0)
 		{
+			m_TakeSceneGen = matchedSceneGen;
+			m_TakeWorldGen = matchedWorldGen;
 			DSBX_ActorEngine prepEng = DSBX_ActorEngineRegistry.Get();
 			int qi = 0;
 			while (qi < m_ActorLids.Count())

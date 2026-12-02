@@ -643,6 +643,10 @@ class DSBX_ExpansionEngine : DSBX_ActorEngine
 		{
 			return "unknown_actor";
 		}
+		if (!rec.m_TakePrepared)
+		{
+			return "";
+		}
 		HaltGroup(rec.m_Ai);
 		rec.m_MarkI = -1;
 		rec.m_MarkSt = "idle";
