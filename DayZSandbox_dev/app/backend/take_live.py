@@ -7,6 +7,7 @@ import hashlib
 import json
 
 from app.backend.camera_live import play_args_from_keys
+from app.backend.take_skew import delta_of, q4_ok, variation
 
 CHECKS = ("scene", "marks", "wardrobe", "env", "director")
 TAKE_LIVE = ("preparando", "armada", "rodando")
@@ -91,6 +92,7 @@ class TakeLive:
         self.backend = bridge.backend
         self._n = 0
         self._take = None
+        self._skew_history = []
 
     def _live(self):
         t = self._take
@@ -111,6 +113,8 @@ class TakeLive:
             "cam_id": t["cam_id"], "state": t["state"], "origin": origin,
             "reason": reason, "bad": list(t["bad"]), "t_ms": t["t_ms"],
             "dur_ms": t["dur_ms"],
+            "desfase": copy.deepcopy(t.get("desfase")),
+            "variacion": copy.deepcopy(t.get("variacion")),
         }}
 
     def _order_live_locked(self, verb):
@@ -123,10 +127,36 @@ class TakeLive:
         if not self._live():
             return
         t = self._take
+        was_rolling = t.get("rolled") or t["state"] == "rodando" or state == "terminada"
         t["state"] = state
         t["origin"] = origin if state == "parada" else None
         t["reason"] = reason if state == "fallida" else None
         self._sync_locked()
+        if state in ("terminada", "parada") and was_rolling and not t.get("skew_enqueued"):
+            t["skew_enqueued"] = True
+            ok, _order = self.bridge.enqueue_order(
+                "take.skew", {"f2": 1, "take_id": t["take_id"]},
+                internal=True, role="server")
+            if not ok:
+                t["desfase"] = {"estado": "sin_medir"}
+
+    def _record_skew_locked(self, t, actores, ok_q4):
+        self._skew_history.append({
+            "doc_id": t["doc_id"], "rev": t["rev"], "cam_id": t["cam_id"],
+            "actores": copy.deepcopy(actores), "q4_ok": bool(ok_q4),
+        })
+        if len(self._skew_history) > 20:
+            self._skew_history = self._skew_history[-20:]
+        key = (t["doc_id"], t["rev"], t["cam_id"])
+        same = [h for h in self._skew_history if (h["doc_id"], h["rev"], h["cam_id"]) == key]
+        if len(same) >= 3:
+            last3 = same[-3:]
+            var_actores = variation([h["actores"] for h in last3])
+            if not all(h["q4_ok"] for h in last3):
+                for item in var_actores:
+                    if item["veredicto"] == "pasa":
+                        item["veredicto"] = "inconcluso"
+            t["variacion"] = {"tomas": 3, "actores": var_actores}
 
     def _maybe_arm_locked(self):
         t = self._take
@@ -142,7 +172,16 @@ class TakeLive:
         self.bridge.enqueue_order("take.arm", args, internal=True, role="server")
 
     def on_dropped_locked(self, order, reason):
-        if not isinstance(order, dict) or order.get("verb") not in _FAIL_VERBS:
+        if not isinstance(order, dict):
+            return
+        verb = order.get("verb")
+        if verb == "take.skew":
+            t = self._take
+            tid = (order.get("args") or {}).get("take_id")
+            if t is not None and tid == t["take_id"] and t.get("desfase") is None:
+                t["desfase"] = {"estado": "sin_medir"}
+            return
+        if verb not in _FAIL_VERBS:
             return
         if not self._live():
             return
@@ -175,6 +214,21 @@ class TakeLive:
         else:
             oid = args.get("take_id")
         if verb != "take.read" and oid != t["take_id"]:
+            return
+        if verb == "take.skew":
+            if t.get("desfase") is not None:
+                return
+            if status != "done":
+                t["desfase"] = {"estado": "sin_medir"}
+                return
+            skew = (read or {}).get("skew")
+            if not isinstance(skew, dict) or skew.get("take_id") != t["take_id"]:
+                t["desfase"] = {"estado": "sin_medir"}
+                return
+            actores = delta_of(skew)
+            ok_q4 = q4_ok(skew)
+            t["desfase"] = {"estado": "medido", "actores": actores, "q4_ok": ok_q4}
+            self._record_skew_locked(t, actores, ok_q4)
             return
         if verb == "take.read" and status == "done":
             rec = read.get("take") if isinstance(read, dict) else None
@@ -226,9 +280,11 @@ class TakeLive:
             return
         if verb == "take.go" and isinstance(rec, dict) and rec.get("state") == "rodando":
             t["state"] = "rodando"
+            t["rolled"] = True
             self._sync_locked()
             return
         if verb == "take.read" and isinstance(rec, dict) and rec.get("state") == "rodando":
+            t["rolled"] = True
             t["t_ms"] = rec.get("t_ms", t["t_ms"])
             t["dur_ms"] = rec.get("dur_ms", t["dur_ms"])
 
@@ -313,6 +369,8 @@ class TakeLive:
             "t_ms": 0, "dur_ms": dur_ms, "cam_ready": False, "prepare_ok": False,
             "stop_requested": False, "last_read_mono": None,
             "epoch": srv.get("epoch"),
+            "rolled": False, "skew_enqueued": False,
+            "desfase": None, "variacion": None,
         }
         self._sync_locked()
         return {"ok": True, "take_id": take_id}

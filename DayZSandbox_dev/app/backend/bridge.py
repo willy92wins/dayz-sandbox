@@ -700,9 +700,15 @@ class Bridge:
             is_f2 = sl is not None and sl.is_f2_order(order)
             if is_take:
                 from app.backend.take_live import valid_ready_read, valid_take_read
+                from app.backend.take_skew import valid_skew_read
                 if status == "done":
-                    ok_read = (valid_ready_read(read) if order.get("verb") == "take.cam_load"
-                               else valid_take_read(read))
+                    t_verb = order.get("verb")
+                    if t_verb == "take.cam_load":
+                        ok_read = valid_ready_read(read)
+                    elif t_verb == "take.skew":
+                        ok_read = valid_skew_read(read)
+                    else:
+                        ok_read = valid_take_read(read)
                     if not ok_read:
                         return _err(400, "bad_request")
             elif is_cam:

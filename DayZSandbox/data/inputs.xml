@@ -38,6 +38,9 @@
 			<input name="UADsbxFcExit" loc="">
 				<btn name="kBack" />
 			</input>
+			<input name="UADsbxTakeStop" loc="">
+				<btn name="kEnd" />
+			</input>
 		</actions>
 	</inputs>
 </modded_inputs>

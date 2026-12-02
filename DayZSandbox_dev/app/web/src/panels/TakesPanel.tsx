@@ -5,6 +5,48 @@ import { fmt1 } from './CamerasPanel';
 
 const LIVE_STATES = new Set(['preparando', 'armada', 'rodando']);
 
+interface TakeDesfaseActor {
+  actor_id: string;
+  kind: 'move' | 'gesture';
+  lo_ms: number | null;
+  hi_ms: number | null;
+}
+
+type TakeDesfase =
+  | { estado: 'sin_medir' }
+  | { estado: 'medido'; actores: TakeDesfaseActor[]; q4_ok: boolean };
+
+interface TakeVariacionActor {
+  actor_id: string;
+  lo_ms: number | null;
+  hi_ms: number | null;
+  veredicto: 'pasa' | 'falla' | 'inconcluso';
+}
+
+interface TakeVariacion {
+  tomas: number;
+  actores: TakeVariacionActor[];
+}
+
+type TakeWithSkew = TakeLiveTake & {
+  desfase?: TakeDesfase | null;
+  variacion?: TakeVariacion | null;
+};
+
+function desfaseFilaText(a: TakeDesfaseActor): string {
+  const kind = a.kind === 'gesture' ? 'gesto' : 'movimiento';
+  const span = a.lo_ms === null || a.hi_ms === null ? 'sin medir' : `${a.lo_ms}\u2013${a.hi_ms} ms`;
+  return `${a.actor_id} \u00b7 ${kind} \u00b7 ${span}`;
+}
+
+function variacionFilaText(a: TakeVariacionActor): string {
+  const span = a.lo_ms === null || a.hi_ms === null ? 'sin medir' : `${a.lo_ms}\u2013${a.hi_ms} ms`;
+  let ver = 'sin decidir';
+  if (a.veredicto === 'pasa') ver = 'cumple \u2264 100 ms';
+  else if (a.veredicto === 'falla') ver = 'no cumple';
+  return `${a.actor_id} \u00b7 ${span} \u00b7 ${ver}`;
+}
+
 const BAD_LABELS: Record<string, string> = {
   scene: 'escena distinta',
   marks: 'actores fuera de marca',
@@ -73,8 +115,10 @@ export function TakesPanel() {
   const eligible = eligibleCameras(cameras);
   const [camId, setCamId] = useState('');
   const chosen = eligible.some((c) => c.id === camId) ? camId : eligible[0]?.id ?? '';
-  const take = takeLive?.take ?? null;
+  const take = (takeLive?.take ?? null) as TakeWithSkew | null;
   const viva = take ? LIVE_STATES.has(take.state) : false;
+  const desfase = take?.desfase ?? null;
+  const variacion = take?.variacion ?? null;
 
   useEffect(() => {
     void fetchTakeLive();
@@ -145,6 +189,27 @@ export function TakesPanel() {
       <div className="worldline" data-take-estado>
         {takeEstadoText(takeError, takeLive, cameras)}
       </div>
+      {desfase ? (
+        <div data-take-desfase>
+          {desfase.estado === 'sin_medir'
+            ? 'Desfase sin medir'
+            : desfase.actores.map((a) => (
+                <div key={a.actor_id} data-take-desfase-fila>
+                  {desfaseFilaText(a)}
+                </div>
+              ))}
+        </div>
+      ) : null}
+      {desfase && variacion ? (
+        <div data-take-variacion>
+          <div>{`Variación en ${variacion.tomas} tomas`}</div>
+          {variacion.actores.map((a) => (
+            <div key={a.actor_id} data-take-variacion-fila>
+              {variacionFilaText(a)}
+            </div>
+          ))}
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -1,6 +1,12 @@
 const int DSBX_WIRE_CAP = 3500;
 const int DSBX_RPC_EPOCH = 26111501;
 const int DSBX_RPC_EPOCH_REQ = 26111502;
+const int DSBX_RPC_TAKE_READY = 26111511;
+const int DSBX_RPC_TAKE_GO = 26111512;
+const int DSBX_RPC_TAKE_CAM_ACK = 26111513;
+const int DSBX_RPC_TAKE_STOP_KEY = 26111514;
+const int DSBX_RPC_TAKE_STOP_ACK = 26111515;
+const int DSBX_RPC_TAKE_END = 26111516;
 
 class DSBX_Const
 {
@@ -57,4 +63,7 @@ class DSBX_Const
 	const float CAM_FOV_STEP = 2.0;
 	const float CAM_FOV_MIN = 10.0;
 	const float CAM_FOV_MAX = 120.0;
+
+	const int TAKE_STOP_RETRY_MS = 250;
+	const int TAKE_SKEW_WINDOW_MS = 3000;
 }

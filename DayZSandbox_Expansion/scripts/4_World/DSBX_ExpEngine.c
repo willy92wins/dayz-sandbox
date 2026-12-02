@@ -11,6 +11,15 @@ modded class eAIBase
 		}
 		m_FSM.StartDefault();
 	}
+
+	bool DsbxIsAwake()
+	{
+		if (!m_FSM)
+		{
+			return false;
+		}
+		return !m_FSM.IsInState("Dormant");
+	}
 }
 
 class DSBX_ExpConst
@@ -67,6 +76,21 @@ class DSBX_ExpActor : Managed
 	bool m_RoamInPause;
 	ref array<ref DSBX_ExpGesture> m_Gestures;
 	ref array<ref DSBX_ExpEvent> m_Events;
+	bool m_TakePrepared;
+	bool m_TakeHoldingOnce;
+	bool m_TakeRunning;
+	float m_TakeGoMs;
+	int m_TakeAwake;
+	int m_TakeFto;
+	int m_TakeHalt;
+	string m_TakeKind;
+	vector m_TakeGoPos;
+	float m_TakePrevTickMs;
+	int m_TakeLoMs;
+	int m_TakeHiMs;
+	bool m_TakeStarted;
+	bool m_TakeClockActive;
+	float m_TakeStartMs;
 }
 
 class DSBX_ExpEmoteHub
@@ -87,10 +111,14 @@ class DSBX_ExpEmoteHub
 class DSBX_ExpansionEngine : DSBX_ActorEngine
 {
 	protected ref map<string, ref DSBX_ExpActor> m_Actors;
+	protected bool m_TakeFtoSaved;
+	protected int m_SavedFto;
 
 	void DSBX_ExpansionEngine()
 	{
 		m_Actors = new map<string, ref DSBX_ExpActor>();
+		m_TakeFtoSaved = false;
+		m_SavedFto = 0;
 		DSBX_ExpEmoteHub.SetEngine(this);
 	}
 
@@ -272,6 +300,19 @@ class DSBX_ExpansionEngine : DSBX_ActorEngine
 		}
 		if (g.m_TMs >= 0)
 		{
+			if (rec.m_TakeClockActive)
+			{
+				if (rec.m_TakeStartMs < 0.0)
+				{
+					return false;
+				}
+				float takeElapsed = NowMs() - rec.m_TakeStartMs;
+				if (takeElapsed >= g.m_TMs)
+				{
+					return true;
+				}
+				return false;
+			}
 			float elapsed = NowMs() - rec.m_CreatedMs;
 			if (elapsed >= g.m_TMs)
 			{
@@ -585,8 +626,18 @@ class DSBX_ExpansionEngine : DSBX_ActorEngine
 		return row;
 	}
 
+	void RestoreTakeFto()
+	{
+		if (m_TakeFtoSaved)
+		{
+			eAIBase.s_eAI_FTO = m_SavedFto;
+			m_TakeFtoSaved = false;
+		}
+	}
+
 	override string Stop(string lid)
 	{
+		RestoreTakeFto();
 		DSBX_ExpActor rec = m_Actors.Get(lid);
 		if (!rec)
 		{
@@ -597,6 +648,9 @@ class DSBX_ExpansionEngine : DSBX_ActorEngine
 		rec.m_MarkSt = "idle";
 		rec.m_Behaviour = "HOLD";
 		CancelActive(rec, "stop");
+		rec.m_TakeRunning = false;
+		rec.m_TakeHoldingOnce = false;
+		rec.m_TakeClockActive = false;
 		return "";
 	}
 
@@ -626,8 +680,213 @@ class DSBX_ExpansionEngine : DSBX_ActorEngine
 		return "";
 	}
 
+	override string TakePrepare(string actorId)
+	{
+		DSBX_ExpActor rec = m_Actors.Get(actorId);
+		if (!rec || !rec.m_Ai || !rec.m_Ai.IsAlive())
+		{
+			return "unknown_actor";
+		}
+		rec.m_TakePrepared = true;
+		rec.m_TakeHoldingOnce = false;
+		rec.m_TakeRunning = false;
+		rec.m_TakeGoMs = 0.0;
+		rec.m_TakeAwake = 0;
+		rec.m_TakeFto = 0;
+		rec.m_TakeHalt = 0;
+		rec.m_TakeKind = "";
+		rec.m_TakeLoMs = -1;
+		rec.m_TakeHiMs = -1;
+		rec.m_TakeStarted = false;
+		rec.m_TakeClockActive = true;
+		rec.m_TakeStartMs = -1.0;
+
+		rec.m_Ai.DsbxExpWake();
+		if (rec.m_Ai.DsbxIsAwake())
+		{
+			rec.m_TakeAwake = 1;
+		}
+
+		if (!m_TakeFtoSaved)
+		{
+			m_SavedFto = eAIBase.s_eAI_FTO;
+			m_TakeFtoSaved = true;
+		}
+		eAIBase.s_eAI_FTO = 0;
+		rec.m_TakeFto = eAIBase.s_eAI_FTO;
+
+		eAIGroup group = rec.m_Ai.GetGroup();
+		if ((rec.m_Behaviour == "ONCE" || rec.m_Behaviour == "LOOP") && rec.m_Marks && rec.m_Marks.Count() > 0 && group)
+		{
+			group.ClearWaypoints();
+			int wi = 0;
+			while (wi < rec.m_Marks.Count())
+			{
+				group.AddWaypoint(rec.m_Marks.Get(wi));
+				wi = wi + 1;
+			}
+			group.SetWaypointBehaviour(eAIWaypointBehavior.HALT);
+			rec.m_TakeHoldingOnce = true;
+			rec.m_TakeHalt = 1;
+			rec.m_MarkI = 0;
+			rec.m_MarkSt = "idle";
+		}
+		else
+		{
+			rec.m_TakeHoldingOnce = false;
+			rec.m_TakeHalt = 1;
+		}
+
+		CancelActive(rec, "stop");
+		int gi = 0;
+		while (gi < rec.m_Gestures.Count())
+		{
+			DSBX_ExpGesture g = rec.m_Gestures.Get(gi);
+			if (g && g.m_AtMark < 0 && g.m_TMs >= 0)
+			{
+				g.m_St = "queued";
+				g.m_BoundInst = 0;
+			}
+			gi = gi + 1;
+		}
+		return "";
+	}
+
+	override string TakeGo(string actorId, float goMs)
+	{
+		DSBX_ExpActor rec = m_Actors.Get(actorId);
+		if (!rec || !rec.m_Ai || !rec.m_Ai.IsAlive())
+		{
+			return "unknown_actor";
+		}
+		rec.m_TakeGoMs = goMs;
+		rec.m_TakeStartMs = goMs;
+		rec.m_TakeClockActive = true;
+		rec.m_TakeRunning = true;
+		rec.m_TakeStarted = false;
+		rec.m_TakeLoMs = -1;
+		rec.m_TakeHiMs = -1;
+		rec.m_TakePrevTickMs = goMs;
+		rec.m_TakeGoPos = rec.m_Ai.GetPosition();
+		rec.m_TakeKind = "";
+
+		if ((rec.m_Behaviour == "ONCE" || rec.m_Behaviour == "LOOP") && rec.m_Marks && rec.m_Marks.Count() > 0)
+		{
+			eAIGroup group = rec.m_Ai.GetGroup();
+			if (group)
+			{
+				if (!rec.m_TakeHoldingOnce)
+				{
+					group.ClearWaypoints();
+					int wi = 0;
+					while (wi < rec.m_Marks.Count())
+					{
+						group.AddWaypoint(rec.m_Marks.Get(wi));
+						wi = wi + 1;
+					}
+					rec.m_TakeHalt = 0;
+				}
+				if (rec.m_Behaviour == "ONCE")
+				{
+					group.SetWaypointBehaviour(eAIWaypointBehavior.ONCE);
+				}
+				else
+				{
+					group.SetWaypointBehaviour(eAIWaypointBehavior.LOOP);
+				}
+				rec.m_TakeHoldingOnce = false;
+				rec.m_MarkI = 0;
+				rec.m_MarkSt = "moving";
+				rec.m_LastPos = rec.m_TakeGoPos;
+				rec.m_LastMoveMs = goMs;
+				rec.m_TakeKind = "move";
+			}
+		}
+
+		int gi = 0;
+		while (gi < rec.m_Gestures.Count())
+		{
+			DSBX_ExpGesture g = rec.m_Gestures.Get(gi);
+			if (g && g.m_St == "queued" && g.m_AtMark < 0 && g.m_TMs == 0)
+			{
+				FireGesture(rec, g);
+				if (rec.m_TakeKind == "")
+				{
+					rec.m_TakeKind = "gesture";
+				}
+				break;
+			}
+			gi = gi + 1;
+		}
+		return "";
+	}
+
+	override string TakeMarks(string actorId)
+	{
+		DSBX_ExpActor rec = m_Actors.Get(actorId);
+		if (!rec || !rec.m_TakePrepared)
+		{
+			return "";
+		}
+		int loOut = -1;
+		int hiOut = -1;
+		if (rec.m_TakeStarted && rec.m_TakeLoMs >= 0 && rec.m_TakeHiMs >= rec.m_TakeLoMs && rec.m_TakeHiMs <= 60000)
+		{
+			loOut = rec.m_TakeLoMs;
+			hiOut = rec.m_TakeHiMs;
+		}
+		string aidJson = DSBX_Wire.WireText(rec.m_Lid);
+		string kindJson = DSBX_Wire.WireText(rec.m_TakeKind);
+		string outJson = "{\"actor_id\":" + aidJson + ",\"kind\":" + kindJson;
+		outJson = outJson + ",\"lo_ms\":" + loOut.ToString() + ",\"hi_ms\":" + hiOut.ToString();
+		outJson = outJson + ",\"awake\":" + rec.m_TakeAwake.ToString() + ",\"fto\":" + rec.m_TakeFto.ToString();
+		outJson = outJson + ",\"halt\":" + rec.m_TakeHalt.ToString() + "}";
+		return outJson;
+	}
+
+	void TickTakeMarks(DSBX_ExpActor rec, vector pos)
+	{
+		if (!rec.m_TakeRunning || rec.m_TakeStarted)
+		{
+			return;
+		}
+		float now = NowMs();
+		float rel = now - rec.m_TakeGoMs;
+		if (rel > 3000.0)
+		{
+			rec.m_TakeRunning = false;
+			return;
+		}
+		if (rec.m_TakeKind == "move")
+		{
+			if (DistXZ(pos, rec.m_TakeGoPos) >= 0.05)
+			{
+				int loM = (int)Math.Round(rec.m_TakePrevTickMs - rec.m_TakeGoMs);
+				int hiM = (int)Math.Round(rel);
+				if (loM < 0)
+				{
+					loM = 0;
+				}
+				if (hiM < loM)
+				{
+					hiM = loM;
+				}
+				rec.m_TakeLoMs = loM;
+				rec.m_TakeHiMs = hiM;
+				rec.m_TakeStarted = true;
+				rec.m_TakeRunning = false;
+				return;
+			}
+		}
+		rec.m_TakePrevTickMs = now;
+	}
+
 	void TickMarks(DSBX_ExpActor rec, vector pos)
 	{
+		if (rec.m_TakeHoldingOnce)
+		{
+			return;
+		}
 		if (rec.m_Behaviour != "ONCE" && rec.m_Behaviour != "LOOP")
 		{
 			return;
@@ -774,6 +1033,7 @@ class DSBX_ExpansionEngine : DSBX_ActorEngine
 			TickMarks(rec, pos);
 			TickRoam(rec, pos);
 			TickGestures(rec);
+			TickTakeMarks(rec, pos);
 		}
 	}
 
@@ -851,6 +1111,27 @@ class DSBX_ExpansionEngine : DSBX_ActorEngine
 			g.m_St = "playing";
 			g.m_PlayingMs = NowMs();
 			Emit(rec, g.m_Gi, "playing", "");
+			if (rec.m_TakeRunning && !rec.m_TakeStarted && rec.m_TakeKind == "gesture")
+			{
+				float relG = g.m_PlayingMs - rec.m_TakeGoMs;
+				if (relG <= 3000.0)
+				{
+					int loG = (int)Math.Round(rec.m_TakePrevTickMs - rec.m_TakeGoMs);
+					int hiG = (int)Math.Round(relG);
+					if (loG < 0)
+					{
+						loG = 0;
+					}
+					if (hiG < loG)
+					{
+						hiG = loG;
+					}
+					rec.m_TakeLoMs = loG;
+					rec.m_TakeHiMs = hiG;
+					rec.m_TakeStarted = true;
+					rec.m_TakeRunning = false;
+				}
+			}
 		}
 	}
 
