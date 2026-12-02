@@ -2223,36 +2223,88 @@ def _check_cam_08(samples: dict) -> dict:
     # propia corrida (enmienda, hecho 5): hacen falta las filas que
     # cubren hasta la ultima fase (5,6 s) a ese periodo, sin huecos
     # mayores que 100 ms ni que 2,5 periodos, la cota que sea mayor.
-    def _coverage_ok(dump_rows):
+    def _coverage_gap_max(dump_rows):
         if len(dump_rows) < 2:
-            return False
+            return None
         try:
             deltas = [
                 float(dump_rows[i]["dtsum_ms"]) - float(dump_rows[i - 1]["dtsum_ms"])
                 for i in range(1, len(dump_rows))
             ]
         except (KeyError, TypeError, ValueError):
-            return False
+            return None
         positive = [d for d in deltas if d > 0.0]
         if not positive:
-            return False
+            return None
         period = _median(positive)
         needed = math.ceil(5600.0 / period)
         gap_max = max(100.0, 2.5 * period)
-        return len(dump_rows) >= needed and all(d <= gap_max for d in deltas)
+        if len(dump_rows) >= needed and all(d <= gap_max for d in deltas):
+            return gap_max
+        return None
+
+    def _coverage_ok(dump_rows):
+        return _coverage_gap_max(dump_rows) is not None
+
+    fix_phases = _phase_event_map(samples, "dof_fixed_6s")
+
+    def _match_fix_hold_phase(prev_dtsum: float, used_phases: set[int]) -> int | None:
+        """Fase de dof_fixed_6s en SCAM-S4 que justifica un salto por path_hold."""
+        for k in sorted(fix_phases):
+            if k in used_phases:
+                continue
+            event = fix_phases[k]
+            if event.get("pre_dtsum_ms") is None or event.get("post_dtsum_ms") is None:
+                continue
+            try:
+                pre_ev = float(event["pre_dtsum_ms"])
+                post_ev = float(event["post_dtsum_ms"])
+            except (TypeError, ValueError):
+                continue
+            if (
+                abs(pre_ev - post_ev) > 1.0
+                or abs(pre_ev - prev_dtsum) > 1.0
+                or abs(post_ev - prev_dtsum) > 1.0
+            ):
+                continue
+            phase_mid = _phase_mid(samples, event)
+            if phase_mid is None:
+                continue
+            pre_raw, post_raw, _ = phase_mid
+            if (
+                abs(pre_raw - post_raw) > 1.0
+                or abs(pre_raw - prev_dtsum) > 1.0
+                or abs(post_raw - prev_dtsum) > 1.0
+            ):
+                continue
+            return k
+        return None
 
     fix_rows = samples.get("paths", {}).get("path_dof_fix") or []
     if (samples.get("path_bad_columns") or {}).get("path_dof_fix"):
         missing.append("bad_columns_fix")
-    if not _coverage_ok(fix_rows):
+    fix_gap_max = _coverage_gap_max(fix_rows)
+    if fix_gap_max is None:
         missing.append("no_path_dof_fix_coverage")
     else:
+        used_hold_phases: set[int] = set()
         for i, row in enumerate(fix_rows):
             try:
                 if abs(float(row["seq_n"]) - i) > 1e-6:
                     return _chk("CAM-08", "fail", "fix_seq")
-                if i and abs(float(row["frame"]) - float(fix_rows[i - 1]["frame"]) - 1.0) > 1e-6:
-                    return _chk("CAM-08", "fail", "fix_frame")
+                if i:
+                    frame_delta = float(row["frame"]) - float(fix_rows[i - 1]["frame"])
+                    if abs(frame_delta - 1.0) > 1e-6:
+                        prev_dtsum = float(fix_rows[i - 1]["dtsum_ms"])
+                        dt_jump = float(row["dtsum_ms"]) - prev_dtsum
+                        hold_k = (
+                            _match_fix_hold_phase(prev_dtsum, used_hold_phases)
+                            if frame_delta > 1.0 + 1e-6 and 0.0 <= dt_jump <= fix_gap_max
+                            else None
+                        )
+                        if hold_k is None:
+                            return _chk("CAM-08", "fail", "fix_frame")
+                        used_hold_phases.add(hold_k)
                 if abs(float(row["sent_focus_dist_m"]) - 50.0) >= 0.25:
                     return _chk("CAM-08", "fail", f"fix_dist_row_{i}")
                 if abs(float(row["sent_focus_blur"]) - 0.0) >= 0.02:
