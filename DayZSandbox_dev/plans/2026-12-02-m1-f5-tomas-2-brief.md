@@ -178,7 +178,7 @@ Lo offline lo escribe Claude **antes** de la implementación y queda congelado. 
 | T17 | una toma parada a mitad también se mide | una toma que no llegó a rodar (parada en `armada`) no encola `take.skew` y `desfase` queda `null` | `test_f5_take.py` |
 | T18 | cambiar el `rev` entre tomas reinicia la serie: `variacion` es `null` hasta tener 3 con el `rev` nuevo | — | `test_f5_take.py` |
 | TM7 | el panel enseña las filas de desfase y la variación con su veredicto | sin lectura, ningún texto de desfase | `tomas.e2e.cjs` |
-| M24 | estática del mod (`check_m24`): existen `DSBX_TakeEngine.c` (3_Game), `DSBX_TakeServer.c` y `DSBX_TakeClient.c` (5_Mission); `take.cam_load` solo en el bloque del cliente de `StartOrderExecution` y los seis verbos del servidor (`prepare`, `arm`, `go`, `stop`, `read`, `skew`) solo en su bloque `f2 == 1`; las 6 constantes `DSBX_RPC_TAKE_READY`, `_GO`, `_CAM_ACK`, `_STOP_KEY`, `_STOP_ACK` y `_END` en `DSBX_Const`, todas las `DSBX_RPC_*` con valores distintos; `UADsbxTakeStop` en `data/inputs.xml`; `string TakePrepare(string actorId)`, `string TakeGo(string actorId, float goMs)` y `string TakeMarks(string actorId)` en `DSBX_ActorEngine`; un mismo método que llama a `TakeGo(` y manda `RPCSingleParam(… DSBX_RPC_TAKE_GO …)`; ningún `SetAllowDamage(true)` literal; ninguna declaración con más de 16 parámetros | las mutaciones de `plans/f5take2-mutants.py` (las escribe Claude sobre la implementación) tumban solo M24 | `test_mod_static.py` |
+| M26 | estática del mod (`check_m24`): existen `DSBX_TakeEngine.c` (3_Game), `DSBX_TakeServer.c` y `DSBX_TakeClient.c` (5_Mission); `take.cam_load` solo en el bloque del cliente de `StartOrderExecution` y los seis verbos del servidor (`prepare`, `arm`, `go`, `stop`, `read`, `skew`) solo en su bloque `f2 == 1`; las 6 constantes `DSBX_RPC_TAKE_READY`, `_GO`, `_CAM_ACK`, `_STOP_KEY`, `_STOP_ACK` y `_END` en `DSBX_Const`, todas las `DSBX_RPC_*` con valores distintos; `UADsbxTakeStop` en `data/inputs.xml`; `string TakePrepare(string actorId)`, `string TakeGo(string actorId, float goMs)` y `string TakeMarks(string actorId)` en `DSBX_ActorEngine`; un mismo método que llama a `TakeGo(` y manda `RPCSingleParam(… DSBX_RPC_TAKE_GO …)`; ningún `SetAllowDamage(true)` literal; ninguna declaración con más de 16 parámetros | las mutaciones de `plans/f5take2-mutants.py` (las escribe Claude sobre la implementación) tumban solo M26 | `test_mod_static.py` |
 
 En partida (Willy, §6):
 
@@ -204,7 +204,7 @@ Si P1 sale `falla` y la causa es la entrega (`cam_hi − cam_lo` o el propio `ca
   - `app/tests/fake_take.py` (`take.skew` y sus ganchos);
   - `app/tests/test_f5_take.py` (T15-T18);
   - `app/web/e2e/tomas.e2e.cjs` (TM7);
-  - `app/tests/test_mod_static.py` (M24) y `plans/f5take2-mutants.py`.
+  - `app/tests/test_mod_static.py` (M26) y `plans/f5take2-mutants.py`.
 - Neon (implementación):
   - `app/backend/take_skew.py`, `app/backend/take_live.py`, `app/backend/bridge.py` (solo la validación de `take.skew`), `app/backend/server.py` (solo si hace falta para la toma del snapshot) y `app/web/src/panels/TakesPanel.tsx`;
   - en el mod:

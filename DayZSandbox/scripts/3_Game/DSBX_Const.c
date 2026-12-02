@@ -48,7 +48,7 @@ class DSBX_Const
 	const string MOD_VER = "0.1.0";
 	const string EMPTY_REG_SHA256 = "0000000000000000000000000000000000000000000000000000000000000000";
 
-	const float CAM_FOCUS_BLUR = 1.0;
+	const float CAM_FOCUS_BLUR = 0.0;
 	const int CAM_MAX_KEYS = 32;
 	const int CAM_MAX_MARKS = 32;
 	const float CAM_FREE_SPEED = 5.0;

@@ -65,6 +65,10 @@ class FakeCamera:
         dur = keys[-1][0]
         t = int((self.clock() - t0) * 1000)
         if t >= dur:
+            if dur > 0:
+                # al acabar el recorrido la camara se suelta sola (DSBX_CamClient.Tick -> Stop)
+                self._path = None
+                return dict(INACTIVE, pose=list(INACTIVE["pose"]))
             return {"active": 1, "playing": 0, "mode": "path", "cam_id": cam_id, "t_ms": dur,
                     "dur_ms": dur, "pose": list(keys[-1][1:7]), "ground_mm": GROUND_MM}
         return {"active": 1, "playing": 1, "mode": "path", "cam_id": cam_id, "t_ms": max(t, 0),

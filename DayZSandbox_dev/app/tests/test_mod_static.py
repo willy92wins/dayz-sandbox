@@ -1301,8 +1301,8 @@ def check_m20(mod_dir: Path) -> list[str]:
         if not re.search(pat, args_body):
             violations.append(f"M20: DSBX_Args debe tener `{typ} {name};`")
     const_body = _find_class_body(const, "DSBX_Const")
-    if not re.search(r"\bconst\s+float\s+CAM_FOCUS_BLUR\s*=\s*1\.0\s*;", const_body):
-        violations.append("M20: falta const float CAM_FOCUS_BLUR = 1.0 en DSBX_Const")
+    if not re.search(r"\bconst\s+float\s+CAM_FOCUS_BLUR\s*=\s*0\.0\s*;", const_body):
+        violations.append("M20: falta const float CAM_FOCUS_BLUR = 0.0 en DSBX_Const (1.0 desenfocaba la imagen)")
     if not re.search(r"\bconst\s+int\s+CAM_MAX_KEYS\s*=\s*32\s*;", const_body):
         violations.append("M20: falta const int CAM_MAX_KEYS = 32 en DSBX_Const")
     # despacho solo en la rama del cliente y bajo f2 == 1
@@ -1355,6 +1355,57 @@ _M21_FUNC = re.compile(
     r"[A-Z]\w*(?:<[^>]*>)?)\s+)+(\w+)\s*\(([^)]*)\)\s*\n\t\{")
 
 
+def check_m22(mod_dir: Path) -> list[str]:
+    """F4 Esc: con la camara activa, cada Tick reaplica el corte de control y el HUD oculto.
+
+    MissionGameplay.Continue() quita el grupo "menu" (el mismo de PlayerControlDisable(INPUT_EXCLUDE_ALL)) y el
+    menu de pausa toca las banderas del HUD (QUICKBAR_DISABLE se pierde): partida de Willy, 2026-12-02.
+    """
+    cli = _read_stripped_c_files(mod_dir).get("scripts/5_Mission/DSBX_CamClient.c", "")
+    if not cli:
+        return ["M22: falta DSBX_CamClient.c"]
+    body = _find_class_body(cli, "DSBX_CamClient")
+    violations = []
+    tick = _find_method_body(body, "Tick")
+    m_re = re.search(r"if\s*\(\s*m_Active\s*\)\s*\{\s*ReassertWhileActive\s*\(\s*\)\s*;\s*\}", tick)
+    m_play = re.search(r"if\s*\(\s*!\s*m_Playing\s*\)", tick)
+    if not m_re or not m_play or m_re.start() > m_play.start():
+        violations.append("M22: Tick debe llamar a ReassertWhileActive() con m_Active antes de salir por !m_Playing")
+    rw = _find_method_body(body, "ReassertWhileActive")
+    if not re.search(r'if\s*\(\s*mg\s*&&\s*!\s*mg\.IsInputExcludeActive\s*\(\s*"menu"\s*\)\s*\)\s*\{\s*mg\.PlayerControlDisable\s*\(\s*INPUT_EXCLUDE_ALL\s*\)\s*;', rw):
+        violations.append('M22: ReassertWhileActive debe reaplicar PlayerControlDisable(INPUT_EXCLUDE_ALL) si falta el grupo "menu"')
+    if not re.search(r"if\s*\(\s*\(\s*ReadHudFlagsMask\s*\(\s*\)\s*&\s*CAM_HUD_HIDDEN_BITS\s*\)\s*!=\s*CAM_HUD_HIDDEN_BITS\s*\)\s*\{\s*ApplyHiddenHudFlags\s*\(\s*\)\s*;", rw):
+        violations.append("M22: ReassertWhileActive debe reaplicar ApplyHiddenHudFlags() si falta alguna bandera oculta")
+    if not re.search(r"\bconst\s+int\s+CAM_HUD_HIDDEN_BITS\s*=\s*391\s*;", body):
+        violations.append("M22: falta const int CAM_HUD_HIDDEN_BITS = 391 (1|2|4|128|256) en DSBX_CamClient")
+    if "ApplyHiddenHudFlags();" not in _find_method_body(body, "HideHudAndSaveState"):
+        violations.append("M22: HideHudAndSaveState debe usar ApplyHiddenHudFlags()")
+    return violations
+
+
+def check_m23(mod_dir: Path) -> list[str]:
+    """F4 fin y parada (Guillermo, 2026-12-02): al acabar un camino con duracion la camara suelta sola; parar
+    con un menu abierto no devuelve el control hasta que el menu se cierra (el menu es dueño del grupo "menu")."""
+    cli = _read_stripped_c_files(mod_dir).get("scripts/5_Mission/DSBX_CamClient.c", "")
+    if not cli:
+        return ["M23: falta DSBX_CamClient.c"]
+    body = _find_class_body(cli, "DSBX_CamClient")
+    violations = []
+    tick = _find_method_body(body, "Tick")
+    if not re.search(r"if\s*\(\s*m_T\s*>=\s*m_Dur\s*\)\s*\{[^}]*\bStop\s*\(\s*\)\s*;\s*return\s*;\s*\}", tick):
+        violations.append("M23: Tick debe llamar a Stop() al llegar al final del camino")
+    if not re.search(r"if\s*\(\s*m_PendingRelease\s*&&\s*!\s*IsMenuOpen\s*\(\s*\)\s*\)\s*\{\s*m_PendingRelease\s*=\s*false\s*;\s*SetPlayerControlDisabled\s*\(\s*false\s*\)\s*;", tick):
+        violations.append("M23: Tick debe devolver el control pendiente cuando no hay menu abierto")
+    stop = _find_method_body(body, "Stop")
+    if not re.search(r"if\s*\(\s*IsMenuOpen\s*\(\s*\)\s*\)\s*\{\s*m_PendingRelease\s*=\s*true\s*;\s*\}\s*else\s*\{\s*SetPlayerControlDisabled\s*\(\s*false\s*\)\s*;\s*\}", stop):
+        violations.append("M23: Stop con un menu abierto debe dejar m_PendingRelease en vez de devolver el control")
+    if "m_PendingRelease = false;" not in _find_method_body(body, "Play"):
+        violations.append("M23: Play debe anular un m_PendingRelease previo")
+    if not re.search(r"return\s+g_Game\.GetUIManager\s*\(\s*\)\.GetMenu\s*\(\s*\)\s*!=\s*null\s*;", _find_method_body(body, "IsMenuOpen")):
+        violations.append("M23: IsMenuOpen debe mirar g_Game.GetUIManager().GetMenu() != null")
+    return violations
+
+
 def check_m21(mod_dir: Path) -> list[str]:
     """Ninguna funcion declara dos veces el mismo nombre local (parametros incluidos)."""
     violations = []
@@ -1369,15 +1420,15 @@ def check_m21(mod_dir: Path) -> list[str]:
     return violations
 
 
-_M22_ACTIONS = ("UADsbxFcForward", "UADsbxFcBack", "UADsbxFcLeft", "UADsbxFcRight", "UADsbxFcUp",
+_M24_ACTIONS = ("UADsbxFcForward", "UADsbxFcBack", "UADsbxFcLeft", "UADsbxFcRight", "UADsbxFcUp",
                 "UADsbxFcDown", "UADsbxFcFaster", "UADsbxFcSlower", "UADsbxFcZoomIn", "UADsbxFcZoomOut",
                 "UADsbxFcMark", "UADsbxFcExit")
-_M22_CONSTS = (("int", "CAM_MAX_MARKS", "32"), ("float", "CAM_FREE_SPEED", "5.0"),
+_M24_CONSTS = (("int", "CAM_MAX_MARKS", "32"), ("float", "CAM_FREE_SPEED", "5.0"),
                ("int", "CAM_FREE_POW_MIN", "-3"), ("int", "CAM_FREE_POW_MAX", "6"),
                ("float", "CAM_FOV_STEP", "2.0"), ("float", "CAM_FOV_MIN", "10.0"), ("float", "CAM_FOV_MAX", "120.0"))
 
 
-def check_m22(mod_dir: Path) -> list[str]:
+def check_m24(mod_dir: Path) -> list[str]:
     """F4 parte 2 (brief 2026-12-01 §4 y §6): camara libre, controles propios y marcas."""
     violations = []
     c_files = _read_stripped_c_files(mod_dir)
@@ -1387,48 +1438,48 @@ def check_m22(mod_dir: Path) -> list[str]:
     const = c_files.get("scripts/3_Game/DSBX_Const.c", "")
     inputs_path = mod_dir / "data" / "inputs.xml"
     if not inputs_path.is_file():
-        return ["M22: falta data/inputs.xml"]
+        return ["M24: falta data/inputs.xml"]
     xml = inputs_path.read_bytes().decode("utf-8", errors="replace")
-    for name in _M22_ACTIONS:
+    for name in _M24_ACTIONS:
         if not re.search(r'<input\s+name\s*=\s*"' + name + r'"', xml):
-            violations.append(f"M22: inputs.xml no declara {name}")
+            violations.append(f"M24: inputs.xml no declara {name}")
     cfg_path = mod_dir / "config.cpp"
     cfg = _strip_comments(cfg_path.read_bytes().decode("utf-8", errors="replace")) if cfg_path.is_file() else ""
     if not re.search(r'\binputs\s*=\s*"DayZSandbox/data/inputs\.xml"\s*;', _find_class_body(_find_class_body(cfg, "CfgMods"), "DayZSandbox")):
-        violations.append('M22: config.cpp debe enlazar inputs = "DayZSandbox/data/inputs.xml"; en CfgMods')
+        violations.append('M24: config.cpp debe enlazar inputs = "DayZSandbox/data/inputs.xml"; en CfgMods')
     base = _find_class_body(eng, "DSBX_CamEngine")
     if not re.search(r'return\s+"unknown_verb"\s*;', _find_method_body(base, "Free")):
-        violations.append('M22: DSBX_CamEngine.Free debe devolver "unknown_verb"')
+        violations.append('M24: DSBX_CamEngine.Free debe devolver "unknown_verb"')
     const_body = _find_class_body(const, "DSBX_Const")
-    for typ, name, val in _M22_CONSTS:
+    for typ, name, val in _M24_CONSTS:
         if not re.search(r"\bconst\s+" + typ + r"\s+" + name + r"\s*=\s*" + re.escape(val) + r"\s*;", const_body):
-            violations.append(f"M22: falta const {typ} {name} = {val} en DSBX_Const")
+            violations.append(f"M24: falta const {typ} {name} = {val} en DSBX_Const")
     cls = _find_class_body(cli, "DSBX_CamClient")
     if not re.search(r"\bstring\s+Free\s*\(\s*\)", cls):
-        violations.append("M22: falta string Free() en DSBX_CamClient")
+        violations.append("M24: falta string Free() en DSBX_CamClient")
     for tok in ("UADsbxFcMark", "UADsbxFcExit", "SurfaceY(", "DSBX_Const.CAM_MAX_MARKS",
                 "DSBX_Const.CAM_FREE_SPEED", "DSBX_Const.CAM_FREE_POW_MIN", "DSBX_Const.CAM_FREE_POW_MAX",
                 "DSBX_Const.CAM_FOV_STEP", "DSBX_Const.CAM_FOV_MIN", "DSBX_Const.CAM_FOV_MAX"):
         if tok not in cli:
-            violations.append(f"M22: DSBX_CamClient.c debe usar {tok}")
+            violations.append(f"M24: DSBX_CamClient.c debe usar {tok}")
     for tok in ("FreeDebugCamera", "InterpolateTo"):
         if tok in cli:
-            violations.append(f"M22: DSBX_CamClient.c no puede usar {tok}")
+            violations.append(f"M24: DSBX_CamClient.c no puede usar {tok}")
     start = _find_method_body(peer, "StartOrderExecution")
     client_block = _brace_block_after(start, "if (m_IsClient)")
     if '"camera.free"' not in client_block or peer.count('"camera.free"') != client_block.count('"camera.free"'):
-        violations.append("M22: camera.free solo se despacha en la rama del cliente")
+        violations.append("M24: camera.free solo se despacha en la rama del cliente")
     return violations
 
 
-_M23_REQUIRED = ("MissionWeather(false)", "SetWeatherUpdateFreeze(true)", "SetDate(", "GetActual()",
+_M25_REQUIRED = ("MissionWeather(false)", "SetWeatherUpdateFreeze(true)", "SetDate(", "GetActual()",
                  "GetSnowfall()", "SetSnowfallThresholds(", "SetWindSpeed(")
-_M23_ARGS_FIELDS = (("ref array<int>", "e_date"), ("int", "e_over_m"), ("int", "e_fog_m"), ("int", "e_rain_m"),
+_M25_ARGS_FIELDS = (("ref array<int>", "e_date"), ("int", "e_over_m"), ("int", "e_fog_m"), ("int", "e_rain_m"),
                     ("int", "e_wind_mmps"), ("int", "e_snow_m"))
 _ENV_VERBS = ("env.apply", "env.read")
 
 
-def check_m23(mod_dir: Path) -> list[str]:
+def check_m25(mod_dir: Path) -> list[str]:
     """Ambiente (brief 2026-12-02-m1-ambiente §4 y §6): DSBX_Env y su despacho en el servidor."""
     violations = []
     c_files = _read_stripped_c_files(mod_dir)
@@ -1436,19 +1487,19 @@ def check_m23(mod_dir: Path) -> list[str]:
     peer = c_files.get("scripts/3_Game/DSBX_Peer.c", "")
     msg = c_files.get("scripts/3_Game/DSBX_Messages.c", "")
     if not env:
-        return ["M23: falta DSBX_Env.c"]
+        return ["M25: falta DSBX_Env.c"]
     if not re.search(r"\bclass\s+DSBX_Env\s*:\s*Managed\s*\{", env):
-        violations.append("M23: DSBX_Env debe heredar de Managed")
+        violations.append("M25: DSBX_Env debe heredar de Managed")
     cls = _find_class_body(env, "DSBX_Env")
     if not re.search(r"\bstring\s+Apply\s*\(\s*DSBX_Args\s+\w+\s*\)", cls):
-        violations.append("M23: falta string Apply(DSBX_Args args) en DSBX_Env")
+        violations.append("M25: falta string Apply(DSBX_Args args) en DSBX_Env")
     if not re.search(r"\bstring\s+ReadJson\s*\(\s*\)", cls):
-        violations.append("M23: falta string ReadJson() en DSBX_Env")
-    for tok in _M23_REQUIRED:
+        violations.append("M25: falta string ReadJson() en DSBX_Env")
+    for tok in _M25_REQUIRED:
         if tok not in env:
-            violations.append(f"M23: DSBX_Env.c debe usar {tok}")
+            violations.append(f"M25: DSBX_Env.c debe usar {tok}")
     if "GetForecast()" in env:
-        violations.append("M23: DSBX_Env.c no puede leer GetForecast() (plan #19)")
+        violations.append("M25: DSBX_Env.c no puede leer GetForecast() (plan #19)")
     # La nieve solo se toca bajo e_snow_m >= 0; leerla en ReadJson vale.
     rest = env.replace(_find_method_body(cls, "ReadJson"), "", 1)
     for m in list(re.finditer(r"e_snow_m\s*>=\s*0", rest))[::-1]:
@@ -1456,12 +1507,12 @@ def check_m23(mod_dir: Path) -> list[str]:
         if block:
             rest = rest.replace(block, "", 1)
     if "GetSnowfall()" in rest:
-        violations.append("M23: GetSnowfall() fuera de ReadJson o de un bloque e_snow_m >= 0")
+        violations.append("M25: GetSnowfall() fuera de ReadJson o de un bloque e_snow_m >= 0")
     args_body = _find_class_body(msg, "DSBX_Args")
-    for typ, name in _M23_ARGS_FIELDS:
+    for typ, name in _M25_ARGS_FIELDS:
         pat = r"(?m)^\s*" + r"\s+".join(map(re.escape, typ.split())) + r"\s+" + name + r"\s*;"
         if not re.search(pat, args_body):
-            violations.append(f"M23: DSBX_Args debe tener `{typ} {name};`")
+            violations.append(f"M25: DSBX_Args debe tener `{typ} {name};`")
     # Despacho: solo en el bloque f2 == 1 del servidor (el que despacha actor.*).
     start = _find_method_body(peer, "StartOrderExecution")
     client_block = _brace_block_after(start, "if (m_IsClient)")
@@ -1469,9 +1520,9 @@ def check_m23(mod_dir: Path) -> list[str]:
     server = start.replace(client_block, "", 1) if client_block else start
     f2_block = _brace_block_after(server, anchor)
     if not all(f'"{v}"' in f2_block for v in _ENV_VERBS) or "ReadJson()" not in f2_block:
-        violations.append("M23: el bloque f2 == 1 del servidor debe despachar env.apply y env.read")
+        violations.append("M25: el bloque f2 == 1 del servidor debe despachar env.apply y env.read")
     if '"env.' in client_block or peer.count('"env.') != f2_block.count('"env.'):
-        violations.append("M23: env.* solo se despacha en el bloque f2 == 1 del servidor")
+        violations.append("M25: env.* solo se despacha en el bloque f2 == 1 del servidor")
     return violations
 
 
@@ -1483,8 +1534,8 @@ _DECL_RE = re.compile(
     r"[A-Za-z_][\w<>,\s]*?\s+(\w+)\s*\(([^;{}()]*)\)\s*\{")
 
 
-def check_m24(mod_dir: Path) -> list[str]:
-    """F5 parte 2 (brief 2026-12-02-m1-f5-tomas-2 §3 y §5, M24): la toma en el mod."""
+def check_m26(mod_dir: Path) -> list[str]:
+    """F5 parte 2 (brief 2026-12-02-m1-f5-tomas-2 §3 y §5, M26): la toma en el mod."""
     violations = []
     c_files = _read_stripped_c_files(mod_dir)
     peer = c_files.get("scripts/3_Game/DSBX_Peer.c", "")
@@ -1493,42 +1544,42 @@ def check_m24(mod_dir: Path) -> list[str]:
     for rel in ("scripts/3_Game/DSBX_TakeEngine.c", "scripts/5_Mission/DSBX_TakeServer.c",
                 "scripts/5_Mission/DSBX_TakeClient.c"):
         if rel not in c_files:
-            violations.append(f"M24: falta {rel}")
+            violations.append(f"M26: falta {rel}")
     # Despacho: take.cam_load solo en el bloque del cliente; el resto solo en el f2 == 1 del servidor.
     start = _find_method_body(peer, "StartOrderExecution")
     client_block = _brace_block_after(start, "if (m_IsClient)") or ""
     server = start.replace(client_block, "", 1) if client_block else start
     f2_block = _brace_block_after(server, "if (entry.m_Order.args && entry.m_Order.args.f2 == 1)") or ""
     if '"take.cam_load"' not in client_block:
-        violations.append("M24: el bloque del cliente debe despachar take.cam_load")
+        violations.append("M26: el bloque del cliente debe despachar take.cam_load")
     for v in _TAKE_SERVER_VERBS:
         if f'"{v}"' not in f2_block:
-            violations.append(f"M24: el bloque f2 == 1 del servidor debe despachar {v}")
+            violations.append(f"M26: el bloque f2 == 1 del servidor debe despachar {v}")
         if f'"{v}"' in client_block:
-            violations.append(f"M24: {v} no se despacha en el cliente")
+            violations.append(f"M26: {v} no se despacha en el cliente")
     if '"take.cam_load"' in f2_block:
-        violations.append("M24: take.cam_load no se despacha en el servidor")
+        violations.append("M26: take.cam_load no se despacha en el servidor")
     # RPC: seis constantes enteras, distintas entre sí y de las demás DSBX_RPC_*.
     values = {}
     for m in re.finditer(r"\bconst\s+int\s+(DSBX_RPC_\w+)\s*=\s*(\d+)\s*;", const):
         values[m.group(1)] = int(m.group(2))
     for name in _TAKE_RPCS:
         if name not in values:
-            violations.append(f"M24: falta const int {name} en DSBX_Const")
+            violations.append(f"M26: falta const int {name} en DSBX_Const")
     if len(set(values.values())) != len(values):
-        violations.append("M24: hay constantes DSBX_RPC_* con el mismo valor")
+        violations.append("M26: hay constantes DSBX_RPC_* con el mismo valor")
     # La tecla.
     inputs = mod_dir / "data" / "inputs.xml"
     if not inputs.is_file() or '"UADsbxTakeStop"' not in inputs.read_text(encoding="utf-8", errors="replace"):
-        violations.append("M24: data/inputs.xml debe declarar UADsbxTakeStop")
+        violations.append("M26: data/inputs.xml debe declarar UADsbxTakeStop")
     # El motor de actores expone TakePrepare y TakeGo.
     eng = _find_class_body(actor, "DSBX_ActorEngine")
     if not re.search(r"\bstring\s+TakePrepare\s*\(\s*string\s+\w+\s*\)", eng):
-        violations.append("M24: falta string TakePrepare(string actorId) en DSBX_ActorEngine")
+        violations.append("M26: falta string TakePrepare(string actorId) en DSBX_ActorEngine")
     if not re.search(r"\bstring\s+TakeGo\s*\(\s*string\s+\w+\s*,\s*float\s+\w+\s*\)", eng):
-        violations.append("M24: falta string TakeGo(string actorId, float goMs) en DSBX_ActorEngine")
+        violations.append("M26: falta string TakeGo(string actorId, float goMs) en DSBX_ActorEngine")
     if not re.search(r"\bstring\s+TakeMarks\s*\(\s*string\s+\w+\s*\)", eng):
-        violations.append("M24: falta string TakeMarks(string actorId) en DSBX_ActorEngine")
+        violations.append("M26: falta string TakeMarks(string actorId) en DSBX_ActorEngine")
     # El GO y los actores en el mismo cuerpo de método (mismo tick).
     same = False
     for rel, code in c_files.items():
@@ -1537,14 +1588,14 @@ def check_m24(mod_dir: Path) -> list[str]:
             if re.search(r"RPCSingleParam\s*\([^;]*DSBX_RPC_TAKE_GO", body) and "TakeGo(" in body:
                 same = True
     if not same:
-        violations.append("M24: ningún método manda el RPC DSBX_RPC_TAKE_GO y llama a TakeGo( a la vez")
+        violations.append("M26: ningún método manda el RPC DSBX_RPC_TAKE_GO y llama a TakeGo( a la vez")
     for rel, code in c_files.items():
         if re.search(r"SetAllowDamage\s*\(\s*true\s*\)", code):
-            violations.append(f"M24: {rel}: SetAllowDamage(true) literal; se restaura el valor guardado")
+            violations.append(f"M26: {rel}: SetAllowDamage(true) literal; se restaura el valor guardado")
         for m in _DECL_RE.finditer(code):
             params = m.group(2).strip()
             if params and params.count(",") + 1 > 16:
-                violations.append(f"M24: {rel}: {m.group(1)} tiene más de 16 parámetros")
+                violations.append(f"M26: {rel}: {m.group(1)} tiene más de 16 parámetros")
     return violations
 
 
@@ -1573,6 +1624,8 @@ ALL_CHECKS = {
     "M22": check_m22,
     "M23": check_m23,
     "M24": check_m24,
+    "M25": check_m25,
+    "M26": check_m26,
 }
 
 
@@ -1715,34 +1768,40 @@ class TestModStatic(unittest.TestCase):
                                      "class DSBX_CamClient : DSBX_CamEngine", "class DSBX_CamClient : Managed", "M20")
         self._assert_only_rule_fails("scripts/3_Game/DSBX_Peer.c", '"camera.read"', '"camera.reed"', "M20")
 
-    def test_m22_camara_libre(self):
-        self.assertEqual(check_m22(REAL_MOD_DIR), [])
-
-    def test_x4_m22_cada_mutacion_tumba_solo_m22(self):
-        self._assert_only_rule_fails("data/inputs.xml", '"UADsbxFcMark"', '"UADsbxFcMarca"', "M22")
-        self._assert_only_rule_fails("config.cpp", 'inputs = "DayZSandbox/data/inputs.xml";', "", "M22")
-        self._assert_only_rule_fails("scripts/3_Game/DSBX_Const.c", "CAM_MAX_MARKS = 32;", "CAM_MAX_MARKS = 33;", "M22")
-        self._assert_only_rule_fails("scripts/3_Game/DSBX_Peer.c", '"camera.free"', '"camera.freee"', "M22")
-
-    def test_m23_ambiente(self):
-        self.assertEqual(check_m23(REAL_MOD_DIR), [])
-
-    def test_x4_m23_cada_mutacion_tumba_solo_m23(self):
-        env = "scripts/3_Game/DSBX_Env.c"
-        self._assert_only_rule_fails(env, "MissionWeather(false)", "MissionWeather(true)", "M23")
-        self._assert_only_rule_fails(env, "SetWeatherUpdateFreeze(true)", "SetWeatherUpdateFreeze(false)", "M23")
-        self._assert_only_rule_fails(env, "SetSnowfallThresholds(", "SetSnowfallThresholdz(", "M23")
-        self._assert_only_rule_fails(env, "string ReadJson()", "string ReadJson()\n{\n\treturn \"\";\n}\nfloat Pronostico(Weather w) { return w.GetOvercast().GetForecast(); }\nstring ReadJsonViejo()", "M23")
-        self._assert_only_rule_fails(env, "class DSBX_Env : Managed", "class DSBX_Env", "M23")
-        self._assert_only_rule_fails("scripts/3_Game/DSBX_Messages.c",
-                                     "\tint e_snow_m;", "\tfloat e_snow_m;", "M23")
-        self._assert_only_rule_fails("scripts/3_Game/DSBX_Peer.c", '"env.read"', '"env.reed"', "M23")
-
-    def test_m24_la_toma(self):
+    def test_m24_camara_libre(self):
         self.assertEqual(check_m24(REAL_MOD_DIR), [])
+
+    def test_x4_m24_cada_mutacion_tumba_solo_m24(self):
+        self._assert_only_rule_fails("data/inputs.xml", '"UADsbxFcMark"', '"UADsbxFcMarca"', "M24")
+        self._assert_only_rule_fails("config.cpp", 'inputs = "DayZSandbox/data/inputs.xml";', "", "M24")
+        self._assert_only_rule_fails("scripts/3_Game/DSBX_Const.c", "CAM_MAX_MARKS = 32;", "CAM_MAX_MARKS = 33;", "M24")
+        self._assert_only_rule_fails("scripts/3_Game/DSBX_Peer.c", '"camera.free"', '"camera.freee"', "M24")
+
+    def test_m25_ambiente(self):
+        self.assertEqual(check_m25(REAL_MOD_DIR), [])
+
+    def test_x4_m25_cada_mutacion_tumba_solo_m25(self):
+        env = "scripts/3_Game/DSBX_Env.c"
+        self._assert_only_rule_fails(env, "MissionWeather(false)", "MissionWeather(true)", "M25")
+        self._assert_only_rule_fails(env, "SetWeatherUpdateFreeze(true)", "SetWeatherUpdateFreeze(false)", "M25")
+        self._assert_only_rule_fails(env, "SetSnowfallThresholds(", "SetSnowfallThresholdz(", "M25")
+        self._assert_only_rule_fails(env, "string ReadJson()", "string ReadJson()\n{\n\treturn \"\";\n}\nfloat Pronostico(Weather w) { return w.GetOvercast().GetForecast(); }\nstring ReadJsonViejo()", "M25")
+        self._assert_only_rule_fails(env, "class DSBX_Env : Managed", "class DSBX_Env", "M25")
+        self._assert_only_rule_fails("scripts/3_Game/DSBX_Messages.c",
+                                     "\tint e_snow_m;", "\tfloat e_snow_m;", "M25")
+        self._assert_only_rule_fails("scripts/3_Game/DSBX_Peer.c", '"env.read"', '"env.reed"', "M25")
+
+    def test_m26_la_toma(self):
+        self.assertEqual(check_m26(REAL_MOD_DIR), [])
 
     def test_m21_sin_locales_repetidas(self):
         self.assertEqual(check_m21(REAL_MOD_DIR), [])
+
+    def test_m22_camara_resiste_esc(self):
+        self.assertEqual(check_m22(REAL_MOD_DIR), [])
+
+    def test_m23_fin_y_parada_con_menu(self):
+        self.assertEqual(check_m23(REAL_MOD_DIR), [])
 
     def test_x4_m21_local_repetida(self):
         self._assert_only_rule_fails("scripts/3_Game/DSBX_Peer.c", "string camVerb = entry.m_Order.verb;",
