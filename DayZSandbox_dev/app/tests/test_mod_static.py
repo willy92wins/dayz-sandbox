@@ -31,6 +31,10 @@ EXPECTED_C_FILES = (
     "scripts/5_Mission/DSBX_Mission.c",
     # Ambiente (brief 2026-12-02 §4): el clima del servidor.
     "scripts/3_Game/DSBX_Env.c",
+    # F5 parte 2 (brief 2026-12-02-m1-f5-tomas-2 §7): la toma en el mod.
+    "scripts/3_Game/DSBX_TakeEngine.c",
+    "scripts/5_Mission/DSBX_TakeServer.c",
+    "scripts/5_Mission/DSBX_TakeClient.c",
 )
 
 EXPECTED_REL_FILES = (
@@ -1471,6 +1475,79 @@ def check_m23(mod_dir: Path) -> list[str]:
     return violations
 
 
+_TAKE_SERVER_VERBS = ("take.prepare", "take.arm", "take.go", "take.stop", "take.read", "take.skew")
+_TAKE_RPCS = ("DSBX_RPC_TAKE_READY", "DSBX_RPC_TAKE_GO", "DSBX_RPC_TAKE_CAM_ACK",
+              "DSBX_RPC_TAKE_STOP_KEY", "DSBX_RPC_TAKE_STOP_ACK", "DSBX_RPC_TAKE_END")
+_DECL_RE = re.compile(
+    r"(?m)^[ \t]*(?:(?:override|static|protected|private|proto|native|external)\s+)*"
+    r"[A-Za-z_][\w<>,\s]*?\s+(\w+)\s*\(([^;{}()]*)\)\s*\{")
+
+
+def check_m24(mod_dir: Path) -> list[str]:
+    """F5 parte 2 (brief 2026-12-02-m1-f5-tomas-2 §3 y §5, M24): la toma en el mod."""
+    violations = []
+    c_files = _read_stripped_c_files(mod_dir)
+    peer = c_files.get("scripts/3_Game/DSBX_Peer.c", "")
+    const = c_files.get("scripts/3_Game/DSBX_Const.c", "")
+    actor = c_files.get("scripts/3_Game/DSBX_ActorEngine.c", "")
+    for rel in ("scripts/3_Game/DSBX_TakeEngine.c", "scripts/5_Mission/DSBX_TakeServer.c",
+                "scripts/5_Mission/DSBX_TakeClient.c"):
+        if rel not in c_files:
+            violations.append(f"M24: falta {rel}")
+    # Despacho: take.cam_load solo en el bloque del cliente; el resto solo en el f2 == 1 del servidor.
+    start = _find_method_body(peer, "StartOrderExecution")
+    client_block = _brace_block_after(start, "if (m_IsClient)") or ""
+    server = start.replace(client_block, "", 1) if client_block else start
+    f2_block = _brace_block_after(server, "if (entry.m_Order.args && entry.m_Order.args.f2 == 1)") or ""
+    if '"take.cam_load"' not in client_block:
+        violations.append("M24: el bloque del cliente debe despachar take.cam_load")
+    for v in _TAKE_SERVER_VERBS:
+        if f'"{v}"' not in f2_block:
+            violations.append(f"M24: el bloque f2 == 1 del servidor debe despachar {v}")
+        if f'"{v}"' in client_block:
+            violations.append(f"M24: {v} no se despacha en el cliente")
+    if '"take.cam_load"' in f2_block:
+        violations.append("M24: take.cam_load no se despacha en el servidor")
+    # RPC: seis constantes enteras, distintas entre sí y de las demás DSBX_RPC_*.
+    values = {}
+    for m in re.finditer(r"\bconst\s+int\s+(DSBX_RPC_\w+)\s*=\s*(\d+)\s*;", const):
+        values[m.group(1)] = int(m.group(2))
+    for name in _TAKE_RPCS:
+        if name not in values:
+            violations.append(f"M24: falta const int {name} en DSBX_Const")
+    if len(set(values.values())) != len(values):
+        violations.append("M24: hay constantes DSBX_RPC_* con el mismo valor")
+    # La tecla.
+    inputs = mod_dir / "data" / "inputs.xml"
+    if not inputs.is_file() or '"UADsbxTakeStop"' not in inputs.read_text(encoding="utf-8", errors="replace"):
+        violations.append("M24: data/inputs.xml debe declarar UADsbxTakeStop")
+    # El motor de actores expone TakePrepare y TakeGo.
+    eng = _find_class_body(actor, "DSBX_ActorEngine")
+    if not re.search(r"\bstring\s+TakePrepare\s*\(\s*string\s+\w+\s*\)", eng):
+        violations.append("M24: falta string TakePrepare(string actorId) en DSBX_ActorEngine")
+    if not re.search(r"\bstring\s+TakeGo\s*\(\s*string\s+\w+\s*,\s*float\s+\w+\s*\)", eng):
+        violations.append("M24: falta string TakeGo(string actorId, float goMs) en DSBX_ActorEngine")
+    if not re.search(r"\bstring\s+TakeMarks\s*\(\s*string\s+\w+\s*\)", eng):
+        violations.append("M24: falta string TakeMarks(string actorId) en DSBX_ActorEngine")
+    # El GO y los actores en el mismo cuerpo de método (mismo tick).
+    same = False
+    for rel, code in c_files.items():
+        for m in _DECL_RE.finditer(code):
+            body = _brace_block_after(code[m.start():], m.group(0)[:-1].rstrip()) or ""
+            if re.search(r"RPCSingleParam\s*\([^;]*DSBX_RPC_TAKE_GO", body) and "TakeGo(" in body:
+                same = True
+    if not same:
+        violations.append("M24: ningún método manda el RPC DSBX_RPC_TAKE_GO y llama a TakeGo( a la vez")
+    for rel, code in c_files.items():
+        if re.search(r"SetAllowDamage\s*\(\s*true\s*\)", code):
+            violations.append(f"M24: {rel}: SetAllowDamage(true) literal; se restaura el valor guardado")
+        for m in _DECL_RE.finditer(code):
+            params = m.group(2).strip()
+            if params and params.count(",") + 1 > 16:
+                violations.append(f"M24: {rel}: {m.group(1)} tiene más de 16 parámetros")
+    return violations
+
+
 ALL_CHECKS = {
     "M1": check_m1_forma,
     "M2": check_m2_tokens_prohibidos,
@@ -1495,6 +1572,7 @@ ALL_CHECKS = {
     "M21": check_m21,
     "M22": check_m22,
     "M23": check_m23,
+    "M24": check_m24,
 }
 
 
@@ -1659,6 +1737,9 @@ class TestModStatic(unittest.TestCase):
         self._assert_only_rule_fails("scripts/3_Game/DSBX_Messages.c",
                                      "\tint e_snow_m;", "\tfloat e_snow_m;", "M23")
         self._assert_only_rule_fails("scripts/3_Game/DSBX_Peer.c", '"env.read"', '"env.reed"', "M23")
+
+    def test_m24_la_toma(self):
+        self.assertEqual(check_m24(REAL_MOD_DIR), [])
 
     def test_m21_sin_locales_repetidas(self):
         self.assertEqual(check_m21(REAL_MOD_DIR), [])

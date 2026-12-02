@@ -1,9 +1,10 @@
-"""La toma del mod falso, servidor y cliente (brief F5 parte 1, §3.4 y §6).
+"""La toma del mod falso, servidor y cliente (brief F5 parte 1, §3.4 y §6; F5 parte 2, §2: take.skew).
 
 Oráculo de Claude. Cumple el contrato del cable de la toma. El GO es una llamada directa
 del servidor falso al cliente falso (el RPC real depende de S-toma), y la tecla del juego
 y el hombre muerto se simulan con ganchos. Solo pruebas.
 """
+import copy
 import threading
 import time
 
@@ -11,6 +12,12 @@ from app.tests.fake_camera import ARRAYS, check_play_args
 
 CHECKS = ("scene", "marks", "wardrobe", "env", "director")
 LIVE = ("armada", "rodando")
+# Marcas por defecto de una toma (F5 parte 2 §2): delta a1 [57, 77], a2 [9, 23].
+DEFAULT_SKEW = {"cam_lo_ms": 18, "cam_hi_ms": 31,
+                "actors": [{"actor_id": "a1", "kind": "move", "lo_ms": 88, "hi_ms": 95},
+                           {"actor_id": "a2", "kind": "gesture", "lo_ms": 40, "hi_ms": 41}],
+                "q4": [{"actor_id": "a1", "awake": 1, "fto": 0, "halt": 1},
+                       {"actor_id": "a2", "awake": 1, "fto": 0, "halt": 1}]}
 
 
 def _str(v):
@@ -31,6 +38,9 @@ class FakeTake:
         self.deadman_ms = 5000
         self.hold_go = False
         self._held_go = None
+        # F5 parte 2: marcas de cada GO, en orden (si se acaba la lista, DEFAULT_SKEW)
+        self.skew_plan = []
+        self.skew_malformed = False
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._tick_loop, daemon=True)
         self._thread.start()
@@ -161,12 +171,22 @@ class FakeTake:
                     return "rejected", "bad_state", {}
                 cur["state"] = "rodando"
                 cur["t0"] = self.clock()
+                cur["skew"] = copy.deepcopy(self.skew_plan.pop(0) if self.skew_plan else DEFAULT_SKEW)
                 self.events.append(("go", take_id))
                 if self.hold_go:
                     self._held_go = take_id
                 else:
                     self._client_go_locked(take_id)
                 return "done", None, self._read_locked()
+            if verb == "take.skew":
+                if cur is None:
+                    return "rejected", "unknown_take", {}
+                if cur.get("t0") is None:
+                    return "rejected", "no_go", {}
+                read = {"skew": dict(copy.deepcopy(cur["skew"]), take_id=take_id)}
+                if self.skew_malformed:
+                    read["skew"]["extra"] = 1
+                return "done", None, read
             if verb == "take.stop":
                 if cur is None:
                     return "rejected", "unknown_take", {}

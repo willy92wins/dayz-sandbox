@@ -1,5 +1,6 @@
 "use strict";
 // Guion de F5 parte 1 (brief plans/2026-11-28-m1-f5-tomas-1-brief.md §6): el panel Tomas.
+// TM7: F5 parte 2 (brief plans/2026-12-02-m1-f5-tomas-2-brief.md §4.4), el desfase.
 // Lo corre app/tests/e2e_studio.py con DSBX_GUION=tomas. Cada fila imprime «TMn OK».
 // /api/take* se simula con page.route: el arnés no tiene mod.
 const { chromium } = require("playwright");
@@ -12,7 +13,7 @@ if (!BASE || !HUMAN_KEY) {
   process.exit(2);
 }
 
-const ROW_ORDER = ["TM1", "TM2", "TM3", "TM4", "TM5", "TM6"];
+const ROW_ORDER = ["TM1", "TM2", "TM3", "TM4", "TM5", "TM6", "TM7"];
 function resolveSelectedRows() {
   const raw = process.env.DSBX_ONLY;
   if (!raw || !raw.trim()) return ROW_ORDER.slice();
@@ -411,7 +412,68 @@ async function TM6(browser) {
   }
 }
 
-const RUNNERS = { TM1, TM2, TM3, TM4, TM5, TM6 };
+// --- TM7 el desfase (F5 parte 2 §4.4) ----------------------------------------------------
+async function rowsText(panel, sel) {
+  return panel.locator(sel).evaluateAll((els) => els.map((e) => (e.textContent || "").replace(/\s+/g, " ").trim()));
+}
+
+async function waitRows(panel, sel, want, desc) {
+  const deadline = Date.now() + 5000;
+  let last = null;
+  while (Date.now() < deadline) {
+    last = await rowsText(panel, sel).catch(() => null);
+    if (last && canon(last) === canon(want)) return;
+    await sleep(100);
+  }
+  throw new Error(desc + ": " + sel + " = " + JSON.stringify(last));
+}
+
+async function TM7(browser) {
+  await clearScene();
+  const [id] = await seedCameras([{ name: "Travelling", keys: CAMINO }]);
+  const fake = { state: TAKE({ cam_id: id, state: "terminada", t_ms: 6000, desfase: null, variacion: null }) };
+  const { context, page } = await openStudio(browser, (ctx) => routeTake(ctx, fake));
+  try {
+    const panel = await takesPanel(page);
+    await waitEstado(page, /^Terminada$/, "TM7 terminada");
+    await settle(fake);
+    assert((await panel.locator("[data-take-desfase]").count()) === 0, "TM7(-): desfase sin lectura");
+    assert(!/[Dd]esfase|Variación/.test(await panel.innerText()), "TM7(-): texto de desfase sin lectura");
+    fake.state = TAKE({ cam_id: id, state: "terminada", t_ms: 6000, variacion: null, desfase: {
+      estado: "medido", q4_ok: true, actores: [
+        { actor_id: "a1", kind: "move", lo_ms: 57, hi_ms: 77 },
+        { actor_id: "a2", kind: "gesture", lo_ms: -12, hi_ms: 23 },
+        { actor_id: "a3", kind: "move", lo_ms: null, hi_ms: null }] } });
+    await waitRows(panel, "[data-take-desfase-fila]",
+      ["a1 · movimiento · 57–77 ms", "a2 · gesto · -12–23 ms", "a3 · movimiento · sin medir"], "TM7(+) desfase");
+    assert((await panel.locator("[data-take-variacion]").count()) === 0, "TM7(-): variación sin serie");
+    fake.state = TAKE({ cam_id: id, state: "parada", origin: "web", t_ms: 3000, variacion: null,
+      desfase: { estado: "sin_medir" } });
+    await waitRows(panel, "[data-take-desfase-fila]", [], "TM7 sin_medir sin filas");
+    assert((await panel.locator("[data-take-desfase]").innerText()).replace(/\s+/g, " ").trim() === "Desfase sin medir",
+      "TM7(+): sin_medir");
+    fake.state = TAKE({ cam_id: id, state: "terminada", t_ms: 6000,
+      desfase: { estado: "medido", q4_ok: true, actores: [{ actor_id: "a1", kind: "move", lo_ms: 57, hi_ms: 77 }] },
+      variacion: { tomas: 3, actores: [
+        { actor_id: "a1", lo_ms: 0, hi_ms: 20, veredicto: "pasa" },
+        { actor_id: "a2", lo_ms: 140, hi_ms: 180, veredicto: "falla" },
+        { actor_id: "a3", lo_ms: 0, hi_ms: 105, veredicto: "inconcluso" },
+        { actor_id: "a4", lo_ms: null, hi_ms: null, veredicto: "inconcluso" }] } });
+    await waitRows(panel, "[data-take-variacion-fila]", [
+      "a1 · 0–20 ms · cumple ≤ 100 ms", "a2 · 140–180 ms · no cumple", "a3 · 0–105 ms · sin decidir",
+      "a4 · sin medir · sin decidir"], "TM7(+) variación");
+    assert((await panel.locator("[data-take-variacion]").innerText()).includes("Variación en 3 tomas"),
+      "TM7(+): título de la variación");
+    fake.state = TAKE({ cam_id: id, state: "terminada", t_ms: 6000, variacion: null, desfase: {
+      estado: "medido", q4_ok: true, actores: [{ actor_id: '<img src=x onerror="window.__x=2">', kind: "move", lo_ms: 1, hi_ms: 2 }] } });
+    await waitRows(panel, "[data-take-desfase-fila]", ['<img src=x onerror="window.__x=2"> · movimiento · 1–2 ms'], "TM7(-) hostil");
+    assert((await panel.evaluate((el) => el.querySelectorAll('img[src="x"]').length)) === 0, "TM7(-): img inyectada");
+  } finally {
+    await context.close().catch(() => {});
+  }
+}
+
+const RUNNERS = { TM1, TM2, TM3, TM4, TM5, TM6, TM7 };
 
 async function main() {
   const rows = resolveSelectedRows();

@@ -379,6 +379,118 @@ class T14Descartada(TakeBase):
         self.assertEqual(self.take_orders("take.arm"), [])
 
 
+
+# --- F5 parte 2 (brief `plans/2026-12-02-m1-f5-tomas-2-brief.md` §4.2-§4.3) -------------------
+
+D_A1 = {"actor_id": "a1", "kind": "move", "lo_ms": 57, "hi_ms": 77}
+D_A2 = {"actor_id": "a2", "kind": "gesture", "lo_ms": 9, "hi_ms": 23}
+
+
+def _skew(a1=(88, 95), a2=(40, 41), cam=(18, 31), q4_fto=0):
+    return {"cam_lo_ms": cam[0], "cam_hi_ms": cam[1],
+            "actors": [{"actor_id": "a1", "kind": "move", "lo_ms": a1[0], "hi_ms": a1[1]},
+                       {"actor_id": "a2", "kind": "gesture", "lo_ms": a2[0], "hi_ms": a2[1]}],
+            "q4": [{"actor_id": "a1", "awake": 1, "fto": q4_fto, "halt": 1},
+                   {"actor_id": "a2", "awake": 1, "fto": 0, "halt": 1}]}
+
+
+class SkewBase(TakeBase):
+    def full_take(self):
+        tid = self.armed()
+        status, body = self.post("/api/take/go", {"take_id": tid})
+        self.assertEqual(status, 200, body)
+        self.wait_state("terminada")
+        return self.wait_take(lambda t: t["take_id"] == tid and t.get("desfase") is not None,
+                              "desfase de %s" % tid)
+
+
+class T15Desfase(SkewBase):
+    def test_t15_al_terminar_se_mide_una_vez(self):
+        t = self.full_take()
+        self.assertEqual(t["desfase"], {"estado": "medido", "actores": [D_A1, D_A2], "q4_ok": True})
+        self.assertIsNone(t["variacion"])
+        time.sleep(0.5)
+        sk = self.take_orders("take.skew")
+        self.assertEqual(len(sk), 1)
+        self.assertEqual((sk[0]["role"], sk[0]["internal"]), ("server", True))
+        self.assertEqual(sk[0]["args"], {"f2": 1, "take_id": t["take_id"]})
+        self.assertEqual(self.take(key=AK)["desfase"]["estado"], "medido")
+
+    def test_t15b_lectura_malformada_queda_sin_medir(self):
+        self.fake.take.skew_malformed = True
+        tid = self.armed()
+        self.post("/api/take/go", {"take_id": tid})
+        self.wait_state("terminada")
+        t = self.wait_take(lambda t: t.get("desfase") is not None, "sin_medir", timeout=15)
+        self.assertEqual(t["desfase"], {"estado": "sin_medir"})
+        self.assertEqual(t["state"], "terminada")
+        self.assertIsNone(t["variacion"])
+
+
+class T16Variacion(SkewBase):
+    def test_t16_tres_tomas_pasan(self):
+        for _ in range(3):
+            t = self.full_take()
+        self.assertEqual(t["variacion"], {"tomas": 3, "actores": [
+            {"actor_id": "a1", "lo_ms": 0, "hi_ms": 20, "veredicto": "pasa"},
+            {"actor_id": "a2", "lo_ms": 0, "hi_ms": 14, "veredicto": "pasa"}]})
+
+    def test_t16b_jitter_de_160_ms_falla(self):
+        self.fake.take.skew_plan = [_skew(), _skew(a1=(248, 255)), _skew()]
+        for _ in range(3):
+            t = self.full_take()
+        v = {a["actor_id"]: a for a in t["variacion"]["actores"]}
+        self.assertEqual((v["a1"]["lo_ms"], v["a1"]["hi_ms"], v["a1"]["veredicto"]), (140, 180, "falla"))
+        self.assertEqual(v["a2"]["veredicto"], "pasa")
+
+    def test_t16c_q4_sin_acreditar_no_pasa(self):
+        self.fake.take.skew_plan = [_skew(), _skew(), _skew(q4_fto=2)]
+        for _ in range(3):
+            t = self.full_take()
+        self.assertFalse(t["desfase"]["q4_ok"])
+        self.assertEqual([a["veredicto"] for a in t["variacion"]["actores"]],
+                         ["inconcluso", "inconcluso"])
+
+    def test_t16d_solo_cuentan_las_tres_ultimas(self):
+        self.fake.take.skew_plan = [_skew(a1=(500, 510)), _skew(), _skew(), _skew()]
+        for _ in range(4):
+            t = self.full_take()
+        self.assertEqual(t["variacion"]["actores"][0]["veredicto"], "pasa")
+
+
+class T17NoRodo(SkewBase):
+    def test_t17_parada_a_mitad_se_mide(self):
+        tid = self.rolling()
+        self.post("/api/take/stop", {"take_id": tid})
+        self.wait_state("parada")
+        t = self.wait_take(lambda t: t.get("desfase") is not None, "desfase")
+        self.assertEqual(t["desfase"]["estado"], "medido")
+
+    def test_t17b_sin_rodar_no_se_mide(self):
+        tid = self.armed()
+        self.post("/api/take/stop", {"take_id": tid})
+        self.wait_state("parada")
+        time.sleep(0.8)
+        self.assertEqual(self.take_orders("take.skew"), [])
+        self.assertIsNone(self.take()["desfase"])
+        self.assertIsNone(self.take()["variacion"])
+
+
+class T18RevNuevo(SkewBase):
+    def test_t18_cambiar_el_rev_reinicia_la_serie(self):
+        self.full_take()
+        self.full_take()
+        doc = copy.deepcopy(self.env.snap()["doc"])
+        doc["cameras"][2]["name"] = "Otro"
+        self.env.set_doc(doc)
+        self.apply_and_observe()
+        t = self.full_take()
+        self.assertIsNone(t["variacion"])
+        self.full_take()
+        t = self.full_take()
+        self.assertEqual(t["variacion"]["tomas"], 3)
+
+
 class V1Lecturas(unittest.TestCase):
     def test_v1_valid_take_read_y_valid_ready_read(self):
         from app.backend.take_live import valid_ready_read, valid_take_read
