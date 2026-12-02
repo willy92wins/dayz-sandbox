@@ -2746,8 +2746,16 @@ def _check_cam_09(samples: dict) -> dict:
     return _chk("CAM-09", "pass", "ok")
 
 
+# Tope de incertidumbre u = ack - send del job_stop en el puente (CAM-10).
+# Dato medido en DayZDiag 1.30 (3 partidas reales con parada limpia, en dos
+# máquinas, cliente a ~130 fps): 105,1, 108,5 y 109,7 ms (dos ciclos de ~50 ms
+# del canal HTTP del juego). El límite del producto (< 1000 ms) sigue sumando u
+# en (rec[r1].tick_ms - t0) + u >= 1000.0.
+CAM10_MAX_STOP_U_MS = 150.0
+
+
 # CAM-10: parar a mitad devuelve el control en < 1 s de reloj de pared. Exige
-# u <= 100 ms y ráfagas A/B; si faltan, missing (INCONCLUSO). PASS exige una
+# u <= 150 ms y ráfagas A/B; si faltan, missing (INCONCLUSO). PASS exige una
 # fila post-parada con mcam_active_b 0 y cámara del jugador, estabilidad
 # pre-pulso < 0.5 grados, respuesta a A >= +3.0 grados antes de 1000 ms desde
 # la parada, inversión a B <= -2.0 grados, y restauración de flags y auxiliares.
@@ -2811,8 +2819,8 @@ def _check_cam_10(samples: dict) -> dict:
     if u is None:
         if "no_stop_anchor" not in missing:
             missing.append("no_stop_u")
-    elif u > 100.0:
-        missing.append("u_over_100ms")
+    elif u > CAM10_MAX_STOP_U_MS:
+        missing.append("u_over_150ms")
     if t0 is None and "no_stop_anchor" not in missing:
         missing.append("no_stop_recv")
 
