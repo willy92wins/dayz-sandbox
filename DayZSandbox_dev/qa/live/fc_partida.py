@@ -779,6 +779,7 @@ class RealPeer(Peer):
         self._log_offsets: dict[str, int] = {}
         self._key_seq = 0
         self._scene_rev = 1
+        self._front_log: list[tuple[float, bool]] = []
         self.client_pid = 0
         self._stale_logs = {q.name for q in Path(client_profile).glob(
             "script_*.log")} if client_profile else set()
@@ -833,47 +834,63 @@ class RealPeer(Peer):
             self.backend = None
 
     # -- foco de la ventana --------------------------------------------------
-    def bring_to_front(self) -> bool:
-        if not self.client_pid:
-            return False
-        try:
-            import ctypes
-            user32 = ctypes.windll.user32
-            found = []
+    # El foco de verdad es el de Windows. HasGameFocus() de la sonda vale 1 hasta en la pantalla de carga: en la partida del
+    # 2026-12-03 20:00 la ventana no estuvo delante hasta el segundo 60 y las teclas de FC3, FC1 y FC2 no llegaron.
+    def _window(self):
+        import ctypes
+        user32 = ctypes.windll.user32
+        found = []
 
-            @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
-            def _cb(hwnd, _lp):
-                pid = ctypes.c_ulong(0)
-                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-                if int(pid.value) == int(self.client_pid) and user32.IsWindowVisible(hwnd):
-                    found.append(hwnd)
-                return True
-
-            user32.EnumWindows(_cb, 0)
-            if not found:
+        @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+        def _cb(hwnd, _lp):
+            pid = ctypes.c_ulong(0)
+            user32.GetWindowThreadProcessId(ctypes.c_void_p(hwnd), ctypes.byref(pid))
+            if int(pid.value) == int(self.client_pid) and user32.IsWindowVisible(ctypes.c_void_p(hwnd)):
+                found.append(int(hwnd))
                 return False
-            user32.ShowWindow(found[0], 9)
-            return bool(user32.SetForegroundWindow(found[0]))
-        except Exception:
-            return False
+            return True
+
+        user32.EnumWindows(_cb, 0)
+        return found[0] if found else None
+
+    def is_front(self) -> bool:
+        import ctypes
+        user32 = ctypes.windll.user32
+        user32.GetForegroundWindow.restype = ctypes.c_void_p
+        hwnd = self._window() if self.client_pid else None
+        return bool(hwnd) and int(user32.GetForegroundWindow() or 0) == hwnd
+
+    def bring_to_front(self, timeout_s: float = 5.0) -> bool:
+        """Trae al frente la ventana del cliente propio; True solo si Windows dice que esta delante."""
+        import ctypes
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        user32.GetForegroundWindow.restype = ctypes.c_void_p
+        deadline = time.monotonic() + timeout_s
+        while not self.is_front():
+            hwnd = self._window() if self.client_pid else None
+            if time.monotonic() >= deadline or not hwnd:
+                return False
+            fg = user32.GetForegroundWindow()
+            mine = int(kernel32.GetCurrentThreadId())
+            other = int(user32.GetWindowThreadProcessId(ctypes.c_void_p(fg), None)) if fg else 0
+            attached = bool(other and other != mine and user32.AttachThreadInput(mine, other, True))
+            user32.ShowWindow(ctypes.c_void_p(hwnd), 5)
+            user32.BringWindowToTop(ctypes.c_void_p(hwnd))
+            user32.SetForegroundWindow(ctypes.c_void_p(hwnd))
+            user32.SetFocus(ctypes.c_void_p(hwnd))
+            if attached:
+                user32.AttachThreadInput(mine, other, False)
+            time.sleep(0.2)
+        return True
 
     def ensure_focus(self) -> bool:
-        for _i in range(6):
-            self.bring_to_front()
-            time.sleep(0.3)
-            self._poll_probe()
-            frames = [e for e in self._raw_events if e["kind"] in ("frame", "hud", "state")]
-            if frames and frames[-1].get("focus"):
-                return True
-        return False
+        if not self.bring_to_front():
+            raise RuntimeError("la ventana del juego no queda delante: las teclas no llegarian")
+        return True
 
     def focus_lost_between(self, t0_ms: float, t1_ms: float) -> bool:
-        for ev in self.probe_events():
-            if float(t0_ms) <= float(ev["t_ms"]) <= float(t1_ms) \
-                    and ev.get("focus") is False \
-                    and ev.get("kind") in ("frame", "hud"):
-                return True
-        return False
+        return any(float(t0_ms) <= t <= float(t1_ms) and not front for t, front in self._front_log)
 
     # -- HTTP al backend (credencial humana) ----------------------------------
     def _http(self, method, path, body=None, timeout=15.0):
@@ -1096,6 +1113,7 @@ class RealPeer(Peer):
         deadline = time.monotonic() + float(duration_ms) / 1000.0
         while time.monotonic() < deadline:
             self._poll_probe()
+            self._front_log.append((self.now_ms(), self.is_front()))
             time.sleep(0.02)
         self._poll_probe()
 
