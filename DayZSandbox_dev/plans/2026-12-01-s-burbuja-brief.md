@@ -56,4 +56,4 @@ Negativos que tienen que salir como se espera, o la sonda no vale:
 
 ## 6. Resultado
 
-Pendiente de la tanda de partida.
+2026-12-03, Willy, resultado válido. Gana **H2**. Con H0 los marcadores se ven hasta 1 km del cuerpo y a 1,5 km no. H1 (`UpdateSpectatorPosition`) no lo cambia. Con `networkRangeFar = 6000` y `networkRangeDistantEffect = 6000` en `serverDZ.cfg` se ven los seis, hasta 5 km, con latencia < 0,1 s. Coste en CPU y FPS del servidor con esos rangos: sin medir. Consecuencia: F4 parte 2 D6 sin código; los planos aéreos (02, 03, 07) se ruedan con el servidor arrancado con esos dos rangos.

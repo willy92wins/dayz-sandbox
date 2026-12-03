@@ -54,4 +54,5 @@ Veredicto por bloque en este fichero, §Resultado. Si un bloque falla, se parte 
 
 ## Resultado
 
-Pendiente.
+- Bloque 2 (S-burbuja), 2026-12-03: válido, gana H2 (rangos de red a 6000 en `serverDZ.cfg`, todo visible hasta 5 km en < 0,1 s; H1 no mueve la burbuja). D6 de F4 parte 2 sin código, así que no hay ronda extra antes del bloque 3. Pendiente: medir CPU y FPS del servidor con esos rangos (en el bloque 3 o en el ensayo de los aéreos).
+- Bloques 0, 1, 3 y 4: pendientes.

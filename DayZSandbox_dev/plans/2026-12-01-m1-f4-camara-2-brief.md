@@ -20,7 +20,7 @@ No entra: seguir objetos (#4, M2), temblor de cámara en mano, generador de órb
 - **D3. FOV con zoom**: pasos de 2°, entre 10° y 120°.
 - **D4. Dónde empieza**: si hay una cámara del estudio activa, en su pose; si no, en la de la cámara del jugador (`GetCurrentCameraPosition` y su dirección), con el FOV actual.
 - **D5. Las marcas viven en el cliente** y no mandan nada por su cuenta: la web las ve al leer la cámara. Es el camino que ya existe (órdenes y resultados) y no abre un canal del cliente al backend. Hasta 32; la 33 tira la más vieja. `mark_seq` cuenta todas las marcas de la sesión para que la web sepa cuáles son nuevas.
-- **D6. Burbuja de red** (según S-burbuja): si gana H1, la cámara libre y `camera.play` llaman a `GetGame().UpdateSpectatorPosition(posCámara)` cada 0,5 s mientras están activas y, al soltarla, una vez con la posición del jugador. Si gana H0, no se añade nada. Si gana H2 o H3, se reabre este punto.
+- **D6. Burbuja de red** (según S-burbuja): si gana H1, la cámara libre y `camera.play` llaman a `GetGame().UpdateSpectatorPosition(posCámara)` cada 0,5 s mientras están activas y, al soltarla, una vez con la posición del jugador. Si gana H0, no se añade nada. Si gana H2 o H3, se reabre este punto. **Resuelto 2026-12-03: gana H2** (S-burbuja §6): no se añade código; la burbuja se amplía en el servidor con `networkRangeFar` y `networkRangeDistantEffect` a 6000 en `serverDZ.cfg`, y se ve todo hasta 5 km en < 0,1 s.
 - **D7. `y` de una clave sigue siendo altura sobre el terreno** (D1 de la parte 1). Por eso la lectura trae `ground_mm` = `SurfaceY(x, z)` bajo la cámara, y la web guarda `y = (y_abs − ground) / 1000`.
 - **D8. Rodar sigue siendo de la persona**: `camera.free` solo con la credencial humana, como `play` y `stop`.
 
