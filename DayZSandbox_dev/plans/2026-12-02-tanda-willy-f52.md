@@ -28,19 +28,21 @@ Si Fin ya hace algo en tu perfil de controles de DayZ, dilo antes del paso 3: en
 
 ## Resultado
 
-Jugado en Willy la noche del 2026-12-03, sin nadie delante, con DayZDiag 1.30.164.423 y las siete tomas de `qa/live/f52_partida.py`. Los números son de la partida completa de las 04:49, con el mod de `0b3683d` (el arreglo de P1, ronda 6), juzgada por `qa/f52_eval.py`, que se congeló antes de escribir el runner. El veredicto global es `falla` solo por P3.
+**Pasa: P1-P6 en la misma partida, sin nadie delante.** Willy, 2026-12-03, 19:11, DayZDiag 1.30.164.423, las siete tomas de `qa/live/f52_partida.py --tecla-motor`, árbol limpio. Los números son de esa partida, juzgada por `qa/f52_eval.py`, que se congeló antes de escribir el runner.
 
 | Criterio | Resultado | Medido |
 |---|---|---|
-| P1 | Pasa | Variación entre las tres tomas: 75 ms como mucho en `act-01` (camino ONCE) y 71 ms en `act-02` (gesto); el tope es 100. Antes del arreglo, `act-01` variaba 256-325 ms, y en las primeras partidas hasta 1777 ms. Diagnóstico en `plans/f52-p1-diag/` |
-| P2 | Pasa | Stop a los 3,0 s: `parada:web`; control, HUD y vista de vuelta en 140-317 ms; actores quietos (0,0 m); el segundo stop da 409 y no cambia nada |
-| P3 | **Pendiente de tecla física** | Ver abajo |
+| P1 | Pasa, justo | Variación entre las tres tomas: 98 ms en `act-01` (camino ONCE) y 81 ms en `act-02` (gesto); el tope es 100. En las otras partidas con el arreglo salió 63-75 y 68-71. Antes del arreglo, `act-01` variaba 256-325 ms. Diagnóstico en `plans/f52-p1-diag/` |
+| P2 | Pasa | Stop a los 3,0 s: `parada:web`; control, HUD y vista de vuelta en 183-316 ms; el segundo stop da 409 y no cambia nada |
+| P3 | Pasa | Fin a los 3,3 s: `parada:juego`, con todo de vuelta en 136 ms como mucho. Con el chat abierto y sin toma viva, no hace nada |
 | P4 | Pasa | Backend cortado: `parada:hombre_muerto` al caducar el lease (3,0 s), cámara suelta a los 1,5-1,7 s de parar el backend y permiso de daño restaurado |
 | P5 | Pasa | `q4_ok` en las tres tomas (`halt=1`) y `s_eAI_FTO` en 2 antes y después |
-| P6 | Pasa | Final natural a los 10 s: control, HUD y vista de vuelta en menos de 273 ms |
+| P6 | Pasa | Final natural a los 10 s: control, HUD y vista de vuelta en menos de 216 ms |
 
-**P3.** Salieron dos cosas:
-- Las teclas del mod no se cargaban. El RPT del cliente decía `Cannot read preset "ModdedPreset_000" … parser error`: los botones iban dentro de `<actions>` y tienen que ir en un `<preset>` hermano de `<inputs>`. Además `kBack` y `kSubtract` no existen; son `kBackspace` y `kSubstract`. Con el arreglo ya cargan. Afecta también a la cámara libre (FC1-FC5).
-- Una tecla inyectada con `SendInput` llega a `KeyState`, pero no dispara ninguna acción de teclado de DayZ, ni la de vanilla del chat. Por eso P3 no se puede probar sin una persona. `run_f52_partida.ps1 -Tomas T5 -TeclaManual` avisa con pitidos y toma el instante de la pulsación de la sonda del cliente.
+**Cómo se pulsa Fin.** `SendInput` llega a `KeyState`, pero no dispara acciones UAInput. DayZDiag 1.30 trae `SyncedOverride` (`#ifdef INPUT_OVERRIDE`), que sí llega a `Input.LocalPress`, lo que lee `DSBX_TakeClient`, siempre que la ventana del juego esté delante. Lo hace la sonda del cliente. Lo que así no se prueba es la tecla física: el juego tiene Fin asignada a la acción, y `--tecla-manual` sirve para probarla a mano.
 
-**Sin medir:** retail, otros mods cargados y un vídeo de P1.
+**Otras dos cosas que salieron:**
+- Las teclas del mod no se cargaban: los botones iban dentro de `<actions>` y tienen que ir en un `<preset>` hermano de `<inputs>`. Además `kBack` y `kSubtract` no existen; son `kBackspace` y `kSubstract`. Afectaba también a la cámara libre.
+- DayZ abre solo el menú de pausa cuando la ventana pierde el foco. Con un menú abierto el mod ignora Fin, como debe, y la medida se estropea: la sonda lo cierra.
+
+**Sin medir:** retail, otros mods cargados, la tecla física y un vídeo de P1.
