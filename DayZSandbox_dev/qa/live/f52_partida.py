@@ -330,6 +330,7 @@ def window_is_foreground(hwnd) -> bool:
     return int(ctypes.windll.user32.GetForegroundWindow() or 0) == int(hwnd)
 
 
+APPLY_RETRY_MS = 60000.0
 KEY_FIELDS = {"chat": ("raw_ret", "Intro"), "end": ("raw_end", "kEnd")}
 _KEY_LINE_RE = re.compile(r"\[DSBX_F52_KEY\]((?: \w+=-?\d+)+)")
 
@@ -1505,13 +1506,27 @@ class RealPeer(Peer):
         self.last_scene_rev = rev
         self.last_scene_hash = hash_
         t_req = float(self.now_ms())
-        status, body = self._http("POST", "/api/apply",
-                                  {"doc_id": doc_id, "rev": rev, "hash": hash_})
-        op_id = str(body.get("op_id") or "") if isinstance(body, dict) else ""
-        if not op_id:
-            return {"op_id": op_id, "t_req_ms": t_req,
-                    "t_done_ms": float(self.now_ms()), "status": "sin_confirmar",
-                    "doc_id": doc_id, "rev": rev, "hash": hash_}
+        # Si el servidor acaba de perder el lease, el backend rechaza el apply
+        # sin crear la operacion (04:43 del 2026-12-03: las siete tomas se
+        # saltaron en 0,4 s). Se reintenta hasta 60 s y se anota el rechazo.
+        rejected = []
+        limit_ms = float(self.now_ms()) + APPLY_RETRY_MS
+        while True:
+            t_req = float(self.now_ms())
+            status, body = self._http("POST", "/api/apply",
+                                      {"doc_id": doc_id, "rev": rev, "hash": hash_})
+            op_id = str(body.get("op_id") or "") if isinstance(body, dict) else ""
+            if op_id:
+                break
+            rejected.append({"t_ms": t_req, "http_status": int(status),
+                             "reason": str((body or {}).get("reason") or (body or {}).get("error") or "")
+                             if isinstance(body, dict) else ""})
+            if float(self.now_ms()) >= limit_ms:
+                return {"op_id": "", "t_req_ms": t_req,
+                        "t_done_ms": float(self.now_ms()), "status": "sin_confirmar",
+                        "doc_id": doc_id, "rev": rev, "hash": hash_,
+                        "rechazos": rejected[-5:]}
+            self.sample_for_ms(1000.0)
         state = ""
         deadline_ms = float(self.now_ms()) + 120000.0
         while float(self.now_ms()) < deadline_ms:
