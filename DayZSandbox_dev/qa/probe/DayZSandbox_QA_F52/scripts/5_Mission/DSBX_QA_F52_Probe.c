@@ -133,8 +133,50 @@ class DSBX_QA_F52_Probe : Managed
 		Print("" + stateLine);
 	}
 
+	// Diagnostico de teclado: una linea por frame solo mientras Fin o Intro esten pulsadas, o su accion salte.
+	void EmitKeys()
+	{
+		if (!g_Game || !g_Game.GetInput())
+		{
+			return;
+		}
+		Input inp = g_Game.GetInput();
+		int rawEnd = KeyState(KeyCode.KC_END);
+		int rawRet = KeyState(KeyCode.KC_RETURN);
+		int actStop = 0;
+		if (inp.LocalPress("UADsbxTakeStop"))
+		{
+			actStop = 1;
+		}
+		int actStopNoFocus = 0;
+		if (inp.LocalPress("UADsbxTakeStop", false))
+		{
+			actStopNoFocus = 1;
+		}
+		int actChat = 0;
+		if (inp.LocalPress("UAChat", false))
+		{
+			actChat = 1;
+		}
+		if (rawEnd == 0 && rawRet == 0 && actStop == 0 && actStopNoFocus == 0 && actChat == 0)
+		{
+			return;
+		}
+		int focusB = 0;
+		if (inp.HasGameFocus())
+		{
+			focusB = 1;
+		}
+		string keyLine = "[DSBX_F52_KEY] tick_ms=" + TickMs().ToString();
+		keyLine = keyLine + " raw_end=" + rawEnd.ToString() + " raw_ret=" + rawRet.ToString();
+		keyLine = keyLine + " stop=" + actStop.ToString() + " stop_nofocus=" + actStopNoFocus.ToString();
+		keyLine = keyLine + " chat=" + actChat.ToString() + " game_focus=" + focusB.ToString();
+		Print("" + keyLine);
+	}
+
 	void TickFrame(MissionGameplay mg)
 	{
+		EmitKeys();
 		m_Frame = m_Frame + 1;
 		EmitState(mg);
 		string readJson = DSBX_CamEngineRegistry.Get().ReadJson();

@@ -343,8 +343,10 @@ def bring_to_front(hwnd, timeout_s: float = 3.0) -> bool:
         mine = int(kernel32.GetCurrentThreadId())
         other = int(user32.GetWindowThreadProcessId(ctypes.c_void_p(fg), None)) if fg else 0
         attached = bool(other and other != mine and user32.AttachThreadInput(mine, other, True))
+        user32.ShowWindow(ctypes.c_void_p(hwnd), 5)  # SW_SHOW
         user32.BringWindowToTop(ctypes.c_void_p(hwnd))
         user32.SetForegroundWindow(ctypes.c_void_p(hwnd))
+        user32.SetFocus(ctypes.c_void_p(hwnd))
         if attached:
             user32.AttachThreadInput(mine, other, False)
         time.sleep(0.2)
