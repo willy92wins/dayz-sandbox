@@ -278,8 +278,38 @@ class DSBX_QA_X_Perf : DSBX_QA_Ext
 		Reject(res, "unknown_verb");
 	}
 
+	// N6, cierre del banco: los dos Rag ajenos los quita esta orden, que hace de mano de fuera. A mano no se puede: DayZ no
+	// ensena el inventario de un personaje vivo y uno de los Rag va en una prenda del actor (decision de Guillermo,
+	// 2026-12-03). No pasa por el puente ni por la limpieza: el oraculo sigue juzgando solo el estado del mundo.
+	protected void RetireForeignIfOrdered()
+	{
+		if (!m_ForeignInjectedB)
+		{
+			return;
+		}
+		string path = "$profile:dsbx_qa_retira.txt";
+		if (!FileExist(path))
+		{
+			return;
+		}
+		DeleteFile(path);
+		int removed = 0;
+		if (m_ForeignChest && IsEntityAlive(m_ForeignChest))
+		{
+			g_Game.ObjectDelete(m_ForeignChest);
+			removed = removed + 1;
+		}
+		if (m_ForeignGarment && IsEntityAlive(m_ForeignGarment))
+		{
+			g_Game.ObjectDelete(m_ForeignGarment);
+			removed = removed + 1;
+		}
+		m_Probe.Log("foreign_retired n=" + removed.ToString());
+	}
+
 	override void OnTick(float timeslice)
 	{
+		RetireForeignIfOrdered();
 		if (!m_SamplerActive)
 		{
 			DriveScene(timeslice);
