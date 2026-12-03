@@ -96,7 +96,7 @@ if ($Dry) {
 
 # --- Real: caja ocupada = salida 3 sin arrancar nada -------------------
 $foreign = @(Get-Process -ErrorAction SilentlyContinue |
-    Where-Object { $_.ProcessName -like 'DayZ*' -or $_.ProcessName -like 'CrashReporter*' })
+    Where-Object { ($_.ProcessName -like 'DayZ*' -and $_.ProcessName -notlike 'DayZTools*') -or $_.ProcessName -like 'CrashReporter*' })
 if ($foreign.Count) {
     $desc = ($foreign | ForEach-Object { "{0}:{1}" -f $_.ProcessName, $_.Id }) -join ', '
     L ("caja ocupada, no se arranca nada: {0}" -f $desc)
