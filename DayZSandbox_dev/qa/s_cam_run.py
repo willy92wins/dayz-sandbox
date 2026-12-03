@@ -931,45 +931,6 @@ class _InputDriver:
             inp_vk.union.ki.dwExtraInfo = 0
             ctypes.windll.user32.SendInput(1, ctypes.byref(inp_vk), ctypes.sizeof(_INPUT))
 
-    def _send_win32_mouse_move(self, dx_px: float) -> None:
-        if not hasattr(ctypes, "windll"):
-            return
-
-        class _MOUSEINPUT(ctypes.Structure):
-            _fields_ = [
-                ("dx", wintypes.LONG),
-                ("dy", wintypes.LONG),
-                ("mouseData", wintypes.DWORD),
-                ("dwFlags", wintypes.DWORD),
-                ("time", wintypes.DWORD),
-                ("dwExtraInfo", ctypes.c_size_t),
-            ]
-
-        class _KEYBDINPUT(ctypes.Structure):
-            _fields_ = [
-                ("wVk", wintypes.WORD),
-                ("wScan", wintypes.WORD),
-                ("dwFlags", wintypes.DWORD),
-                ("time", wintypes.DWORD),
-                ("dwExtraInfo", ctypes.c_size_t),
-            ]
-
-        class _INPUTUNION(ctypes.Union):
-            _fields_ = [("mi", _MOUSEINPUT), ("ki", _KEYBDINPUT)]
-
-        class _INPUT(ctypes.Structure):
-            _fields_ = [("type", wintypes.DWORD), ("union", _INPUTUNION)]
-
-        inp = _INPUT()
-        inp.type = 0  # INPUT_MOUSE
-        inp.union.mi.dx = int(round(dx_px))
-        inp.union.mi.dy = 0
-        inp.union.mi.mouseData = 0
-        inp.union.mi.dwFlags = 0x0001  # MOUSEEVENTF_MOVE
-        inp.union.mi.time = 0
-        inp.union.mi.dwExtraInfo = 0
-        ctypes.windll.user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_INPUT))
-
     def key_tap(self, keys: list[str]) -> tuple[int, float]:
         seq = self._next_seq()
         issued = self.ctx.now_h_ms()
@@ -1015,26 +976,6 @@ class _InputDriver:
             for k in reversed(keys):
                 self._send_win32_key(k, True)
         return seq, issued
-
-    def mouse_move(self, dx_px: float) -> tuple[int, float]:
-        seq = self._next_seq()
-        issued = self.ctx.now_h_ms()
-        if self.build == "offline":
-            self._append_offline(
-                {
-                    "duration_ms": 0.0,
-                    "dx_px": float(dx_px),
-                    "issued_h_ms": issued,
-                    "keys": [],
-                    "kind": "mouse_move",
-                    "seq_n": seq,
-                }
-            )
-        else:
-            self._ensure_focus()
-            self._send_win32_mouse_move(dx_px)
-        return seq, issued
-
 
 def _client_inst(ctx: f03_common.PartContext) -> str:
     return str(ctx.bridge.registered("client") or "")
@@ -2516,7 +2457,6 @@ def _run_scam_s4(
 
 def _run_scam_s5(
     ctx: f03_common.PartContext,
-    drv: _InputDriver,
     paths_fx: dict,
     anchor_y: float,
 ) -> None:
@@ -2587,52 +2527,8 @@ def _run_scam_s5(
         }
     )
 
-    # Ventana quieta post-handoff (> 100 ms).
-    time.sleep(0.12)
-
-    # Rafaga A: 5 pulsos +40 px cada 40 ms.
-    for i in range(5):
-        seq, issued_h = drv.mouse_move(40.0)
-        ctx.record_scenario(
-            {
-                "burst": "A",
-                "dx_px": 40.0,
-                "ev": "pulse",
-                "h_ms": issued_h,
-                "issued_h_ms": issued_h,
-                "kind": "mouse_move",
-                "phase": phase,
-                "seq_n": seq,
-                "step": f"a{i}",
-            }
-        )
-        if i < 4:
-            time.sleep(0.04)
-
-    # Separacion limpia antes de la rafaga inversa B.
-    time.sleep(0.10)
-
-    # Rafaga B: 5 pulsos -40 px cada 40 ms.
-    for i in range(5):
-        seq, issued_h = drv.mouse_move(-40.0)
-        ctx.record_scenario(
-            {
-                "burst": "B",
-                "dx_px": -40.0,
-                "ev": "pulse",
-                "h_ms": issued_h,
-                "issued_h_ms": issued_h,
-                "kind": "mouse_move",
-                "phase": phase,
-                "seq_n": seq,
-                "step": f"b{i}",
-            }
-        )
-        if i < 4:
-            time.sleep(0.04)
-
     _wait_job_terminal(ctx, sample_job_id, timeout_s=15.0)
-    _dump_job_jsonl(ctx, sample_job_id, s_cam_eval.SAMPLE_COLS_18, "control_recovery.jsonl")
+    _dump_job_jsonl(ctx, sample_job_id, s_cam_eval.SAMPLE_COLS_19, "control_recovery.jsonl")
     f03_common.issue_one(
         ctx,
         "client",
@@ -2686,7 +2582,7 @@ def _run_standard_part(ctx: f03_common.PartContext, part_name: str) -> None:
     if "S4" in fases:
         _run_scam_s4(ctx, paths_fx, rois, anchor_y, mutant)
     if "S5" in fases:
-        _run_scam_s5(ctx, drv, paths_fx, anchor_y)
+        _run_scam_s5(ctx, paths_fx, anchor_y)
 
 
 def _planned_parts(part_arg: str) -> list[str]:
