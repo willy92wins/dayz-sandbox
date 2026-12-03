@@ -58,14 +58,14 @@ ACTOR_EMOTE_POLL_S = 0.10
 # El clap dura ~3 s: no se sondea el job antes de EMOTE_FIRST_POLL_S (libera el slot del peer) y despues cada 0,15 s.
 EMOTE_FIRST_POLL_S = 2.0
 # Cadena por TIEMPO (partida real f3924d8, 2026-12-03, sin carga): el clap acaba SOLO a los
-# EMOTE_NATURAL_S de arrancar en el motor (terminal cb_normal). Medido en 83 gestos con el reloj del
-# servidor: el trabajo termina como mucho 3,248 s despues de RECIBIR la orden. El siguiente gesto se
+# EMOTE_NATURAL_S de arrancar en el motor (terminal cb_normal). Medido en 85 gestos con el reloj del
+# servidor: el trabajo queda suelto como mucho 3,29 s despues de RECIBIR la orden. El siguiente gesto se
 # pide UNA vez, a los EMOTE_NATURAL_S + EMOTE_TIMED_MARGIN_S de la RESPUESTA del anterior (siempre
 # posterior a la recepcion), asi que la sonda nunca contesta busy: el oraculo sellado da PRF-02 por
 # fallido con un solo act_* rechazado. El trabajo viejo se lee entero, se archiva (emote_cycle) y se
 # libera una sola vez despues, sin prisa (_archive).
 EMOTE_NATURAL_S = 3.0
-EMOTE_TIMED_MARGIN_S = 0.22
+EMOTE_TIMED_MARGIN_S = 0.38
 # Guarda BLANDA frente al siguiente checkpoint, solo de los arranques por tiempo: el
 # limite PRF-03 del sondeo se protege con la guarda dura de _fits (MAINT_OP_GUARD_S,
 # derivada de la op mas lenta medida, 0,507 s), pero frente al checkpoint una op de
@@ -75,7 +75,7 @@ EMOTE_TIMED_MARGIN_S = 0.22
 EMOTE_TIMED_OP_GUARD_S = 0.28
 # Entre paginas de snapshot las oportunidades de mantenimiento distan pagina+sondeo (~0,7 s): si a un
 # vencimiento le falta menos que esto, se ESPERA a que llegue en vez de dejarlo para el siguiente pase.
-EMOTE_TIMED_EARLY_S = 0.25
+EMOTE_TIMED_EARLY_S = 0.5
 # Reinicio del gesto en la via clasica (terminal visto por sondeo): no antes de
 # EMOTE_RESTART_DELAY_S tras ver el terminal (el reinicio inmediato dejo 6 s con el gesto
 # activo sin callback 1101, partida real 04:19) y escalonado entre actores de gesto para que no venzan a la vez.
