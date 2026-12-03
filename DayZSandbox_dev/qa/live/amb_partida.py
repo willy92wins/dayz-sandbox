@@ -504,25 +504,38 @@ def _make_real_peer_class():
             time.sleep(max(0.0, float(ms) / 1000.0))
 
         def wait_in_world(self, timeout_s: float = 180.0) -> dict:
+            # No vale bridge.client_in_world(): pide una escena reconciliada, que esta partida no usa, y el 2026-12-03 no se
+            # cumplio en 180 s con los dos peers conectados. Basta con que los dos hayan hecho hello y sigan vivos.
             started = time.monotonic()
             deadline = started + float(timeout_s)
+
+            def peers():
+                with self.bridge.lock:
+                    out = {role: {k: (p or {}).get(k) for k in ("lost", "epoch", "conn")}
+                           for role, p in ((r, self.bridge.peers.get(r)) for r in ("server", "client"))}
+                    out["reconciled"] = bool(self.bridge.reconciled)
+                    return out
+
+            alive_since = None
             while time.monotonic() < deadline:
-                try:
-                    if self.bridge is not None and self.bridge.client_in_world():
+                state = peers()
+                if all(state[r]["conn"] is not None and not state[r]["lost"] for r in ("server", "client")):
+                    alive_since = alive_since or time.monotonic()
+                    if time.monotonic() - alive_since >= 10.0:
                         break
-                except Exception:
-                    pass
+                else:
+                    alive_since = None
                 time.sleep(0.25)
             else:
                 return {"ready": False, "reason": "sin_cliente_en_mundo",
                         "waited_ms": (time.monotonic() - started) * 1000.0,
-                        "source": "bridge_client_in_world"}
+                        "source": "bridge_peers", "peers": peers()}
             # Asentamiento tras el hello: carga de mundo y spawn, sin
             # sonda que lo confirme (declarado en el manifiesto).
             time.sleep(20.0)
             return {"ready": True, "reason": None,
                     "waited_ms": (time.monotonic() - started) * 1000.0,
-                    "source": "bridge_client_in_world+20s"}
+                    "source": "bridge_peers+30s", "peers": peers()}
 
         def set_doc(self, doc: dict) -> None:
             # Mismo camino que app/tests/test_f2_live.py:184-188 (Env.set_doc).
