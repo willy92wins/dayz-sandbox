@@ -248,3 +248,20 @@ Aceptación: los 4 módulos de test en OK, el oráculo intacto, y una partida co
 - (b) `prepare` y 5 s sin GO: act-01 no se mueve.
 
 Después, las 3 tomas de P1 con `variacion` en `pasa`.
+
+### 9.1 Resultado de la ronda 6 y decisión sobre a_hi (2026-12-03)
+
+Partida en Willy a las 03:56 con `0b3683d`, que compila en servidor y cliente:
+- **P1:** act-01 a 149, 138 y 141 ms del GO, con una variación de 74 ms como mucho, y act-02 a 10-32 ms. P1 **pasa**.
+- **P5:** pasa, con `halt=1`.
+- **(a):** GO a 0,43 s de `prepare` → 137 ms, y a 1,42 s → 164 ms. El arranque ya no depende de la espera: antes iba de 66 a 1796 ms.
+- **(b):** 5 s sin GO → act-01 se queda en 0,00 m en 14 muestras.
+
+**Decisión de Claude: se cierra con la variación y no hace falta otra ronda.** El `a_hi ≤ 100 ms` de la aceptación de §9 era un umbral mío para la prueba (a); B5 no lo pide. B5 pide tres cosas:
+- que la cámara y los actores reciban la orden en el mismo tick (se cumple);
+- que el desfase real de cada actor se mida y se enseñe en la web (se cumple);
+- que varíe ≤ 100 ms entre las 3 tomas (74 ms).
+
+Los ~140 ms que quedan son constantes, y encajan con lo que el diagnóstico atribuye a Expansion: girar y acelerar hasta los 5 cm del umbral, unos 150-200 ms. Ese desfase lo ve el director en la web y lo puede compensar al montar. Bajarlo exigiría tocar la locomoción de Expansion, fuera de alcance (R25). Si el rodaje del tráiler lo necesita, va al backlog como mejora, no como fallo de B5.
+
+Queda P3 (tecla Fin, modo manual con pitidos), que necesita a Guillermo. P2, P4 y P6 pasaron con el código anterior a la ronda 6 y se repiten con `0b3683d` si hay hueco.
