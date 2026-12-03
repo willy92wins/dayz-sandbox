@@ -28,7 +28,7 @@ CP_COUNT = 13
 POLL_EVERY_MS = 1000.0
 # N12: warmup 30000 + duration 60000 + 30000 margen + 15000 harness = 135000.
 WINDOW_DEADLINE_MS = 135000.0
-SNAP_MIN_GAP_S = 3.6
+SNAP_MIN_GAP_S = 4.05
 FINAL_CP_LEAD_S = 1.2
 SNAP_PAGE_SIZE = 15
 
@@ -66,13 +66,13 @@ EMOTE_FIRST_POLL_S = 2.0
 # libera una sola vez despues, sin prisa (_archive).
 EMOTE_NATURAL_S = 3.0
 EMOTE_TIMED_MARGIN_S = 0.38
-# Guarda BLANDA frente al siguiente checkpoint, solo de los arranques por tiempo: el
-# limite PRF-03 del sondeo se protege con la guarda dura de _fits (MAINT_OP_GUARD_S,
-# derivada de la op mas lenta medida, 0,507 s), pero frente al checkpoint una op de
-# gesto (0,1-0,25 s segun los limites del encargo) solo puede retrasar la primera
-# pagina en su propia latencia, que la cadencia de checkpoints de 4-6 s absorbe; en
-# cambio, diferir el arranque a la siguiente pagina (0,5 s) rompia el hueco de 0,9 s.
-EMOTE_TIMED_OP_GUARD_S = 0.28
+# Guarda frente al siguiente checkpoint, solo de los arranques por tiempo: basta con que venzan antes de el.
+# El arranque retrasa la primera pagina en su propia latencia (0,2 s), que la cadencia de 4-6 s absorbe; dejarlo
+# para despues de la pagina costaba 1,1 s de hueco (partida real 263f0ae).
+EMOTE_TIMED_OP_GUARD_S = 0.0
+# Las ops sin prisa (leer, archivar y liberar trabajos viejos; 0,2 s cada una) no empiezan si un gesto vence antes
+# de que acaben: en la partida real 263f0ae un job_free emitido 77 ms antes del vencimiento dejo 1,16 s de hueco.
+EMOTE_QUIET_OP_S = 0.22
 # Entre paginas de snapshot las oportunidades de mantenimiento distan pagina+sondeo (~0,7 s): si a un
 # vencimiento le falta menos que esto, se ESPERA a que llegue en vez de dejarlo para el siguiente pase.
 EMOTE_TIMED_EARLY_S = 0.5
@@ -749,6 +749,15 @@ class _ActorDriver:
         self._release_pending_free(st)
         return "started"
 
+    def _quiet_deadline(self, allow_new, deadline):
+        """Deadline de las ops sin prisa: ceden el turno al siguiente gesto por tiempo."""
+        dues = [st["due_at"] for st in self.emotes
+                if allow_new and st.get("job") and st.get("started_at") and not st.get("timed_fallback")]
+        if not dues:
+            return deadline
+        cede = min(dues) - EMOTE_QUIET_OP_S + MAINT_OP_GUARD_S
+        return cede if deadline is None else min(deadline, cede)
+
     def _timed_phase(self, allow_new, deadline, cp_deadline=None):
         """Fase A de maintain: arranques por tiempo vencidos, por due_at.
 
@@ -872,6 +881,7 @@ class _ActorDriver:
         # via clasica; el orden es por due_at. Un actor en modo por tiempo no se
         # sondea en este pase (libera el hueco del peer para el arranque siguiente).
         timed_ids, stop_pass = self._timed_phase(allow_new, deadline)
+        deadline = self._quiet_deadline(allow_new, deadline)
         # Fase B (sin prisa): archivar los trabajos ya sustituidos en la fase A o en
         # pases anteriores. Va tras los arranques por tiempo, nunca delante.
         if not stop_pass:
@@ -1205,6 +1215,10 @@ def _run_window(ctx, fixture, step_id, *, fault=None, expected_sig=None,
             if _maintain_ok():
                 driver.maintain(allow_new=_allow_new(),
                                 deadline=_maintenance_deadline(snap_pages_remaining))
+                # El mantenimiento pudo acercar un vencimiento: se atiende antes de la pagina siguiente.
+                driver.maintain_timed(allow_new=_allow_new(),
+                                      deadline=_timed_deadline(snap_pages_remaining),
+                                      cp_deadline=None)
 
         def _poll_and_maintain(snap_pages_remaining=0):
             _poll_if_due(force=not _maintain_ok())
@@ -1225,6 +1239,10 @@ def _run_window(ctx, fixture, step_id, *, fault=None, expected_sig=None,
                 driver.maintain(allow_new=_allow_new(),
                                 deadline=_maintenance_deadline(
                                     1 if snap_pages_remaining > 0 else 0))
+                driver.maintain_timed(allow_new=_allow_new(),
+                                      deadline=_timed_deadline(
+                                          1 if snap_pages_remaining > 0 else 0),
+                                      cp_deadline=None)
 
         try:
             while True:
@@ -1295,6 +1313,7 @@ def _run_window(ctx, fixture, step_id, *, fault=None, expected_sig=None,
                     driver.maintain_timed(allow_new=_allow_new(),
                                           deadline=_timed_deadline(0),
                                           cp_deadline=_next_cp())
+                    now = time.monotonic()  # el arranque por tiempo pudo esperar: el espaciado cuenta desde la pagina
                     last_snap_start = now
                     _snap_all(ctx, step_id, poll_cb=_snap_cb)
                     if fatal:

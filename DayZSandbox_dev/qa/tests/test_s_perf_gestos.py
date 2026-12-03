@@ -286,6 +286,24 @@ class GestureGapTests(unittest.TestCase):
         self._check("inc2", 2)
 
 
+class RealLatencyTests(unittest.TestCase):
+    """Con las latencias de la partida real 263f0ae un hueco de 1 s deja dos filas seguidas sin clap (PRF-02)."""
+
+    def test_gap_and_cadence_with_real_latencies(self):
+        for page_s in (0.2, 0.35):
+            for op_s in (0.1, 0.17, 0.2, 0.22):
+                for step_id in ("inc1", "inc2"):
+                    with self.subTest(page_s=page_s, op_s=op_s, step_id=step_id),                             mock.patch.multiple(sys.modules[__name__], SNAP_PAGE_S=page_s, OP_S=op_s):
+                        bridge, _ctx, result = _run(step_id)
+                        self.assertFalse(result.get("fatal"))
+                        self.assertLessEqual(max(_gaps_in_window(bridge)), 0.85)
+                        self.assertEqual([op for op in bridge.ops if op["verb"] == "act_emote_run"
+                                          and op["status"] != "done"], [])
+                        snaps = [op["issued"] for op in bridge.ops if op["verb"] == "perf_snap"][::5]
+                        self.assertEqual(len(snaps), r.CP_COUNT)
+                        self.assertGreaterEqual(min(b - a for a, b in zip(snaps, snaps[1:])), 4.0)
+
+
 class FakePeerClapTimingTests(unittest.TestCase):
     def test_fake_clap_finishes_alone_at_3s_with_cancel_retry(self):
         import fake_ext_actor as fa
