@@ -28,4 +28,19 @@ Si Fin ya hace algo en tu perfil de controles de DayZ, dilo antes del paso 3: en
 
 ## Resultado
 
-Pendiente.
+Jugado en Willy la noche del 2026-12-03, sin nadie delante, con DayZDiag 1.30.164.423 y las siete tomas de `qa/live/f52_partida.py`. Cuatro partidas; los números son de la última (03:36), juzgada por `qa/f52_eval.py`, que se congeló antes de escribir el runner.
+
+| Criterio | Resultado | Medido |
+|---|---|---|
+| P1 | **Falla** | `act-01` (camino ONCE) varía 256-325 ms entre las tres tomas; en las partidas anteriores, 698-933 ms y 1674-1777 ms. La cámara y el gesto de `act-02` (0-56 ms) sí cumplen. El evaluador lo atribuye a Expansion, no a la entrega. Diagnóstico en `plans/f52-p1-diag/` |
+| P2 | Pasa | Stop a los 3,0 s: `parada:web`; control, HUD y vista de vuelta en 159-394 ms (incertidumbre de reloj, 65 ms ya sumada); actores quietos; el segundo stop no cambia nada |
+| P3 | **Pendiente de tecla física** | Ver abajo |
+| P4 | Pasa | Backend cortado: `parada:hombre_muerto` a los 3,0 s, cámara suelta a los 1,6-1,9 s de parar el backend y permiso de daño restaurado |
+| P5 | Pasa | `q4_ok` en las tres tomas y `s_eAI_FTO` en 2 antes y después |
+| P6 | Pasa | Final natural: control, HUD y vista de vuelta en menos de 331 ms |
+
+**P3.** Salieron dos cosas:
+- Las teclas del mod no se cargaban. El RPT del cliente decía `Cannot read preset "ModdedPreset_000" … parser error`: los botones iban dentro de `<actions>` y tienen que ir en un `<preset>` hermano de `<inputs>`. Además `kBack` y `kSubtract` no existen; son `kBackspace` y `kSubstract`. Con el arreglo ya cargan. Afecta también a la cámara libre (FC1-FC5).
+- Una tecla inyectada con `SendInput` llega a `KeyState`, pero no dispara ninguna acción de teclado de DayZ, ni la de vanilla del chat. Por eso P3 no se puede probar sin una persona. `run_f52_partida.ps1 -Tomas T5 -TeclaManual` avisa con pitidos y toma el instante de la pulsación de la sonda del cliente.
+
+**Sin medir:** retail, otros mods cargados y un vídeo de P1.

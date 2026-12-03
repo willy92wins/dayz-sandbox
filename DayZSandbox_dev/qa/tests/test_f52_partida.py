@@ -16,6 +16,7 @@ import json
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 QA_DIR = Path(__file__).resolve().parents[1]
@@ -505,6 +506,40 @@ class TestRonda3(unittest.TestCase):
                 times = [float(s["t_ms"]) for s in samples]
                 self.assertGreaterEqual(times[0], go_t, name)
                 self.assertGreaterEqual(times[-1], go_t + 2900.0, name)
+
+
+class TestTeclaManual(unittest.TestCase):
+    LINE = ("03:38:48.269 SCRIPT       : [DSBX_F52_KEY] tick_ms=144352 raw_end=1 raw_ret=0 "
+            "stop=1 stop_nofocus=1 chat=0 game_focus=1")
+
+    def test_linea_real_de_la_sonda(self):
+        ev = f52.parse_key_line(self.LINE)
+        self.assertEqual((ev["tick_ms"], ev["raw_end"], ev["raw_ret"], ev["game_focus"]), (144352, 1, 0, 1))
+        self.assertIsNone(f52.parse_key_line("[DSBX_F52] kind=state tick_ms=1"))
+
+    def _peer(self, arrivals):
+        peer = _real_peer_stub()
+        peer._client_offset_ms = lambda: 1000.0
+        calls = iter(arrivals)
+
+        def poll():
+            for line in next(calls, []):
+                peer._key_events().append(f52.parse_key_line(line))
+        peer._poll_probe = poll
+        return peer
+
+    def test_el_instante_es_el_de_la_tecla_y_no_el_del_aviso(self):
+        vieja = self.LINE.replace("144352", "100")
+        peer = self._peer([[vieja], [], [self.LINE]])
+        with mock.patch.object(f52, "beep"), mock.patch.object(f52.time, "sleep"):
+            kp = peer._wait_human_key("end", timeout_s=2.0)
+        self.assertEqual((kp["t_press_ms"], kp["key"], kp["method"]), (145352.0, "kEnd", "tecla_fisica"))
+
+    def test_sin_tecla_o_con_otra_tecla_no_hay_pulsacion(self):
+        otra = self.LINE.replace("raw_end=1 raw_ret=0", "raw_end=0 raw_ret=1")
+        peer = self._peer([[], [otra]])
+        with mock.patch.object(f52, "beep"):
+            self.assertIsNone(peer._wait_human_key("end", timeout_s=0.2))
 
 
 if __name__ == "__main__":

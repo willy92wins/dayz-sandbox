@@ -330,6 +330,24 @@ def window_is_foreground(hwnd) -> bool:
     return int(ctypes.windll.user32.GetForegroundWindow() or 0) == int(hwnd)
 
 
+KEY_FIELDS = {"chat": ("raw_ret", "Intro"), "end": ("raw_end", "kEnd")}
+_KEY_LINE_RE = re.compile(r"\[DSBX_F52_KEY\]((?: \w+=-?\d+)+)")
+
+
+def parse_key_line(line: str):
+    """Campos enteros de una linea [DSBX_F52_KEY] de la sonda, o None."""
+    m = _KEY_LINE_RE.search(line)
+    if m is None:
+        return None
+    return {k: int(v) for k, v in (part.split("=") for part in m.group(1).split())}
+
+
+def beep() -> None:
+    import winsound
+    winsound.Beep(1200, 120)
+    time.sleep(0.08)
+
+
 def bring_to_front(hwnd, timeout_s: float = 3.0) -> bool:
     """Trae al frente la ventana del cliente propio; True si queda delante."""
     user32 = ctypes.windll.user32
@@ -1115,6 +1133,10 @@ class RealPeer(Peer):
 
     name = "real"
     is_real = True
+    # DayZ no dispara acciones UAInput con teclas inyectadas (SendInput llega a
+    # KeyState, no a UADsbxTakeStop ni a la vanilla UAChat; medido el
+    # 2026-12-03). Con --tecla-manual las pulsa una persona.
+    manual_keys = False
 
     def __init__(self, *, work_dir: Path, server_profile: str,
                  client_profile: str, doc: dict):
@@ -1260,6 +1282,9 @@ class RealPeer(Peer):
                 continue
             arrival = float(self.now_ms())
             for line in data.decode("utf-8", errors="replace").splitlines():
+                key_ev = parse_key_line(line)
+                if key_ev is not None:
+                    self._key_events().append(key_ev)
                 if "[DSBX_F52]" not in line:
                     continue
                 ev = parse_f52_probe_line(line)
@@ -1543,10 +1568,48 @@ class RealPeer(Peer):
         return None
 
     # -- teclado real y fotos ---------------------------------------------------
+    def _key_events(self) -> list:
+        events = getattr(self, "_key_log", None)
+        if events is None:
+            events = self._key_log = []
+        return events
+
+    def _wait_human_key(self, action: str, timeout_s: float = 20.0):
+        """Avisa con pitidos (1 = Intro, 2 = Fin, 3 = Esc) y espera a que la
+        sonda del cliente vea la tecla fisica. El instante es el tick del
+        cliente en el que aparece pulsada, no el del aviso."""
+        field, key = KEY_FIELDS[action]
+        self._poll_probe()
+        with self._lock():
+            seen = len(self._key_events())
+        for _ in range({"chat": 1, "end": 2, "esc": 3}[action]):
+            beep()
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            self._poll_probe()
+            with self._lock():
+                new = self._key_events()[seen:]
+            hit = next((ev for ev in new if ev.get(field) == 1), None)
+            off = self._client_offset_ms()
+            if hit is not None and off is not None:
+                return {"t_press_ms": float(hit["tick_ms"]) + float(off), "key": key,
+                        "method": "tecla_fisica", "target_window": "DayZ",
+                        "window_focused": hit.get("game_focus") == 1}
+            time.sleep(0.02)
+        return None
+
     def press_key(self, action: str):
         hwnd = find_window_for_pid(int(self.client_pid or 0))
         if not hwnd or not bring_to_front(hwnd):
             return None
+        if self.manual_keys:
+            if action == "esc":
+                beep()
+                beep()
+                beep()
+                time.sleep(3.0)
+                return None
+            return self._wait_human_key(action)
         if action == "chat":
             scan, vk, ext, key = CHAT_SCAN, VK_RETURN, False, "Intro"
         elif action == "esc":
@@ -1932,7 +1995,9 @@ class Runner:
         rolling = self._wait_first_active(float(go["t_req_ms"]))
         if rolling is not None:
             self._photo("T5_antes")
-            self._wait_until(rolling + 3000.0)
+            # A mano se avisa antes: la pulsacion tiene que caer en [2,5, 3,5] s.
+            lead = 2500.0 if getattr(self.peer, "manual_keys", False) else 3000.0
+            self._wait_until(rolling + lead)
             kp = self.peer.press_key("end")
             if kp is not None:
                 obj["key_press"] = kp
@@ -2207,6 +2272,7 @@ def run_real(args) -> dict:
                               / "dayzOffline.chernarusplus" / "init.c")
         _ctl("start")
         peer.client_pid = int(state["client"]["pid"] or 0)
+        peer.manual_keys = bool(getattr(args, "tecla_manual", False))
         manifest["scene"] = scene_manifest(peer.last_scene_rev or 1)
         return Runner(out_dir, peer,
                       takes=_parse_tomas(args.tomas)).run(manifest)
@@ -2243,6 +2309,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dayz-version", default="")
     p.add_argument("--git-head", default="")
     p.add_argument("--git-dirty", action="store_true")
+    p.add_argument("--tecla-manual", action="store_true",
+                   help="Intro, Fin y Esc las pulsa una persona al oir 1, 2 o 3 pitidos")
     return p
 
 
