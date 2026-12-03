@@ -113,3 +113,5 @@ Servidor DayZDiag con el mod, Chernarus. Tres documentos: día despejado sin nie
 ## Resultado
 
 2026-12-02: implementado por Grok (lanes A 1f34594 y B 388f0a5, 0,9 + 3,1 USD). Arreglos del oráculo de Claude: el botón pasa a «Llevar el ambiente al juego» (los guiones S y C esperan un solo «Aplicar…»), E9 TTL con el servidor vivo (con el servidor mudo gana la pérdida, `conexion_perdida`), y E6 cubre niebla y lluvia en el borde. Puerta en la nube verde (800 unitarias, build, P, S, C, AC, CM, TM, AM). Mutantes `plans/trailer-tools-mutants.py` T1-T10 10/10. Falta la tanda en partida (`2026-12-02-tanda-willy-trailer.md`, bloque 1).
+
+2026-12-03: **pasan los 8 criterios en partida**; los números, en el §Resultado de la tanda.

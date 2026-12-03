@@ -124,3 +124,5 @@ Gate: el offline entero de `reference-cloud-gate-m1`, en la nube.
 ## 8. Resultado
 
 2026-12-02: implementado por Grok (lanes A 1f34594 y B 388f0a5), D6 en H0 hasta S-burbuja. Arreglo del oráculo de Claude: M24 busca `inputs` dentro de `CfgMods`. Puerta en la nube verde; mutantes T11-T16 6/6 en `plans/trailer-tools-mutants.py`. Dudas de la lane A en `trailer-tools-dudas-a.md` (ratón 0,15°/px, aviso con TextWidget sin .layout, kAdd y kSubtract). Falta la tanda en partida (`2026-12-02-tanda-willy-trailer.md`, bloques 2-4).
+
+2026-12-03: **FC1-FC5 y `neg_busy` pasan en partida**; los números, en el §Resultado de la tanda.

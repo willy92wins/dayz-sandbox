@@ -55,4 +55,22 @@ Veredicto por bloque en este fichero, §Resultado. Si un bloque falla, se parte 
 ## Resultado
 
 - Bloque 2 (S-burbuja), 2026-12-03: válido, gana H2 (rangos de red a 6000 en `serverDZ.cfg`, todo visible hasta 5 km en < 0,1 s; H1 no mueve la burbuja). D6 de F4 parte 2 sin código, así que no hay ronda extra antes del bloque 3. Pendiente: medir CPU y FPS del servidor con esos rangos (en el bloque 3 o en el ensayo de los aéreos).
-- Bloques 0, 1, 3 y 4: pendientes.
+- **Bloque 1 (ambiente), 2026-12-03 20:04, Willy, DayZDiag: pasan los 8 criterios en la misma partida** (`qa/live/amb_partida.py` en 22fa65a, árbol limpio, juzgada por `qa/amb_eval.py`, congelado antes del runner).
+  - Los tres ambientes (día despejado, nieve a las 07:30 y lluvia a las 23:58) se leen igual que lo pedido a los 0, 60 y 300 s: fecha, nubes, niebla, lluvia, nieve y viento. El reloj avanza a ×1 y cruza la medianoche bien.
+  - `/api/env` da la misma respuesta en las diez lecturas. Los dos negativos no cambian nada: sin nieve en el documento se conserva la que había, y `bad_args` deja el ambiente como estaba.
+  - Las capturas las mira una persona: el evaluador no juzga lo que se ve.
+  - Sin medir: retail y el mapa de invierno de NexoBases, que fija el clima por script.
+- **Bloque 4 (cámara libre), 2026-12-03 20:22, Willy, DayZDiag: pasan FC1-FC5 y `neg_busy` en la misma partida, sin nadie delante** (`qa/live/fc_partida.py` en a8ec475, árbol limpio, juzgada por `qa/fc_eval.py`, congelado antes del runner).
+
+  | Criterio | Medido |
+  |---|---|
+  | FC1 | Marca a 81 m del inicio, 257 m más de vuelo y `play`: la cámara vuelve a la marca al milímetro (el cable redondea a 1 mm) |
+  | FC2 | 24,8 s moviéndose en las seis direcciones, unos 20,6 m en cada una; el cuerpo no se mueve (0,0 m) |
+  | FC3 | Mirando 40° hacia abajo y avanzando 15,5 m, la altura no cambia (0,0 m) |
+  | FC4 | Diez más rápido: ×64,07 (320,4 m/s; se esperan 320). Diez más lento: ×0,126 (0,630 m/s; se esperan 0,625) |
+  | FC5 | HUD oculto salvo el aviso de marca; «Salir» devuelve control, HUD y vista en 103 ms |
+  | `neg_busy` | `free` con un camino sonando da `busy` sin efecto |
+
+  - Las teclas las pulsa la sonda con `SyncedOverride` (`#ifdef INPUT_OVERRIDE`), y solo llegan con la ventana delante de verdad en Windows: `HasGameFocus()` vale 1 hasta en la carga. Sin medir: la tecla y la rueda físicas, retail y el mutante sin `INPUT_EXCLUDE_ALL`.
+  - La respuesta de `camera.play` trae la pose de un instante antes de mover la cámara; la pose buena es la del `camera.read` siguiente.
+- Bloque 0: hecho; el mod compila y carga en servidor y cliente en estas partidas. Bloque 3: F4 §7 pasó el 2026-12-02 (679118f); S-cam se cierra en la #47.
