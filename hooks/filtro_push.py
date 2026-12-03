@@ -64,6 +64,8 @@ def git(repo, *a):
 
 
 def main():
+    # La consola de Windows no sabe escribir toda ruta (U+2028): sin esto el filtro para, pero muere sin decir por que.
+    sys.stdout.reconfigure(errors="backslashreplace")
     repo, base, head = sys.argv[1:4]
     total = 0
     fichero = "?"
