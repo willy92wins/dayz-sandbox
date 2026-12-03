@@ -59,7 +59,7 @@ Mismo patrón que `camera_live.py`, con el peer `server`:
 - `POST /api/env/apply {doc_id}`, solo la persona. Errores en este orden: `403 forbidden`, `400 bad_request`, `409 scene_unsupported` (sin bridge), `409 doc_changed` (`/doc_id`), `409 server_not_ready` (sin hello del servidor), `409 env_busy`, `422 invalid` si el ambiente del documento no valida (pointer `/ambiente/<campo>`). Ningún error encola.
 - `POST /api/env/read {}`, las dos credenciales; mismos 409.
 - `GET /api/env`, siempre 200: `{"ok": true, "env": <última lectura válida o null>, "age_ms", "asked": <lo pedido en el último apply o null>, "match": <true, false o null>, "diffs": [<campos fuera de tolerancia>], "last": {"op_id", "verb", "status", "reason"} | null, "in_flight"}`.
-- El juez, tras un `apply` con `done`: `match` es cierto si la fecha y la hora coinciden a ±1 min, `over_m`, `fog_m` y `rain_m` a ±10, `wind_mmps` a ±100, y `snow_m` a ±10 solo si se pidió nieve. `diffs` lista los campos que fallan con su nombre del documento (`hora`, `nubes`, `niebla`, `lluvia`, `viento`, `nieve`). Un `read` posterior recalcula `match` contra el último `asked`.
+- El juez, tras un `apply` con `done`: `match` es cierto si la fecha y la hora coinciden a ±1 min, `over_m`, `fog_m` y `rain_m` a ±10, `wind_mmps` a ±100, y `snow_m` a ±10 solo si se pidió nieve. `diffs` lista los campos que fallan con su nombre del documento (`hora`, `nubes`, `niebla`, `lluvia`, `viento`, `nieve`). Un `read` posterior recalcula `match` contra el último `asked` para nubes, niebla, lluvia, viento y nieve, pero la hora se juzga solo con la lectura que devuelve el propio `apply` y se conserva ese veredicto: el reloj del juego sigue andando (y el acelerador del servidor no llega al backend), así que al minuto y pico cualquier lectura daría `hora` (cambio del 2026-12-03).
 - Una lectura `done` inválida da `400` en el bridge y no cambia nada; hello nuevo del servidor o TTL vencido: `dropped` como en la cámara.
 - Códigos nuevos: `env_busy: 409`, `server_not_ready: 409`.
 
@@ -88,7 +88,7 @@ Mismo patrón que `camera_live.py`, con el peer `server`:
   - **E4** `409 server_not_ready`, `409 doc_changed`, `409 env_busy`, sin encolar.
   - **E5** `422 invalid` con `nieve` 1,5 forzada en el documento del almacén, pointer `/ambiente/nieve`.
   - **E6** `drift` en lluvia: `match false`, `diffs == ["lluvia"]`.
-  - **E7** `drift` de 2 min en la hora: `diffs == ["hora"]`; de 1 min, `match true`.
+  - **E7** `drift` de 2 min en la hora del `apply`: `diffs == ["hora"]`; de 1 min, `match true`. Un `read` posterior con la hora 90 min por delante conserva `match true` y sigue juzgando el resto (lluvia desviada da `["lluvia"]`); un `apply` con la hora mal sigue en `["hora"]` aunque el `read` siguiente cuadre.
   - **E8** `reject`: `last` `rejected/<motivo>`, `env` no cambia.
   - **E9** hello nuevo del servidor: `dropped/conexion_perdida`; TTL: `dropped/sin_resultado`.
   - **E10** lectura `done` inválida: 400 y `GET` igual.

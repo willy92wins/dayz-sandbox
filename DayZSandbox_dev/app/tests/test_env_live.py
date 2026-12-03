@@ -165,9 +165,32 @@ class E6E7Juez(EnvBase):
         status, body = self.apply()
         self.assertIs(self.wait_last(body["op_id"])["match"], True)
         self.fake.env.drift = {"date": 2}
-        status, body = self.post("/api/env/read")
+        status, body = self.apply()
         st = self.wait_last(body["op_id"])
         self.assertIs(st["match"], False)
+        self.assertEqual(st["diffs"], ["hora"])
+
+    def test_e7_la_hora_se_juzga_solo_con_la_lectura_del_apply(self):
+        # el reloj del juego avanza: una lectura posterior no juzga la hora, conserva la del apply
+        status, body = self.apply()
+        self.assertIs(self.wait_last(body["op_id"])["match"], True)
+        self.fake.env.drift = {"date": 90}
+        status, body = self.post("/api/env/read")
+        st = self.wait_last(body["op_id"])
+        self.assertIs(st["match"], True, st)
+        self.assertEqual(st["diffs"], [])
+        # ... pero si juzga el resto
+        self.fake.env.drift = {"date": 90, "rain_m": 50}
+        status, body = self.post("/api/env/read")
+        st = self.wait_last(body["op_id"])
+        self.assertEqual(st["diffs"], ["lluvia"])
+        # una hora mal aplicada sigue mal aunque una lectura posterior cuadre
+        self.fake.env.drift = {"date": 5}
+        status, body = self.apply()
+        self.assertEqual(self.wait_last(body["op_id"])["diffs"], ["hora"])
+        self.fake.env.drift = {}
+        status, body = self.post("/api/env/read")
+        st = self.wait_last(body["op_id"])
         self.assertEqual(st["diffs"], ["hora"])
 
 

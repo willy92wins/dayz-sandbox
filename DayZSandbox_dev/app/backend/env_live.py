@@ -50,11 +50,20 @@ def _date_minutes(date):
     return datetime.datetime(y, mo, d, h, mi)
 
 
-def judge_env(asked, env):
-    """(match, diffs) del juez (brief §5.1). asked None -> (None, [])."""
+def judge_env(asked, env, hour_ok=None):
+    """(match, diffs) del juez (brief §5.1). asked None -> (None, []).
+
+    hour_ok: veredicto de la hora sacado de la lectura del propio apply. El reloj del juego sigue
+    andando (y el servidor puede acelerarlo), asi que las lecturas posteriores no juzgan la hora:
+    conservan ese veredicto. None (aun sin resultado del apply) -> se compara la fecha leida.
+    """
     if asked is None or env is None:
         return None, []
     diffs = []
+    if hour_ok is not None:
+        if not hour_ok:
+            diffs.append("hora")
+        return _judge_rest(asked, env, diffs)
     try:
         delta = abs((_date_minutes(env["date"]) - _date_minutes(asked["e_date"])).total_seconds())
     except (KeyError, TypeError, ValueError):
@@ -62,6 +71,10 @@ def judge_env(asked, env):
     else:
         if delta > 60:
             diffs.append("hora")
+    return _judge_rest(asked, env, diffs)
+
+
+def _judge_rest(asked, env, diffs):
     pairs = (("over_m", "e_over_m", "nubes", 10),
              ("fog_m", "e_fog_m", "niebla", 10),
              ("rain_m", "e_rain_m", "lluvia", 10),
@@ -105,6 +118,7 @@ class EnvLive:
         self._env = None
         self._env_mono = None
         self._asked = None
+        self._hour_ok = None
 
     def _in_flight_order_locked(self):
         if self._in_flight is None:
@@ -123,7 +137,7 @@ class EnvLive:
             env = copy.deepcopy(self._env)
             age_ms = int((self.bridge._now() - self._env_mono) * 1000)
         asked = copy.deepcopy(self._asked) if self._asked is not None else None
-        match, diffs = judge_env(asked, env)
+        match, diffs = judge_env(asked, env, self._hour_ok)
         inflight = self._in_flight_order_locked()
         last = copy.deepcopy(self._last) if self._last is not None else None
         return {
@@ -155,6 +169,9 @@ class EnvLive:
         if status == "done":
             self._env = copy.deepcopy(read.get("env"))
             self._env_mono = self.bridge._now()
+            if order.get("verb") == "env.apply" and self._asked is not None:
+                _m, d = judge_env(self._asked, self._env)
+                self._hour_ok = "hora" not in d
             self._last = {
                 "op_id": order["op_id"], "verb": order["verb"],
                 "status": "done", "reason": None,
@@ -183,6 +200,7 @@ class EnvLive:
         self._in_flight = order["op_id"]
         if asked is not None:
             self._asked = copy.deepcopy(asked)
+            self._hour_ok = None
         return {"ok": True, "op_id": order["op_id"]}
 
     def request_read_locked(self):
