@@ -26,6 +26,7 @@ param(
     [string]$DayZVersion = '',
     [string]$Tomas = '',
     [switch]$TeclaManual,
+    [switch]$P1Diag,
     [int]$Port = 2302
 )
 
@@ -171,6 +172,7 @@ try {
     if ($gitHead) { $orchArgs += @('--git-head', $gitHead) }
     if ($gitDirty) { $orchArgs += '--git-dirty' }
     if ($TeclaManual) { $orchArgs += '--tecla-manual' }
+    if ($P1Diag) { $orchArgs += '--p1-diag' }
     & $Python @orchArgs
     $orchRc = $LASTEXITCODE
     L ("real: runner salio con {0}; evidencia en {1}" -f $orchRc, $out)

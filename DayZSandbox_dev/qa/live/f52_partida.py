@@ -1691,6 +1691,7 @@ class Runner:
         self.run_dir = Path(run_dir)
         self.peer = peer
         self.takes = tuple(takes) if takes else TAKES_ALL
+        self.p1_diag = False
         self.t0_ms = 0.0
         self.t0_wall = _wall_hhmmss_mmm()
 
@@ -2078,6 +2079,40 @@ class Runner:
                                  self.peer.now_ms(), take_id)
         write_jsonl(self.run_dir / "takes" / "T7_probe.jsonl", rows)
 
+    # -- comprobacion de la precarga (brief F5.2 §9) ---------------------------
+    def _p1_diag(self) -> None:
+        """GO a 0,4 y 1,4 s de prepare, y prepare + 5 s sin GO. Deja
+        `p1_diag.json` aparte; no forma parte del veredicto."""
+        out = {"go": [], "sin_go": None}
+        for delay_ms in (400.0, 1400.0):
+            scene = self.peer.scene_apply()
+            prepare, take_id = self.peer.take_prepare()
+            armed = self.peer.wait_state("armada", 30000.0)
+            self._wait_until(float(prepare["t_req_ms"]) + delay_ms)
+            go = self.peer.take_go(take_id or "")
+            self.peer.wait_terminal(60000.0)
+            skew = self._poll_until(self.peer.skew_read, lambda r: r is not None
+                                    and ((r.get("skew") or {}).get("take_id") == take_id), 15000.0)
+            out["go"].append({"pedido_ms": delay_ms, "take_id": take_id, "escena": scene.get("status"),
+                              "armada": bool(armed), "go": go,
+                              "go_tras_prepare_ms": float(go["t_req_ms"]) - float(prepare["t_req_ms"]),
+                              "skew": skew})
+        scene = self.peer.scene_apply()
+        prepare, take_id = self.peer.take_prepare()
+        samples = []
+        while self.peer.now_ms() < float(prepare["t_req_ms"]) + 5000.0:
+            sample = self.peer.actor_sample()
+            if sample is not None:
+                samples.append(sample)
+        stop = self.peer.take_stop(take_id or "")
+        xz = [(row[2] / 1000.0, row[4] / 1000.0) for s in samples
+              for row in (s.get("read") or {}).get("actors") or [] if row[0] == "act-01"]
+        drift = max((math.dist(xz[0], q) for q in xz), default=None) if xz else None
+        out["sin_go"] = {"take_id": take_id, "escena": scene.get("status"), "muestras": len(xz),
+                         "desplazamiento_max_m": drift, "stop": stop, "actor_samples": samples}
+        write_json(self.run_dir / "p1_diag.json", out)
+        self.peer.sample_for_ms(1000.0)
+
     # -- corrida ---------------------------------------------------------------
     def run(self, manifest: dict) -> dict:
         self.run_dir.mkdir(parents=True, exist_ok=True)
@@ -2097,6 +2132,8 @@ class Runner:
             write_json(self.run_dir / "verdict.json", verdict)
             return verdict
 
+        if self.p1_diag:
+            self._p1_diag()
         for name in TAKES_ALL:
             if name not in self.takes:
                 continue
@@ -2274,8 +2311,10 @@ def run_real(args) -> dict:
         peer.client_pid = int(state["client"]["pid"] or 0)
         peer.manual_keys = bool(getattr(args, "tecla_manual", False))
         manifest["scene"] = scene_manifest(peer.last_scene_rev or 1)
-        return Runner(out_dir, peer,
-                      takes=_parse_tomas(args.tomas)).run(manifest)
+        runner = Runner(out_dir, peer,
+                      takes=_parse_tomas(args.tomas))
+        runner.p1_diag = bool(getattr(args, "p1_diag", False))
+        return runner.run(manifest)
     finally:
         peer.close()
         try:
@@ -2309,6 +2348,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dayz-version", default="")
     p.add_argument("--git-head", default="")
     p.add_argument("--git-dirty", action="store_true")
+    p.add_argument("--p1-diag", action="store_true",
+                   help="antes de las tomas, GO a 0,4 y 1,4 s de prepare y 5 s sin GO")
     p.add_argument("--tecla-manual", action="store_true",
                    help="Intro, Fin y Esc las pulsa una persona al oir 1, 2 o 3 pitidos")
     return p
