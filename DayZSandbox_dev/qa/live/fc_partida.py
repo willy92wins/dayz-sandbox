@@ -14,7 +14,7 @@ evidencia es la del contrato congelado `qa/FC_EVIDENCIA.md` y la juzga
 lo que hizo la sonda, que sustituye a la persona.
 
 FC3 sin raton: se reproduce por la API una camara fija que mira a
--40 grados (`cam-fc3` en el documento del runner), se entra en libre
+-40 grados (`cam-08` en el documento del runner), se entra en libre
 desde ella (D4: Free empieza en la pose de camara activa) y se mantiene
 W. FC4 rapido mantiene W 0,7 s a 320 m/s (~224 m desde la aparicion,
 dentro del mapa); FC1 usa 4 pulsaciones de "mas rapido" (80 m/s) para
@@ -98,8 +98,8 @@ ACT_SLOWER = "UADsbxFcSlower"
 ACT_MARK = "UADsbxFcMark"
 ACT_EXIT = "UADsbxFcExit"
 
-FC3_CAM_ID = "cam-fc3"
-FC1_CAM_ID = "cam-fc1"
+FC3_CAM_ID = "cam-08"
+FC1_CAM_ID = "cam-09"
 # Camara fija de FC3: sobre la aparicion, mirando a -40 grados.
 FC3_KEY = {"t": 0, "x": 6130.0, "y": 12.0, "z": 7660.0, "yaw": 0,
            "pitch": -40, "fov": 70, "focus": 10}
@@ -145,8 +145,8 @@ def load_base_doc() -> dict:
 
 
 def load_fc_doc() -> dict:
-    """Documento del runner: la fixture mas cam-fc3 (fija, -40 grados)
-    y cam-fc1 (una clave que el runner reescribe con la marca por D7)."""
+    """Documento del runner: la fixture mas cam-08 (fija, -40 grados)
+    y cam-09 (una clave que el runner reescribe con la marca por D7)."""
     doc = load_base_doc()
     cams = doc.setdefault("cameras", [])
     ids = {c.get("id") for c in cams if isinstance(c, dict)}
@@ -960,7 +960,7 @@ class RealPeer(Peer):
             "ops": [{"name": "camera.set", "target": FC1_CAM_ID,
                      "args": {"keys": [key]}}]})
         if status != 200 or not (isinstance(obj, dict) and obj.get("ok")):
-            raise RuntimeError("camera.set de cam-fc1 fallo: %s %s" % (status, obj))
+            raise RuntimeError("camera.set de cam-09 fallo: %s %s" % (status, obj))
         if isinstance(obj, dict) and isinstance(obj.get("rev"), int):
             self._scene_rev = int(obj["rev"])
         else:
@@ -1264,7 +1264,7 @@ class Runner:
             pass
         peer.sample_for_ms(300)
         return {"paso": {
-            "instruccion": "Sonda: reproduce cam-fc3 (pitch -40), entra en libre desde ella y mantiene solo W 3 s.",
+            "instruccion": "Sonda: reproduce cam-08 (pitch -40), entra en libre desde ella y mantiene solo W 3 s.",
             "t_inicio": t0, "t_fin": t1, "samples": samples}}
 
     def build_fc1(self) -> dict:

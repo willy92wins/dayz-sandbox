@@ -213,5 +213,24 @@ class TestSpawnYMarcas(unittest.TestCase):
         self.assertEqual(args["c_t_ms"], [0])
 
 
+
+class BackendRealTests(unittest.TestCase):
+    """El backend de verdad acepta el documento y la camara de la marca (la partida del 2026-12-03 murio por un id no valido)."""
+
+    def test_documento_y_camera_set(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp)
+            for name in ("s", "c", "w"):
+                (root / name).mkdir()
+            peer = fc.RealPeer(work_dir=root / "w", server_profile=str(root / "s"),
+                               client_profile=str(root / "c"), doc=fc.load_fc_doc())
+            peer.start()
+            try:
+                args = peer.set_mark_camera([1, 6150000, 152300, 7600000, 28000, -15000, 50000, 148100])
+            finally:
+                peer.close()
+        self.assertEqual(args["cam_id"], fc.FC1_CAM_ID)
+
+
 if __name__ == "__main__":
     unittest.main()
