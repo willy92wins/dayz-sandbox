@@ -1140,6 +1140,7 @@ class RealPeer(Peer):
         offset = self._tick_offset()
         while time.monotonic() < deadline:
             self._poll_probe()
+            self._front_log.append((self.now_ms(), self.is_front()))
             offset = self._tick_offset()
             for ev in self._orders:
                 if ev["seq"] != seq:
@@ -1382,6 +1383,9 @@ class Runner:
     def _fc4_phase(self, action: str, hold_ms: int, texto: str) -> dict:
         peer = self.peer
         peer.free_op()
+        # La camara da un ultimo salto de 1 cm al activarse; si entra en el tramo, la velocidad se promedia desde ahi
+        # (partida del 2026-12-03 20:00: 177 m/s medidos con 320 reales).
+        peer.sample_for_ms(300)
         t0 = float(peer.now_ms())
         res = peer.key_pulses(action, 10)
         peer.hold(ACT_FORWARD, hold_ms)
