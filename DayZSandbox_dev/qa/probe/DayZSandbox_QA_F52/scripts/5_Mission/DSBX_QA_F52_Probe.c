@@ -68,6 +68,18 @@ class DSBX_QA_F52_Probe : Managed
 			return;
 		}
 		m_LastKeyPollMs = TickMs();
+		// DayZ abre el menu de pausa solo cuando la ventana pierde el foco, y con un menu abierto el mod ignora Fin (partida del
+		// 2026-12-03 14:22). Desde la primera orden, la sonda lo cierra como haria el jugador con Continuar.
+		if (m_KeySeq > 0 && mg && g_Game.GetUIManager())
+		{
+			UIScriptedMenu pauseMenu = g_Game.GetUIManager().GetMenu();
+			if (pauseMenu && pauseMenu.GetID() == MENU_INGAME)
+			{
+				mg.Continue();
+				Print("[DSBX_F52_ORDER] tick_ms=" + TickMs().ToString() + " pausa_cerrada=1");
+				return;
+			}
+		}
 		string path = "$profile:dsbx_qa_tecla.txt";
 		if (!FileExist(path))
 		{
@@ -110,8 +122,13 @@ class DSBX_QA_F52_Probe : Managed
 			mg.ShowChat();
 			done = 1;
 		}
+		if (action == "limpia")
+		{
+			done = 1;
+		}
 		if (action == "esc" && mg)
 		{
+			g_Game.GetUIManager().CloseMenu(MENU_CHAT_INPUT);
 			mg.HideChat();
 			done = 1;
 		}

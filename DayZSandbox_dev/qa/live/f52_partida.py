@@ -2011,6 +2011,10 @@ class Runner:
                             "http_status": 200}, take_id or "")
         self.peer.wait_state("armada", 30000.0)
 
+        if getattr(self.peer, "engine_keys", False):
+            # A partir de aqui la sonda cierra el menu de pausa que DayZ abre al perder el foco.
+            self.peer.press_key("limpia")
+            self.peer.sample_for_ms(500.0)
         # Negativo con chat abierto sobre la toma armada (antes del GO).
         before_take = self.peer.take_read()
         before_cam = self.peer.camera_read()
