@@ -1452,6 +1452,11 @@ def _inputs_problems(path, names):
     if root.findall("inputs/actions/input/btn"):
         problems.append("inputs.xml: los botones van en <preset>, no en <actions>")
     bound = {e.get("name") for e in root.findall("preset/input") if e.find("btn") is not None and e.find("btn").get("name")}
+    # Nombres de P:/bin/constants.xml («kSubstract» va asi en vanilla): uno desconocido da «Attempt to Bind unknown button».
+    known = {"kAdd", "kSubstract", "kSpace", "kBackspace", "kEnd", "mWheelUp", "mWheelDown"} | {"k" + c for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"}
+    for btn in root.findall("preset/input/btn"):
+        if btn.get("name") not in known:
+            problems.append(f"inputs.xml: boton desconocido {btn.get('name')}")
     for name in names:
         if name not in actions:
             problems.append(f"inputs.xml no declara {name}")

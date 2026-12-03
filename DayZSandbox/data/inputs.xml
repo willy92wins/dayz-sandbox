@@ -46,13 +46,13 @@
 			<btn name="kAdd" />
 		</input>
 		<input name="UADsbxFcZoomOut">
-			<btn name="kSubtract" />
+			<btn name="kSubstract" />
 		</input>
 		<input name="UADsbxFcMark">
 			<btn name="kSpace" />
 		</input>
 		<input name="UADsbxFcExit">
-			<btn name="kBack" />
+			<btn name="kBackspace" />
 		</input>
 		<input name="UADsbxTakeStop">
 			<btn name="kEnd" />
