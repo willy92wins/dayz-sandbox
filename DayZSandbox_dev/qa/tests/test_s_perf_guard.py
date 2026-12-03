@@ -89,9 +89,16 @@ def _in_snapshot_cb():
 
 # Los trabajos falsos de este fichero acaban en instantes arbitrarios: es la via clasica, la de los gestos que no
 # acaban solos. La cadena por tiempo, con claps de 3,0 s, se prueba en test_s_perf_gestos.py.
-_SIN_CADENA = mock.patch.object(r._ActorDriver, "_timed_phase", lambda self, *a, **k: (set(), False))
-setUpModule = _SIN_CADENA.start
-tearDownModule = _SIN_CADENA.stop
+_SIN_CADENA = mock.patch.multiple(r._ActorDriver, _timed_phase=lambda self, *a, **k: (set(), False),
+                                  _quiet_deadline=lambda self, allow_new, deadline: deadline)
+
+
+def setUpModule():
+    _SIN_CADENA.start()
+
+
+def tearDownModule():
+    _SIN_CADENA.stop()
 
 
 class VClock:
