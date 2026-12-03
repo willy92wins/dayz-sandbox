@@ -28,16 +28,16 @@ Si Fin ya hace algo en tu perfil de controles de DayZ, dilo antes del paso 3: en
 
 ## Resultado
 
-Jugado en Willy la noche del 2026-12-03, sin nadie delante, con DayZDiag 1.30.164.423 y las siete tomas de `qa/live/f52_partida.py`. Cuatro partidas; los números son de la última (03:36), juzgada por `qa/f52_eval.py`, que se congeló antes de escribir el runner.
+Jugado en Willy la noche del 2026-12-03, sin nadie delante, con DayZDiag 1.30.164.423 y las siete tomas de `qa/live/f52_partida.py`. Los números son de la partida completa de las 04:49, con el mod de `0b3683d` (el arreglo de P1, ronda 6), juzgada por `qa/f52_eval.py`, que se congeló antes de escribir el runner. El veredicto global es `falla` solo por P3.
 
 | Criterio | Resultado | Medido |
 |---|---|---|
-| P1 | **Falla** | `act-01` (camino ONCE) varía 256-325 ms entre las tres tomas; en las partidas anteriores, 698-933 ms y 1674-1777 ms. La cámara y el gesto de `act-02` (0-56 ms) sí cumplen. El evaluador lo atribuye a Expansion, no a la entrega. Diagnóstico en `plans/f52-p1-diag/` |
-| P2 | Pasa | Stop a los 3,0 s: `parada:web`; control, HUD y vista de vuelta en 159-394 ms (incertidumbre de reloj, 65 ms ya sumada); actores quietos; el segundo stop no cambia nada |
+| P1 | Pasa | Variación entre las tres tomas: 75 ms como mucho en `act-01` (camino ONCE) y 71 ms en `act-02` (gesto); el tope es 100. Antes del arreglo, `act-01` variaba 256-325 ms, y en las primeras partidas hasta 1777 ms. Diagnóstico en `plans/f52-p1-diag/` |
+| P2 | Pasa | Stop a los 3,0 s: `parada:web`; control, HUD y vista de vuelta en 140-317 ms; actores quietos (0,0 m); el segundo stop da 409 y no cambia nada |
 | P3 | **Pendiente de tecla física** | Ver abajo |
-| P4 | Pasa | Backend cortado: `parada:hombre_muerto` a los 3,0 s, cámara suelta a los 1,6-1,9 s de parar el backend y permiso de daño restaurado |
-| P5 | Pasa | `q4_ok` en las tres tomas y `s_eAI_FTO` en 2 antes y después |
-| P6 | Pasa | Final natural: control, HUD y vista de vuelta en menos de 331 ms |
+| P4 | Pasa | Backend cortado: `parada:hombre_muerto` al caducar el lease (3,0 s), cámara suelta a los 1,5-1,7 s de parar el backend y permiso de daño restaurado |
+| P5 | Pasa | `q4_ok` en las tres tomas (`halt=1`) y `s_eAI_FTO` en 2 antes y después |
+| P6 | Pasa | Final natural a los 10 s: control, HUD y vista de vuelta en menos de 273 ms |
 
 **P3.** Salieron dos cosas:
 - Las teclas del mod no se cargaban. El RPT del cliente decía `Cannot read preset "ModdedPreset_000" … parser error`: los botones iban dentro de `<actions>` y tienen que ir en un `<preset>` hermano de `<inputs>`. Además `kBack` y `kSubtract` no existen; son `kBackspace` y `kSubstract`. Con el arreglo ya cargan. Afecta también a la cámara libre (FC1-FC5).
