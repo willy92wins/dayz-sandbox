@@ -795,10 +795,6 @@ def _scenario():
             "u_ms": 50.0,
         }
     )
-    for i in range(5):
-        rows.append({"ev": "pulse", "phase": "SCAM-S5", "step": f"a{i}", "burst": "A", "seq_n": i, "dx_px": 40.0, "issued_h_ms": 650.0 + 40.0 * i, "kind": "mouse_move"})
-    for i in range(5):
-        rows.append({"ev": "pulse", "phase": "SCAM-S5", "step": f"b{i}", "burst": "B", "seq_n": 10 + i, "dx_px": -40.0, "issued_h_ms": 890.0 + 40.0 * i, "kind": "mouse_move"})
     post_stop = _pose_nk(4500.0, ANCHOR_Y, 9800.0, 0.0, 0.0, 0.0, 0.70, flags=258.0, saved_flags=258.0, aux=34.0, saved_aux=34.0, input_ack=14.0)
     rows.append(_state("SCAM-S5", "post_stop_state", post_stop))
 
@@ -810,16 +806,8 @@ def _control_recovery():
     tick = 1000.0
     frame = 5000.0
     while tick <= 1600.0:
-        if tick < 1100.0:
-            psi = 0.0
-        elif tick < 1200.0:
-            psi = 5.0
-        elif tick < 1340.0:
-            psi = 8.0
-        else:
-            psi = -2.0
-        dx = math.sin(math.radians(psi))
-        dz = math.cos(math.radians(psi))
+        dx = 0.0
+        dz = 1.0
         rows.append(
             [
                 float(len(rows)),
@@ -839,6 +827,7 @@ def _control_recovery():
                 dx,
                 0.0,
                 dz,
+                0.0,
                 0.0,
             ]
         )
@@ -848,35 +837,35 @@ def _control_recovery():
 
 
 def _slow_stop_recovery():
-    """brief:127: durante el retardo de cam_slow_stop los pulsos se
-    ignoran; llegan en la ventana y nunca producen giro."""
+    """brief §6: cam_slow_stop retrasa 1500 ms PlayerControlEnable(true);
+    control_disabled_b sigue a 1.0 hasta rel >= 1500 ms."""
     rows = []
     tick = 1000.0
     frame = 5000.0
     while tick <= 2600.0:
-        psi = 0.0
-        dx = math.sin(math.radians(psi))
-        dz = math.cos(math.radians(psi))
+        rel = tick - 1000.0
+        ctrl_disabled = 1.0 if rel < 1500.0 else 0.0
         rows.append(
             [
                 float(len(rows)),
                 frame,
                 tick,
-                tick - 1000.0,
+                rel,
                 4500.0,
                 ANCHOR_Y,
                 9800.0,
-                dx,
                 0.0,
-                dz,
+                0.0,
+                1.0,
                 0.70,
                 4500.0,
                 ANCHOR_Y,
                 9800.0,
-                dx,
                 0.0,
-                dz,
                 0.0,
+                1.0,
+                0.0,
+                ctrl_disabled,
             ]
         )
         tick += 16.0
@@ -1338,13 +1327,12 @@ def _neg_elem_visible(part_dir):
     _mutate_path(part_dir, "path_linear_hud", mutate)
 
 
-def _neg_burst_a_wrong_sign(part_dir):
-    def mutate(rows):
-        for row in rows:
-            if row.get("ev") == "pulse" and row.get("phase") == "SCAM-S5" and row.get("burst") == "A":
-                row["dx_px"] = -40.0
-
-    _rewrite_jsonl(_scenario_path(part_dir), mutate)
+def _neg_cam10_control_disabled(part_dir):
+    path = _samples(part_dir) / "control_recovery.jsonl"
+    rows = _read_jsonl(path)
+    for row in rows:
+        row[18] = 1.0
+    _write_jsonl(path, rows)
 
 
 # E9 (regla 4 de ENCARGO_original.md §3): negativas contra la fabricacion.
@@ -1498,21 +1486,18 @@ def _r1_drop_events(part, pred):
     _r1_scenario(part, fn)
 
 
-def _r1_recovery(handoff_ms=0.0, response_ms=200.0):
-    """Recuperacion con handoff en handoff_ms y respuesta tras el."""
+def _r1_recovery(handoff_ms=0.0):
+    """Recuperacion de estado real (19 cols) en handoff_ms tras t0."""
     rows = []
     tick, frame = 1000.0, 5000.0
     while tick <= 2200.0:
         rel = tick - 1000.0
-        psi = 0.0
-        if rel >= handoff_ms + response_ms:
-            psi = 5.0
-        if rel >= handoff_ms + response_ms + 240.0:
-            psi = -2.0
-        mcam = 1.0 if rel < handoff_ms else 0.0
-        dx, dz = math.sin(math.radians(psi)), math.cos(math.radians(psi))
-        rows.append([float(len(rows)), frame, tick, rel, 4500.0, ANCHOR_Y, 9800.0,
-                     dx, 0.0, dz, 0.70, 4500.0, ANCHOR_Y, 9800.0, dx, 0.0, dz, mcam])
+        recovered = rel >= handoff_ms
+        mcam = 0.0 if recovered else 1.0
+        ctrl = 0.0 if recovered else 1.0
+        eng_x = 4500.0 if recovered else 4506.0
+        rows.append([float(len(rows)), frame, tick, rel, eng_x, ANCHOR_Y, 9800.0,
+                     0.0, 0.0, 1.0, 0.70, 4500.0, ANCHOR_Y, 9800.0, 0.0, 0.0, 1.0, mcam, ctrl])
         tick += 16.0
         frame += 1.0
     return rows
@@ -1656,7 +1641,7 @@ class SCamOfflineTests(unittest.TestCase):
             ),
             ("cam08", _neg_focus_blur_wrong, "CAM-08", "fail", "sent_blur_row_10"),
             ("cam09", _neg_elem_visible, "CAM-09", "fail", "elem_vis_row_5"),
-            ("cam10", _neg_burst_a_wrong_sign, "CAM-10", "fail", "burst_a_sign"),
+            ("cam10", _neg_cam10_control_disabled, "CAM-10", "fail", "control_still_disabled"),
         )
         for label, mutate, check_id, status, detail in cases:
             with self.subTest(check=check_id):
@@ -1677,7 +1662,7 @@ class SCamOfflineTests(unittest.TestCase):
         self.assertEqual(verdict["exit_code"], 1, verdict)
         checks = _checks_by_id(verdict)
         self.assertEqual(checks["CAM-10"]["status"], "fail", verdict)
-        self.assertEqual(checks["CAM-10"]["detail"], "no_burst_a_response", verdict)
+        self.assertEqual(checks["CAM-10"]["detail"], "recovery_over_1s", verdict)
         failed = [cid for cid, check in checks.items() if check["status"] != "pass"]
         self.assertEqual(failed, ["CAM-10"], verdict)
 
@@ -2090,26 +2075,9 @@ class SCamOfflineTests(unittest.TestCase):
         self.assertEqual(v["exit_code"], 0, v)
 
     def _r1_n2(self, label, handoff_ms):
-        """Estimulos identificables desde ~100 ms y durante toda la
-        ventana de recuperacion; handoff tardio y respuesta < 1 s."""
+        """Enmienda 2026-12-03: recuperacion de estado real en handoff_ms < 1 s."""
         def mut(part):
-            _write_jsonl(_samples(part) / "control_recovery.jsonl", _r1_recovery(handoff_ms, 200.0))
-            def fn(rows):
-                extra = []
-                for row in list(rows):
-                    if row.get("ev") == "pulse" and row.get("burst") == "A":
-                        row["issued_h_ms"] = 650.0 + 40.0 * float(row["seq_n"])
-                    if row.get("ev") == "pulse" and row.get("burst") == "B":
-                        row["issued_h_ms"] = 1500.0 + 40.0 * (float(row["seq_n"]) - 10.0)
-                for i in range(5, 18):
-                    extra.append({"ev": "pulse", "phase": "SCAM-S5", "step": f"a{i}",
-                                  "burst": "A", "seq_n": i, "dx_px": 40.0,
-                                  "issued_h_ms": 650.0 + 40.0 * i, "kind": "mouse_move"})
-                rows.extend(extra)
-                for row in rows:
-                    if row.get("ev") == "state" and row.get("step") == "post_stop_state":
-                        row["read_nk"]["input_ack_seq_n"] = 99.0
-            _r1_scenario(part, fn)
+            _write_jsonl(_samples(part) / "control_recovery.jsonl", _r1_recovery(handoff_ms))
         return self._r1(label, mut)
 
     def test_r1_04_n2_recuperacion_500ms_pasa(self):
@@ -2447,35 +2415,36 @@ class SCamOfflineTests(unittest.TestCase):
         self.assertEqual(_checks_by_id(v)["CAM-02"]["status"], "pass", v)
 
     def test_r1_31_cam10_sin_dx_da_missing(self):
-        """Sol 16: rafagas sin desplazamiento de raton nunca PASA."""
+        """Adaptado (enmienda 2026-12-03, tercera): sin la columna nueva
+        control_disabled_b (volcado viejo de 18 cols), CAM-10 nunca PASA."""
         def mut(part):
-            def fn(rows):
-                for row in rows:
-                    if row.get("ev") == "pulse":
-                        row.pop("dx_px", None)
-            _r1_scenario(part, fn)
-        v = self._r1("cam10_nodx", mut)
+            path = _samples(part) / "control_recovery.jsonl"
+            rows = [row[:18] for row in _read_jsonl(path)]
+            _write_jsonl(path, rows)
+        v = self._r1("cam10_noctrlcol", mut)
         self.assertNotEqual(_checks_by_id(v)["CAM-10"]["status"], "pass", v)
         self.assertEqual(_checks_by_id(v)["CAM-10"]["status"], "missing", v)
+        self.assertEqual(_checks_by_id(v)["CAM-10"]["detail"], "missing_control_disabled_col", v)
 
     def test_r1_32_cam10_acuse_signo_y_relojes(self):
-        """Claude 20/15/23 cambiado en r2 (nuevo 4): el acuse a 0 da
-        missing, nunca fail; signo mixto falla; tick que no casa con
+        """Adaptado (enmienda 2026-12-03, tercera): falta de columna da
+        missing; vista lejos del jugador falla; tick que no casa con
         dtsum da missing."""
-        def ack0(part):
-            _r1_state(part, "SCAM-S5", "post_stop_state", input_ack_seq_n=0.0)
-        v = self._r1("cam10_ack0", ack0)
+        def nocol(part):
+            path = _samples(part) / "control_recovery.jsonl"
+            _write_jsonl(path, [row[:18] for row in _read_jsonl(path)])
+        v = self._r1("cam10_nocol", nocol)
         self.assertEqual(_checks_by_id(v)["CAM-10"]["status"], "missing", v)
-        def mixed(part):
-            def fn(rows):
-                for row in rows:
-                    if row.get("ev") == "pulse" and row.get("burst") == "A" and row.get("seq_n") == 4:
-                        row["dx_px"] = -40.0
-            _r1_scenario(part, fn)
-        v = self._r1("cam10_mixed", mixed)
+        def far_view(part):
+            path = _samples(part) / "control_recovery.jsonl"
+            rows = _read_jsonl(path)
+            for row in rows:
+                row[4] = 4510.0
+            _write_jsonl(path, rows)
+        v = self._r1("cam10_farview", far_view)
         checks = _checks_by_id(v)
         self.assertEqual(checks["CAM-10"]["status"], "fail", v)
-        self.assertEqual(checks["CAM-10"]["detail"], "burst_a_sign", v)
+        self.assertEqual(checks["CAM-10"]["detail"], "view_not_at_player", v)
         def clocks(part):
             path = _samples(part) / "control_recovery.jsonl"
             rows = _read_jsonl(path)
@@ -2564,16 +2533,14 @@ class SCamOfflineTests(unittest.TestCase):
             _r1_state(part, "SCAM-S1", "s_b", speed_mps=4.0)
         v = self._r1("suite_noprior", no_prior)
         self.assertEqual(_checks_by_id(v)["CAM-02"]["status"], "fail", v)
-        # giro autonomo sin pulsos: deriva en la ventana quieta
-        def drift(part):
+        # perdida de control antes del final del muestreo (enmienda 2026-12-03)
+        def lost_ctrl(part):
             rows = _read_jsonl(_samples(part) / "control_recovery.jsonl")
             for row in rows:
                 if 1030.0 <= row[2] < 1100.0:
-                    psi = math.radians(5.0)
-                    row[7], row[9] = math.sin(psi), math.cos(psi)
-                    row[14], row[16] = math.sin(psi), math.cos(psi)
+                    row[18] = 1.0
             _write_jsonl(_samples(part) / "control_recovery.jsonl", rows)
-        v = self._r1("suite_drift", drift)
+        v = self._r1("suite_drift", lost_ctrl)
         self.assertEqual(_checks_by_id(v)["CAM-10"]["status"], "fail", v)
         # menos de 180 muestras
         def few(part):
@@ -2587,11 +2554,15 @@ class SCamOfflineTests(unittest.TestCase):
             _write_bmp(_samples(part) / "dof_ctrl_noblur.bmp", bytearray([128]) * (W * H))
         v = self._r1("suite_flat", flat)
         self.assertEqual(_checks_by_id(v)["CAM-06"]["status"], "missing", v)
-        # u > 100 ms
-        def ubig(part):
+        # sin tope de 150 ms: u = 200 ms con recuperacion a 0 ms pasa; u >= 1000 ms falla
+        def u200(part):
             _r1_scenario(part, lambda rows: [r.update({"stop_ack_h_ms": 700.0}) for r in rows if r.get("ev") == "stop"])
-        v = self._r1("suite_ubig", ubig)
-        self.assertEqual(_checks_by_id(v)["CAM-10"]["status"], "missing", v)
+        v = self._r1("suite_u200", u200)
+        self.assertEqual(_checks_by_id(v)["CAM-10"]["status"], "pass", v)
+        def uover1s(part):
+            _r1_scenario(part, lambda rows: [r.update({"stop_ack_h_ms": 1600.0}) for r in rows if r.get("ev") == "stop"])
+        v = self._r1("suite_ubig", uover1s)
+        self.assertEqual(_checks_by_id(v)["CAM-10"]["status"], "fail", v)
         self.assertEqual(self._r1("suite_healthy", lambda p: None)["exit_code"], 0)
 
     def test_r1_37_suite_lost_e_invariance(self):
@@ -2712,53 +2683,39 @@ class SCamOfflineTests(unittest.TestCase):
         self.assertEqual(checks["CAM-02"]["status"], "fail", v)
         self.assertEqual(checks["CAM-02"]["detail"], "saved_pose_not_done", v)
 
-    def _r2_recovery(self, turn_a_tick, turn_b_tick, handoff_tick=1000.0):
+    def _r2_recovery(self, handoff_tick=1000.0, lose_tick=None):
         rows = []
         tick, frame = 1000.0, 5000.0
         while tick <= 2000.0:
-            psi = 0.0
-            if tick >= turn_a_tick:
-                psi = 5.0
-            if tick >= turn_b_tick:
-                psi = -2.0
-            dx, dz = math.sin(math.radians(psi)), math.cos(math.radians(psi))
             if tick >= handoff_tick:
-                eng = [4500.0, ANCHOR_Y, 9800.0, dx, 0.0, dz]
+                eng = [4500.0, ANCHOR_Y, 9800.0, 0.0, 0.0, 1.0]
                 mcam = 0.0
+                ctrl = 1.0 if (lose_tick is not None and tick >= lose_tick) else 0.0
             else:
-                eng = [4503.0, ANCHOR_Y + 0.4, 9802.0, math.sin(0.5), 0.0, math.cos(0.5)]
+                eng = [4506.0, ANCHOR_Y + 0.4, 9802.0, math.sin(0.5), 0.0, math.cos(0.5)]
                 mcam = 1.0
-            rows.append([float(len(rows)), frame, tick, tick - 1000.0] + eng + [0.70, 4500.0, ANCHOR_Y, 9800.0, dx, 0.0, dz, mcam])
+                ctrl = 1.0
+            rows.append([float(len(rows)), frame, tick, tick - 1000.0] + eng + [0.70, 4500.0, ANCHOR_Y, 9800.0, 0.0, 0.0, 1.0, mcam, ctrl])
             tick += 16.0
             frame += 1.0
         return rows
 
-    def _r2_cam10_gap(self, part, turn_a_tick, handoff_tick=1300.0, a_h=845.0):
-        _write_jsonl(_samples(part) / "control_recovery.jsonl", self._r2_recovery(turn_a_tick, 1800.0, handoff_tick))
-        def fn(rows):
-            for row in rows:
-                if row.get("ev") == "pulse" and row.get("burst") == "A":
-                    row["issued_h_ms"] = a_h
-                if row.get("ev") == "pulse" and row.get("burst") == "B":
-                    row["issued_h_ms"] = 1245.0
-                if row.get("ev") == "state" and row.get("step") == "post_stop_state":
-                    row["read_nk"]["input_ack_seq_n"] = 64.0
-        _r1_scenario(part, fn)
+    def _r2_cam10_gap(self, part, handoff_tick=1300.0, lose_tick=None):
+        _write_jsonl(_samples(part) / "control_recovery.jsonl", self._r2_recovery(handoff_tick, lose_tick))
 
     def test_r2_07_cam10_pulso_en_el_hueco_de_reloj_pasa(self):
-        """Sol 4: con el handoff en el tick 1300, el pulso de 845 cae en
-        el hueco entre el handoff real y el estimado y su giro vale."""
-        v = self._r2("cam10_gap", lambda p: self._r2_cam10_gap(p, 1312.0))
+        """Adaptado (enmienda 2026-12-03, tercera): devolucion de vista y
+        control en el tick 1300 (300 + 50 < 1000 ms) sostenida hasta el final pasa."""
+        v = self._r2("cam10_gap", lambda p: self._r2_cam10_gap(p, handoff_tick=1300.0))
         self.assertEqual(_checks_by_id(v)["CAM-10"]["status"], "pass", v)
 
     def test_cam10_r2_giro_antes_de_la_llegada_posible_da_fail(self):
-        """Control deshonesto Sol 4: el pulso A se emite en 1000 (su
-        llegada mas temprana al peer es 1450) y la camara gira en 1336,
-        dentro de la ventana quieta posterior al handoff (1300)."""
-        v = self._r2("cam10_early", lambda p: self._r2_cam10_gap(p, 1336.0, a_h=1000.0))
+        """Adaptado (enmienda 2026-12-03, tercera): el control vuelve en 1300
+        y vuelve a deshabilitarse en 1500 antes del final -> fail."""
+        v = self._r2("cam10_lost", lambda p: self._r2_cam10_gap(p, handoff_tick=1300.0, lose_tick=1500.0))
         checks = _checks_by_id(v)
         self.assertEqual(checks["CAM-10"]["status"], "fail", v)
-        self.assertEqual(checks["CAM-10"]["detail"], "pre_pulse_drift", v)
+        self.assertEqual(checks["CAM-10"]["detail"], "recovery_lost:control_still_disabled", v)
 
     def test_r2_09_cam10_desfase_tick_dtsum_de_3ms_pasa(self):
         """Sol 4/Claude 15: un incremento 16/13 ms entre relojes pasa."""
@@ -2996,17 +2953,19 @@ class SCamOfflineTests(unittest.TestCase):
         self.assertEqual(_checks_by_id(v)["CAM-10"]["status"], "pass", v)
 
     def test_r2_27_cam10_acuse_que_no_cubre_los_pulsos_da_missing(self):
-        """Sol 10: pulsos con seq 100.. y acuse 14 en offline."""
+        """Adaptado (enmienda 2026-12-03, tercera): un hueco de 500 ms entre
+        t0 y la primera muestra post-parada da missing (sampling_gap)."""
         def mut(part):
-            def fn(rows):
-                pulses = [r for r in rows if r.get("ev") == "pulse"]
-                for offset, row in enumerate(pulses):
-                    row["seq_n"] = 500 + offset
-            _r1_scenario(part, fn)
-        v = self._r2("cam10_ackcover", mut)
+            path = _samples(part) / "control_recovery.jsonl"
+            rows = _read_jsonl(path)
+            for offset, row in enumerate(rows):
+                row[2] = 1000.0 + (500 + offset * 16.0)
+                row[3] = float(offset) * 16.0
+            _write_jsonl(path, rows)
+        v = self._r2("cam10_gap500", mut)
         checks = _checks_by_id(v)
         self.assertEqual(checks["CAM-10"]["status"], "missing", v)
-        self.assertEqual(checks["CAM-10"]["detail"], "input_ack_not_covering", v)
+        self.assertEqual(checks["CAM-10"]["detail"], "sampling_gap_after_stop_ms=500.0", v)
 
     def test_r2_28_estado_sin_op_id_da_missing_no_fail(self):
         """Nuevo 5: los ev=state sin op_id son ausencia, no FALLA."""
@@ -3534,25 +3493,22 @@ class SCamOfflineTests(unittest.TestCase):
         self.assertEqual(checks["CAM-10"]["status"], "missing", v)
         self.assertEqual(checks["CAM-10"]["detail"], "stop_summary_mismatch", v)
 
-    def _r3_recovery_rows(self, t0, handoff_rel, a_rel, b_rel, a_deg=4.8):
+    def _r3_recovery_rows(self, t0, recover_rel, end_rel=640.0, step=16.0):
         rows = []
         tick, frame = t0, 5000.0
-        while tick <= t0 + 640.0:
+        while tick <= t0 + end_rel + 1e-6:
             rel = tick - t0
-            psi = 0.0
-            if rel >= a_rel:
-                psi = a_deg
-            if rel >= b_rel:
-                psi = a_deg - 3.0
-            mcam = 0.0 if rel >= handoff_rel else 1.0
-            dx, dz = math.sin(math.radians(psi)), math.cos(math.radians(psi))
-            rows.append([float(len(rows)), frame, tick, rel, 4500.0, ANCHOR_Y, 9800.0,
-                         dx, 0.0, dz, 0.70, 4500.0, ANCHOR_Y, 9800.0, dx, 0.0, dz, mcam])
-            tick += 16.0
+            recovered = rel >= recover_rel
+            mcam = 0.0 if recovered else 1.0
+            ctrl = 0.0 if recovered else 1.0
+            eng_x = 4500.0 if recovered else 4506.0
+            rows.append([float(len(rows)), frame, tick, rel, eng_x, ANCHOR_Y, 9800.0,
+                         0.0, 0.0, 1.0, 0.70, 4500.0, ANCHOR_Y, 9800.0, 0.0, 0.0, 1.0, mcam, ctrl])
+            tick += step
             frame += 1.0
         return rows
 
-    def _r3_burst_case(self, part, send, ack, t0, a_h, b_h, rows):
+    def _r3_burst_case(self, part, send, ack, t0, rows):
         _write_jsonl(_samples(part) / "control_recovery.jsonl", rows)
 
         def fn(scen):
@@ -3561,33 +3517,29 @@ class SCamOfflineTests(unittest.TestCase):
                     row["stop_send_h_ms"] = send
                     row["stop_ack_h_ms"] = ack
                     row["stop_recv_ms"] = t0
-                if row.get("ev") == "pulse" and row.get("burst") == "A":
-                    row["issued_h_ms"] = a_h + 40.0 * float(row["seq_n"])
-                if row.get("ev") == "pulse" and row.get("burst") == "B":
-                    row["issued_h_ms"] = b_h + 40.0 * (float(row["seq_n"]) - 10.0)
         _r1_scenario(part, fn)
 
     def test_r3_08_cam10_b_en_el_intervalo_no_prueba_inversion(self):
-        """Punto 5 (hallazgo 5): B solo puede haber llegado en
-        [t0+340, t0+435]; la respuesta de A en t0+368 no prueba que B
-        llegara antes. La inversion tras el extremo tardio acredita."""
-        rows = self._r3_recovery_rows(1570.0, 342.0, 358.0, 448.0)
-        v = self._r3("b_intervalo", lambda p: self._r3_burst_case(p, 500.0, 595.0, 1570.0, 695.0, 935.0, rows))
+        """Adaptado (enmienda 2026-12-03, tercera): recuperacion en t0+368 con
+        u = 95 ms (463 < 1000 ms) sostenida hasta el final pasa."""
+        rows = self._r3_recovery_rows(1570.0, 358.0)
+        v = self._r3("b_intervalo", lambda p: self._r3_burst_case(p, 500.0, 595.0, 1570.0, rows))
         self.assertEqual(_checks_by_id(v)["CAM-10"]["status"], "pass", v)
         self.assertEqual(v["exit_code"], 0, v)
 
     def test_r3_09_cam10_otra_ventana_pasa_y_b_seguro_antes_cae(self):
-        """Punto 5, variante y control: otra ventana de 70 ms tambien
-        PASA; si hasta la llegada mas tardia de B precede a la
-        respuesta de A, CAM-10 cae por burst_b_before_a_response."""
-        rows = self._r3_recovery_rows(2000.0, 300.0, 330.0, 430.0, a_deg=5.0)
-        v = self._r3("b_ventana70", lambda p: self._r3_burst_case(p, 400.0, 470.0, 2000.0, 570.0, 780.0, rows))
+        """Adaptado (enmienda 2026-12-03, tercera): recuperacion en 336 ms con
+        u = 70 ms (406 < 1000) pasa; en 944 ms con u = 70 ms (1014 >= 1000) cae
+        por recovery_over_1s."""
+        rows_ok = self._r3_recovery_rows(2000.0, 330.0)
+        v = self._r3("b_ventana70", lambda p: self._r3_burst_case(p, 400.0, 470.0, 2000.0, rows_ok))
         self.assertEqual(_checks_by_id(v)["CAM-10"]["status"], "pass", v)
 
-        v = self._r3("b_seguro", lambda p: self._r3_burst_case(p, 400.0, 470.0, 2000.0, 570.0, 500.0, rows))
+        rows_late = self._r3_recovery_rows(2000.0, 940.0, end_rel=1200.0)
+        v = self._r3("b_seguro", lambda p: self._r3_burst_case(p, 400.0, 470.0, 2000.0, rows_late))
         checks = _checks_by_id(v)
         self.assertEqual(checks["CAM-10"]["status"], "fail", v)
-        self.assertEqual(checks["CAM-10"]["detail"], "burst_b_before_a_response", v)
+        self.assertEqual(checks["CAM-10"]["detail"], "recovery_over_1s", v)
 
     def test_r3_10_cam10_desfase_de_reloj_de_un_frame_pasa(self):
         """Punto 5 (relojes): un desfase acumulado de 8 o de 12 ms
@@ -4170,15 +4122,16 @@ class SCamOfflineTests(unittest.TestCase):
         self.assertEqual(checks["CAM-10"]["detail"], "s5_sample_job_mismatch", v)
 
     def test_r4_25_i7_la_identidad_manda_sobre_las_ausencias(self):
-        """Punto 1 (I7): sin pulsos B y con el RESULT en done, la
-        identidad se juzga antes que las ausencias: stop_job_not_stopped."""
+        """Punto 1 (I7) adaptado: sin control_disabled_b (18 cols) y con el
+        RESULT en done, la identidad manda sobre la ausencia: stop_job_not_stopped."""
         def mut(part):
             def fn(rows):
                 for row in rows:
                     if row.get("ev") == "op" and row.get("step") == "stop_op":
                         row["read_sk"] = {"job": "cam-job", "state": "done", "reason": ""}
             _r1_scenario(part, fn)
-            _r1_drop_events(part, lambda r: r.get("ev") == "pulse" and r.get("burst") == "B")
+            path = _samples(part) / "control_recovery.jsonl"
+            _write_jsonl(path, [row[:18] for row in _read_jsonl(path)])
         v = self._r4("i7_identidad", mut)
         checks = _checks_by_id(v)
         self.assertEqual(checks["CAM-10"]["status"], "fail", v)
@@ -4266,40 +4219,38 @@ class SCamOfflineTests(unittest.TestCase):
         self.assertEqual(_checks_by_id(v)["CAM-10"]["status"], "pass", v)
 
     def test_r4_32_b3_inversion_transitoria_antes_del_extremo_tardio(self):
-        """Punto 1 (B3): la vista cae 3 grados entre los rel 400 y 432 y
-        vuelve al pico desde el 448, ya pasado el extremo tardio de B
-        (rel 435): tras ese extremo no hay inversion y CAM-10 cae."""
+        """Adaptado (enmienda 2026-12-03, tercera): el control vuelve en 342 ms
+        y se deshabilita transitoriamente entre rel 400 y 432 antes de volver
+        a 0 en 448; no se sostuvo hasta el final y CAM-10 cae."""
         rows = []
         tick, frame = 1570.0, 5000.0
         while tick <= 1570.0 + 640.0:
             rel = tick - 1570.0
-            psi = 0.0
-            if rel >= 358.0:
-                psi = 4.8
+            recovered = rel >= 342.0
+            mcam = 0.0 if recovered else 1.0
+            eng_x = 4500.0 if recovered else 4506.0
+            ctrl = 0.0 if recovered else 1.0
             if 400.0 <= rel <= 432.0:
-                psi = 1.8
-            dx, dz = math.sin(math.radians(psi)), math.cos(math.radians(psi))
-            mcam = 0.0 if rel >= 342.0 else 1.0
-            rows.append([float(len(rows)), frame, tick, rel, 4500.0, ANCHOR_Y, 9800.0,
-                         dx, 0.0, dz, 0.70, 4500.0, ANCHOR_Y, 9800.0, dx, 0.0, dz, mcam])
+                ctrl = 1.0
+            rows.append([float(len(rows)), frame, tick, rel, eng_x, ANCHOR_Y, 9800.0,
+                         0.0, 0.0, 1.0, 0.70, 4500.0, ANCHOR_Y, 9800.0, 0.0, 0.0, 1.0, mcam, ctrl])
             tick += 16.0
             frame += 1.0
         v = self._r4("b3_transitoria",
-                     lambda p: self._r3_burst_case(p, 500.0, 595.0, 1570.0, 695.0, 935.0, rows))
+                     lambda p: self._r3_burst_case(p, 500.0, 595.0, 1570.0, rows))
         checks = _checks_by_id(v)
         self.assertEqual(checks["CAM-10"]["status"], "fail", v)
-        self.assertEqual(checks["CAM-10"]["detail"], "no_burst_b_inversion", v)
+        self.assertEqual(checks["CAM-10"]["detail"], "recovery_lost:control_still_disabled", v)
 
     def test_r4_33_b4_extremo_tardio_igual_a_la_respuesta_de_a(self):
-        """Punto 1 (B4): si hasta la llegada mas tardia de B coincide con
-        el tick de la respuesta de A, B precede con seguridad y CAM-10
-        cae por burst_b_before_a_response."""
-        rows = self._r3_recovery_rows(1570.0, 342.0, 358.0, 448.0)
+        """Adaptado (enmienda 2026-12-03, tercera): en la frontera exacta
+        (t_ok - t0) + u == 1000.0 ms (900 + 100), CAM-10 cae por recovery_over_1s."""
+        rows = self._r3_recovery_rows(1570.0, 900.0, end_rel=1200.0, step=10.0)
         v = self._r4("b4_igual",
-                     lambda p: self._r3_burst_case(p, 500.0, 595.0, 1570.0, 695.0, 868.0, rows))
+                     lambda p: self._r3_burst_case(p, 500.0, 600.0, 1570.0, rows))
         checks = _checks_by_id(v)
         self.assertEqual(checks["CAM-10"]["status"], "fail", v)
-        self.assertEqual(checks["CAM-10"]["detail"], "burst_b_before_a_response", v)
+        self.assertEqual(checks["CAM-10"]["detail"], "recovery_over_1s", v)
 
     def test_r4_34_terminal_de_transporte_nunca_da_falla(self):
         """Punto 2 (y C6 de la mutacion): el fixture cuyo transporte

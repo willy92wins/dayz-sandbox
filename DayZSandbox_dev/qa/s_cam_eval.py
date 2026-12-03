@@ -44,8 +44,6 @@ fase), ``t_ms``/``h_ms`` (ms, reloj de pared del arnés, de
   ``capture_tick_ms`` para localizar la fila del recorrido).
 - ``ev="stop"``: ``job_id``, ``stop_send_h_ms``, ``stop_ack_h_ms``,
   ``stop_recv_ms``, ``stop_done_ms``, ``u_ms`` (``job_stop`` y respuesta).
-- ``ev="pulse"``: ``burst`` (``"A"|"B"``), ``seq_n``, ``dx_px``,
-  ``issued_h_ms``, ``kind`` (``"mouse_move"``).
 - ``ev="phase"``: ``path`` (``"dof_var_6s"|"dof_fixed_6s"``),
   ``phase_k`` (1..4), ``pre_step``/``post_step``, ``pre_dtsum_ms``,
   ``post_dtsum_ms``.
@@ -93,8 +91,8 @@ camara preparada. ``SCAM-S1``: ``wire``, ``pre_0``/``neg_0``/``post_0``,
 ``SCAM-S5``: ``hud_preset``, los arranques ``scam_sample_start`` y
 ``scam_path_start`` (cada uno ancla su trabajo con ``job == op_id``),
 ``stop_op`` (op ``job_stop`` cuyo RESULT nombra ese trabajo y observa
-``state == "stopped"``), ``stop``, pulsos ``a*``/``b*``,
-``post_stop_state``.
+``state == "stopped"``), ``stop`` (resumen opcional coherente con el
+bridge) y ``post_stop_state``.
 
 ``samples/scenario.jsonl``: ``read_nk`` de ``ev="state"`` (45 columnas)
 -----------------------------------------------------------------------
@@ -148,12 +146,15 @@ de las mismas API que ``scam_state_read``;
 
 ``samples/control_recovery.jsonl``
 ----------------------------------
-Páginas de ``job_read`` del trabajo ``"cam_sample"``; lista de 18 floats:
-``seq_n``, ``frame``, ``tick_ms`` (ms), ``dtsum_ms`` (ms),
-``eng_x_m,eng_y_m,eng_z_m`` (m), ``eng_dx,eng_dy,eng_dz`` (unitario),
-``fov_rad`` (rad), ``pl_cam_x_m,pl_cam_y_m,pl_cam_z_m`` (m),
-``pl_cam_dx,pl_cam_dy,pl_cam_dz`` (unitario,
-``DayZPlayer.GetCurrentCameraTransform``), ``mcam_active_b`` (bool).
+Páginas de ``job_read`` del trabajo ``"cam_sample"``; lista de 19 floats
+(enmienda 2026-12-03, tercera: las 18 columnas previas más
+``control_disabled_b``): ``seq_n``, ``frame``, ``tick_ms`` (ms),
+``dtsum_ms`` (ms), ``eng_x_m,eng_y_m,eng_z_m`` (m),
+``eng_dx,eng_dy,eng_dz`` (unitario), ``fov_rad`` (rad),
+``pl_cam_x_m,pl_cam_y_m,pl_cam_z_m`` (m), ``pl_cam_dx,pl_cam_dy,pl_cam_dz``
+(unitario, ``DayZPlayer.GetCurrentCameraTransform``), ``mcam_active_b``
+(bool 0/1) y ``control_disabled_b`` (bool 0/1,
+``MissionGameplay.IsControlDisabled()``).
 
 ``samples/*.bmp``
 -----------------
@@ -221,6 +222,9 @@ SAMPLE_COLS_18 = (
     "fov_rad", "pl_cam_x_m", "pl_cam_y_m", "pl_cam_z_m",
     "pl_cam_dx", "pl_cam_dy", "pl_cam_dz", "mcam_active_b",
 )
+# Enmienda 2026-12-03 (tercera): estado real de control del jugador
+# (MissionGameplay.IsControlDisabled(), missiongameplay.c:1119-1132).
+SAMPLE_COLS_19 = SAMPLE_COLS_18 + ("control_disabled_b",)
 POSE_SCALARS = ("x_m", "y_m", "z_m", "yaw_deg", "pitch_deg", "roll_deg", "fov_rad")
 POSE_CELLS = tuple(f"m{r}{c}" for r in range(3) for c in range(3))
 PATH_DUMPS = (
@@ -279,6 +283,39 @@ def _path_rows_load(rows: list):
     return out, False
 
 
+def _sample_rows_load(rows: list):
+    """Filas de ``control_recovery.jsonl``: las 19 columnas de la enmienda.
+
+    Devuelve ``(filas, err)``. Si falta ``control_disabled_b`` (p. ej. un
+    volcado viejo de 18 columnas o un dict sin esa clave), devuelve
+    ``([], "missing_control_disabled_col")`` para que CAM-10 de ``missing``
+    y nunca ``pass``.
+    """
+    if not rows:
+        return [], "no_control_recovery"
+    out = []
+    cols_19 = set(SAMPLE_COLS_19)
+    for row in rows:
+        if isinstance(row, dict):
+            keys = set(row)
+            if keys == cols_19:
+                out.append(dict(row))
+            elif "control_disabled_b" not in keys:
+                return [], "missing_control_disabled_col"
+            else:
+                return [], "bad_control_columns"
+        elif isinstance(row, list):
+            if len(row) == len(SAMPLE_COLS_19):
+                out.append({name: row[i] for i, name in enumerate(SAMPLE_COLS_19)})
+            elif len(row) == len(SAMPLE_COLS_18):
+                return [], "missing_control_disabled_col"
+            else:
+                return [], "bad_control_columns"
+        else:
+            return [], "bad_control_columns"
+    return out, None
+
+
 def _load_samples(part_dir) -> dict:
     pdir = Path(part_dir)
     sdir = pdir / "samples"
@@ -286,6 +323,7 @@ def _load_samples(part_dir) -> dict:
     samples = {
         "captures": {},
         "control_recovery": [],
+        "control_recovery_err": "no_control_recovery",
         "fixtures_paths": {},
         "fixtures_rois": {},
         "manifest": {},
@@ -305,9 +343,11 @@ def _load_samples(part_dir) -> dict:
         )
         samples["paths"][name] = rows
         samples["path_bad_columns"][name] = bad
-    samples["control_recovery"] = _rows_as_dicts(
-        f03_common.read_jsonl(sdir / "control_recovery.jsonl"), SAMPLE_COLS_18
+    rec_rows, rec_err = _sample_rows_load(
+        f03_common.read_jsonl(sdir / "control_recovery.jsonl")
     )
+    samples["control_recovery"] = rec_rows
+    samples["control_recovery_err"] = rec_err
     if sdir.is_dir():
         samples["captures"] = {p.name: p for p in sorted(sdir.glob("*.bmp"))}
     fp = fdir / "s_cam_paths.json"
@@ -896,7 +936,9 @@ def _initial_aux(samples: dict, phase: str, boundary_ev: str, boundary_step: str
         if row.get("phase") != phase:
             continue
         if boundary_ev == "stop":
-            if row.get("ev") == "stop":
+            if row.get("ev") == "stop" or (
+                row.get("ev") == "op" and row.get("step") == boundary_step
+            ):
                 boundary_idx = i
                 break
         elif row.get("ev") == "op" and row.get("step") == boundary_step:
@@ -2521,16 +2563,29 @@ def _path_row_hidden(row: dict):
 
 def _recovery_row(row: dict):
     try:
-        return {
-            "tick_ms": float(row["tick_ms"]),
-            "mcam": float(row["mcam_active_b"]),
-            "eng_pos": _row_pos(row, "eng_"),
-            "eng_dir": _row_dir(row, "eng_"),
-            "pl_pos": _row_pos(row, "pl_cam_"),
-            "pl_dir": _row_dir(row, "pl_cam_"),
-        }
+        tick_ms = float(row["tick_ms"])
+        mcam = float(row["mcam_active_b"])
+        ctrl_disabled = float(row["control_disabled_b"])
+        eng_pos = _row_pos(row, "eng_")
+        eng_dir = _row_dir(row, "eng_")
+        pl_pos = _row_pos(row, "pl_cam_")
+        pl_dir = _row_dir(row, "pl_cam_")
     except (KeyError, TypeError, ValueError):
         return None
+    vals = [tick_ms, mcam, ctrl_disabled, *eng_pos, *eng_dir, *pl_pos, *pl_dir]
+    if not all(math.isfinite(v) for v in vals):
+        return None
+    if mcam not in (0.0, 1.0) or ctrl_disabled not in (0.0, 1.0):
+        return None
+    return {
+        "tick_ms": tick_ms,
+        "mcam": mcam,
+        "ctrl_disabled": ctrl_disabled,
+        "eng_pos": eng_pos,
+        "eng_dir": eng_dir,
+        "pl_pos": pl_pos,
+        "pl_dir": pl_dir,
+    }
 
 
 def _s3_capture_states(samples: dict) -> tuple[dict | None, dict | None]:
@@ -2905,27 +2960,35 @@ def _check_cam_09(samples: dict) -> dict:
     return _chk("CAM-09", "pass", "ok")
 
 
-# Tope de incertidumbre u = ack - send del job_stop en el puente (CAM-10).
-# Dato medido en DayZDiag 1.30 (3 partidas reales con parada limpia, en dos
-# máquinas, cliente a ~130 fps): 105,1, 108,5 y 109,7 ms (dos ciclos de ~50 ms
-# del canal HTTP del juego). El límite del producto (< 1000 ms) sigue sumando u
-# en (rec[r1].tick_ms - t0) + u >= 1000.0.
-CAM10_MAX_STOP_U_MS = 150.0
+# Distancia maxima vista-jugador al devolver el control (CAM-10).
+# Misma cota que F4 (f4_eval.py:169, VIEW_PLAYER_MAX_DIST_M = 5.0).
+VIEW_PLAYER_MAX_DIST_M = 5.0
+# Hueco maximo de muestreo en el tramo que decide de CAM-10 [t0, fin].
+# Misma cota que F4 (f4_eval.py:170, CAM02_MAX_GAP_MS = 250.0). En la partida
+# real (_cam10_datos/control_recovery.jsonl) el tiron de SelectPlayer fue de
+# 139,03 ms en un solo frame, por debajo de 250 ms.
+CAM10_MAX_GAP_MS = 250.0
 
 
-# CAM-10: parar a mitad devuelve el control en < 1 s de reloj de pared. Exige
-# u <= 150 ms y ráfagas A/B; si faltan, missing (INCONCLUSO). PASS exige una
-# fila post-parada con mcam_active_b 0 y cámara del jugador, estabilidad
-# pre-pulso < 0.5 grados, respuesta a A >= +3.0 grados antes de 1000 ms desde
-# la parada, inversión a B <= -2.0 grados, y restauración de flags y auxiliares.
-# FAIL en caso contrario.
+# CAM-10: parar a mitad devuelve el control en < 1 s de reloj de pared, juzgado
+# por el estado real del juego (como F4) sin rafagas de raton simuladas ni tope
+# propio de 150 ms sobre u (la suma (tick_ms - t0) + u ya tiene que quedar por
+# debajo de 1000 ms). PASS exige ancla de parada e identidad del trabajo parado,
+# filas de control_recovery con las 19 columnas (incluida control_disabled_b),
+# sin huecos > 250 ms en [t0, fin], una primera fila post-parada con
+# mcam_active_b == 0, dist(eng_pos, pl_cam_pos) <= 5.0 m y
+# control_disabled_b == 0 antes de 1000 ms sumando u, sostenida hasta el final
+# del muestreo, y restauracion de flags y auxiliares en post_stop_state.
+# MISSING si faltan anclas, la columna nueva o hay hueco de muestreo; FAIL en
+# caso contrario.
 def _check_cam_10(samples: dict) -> dict:
     scenario = samples.get("scenario") or []
     phase = "SCAM-S5"
     rows = samples.get("control_recovery") or []
+    rec_err = samples.get("control_recovery_err")
     missing = []
     if not rows:
-        return _chk("CAM-10", "missing", "no_control_recovery")
+        missing.append(rec_err or "no_control_recovery")
 
     # La base temporal sale del job_stop real (op enlazada y su bridge:
     # enq.t_ms, result.t_ms y result.recv_ms), no del resumen ev=stop.
@@ -2978,10 +3041,12 @@ def _check_cam_10(samples: dict) -> dict:
     if u is None:
         if "no_stop_anchor" not in missing:
             missing.append("no_stop_u")
-    elif u > CAM10_MAX_STOP_U_MS:
-        missing.append("u_over_150ms")
+    elif not math.isfinite(u) or u < 0.0:
+        missing.append("bad_stop_u")
     if t0 is None and "no_stop_anchor" not in missing:
         missing.append("no_stop_recv")
+    elif t0 is not None and not math.isfinite(t0):
+        missing.append("bad_stop_recv")
 
     # Identidad del trabajo parado (brief:140,227): el arranque de S5
     # ancla su trabajo con job == op_id (StartJob con el op_id), el
@@ -3068,60 +3133,10 @@ def _check_cam_10(samples: dict) -> dict:
                     elif str(sample_job) == str(anchor_job) or str(sample_job) in earlier_jobs:
                         identity_fail = identity_fail or "s5_sample_job_mismatch"
 
-    pulses = {"A": [], "B": []}
-    for row in scenario:
-        if row.get("ev") != "pulse" or row.get("phase") != phase:
-            continue
-        burst = row.get("burst")
-        if burst not in pulses:
-            continue
-        try:
-            issued = float(row["issued_h_ms"])
-        except (KeyError, TypeError, ValueError):
-            continue
-        pulses[burst].append((issued, row))
-    for burst in ("A", "B"):
-        if not pulses[burst]:
-            missing.append(f"no_burst_{burst}")
-
     if identity_fail is not None:
         return _chk("CAM-10", "fail", identity_fail)
     if missing:
         return _chk("CAM-10", "missing", missing[0])
-
-    # Rafagas completas: cada pulso con dx_px y seq; el signo se exige
-    # en todos los pulsos, y el acuse del peer cubre cada seq usado.
-    for burst, sign in (("A", 1.0), ("B", -1.0)):
-        for _issued, row in pulses[burst]:
-            if row.get("kind") != "mouse_move" or row.get("dx_px") is None or row.get("seq_n") is None:
-                return _chk("CAM-10", "missing", f"burst_{burst.lower()}_incomplete")
-            try:
-                if float(row["dx_px"]) * sign <= 0.0:
-                    return _chk("CAM-10", "fail", f"burst_{burst.lower()}_sign")
-            except (TypeError, ValueError):
-                return _chk("CAM-10", "missing", f"burst_{burst.lower()}_incomplete")
-    # El acuse solo tiene productor en offline (brief:127). En offline
-    # tiene que cubrir los seq_n de los pulsos usados en A y en B; su
-    # ausencia o un 0 es missing, nunca fail. En retail/diag no entra.
-    build = str((samples.get("manifest") or {}).get("build") or "")
-    if build == "offline":
-        post_stop_ack = _find_state(scenario, phase, "post_stop_state")
-        ack_seq = _num(post_stop_ack, "input_ack_seq_n") if post_stop_ack is not None else None
-        used_seqs = []
-        for burst in ("A", "B"):
-            for _issued, row in pulses[burst]:
-                try:
-                    used_seqs.append(float(row["seq_n"]))
-                except (TypeError, ValueError):
-                    pass
-        if ack_seq is None:
-            missing.append("no_input_ack")
-        elif used_seqs and ack_seq < max(used_seqs):
-            missing.append("input_ack_not_covering")
-    if missing:
-        return _chk("CAM-10", "missing", missing[0])
-    pulse_a_h = min((issued for issued, _ in pulses["A"]), default=None)
-    pulse_b_h = min((issued for issued, _ in pulses["B"]), default=None)
 
     rec = []
     for i, row in enumerate(rows):
@@ -3164,97 +3179,55 @@ def _check_cam_10(samples: dict) -> dict:
         if drift > frame_period:
             return _chk("CAM-10", "missing", "tick_dtsum_mismatch")
 
-    if t0 is None or pulse_a_h is None or pulse_b_h is None or u is None or send is None or ack is None:
+    if t0 is None or u is None:
         return _chk("CAM-10", "missing", "no_stop_timing")
-    # Conversion acotada entre relojes: el stop llego al peer en un
-    # instante del arnes dentro de [send, ack], asi que un pulso emitido
-    # en h llega al peer en [t0+(h-ack), t0+(h-send)]. Un pulso cuyo
-    # intervalo solapa el handoff no puede contar como anterior a el.
-    def _arrival(issued_h):
-        return t0 + (issued_h - ack), t0 + (issued_h - send)
 
-    def handoff(item):
-        return (
-            item["mcam"] == 0.0
-            and _dist(item["eng_pos"], item["pl_pos"]) < 0.02
-            and _angle_between(item["eng_dir"], item["pl_dir"]) < 0.2
-        )
+    post_indices = [idx for idx, item in enumerate(rec) if item["tick_ms"] >= t0]
+    if not post_indices:
+        return _chk("CAM-10", "missing", "no_post_stop_rows")
 
-    # N2: el handoff puede caer en cualquier instante antes de la cota
-    # de 1 s; no se exige antes del primer pulso.
-    r0 = None
-    for idx, item in enumerate(rec):
-        if item["tick_ms"] >= t0 and handoff(item):
-            r0 = idx
+    def _row_fail_reason(item: dict) -> str | None:
+        if item["mcam"] != 0.0:
+            return "cam_still_active"
+        if _dist(item["eng_pos"], item["pl_pos"]) > VIEW_PLAYER_MAX_DIST_M:
+            return "view_not_at_player"
+        if item["ctrl_disabled"] != 0.0:
+            return "control_still_disabled"
+        return None
+
+    first_post = post_indices[0]
+    r_ok = None
+    for idx in post_indices:
+        if _row_fail_reason(rec[idx]) is None:
+            r_ok = idx
             break
-    if r0 is None:
-        return _chk("CAM-10", "fail", "no_handoff_row")
-    handoff_tick = rec[r0]["tick_ms"]
-    a_candidates = [
-        issued for issued, _ in pulses["A"] if _arrival(issued)[1] >= handoff_tick
-    ]
-    if not a_candidates:
-        return _chk("CAM-10", "missing", "no_stimulus_after_handoff")
-    pulse_a_min = _arrival(min(a_candidates))[0]
-    # B llega en el intervalo [pulse_b_min, pulse_b_max]: el extremo
-    # temprano es solo la llegada mas temprana posible, no la real.
-    # Una inversion solo se acredita tras el extremo tardio, y B solo
-    # precede con seguridad a la respuesta de A si hasta su llegada
-    # mas tardia es anterior a ella.
-    pulse_b_min, pulse_b_max = _arrival(pulse_b_h)
-    pre_a = [idx for idx, item in enumerate(rec) if r0 <= idx and item["tick_ms"] < pulse_a_min]
-    if not pre_a:
-        pre_a = [r0]
-    psi0 = math.degrees(
-        math.atan2(rec[r0]["pl_dir"][0], rec[r0]["pl_dir"][2])
-    )
-    for idx in pre_a:
-        item = rec[idx]
-        if item["mcam"] != 0.0 or not (
-            _dist(item["eng_pos"], item["pl_pos"]) < 0.02
-            and _angle_between(item["eng_dir"], item["pl_dir"]) < 0.2
-        ):
-            return _chk("CAM-10", "fail", "handoff_not_player_cam")
-        psi = math.degrees(math.atan2(item["pl_dir"][0], item["pl_dir"][2]))
-        if abs(_wrap180(psi - psi0)) >= 0.5:
-            return _chk("CAM-10", "fail", "pre_pulse_drift")
-    r_pre_a = pre_a[-1]
-    psi_pre = math.degrees(
-        math.atan2(rec[r_pre_a]["pl_dir"][0], rec[r_pre_a]["pl_dir"][2])
-    )
 
-    r1 = None
-    for idx, item in enumerate(rec):
-        if item["tick_ms"] < pulse_a_min or not handoff(item):
-            continue
-        psi = math.degrees(math.atan2(item["pl_dir"][0], item["pl_dir"][2]))
-        if _wrap180(psi - psi_pre) >= 3.0:
-            r1 = idx
-            break
-    if r1 is None:
-        return _chk("CAM-10", "fail", "no_burst_a_response")
-    if (rec[r1]["tick_ms"] - t0) + u >= 1000.0:
+    sampling_gap = None
+    if rec[first_post]["tick_ms"] - t0 > CAM10_MAX_GAP_MS:
+        sampling_gap = f"sampling_gap_after_stop_ms={rec[first_post]['tick_ms'] - t0:.1f}"
+    else:
+        for i in range(first_post + 1, len(rec)):
+            dtick = rec[i]["tick_ms"] - rec[i - 1]["tick_ms"]
+            if dtick > CAM10_MAX_GAP_MS:
+                sampling_gap = f"sampling_gap_ms={dtick:.1f}"
+                break
+
+    if r_ok is None:
+        end_fail = _row_fail_reason(rec[-1])
+        return _chk("CAM-10", "fail", end_fail or "recovery_not_observed")
+
+    for idx in range(r_ok + 1, len(rec)):
+        lost_reason = _row_fail_reason(rec[idx])
+        if lost_reason is not None:
+            return _chk("CAM-10", "fail", f"recovery_lost:{lost_reason}")
+
+    if r_ok > first_post and (rec[r_ok - 1]["tick_ms"] - t0) + u >= 1000.0:
         return _chk("CAM-10", "fail", "recovery_over_1s")
 
-    peak_delta = -180.0
-    for item in rec:
-        if pulse_a_min <= item["tick_ms"] < pulse_b_max:
-            psi = math.degrees(math.atan2(item["pl_dir"][0], item["pl_dir"][2]))
-            peak_delta = max(peak_delta, _wrap180(psi - psi_pre))
-    psi_peak = _wrap180(psi_pre + peak_delta) if peak_delta > -180.0 else psi_pre
-
-    if pulse_b_max <= rec[r1]["tick_ms"]:
-        return _chk("CAM-10", "fail", "burst_b_before_a_response")
-    r2 = None
-    for idx, item in enumerate(rec):
-        if item["tick_ms"] < pulse_b_max or idx <= r1 or not handoff(item):
-            continue
-        psi = math.degrees(math.atan2(item["pl_dir"][0], item["pl_dir"][2]))
-        if _wrap180(psi - psi_peak) <= -2.0:
-            r2 = idx
-            break
-    if r2 is None:
-        return _chk("CAM-10", "fail", "no_burst_b_inversion")
+    if sampling_gap is not None:
+        missing.append(sampling_gap)
+    elif (rec[r_ok]["tick_ms"] - t0) + u >= 1000.0:
+        return _chk("CAM-10", "fail", "recovery_over_1s")
 
     post_stop = _find_state(
         scenario, phase, "post_stop_state", "post_stop", "post_stop_hud", "after_stop"
