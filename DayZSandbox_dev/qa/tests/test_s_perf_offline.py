@@ -3257,14 +3257,15 @@ def _register_violations(evidence: Path, reg: _Register) -> list[str]:
         if _canon(on_disk) != _canon(slot["events"]):
             out.append(f"{name}: samples/bridge.jsonl differs from the register ({len(on_disk)} vs {len(slot['events'])} lines)")
         events = slot["events"]
-        enq_t = {e["op_id"]: e["t_ms"] for e in events if e.get("ev") == "enq"}
         res_t = {e["op_id"]: e["t_ms"] for e in events if e.get("ev") == "result"}
-        jr = [(enq_t[o], res_t[o]) for o in enq_t if o in res_t
-              and any(x.get("ev") == "enq" and x["op_id"] == o and x.get("verb") == "job_read" for x in events)]
+        # #40: h_ms es el issued_ms que el runner fija antes de encolar; se casa con el issued_ms registrado de un
+        # job_read que tuvo resultado. La ventana [enq - 5, result + 5] fallaba con la máquina cargada (enq tardío).
+        jr = [o["issued_ms"] for o in slot["orders"] if o.get("verb") == "job_read" and o["op_id"] in res_t
+              and isinstance(o.get("issued_ms"), (int, float))]
         for pf in sorted((pdir / "samples").glob("step_*_polls.jsonl")):
             for p in f03_common.read_jsonl(pf):
                 h = p.get("h_ms")
-                if not any(a - 5.0 <= h <= b + 5.0 for a, b in jr):
+                if not isinstance(h, (int, float)) or not any(abs(h - i) <= 0.001 for i in jr):
                     out.append(f"{name}/{pf.name}: poll h_ms={h} matches no real job_read")
                     break
         fs = pdir / "samples" / "final_snap.json"
