@@ -3,6 +3,7 @@
 import re
 import shutil
 import tempfile
+import xml.etree.ElementTree as ET
 import unittest
 from pathlib import Path
 
@@ -1434,6 +1435,31 @@ _M24_CONSTS = (("int", "CAM_MAX_MARKS", "32"), ("float", "CAM_FREE_SPEED", "5.0"
                ("float", "CAM_FOV_STEP", "2.0"), ("float", "CAM_FOV_MIN", "10.0"), ("float", "CAM_FOV_MAX", "120.0"))
 
 
+def _inputs_problems(path, names):
+    """Cada tecla va en <inputs><actions> y su boton en <preset>, hermano de <inputs>.
+
+    Con el boton dentro de <actions>, o con <preset> dentro de <inputs>, DayZDiag 1.30.164.423 escribe en el RPT
+    «Cannot read preset ..., parser error» y no carga NINGUNA tecla del mod (partida F5.2 del 2026-12-03 en Willy).
+    """
+    try:
+        root = ET.fromstring(path.read_bytes())
+    except ET.ParseError as exc:
+        return [f"inputs.xml no es XML valido: {exc}"]
+    problems = []
+    if root.tag != "modded_inputs" or [c.tag for c in root if c.tag in ("inputs", "preset")] != ["inputs", "preset"]:
+        return ["inputs.xml: <inputs> y <preset> tienen que ser hijos directos de <modded_inputs>"]
+    actions = {e.get("name") for e in root.findall("inputs/actions/input")}
+    if root.findall("inputs/actions/input/btn"):
+        problems.append("inputs.xml: los botones van en <preset>, no en <actions>")
+    bound = {e.get("name") for e in root.findall("preset/input") if e.find("btn") is not None and e.find("btn").get("name")}
+    for name in names:
+        if name not in actions:
+            problems.append(f"inputs.xml no declara {name}")
+        if name not in bound:
+            problems.append(f"inputs.xml no da tecla a {name} en <preset>")
+    return problems
+
+
 def check_m24(mod_dir: Path) -> list[str]:
     """F4 parte 2 (brief 2026-12-01 §4 y §6): camara libre, controles propios y marcas."""
     violations = []
@@ -1445,10 +1471,7 @@ def check_m24(mod_dir: Path) -> list[str]:
     inputs_path = mod_dir / "data" / "inputs.xml"
     if not inputs_path.is_file():
         return ["M24: falta data/inputs.xml"]
-    xml = inputs_path.read_bytes().decode("utf-8", errors="replace")
-    for name in _M24_ACTIONS:
-        if not re.search(r'<input\s+name\s*=\s*"' + name + r'"', xml):
-            violations.append(f"M24: inputs.xml no declara {name}")
+    violations.extend("M24: " + p for p in _inputs_problems(inputs_path, _M24_ACTIONS))
     cfg_path = mod_dir / "config.cpp"
     cfg = _strip_comments(cfg_path.read_bytes().decode("utf-8", errors="replace")) if cfg_path.is_file() else ""
     if not re.search(r'\binputs\s*=\s*"DayZSandbox/data/inputs\.xml"\s*;', _find_class_body(_find_class_body(cfg, "CfgMods"), "DayZSandbox")):
@@ -1576,8 +1599,10 @@ def check_m26(mod_dir: Path) -> list[str]:
         violations.append("M26: hay constantes DSBX_RPC_* con el mismo valor")
     # La tecla.
     inputs = mod_dir / "data" / "inputs.xml"
-    if not inputs.is_file() or '"UADsbxTakeStop"' not in inputs.read_text(encoding="utf-8", errors="replace"):
-        violations.append("M26: data/inputs.xml debe declarar UADsbxTakeStop")
+    if not inputs.is_file():
+        violations.append("M26: falta data/inputs.xml")
+    else:
+        violations.extend("M26: " + p for p in _inputs_problems(inputs, ("UADsbxTakeStop",)))
     # El motor de actores expone TakePrepare y TakeGo.
     eng = _find_class_body(actor, "DSBX_ActorEngine")
     if not re.search(r"\bstring\s+TakePrepare\s*\(\s*string\s+\w+\s*\)", eng):
@@ -1778,7 +1803,8 @@ class TestModStatic(unittest.TestCase):
         self.assertEqual(check_m24(REAL_MOD_DIR), [])
 
     def test_x4_m24_cada_mutacion_tumba_solo_m24(self):
-        self._assert_only_rule_fails("data/inputs.xml", '"UADsbxFcMark"', '"UADsbxFcMarca"', "M24")
+        self._assert_only_rule_fails("data/inputs.xml", '"UADsbxFcMark" loc', '"UADsbxFcMarca" loc', "M24")
+        self._assert_only_rule_fails("data/inputs.xml", '<input name="UADsbxFcMark">', '<input name="UADsbxFcMarca">', "M24")
         self._assert_only_rule_fails("config.cpp", 'inputs = "DayZSandbox/data/inputs.xml";', "", "M24")
         self._assert_only_rule_fails("scripts/3_Game/DSBX_Const.c", "CAM_MAX_MARKS = 32;", "CAM_MAX_MARKS = 33;", "M24")
         self._assert_only_rule_fails("scripts/3_Game/DSBX_Peer.c", '"camera.free"', '"camera.freee"', "M24")
@@ -1805,7 +1831,8 @@ class TestModStatic(unittest.TestCase):
         srv = "scripts/5_Mission/DSBX_TakeServer.c"
         self._assert_only_rule_fails("scripts/3_Game/DSBX_Const.c", "DSBX_RPC_TAKE_END = 26111516;",
                                      "DSBX_RPC_TAKE_END = 26111515;", "M26")
-        self._assert_only_rule_fails("data/inputs.xml", '"UADsbxTakeStop"', '"UADsbxTakeStopp"', "M26")
+        self._assert_only_rule_fails("data/inputs.xml", '"UADsbxTakeStop" loc', '"UADsbxTakeStopp" loc', "M26")
+        self._assert_only_rule_fails("data/inputs.xml", '<input name="UADsbxTakeStop">', '<input name="UADsbxTakeStopp">', "M26")
         self._assert_only_rule_fails("scripts/3_Game/DSBX_ActorEngine.c", "string TakeMarks(string actorId)",
                                      "string TakeMark(string actorId)", "M26")
         self._assert_only_rule_fails(srv, "DSBX_RPC_TAKE_GO, pGo", "DSBX_RPC_TAKE_END, pGo", "M26")
