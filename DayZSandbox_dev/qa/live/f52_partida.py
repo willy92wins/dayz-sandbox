@@ -37,6 +37,7 @@ import importlib
 import importlib.util
 import json
 import math
+import os
 import re
 import struct
 import subprocess
@@ -1138,6 +1139,9 @@ class RealPeer(Peer):
     # KeyState, no a UADsbxTakeStop ni a la vanilla UAChat; medido el
     # 2026-12-03). Con --tecla-manual las pulsa una persona.
     manual_keys = False
+    # Con --tecla-motor las pulsa la sonda con SyncedOverride, que si llega a Input.LocalPress (DayZDiag 1.30, medido el
+    # 2026-12-03 con la ventana delante).
+    engine_keys = False
 
     def __init__(self, *, work_dir: Path, server_profile: str,
                  client_profile: str, doc: dict):
@@ -1613,10 +1617,52 @@ class RealPeer(Peer):
             time.sleep(0.02)
         return None
 
+    def _engine_key(self, action: str, timeout_s: float = 5.0):
+        """Orden de tecla a la sonda del cliente. El instante es el tick del cliente en el que
+        Input.LocalPress salta (Fin) o en el que la sonda abre o cierra el chat."""
+        self._poll_probe()
+        with self._lock():
+            seen = len(self._key_events())
+        self._key_seq = getattr(self, "_key_seq", 0) + 1
+        path = Path(self._inner.client_profile) / "dsbx_qa_tecla.txt"
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text("%d %s\n" % (self._key_seq, action), encoding="ascii", newline="\n")
+        os.replace(tmp, path)
+        want = re.compile(r"\[DSBX_F52_ORDER\] tick_ms=(\d+) seq=%d done=1" % self._key_seq)
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            self._poll_probe()
+            off = self._client_offset_ms()
+            if off is not None and action == "end":
+                with self._lock():
+                    hit = next((ev for ev in self._key_events()[seen:] if ev.get("stop") == 1), None)
+                if hit is not None:
+                    return {"t_press_ms": float(hit["tick_ms"]) + float(off), "key": "kEnd",
+                            "method": "synced_override", "target_window": "DayZ",
+                            "window_focused": hit.get("game_focus") == 1}
+            elif off is not None:
+                m = next((m for m in map(want.search, self._client_log_tail()) if m), None)
+                if m is not None:
+                    return {"t_press_ms": float(m.group(1)) + float(off), "key": action,
+                            "method": "script_menu", "target_window": "DayZ", "window_focused": True}
+            time.sleep(0.02)
+        return None
+
+    def _client_log_tail(self) -> list:
+        path = self._newest_log(self._inner.client_profile, self._inner._stale_logs)
+        if path is None:
+            return []
+        with open(path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, fh.tell() - 262144))
+            return fh.read().decode("utf-8", errors="replace").splitlines()
+
     def press_key(self, action: str):
         hwnd = find_window_for_pid(int(self.client_pid or 0))
         if not hwnd or not bring_to_front(hwnd):
             return None
+        if self.engine_keys:
+            return self._engine_key(action)
         if self.manual_keys:
             if action == "esc":
                 beep()
@@ -2325,6 +2371,9 @@ def run_real(args) -> dict:
         _ctl("start")
         peer.client_pid = int(state["client"]["pid"] or 0)
         peer.manual_keys = bool(getattr(args, "tecla_manual", False))
+        peer.engine_keys = bool(getattr(args, "tecla_motor", False))
+        # Una orden de una partida anterior se ejecutaria al entrar.
+        (Path(args.client_profile) / "dsbx_qa_tecla.txt").unlink(missing_ok=True)
         manifest["scene"] = scene_manifest(peer.last_scene_rev or 1)
         runner = Runner(out_dir, peer,
                       takes=_parse_tomas(args.tomas))
@@ -2365,6 +2414,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--git-dirty", action="store_true")
     p.add_argument("--p1-diag", action="store_true",
                    help="antes de las tomas, GO a 0,4 y 1,4 s de prepare y 5 s sin GO")
+    p.add_argument("--tecla-motor", action="store_true",
+                   help="la sonda del cliente pulsa Fin con SyncedOverride (solo DayZDiag)")
     p.add_argument("--tecla-manual", action="store_true",
                    help="Intro, Fin y Esc las pulsa una persona al oir 1, 2 o 3 pitidos")
     return p

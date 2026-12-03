@@ -1,5 +1,6 @@
 // Sonda QA de cliente para la partida F5.2 (qa/F52_EVIDENCIA.md §0, §2.1).
-// Solo lectura: no llama a Play/Stop ni toca estado del juego. Mismas
+// No llama a Play/Stop. Solo actua si el runner deja una orden de tecla en
+// $profile:dsbx_qa_tecla.txt (ver RunKeyOrder). Mismas
 // lineas por frame que la sonda F4 ([DSBX_F4] en
 // qa/probe/DayZSandbox_QA_F4/scripts/5_Mission/DSBX_QA_F4_Probe.c), con
 // prefijo unico [DSBX_F52], mas chat_open por frame.
@@ -25,6 +26,9 @@ class DSBX_QA_F52_Probe : Managed
 	bool m_WasActive;
 	int m_LastHudFrame;
 	int m_LastHudTickMs;
+	int m_KeySeq;
+	int m_LastKeyPollMs;
+	bool m_StopArmed;
 
 	void DSBX_QA_F52_Probe()
 	{
@@ -33,6 +37,87 @@ class DSBX_QA_F52_Probe : Managed
 		m_WasActive = false;
 		m_LastHudFrame = 0;
 		m_LastHudTickMs = -1000;
+		m_KeySeq = 0;
+		m_LastKeyPollMs = -1000;
+		m_StopArmed = false;
+	}
+
+	// Ordenes de tecla del runner, "<n> <accion>". SendInput no dispara acciones UAInput; SyncedOverride (INPUT_OVERRIDE,
+	// DayZDiag 1.30) si llega a Input.LocalPress, que es lo que lee DSBX_TakeClient, y solo con la ventana delante
+	// (medido el 2026-12-03). Se arma al final de un frame, el producto la ve una vez en el siguiente y se quita.
+	void RunKeyOrder(MissionGameplay mg)
+	{
+		if (!g_Game || !g_Game.GetPlayer())
+		{
+			return;
+		}
+		PlayerBase pb = PlayerBase.Cast(g_Game.GetPlayer());
+		if (!pb || !pb.GetInputInterface())
+		{
+			return;
+		}
+		#ifdef INPUT_OVERRIDE
+		if (m_StopArmed)
+		{
+			m_StopArmed = false;
+			pb.GetInputInterface().SyncedRemoveOverride("UADsbxTakeStop");
+		}
+		#endif
+		if ((TickMs() - m_LastKeyPollMs) < 30)
+		{
+			return;
+		}
+		m_LastKeyPollMs = TickMs();
+		string path = "$profile:dsbx_qa_tecla.txt";
+		if (!FileExist(path))
+		{
+			return;
+		}
+		FileHandle fh = OpenFile(path, FileMode.READ);
+		if (fh == 0)
+		{
+			return;
+		}
+		string order = "";
+		FGets(fh, order);
+		CloseFile(fh);
+		TStringArray parts = new TStringArray();
+		order.Split(" ", parts);
+		if (parts.Count() != 2)
+		{
+			return;
+		}
+		int seq = parts.Get(0).ToInt();
+		if (seq <= m_KeySeq)
+		{
+			return;
+		}
+		m_KeySeq = seq;
+		string action = parts.Get(1);
+		int done = 0;
+		if (action == "end")
+		{
+			#ifdef INPUT_OVERRIDE
+			if (pb.GetInputInterface().SyncedOverride("UADsbxTakeStop", 1.0, OverrideInputType.PRESS, false))
+			{
+				m_StopArmed = true;
+				done = 1;
+			}
+			#endif
+		}
+		if (action == "chat" && mg)
+		{
+			mg.ShowChat();
+			done = 1;
+		}
+		if (action == "esc" && mg)
+		{
+			mg.HideChat();
+			done = 1;
+		}
+		string orderLine = "[DSBX_F52_ORDER] tick_ms=" + TickMs().ToString();
+		orderLine = orderLine + " seq=" + seq.ToString() + " done=" + done.ToString();
+		Print("" + orderLine);
 	}
 
 	int TickMs()
@@ -177,6 +262,7 @@ class DSBX_QA_F52_Probe : Managed
 	void TickFrame(MissionGameplay mg)
 	{
 		EmitKeys();
+		RunKeyOrder(mg);
 		m_Frame = m_Frame + 1;
 		EmitState(mg);
 		string readJson = DSBX_CamEngineRegistry.Get().ReadJson();

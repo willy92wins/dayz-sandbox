@@ -542,5 +542,46 @@ class TestTeclaManual(unittest.TestCase):
             self.assertIsNone(peer._wait_human_key("end", timeout_s=0.2))
 
 
+class EngineKeyTests(unittest.TestCase):
+    """Teclas por SyncedOverride: el runner deja la orden y el instante sale del log del cliente."""
+
+    def _peer(self, tmp, answer):
+        import threading
+        import types
+        peer = f52.RealPeer.__new__(f52.RealPeer)
+        peer._inner = types.SimpleNamespace(client_profile=str(tmp), _stale_logs=set())
+        lock = threading.Lock()
+        peer._lock = lambda: lock
+        peer._client_offset_ms = lambda: 1000.0
+        order = Path(tmp) / "dsbx_qa_tecla.txt"
+
+        def poll():
+            if order.exists():
+                answer(peer, order.read_text(encoding="ascii").split())
+                order.unlink()
+        peer._poll_probe = poll
+        return peer
+
+    def test_fin_usa_el_tick_en_que_salta_la_accion(self):
+        def answer(peer, parts):
+            self.assertEqual(parts, ["1", "end"])
+            peer._key_events().append({"tick_ms": 5000, "raw_end": 0, "stop": 1, "game_focus": 1})
+        with tempfile.TemporaryDirectory() as tmp:
+            kp = self._peer(tmp, answer)._engine_key("end", timeout_s=1.0)
+        self.assertEqual(kp, {"t_press_ms": 6000.0, "key": "kEnd", "method": "synced_override",
+                              "target_window": "DayZ", "window_focused": True})
+
+    def test_fin_que_no_llega_no_se_inventa(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIsNone(self._peer(tmp, lambda peer, parts: None)._engine_key("end", timeout_s=0.1))
+
+    def test_chat_confirma_por_la_orden_hecha(self):
+        def answer(peer, parts):
+            (Path(peer._inner.client_profile) / "script_x.log").write_text(
+                "SCRIPT : [DSBX_F52_ORDER] tick_ms=7000 seq=1 done=1\n", encoding="utf-8")
+        with tempfile.TemporaryDirectory() as tmp:
+            kp = self._peer(tmp, answer)._engine_key("chat", timeout_s=1.0)
+        self.assertEqual((kp["t_press_ms"], kp["method"]), (8000.0, "script_menu"))
+
 if __name__ == "__main__":
     unittest.main()

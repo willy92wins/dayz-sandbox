@@ -25,6 +25,7 @@ param(
     [string]$ModsRoot = '',
     [string]$DayZVersion = '',
     [string]$Tomas = '',
+    [switch]$TeclaMotor,
     [switch]$TeclaManual,
     [switch]$P1Diag,
     [int]$Port = 2302
@@ -172,6 +173,7 @@ try {
     if ($gitHead) { $orchArgs += @('--git-head', $gitHead) }
     if ($gitDirty) { $orchArgs += '--git-dirty' }
     if ($TeclaManual) { $orchArgs += '--tecla-manual' }
+    if ($TeclaMotor) { $orchArgs += '--tecla-motor' }
     if ($P1Diag) { $orchArgs += '--p1-diag' }
     & $Python @orchArgs
     $orchRc = $LASTEXITCODE
