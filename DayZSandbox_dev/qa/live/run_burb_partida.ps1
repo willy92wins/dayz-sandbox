@@ -21,6 +21,7 @@ param(
     [string]$MissionB1 = '',
     [string]$ModsRoot = '',
     [string]$DayZVersion = '',
+    [int]$RangoRed = 0,
     [int]$Port = 2302
 )
 
@@ -115,6 +116,13 @@ if (Test-Path $missionDir) { Remove-Item $missionDir -Recurse -Force }
 Copy-Item $MissionB1 $missionDir -Recurse
 $missionPath = Join-Path $missionDir 'mpmissions\dayzOffline.chernarusplus'
 $serverCfg = Join-Path $missionDir 'server\serverDZ.cfg'
+# H2 del brief: rango de red del servidor, en metros. 0 = el valor por defecto del motor.
+if ($RangoRed -gt 0) {
+    $cfgText = [System.IO.File]::ReadAllText($serverCfg)
+    $cfgText = "networkRangeFar=$RangoRed;`nnetworkRangeDistantEffect=$RangoRed;`n" + $cfgText
+    [System.IO.File]::WriteAllText($serverCfg, $cfgText, (New-Object System.Text.UTF8Encoding($false)))
+    L ("rango de red del servidor: {0} m" -f $RangoRed)
+}
 
 $modsBoth = (Join-Path $ModsRoot '@DayZSandbox_QA_Burb')
 $srvArgs = "-server `"-config=$serverCfg`" `"-profiles=$serverProfile`" `"-mission=$missionPath`" `"-mod=$modsBoth`" -port=$Port -dologs -adminlog -freezecheck"
