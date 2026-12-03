@@ -238,6 +238,7 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 		m_SampleNcol.Insert("pl_cam_dy");
 		m_SampleNcol.Insert("pl_cam_dz");
 		m_SampleNcol.Insert("mcam_active_b");
+		m_SampleNcol.Insert("control_disabled_b");
 
 		m_AuxWidgetNames = new array<string>();
 		m_AuxWidgetNames.Insert("CursorIcons");
@@ -447,6 +448,63 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 			return null;
 		}
 		return mg.m_Hud;
+	}
+
+	float ReadControlDisabledB()
+	{
+		MissionGameplay mg = GetMissionGameplay();
+		if (!mg)
+		{
+			return 0.0;
+		}
+		if (mg.IsControlDisabled())
+		{
+			return 1.0;
+		}
+		return 0.0;
+	}
+
+	// DayZ abre el menu de pausa si pierde el foco; con ese menu abierto
+	// IsControlDisabled() da cierto sin ser culpa de la camara (Pause() en
+	// missiongameplay.c anade el exclude "menu" y la restriccion INVENTORY).
+	// Se cierra como haria el jugador solo mientras dura S5 (muestreo y
+	// camino vivos) y antes de la parada: tras job_stop el trabajo de camara
+	// ya no esta "running" y cerrar aqui taparia un fallo de verdad. El
+	// exclude "menu" de la camara comparte nombre, pero el modo legado
+	// (m_ControlDisabledMode >= INPUT_EXCLUDE_ALL, fijado por
+	// PlayerControlDisable(INPUT_EXCLUDE_ALL)) mantiene la lectura a 1.0
+	// mientras la camara esta activa, asi que la columna sigue midiendola.
+	void ClosePauseMenuDuringS5()
+	{
+		if (m_ActiveSampleJobId == "" || m_ActiveCamJobId == "" || !m_Jobs)
+		{
+			return;
+		}
+		if (m_Jobs.GetState(m_ActiveCamJobId) != "running" || m_Jobs.GetState(m_ActiveSampleJobId) != "running")
+		{
+			return;
+		}
+		if (!g_Game)
+		{
+			return;
+		}
+		UIManager uim = g_Game.GetUIManager();
+		if (!uim)
+		{
+			return;
+		}
+		UIScriptedMenu menu = uim.GetMenu();
+		if (!menu || menu.GetID() != MENU_INGAME)
+		{
+			return;
+		}
+		MissionGameplay mg = GetMissionGameplay();
+		if (!mg)
+		{
+			return;
+		}
+		mg.Continue();
+		Print("[DSBX_QA] scam_s5 pause menu closed frame=" + m_Probe.m_Frame.ToString() + " tick_ms=" + m_Probe.NowMs().ToString());
 	}
 
 	void SetPlayerControlDisabled(bool disabled)
@@ -2442,6 +2500,7 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 		row.Insert(plDir[1]);
 		row.Insert(plDir[2]);
 		row.Insert(mcamActiveB);
+		row.Insert(ReadControlDisabledB());
 		m_Jobs.AppendRow(jobId, row, m_NoScol);
 	}
 
@@ -2772,6 +2831,7 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 			m_Jobs.EndJob(m_ActiveSampleJobId, "failed", "lease_expired");
 			return;
 		}
+		ClosePauseMenuDuringS5();
 		m_SampleSeq = m_SampleSeq + 1;
 		m_SampleDtSumMs = m_SampleDtSumMs + timeslice * 1000.0;
 		EmitSampleRow(m_ActiveSampleJobId, m_SampleSeq, m_SampleDtSumMs);

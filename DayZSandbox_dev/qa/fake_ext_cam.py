@@ -82,6 +82,7 @@ SAMPLE_NCOL = [
     "pl_cam_dy",
     "pl_cam_dz",
     "mcam_active_b",
+    "control_disabled_b",
 ]
 
 _HUD_HIDE_FLAGS = 1 | 2 | 32 | 2048
@@ -1216,6 +1217,7 @@ class CamFakeExt(FakeExt):
             pl_dir[1],
             pl_dir[2],
             1.0 if self.cam_active else 0.0,
+            1.0 if self.control_disabled else 0.0,
         ]
         self.jobs.append_row(job_id, row, [])
 
