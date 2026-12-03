@@ -405,9 +405,25 @@ class DSBX_QA_FC_Probe : Managed
 		Print(stateLine);
 	}
 
+	// DayZ abre el menu de pausa solo cuando la ventana pierde el foco (partida del 2026-12-03 14:22). Se cierra como haria
+	// el jugador con Continuar.
+	void ClosePauseMenu(MissionGameplay mg)
+	{
+		if (!mg || !g_Game || !g_Game.GetUIManager())
+		{
+			return;
+		}
+		UIScriptedMenu pauseMenu = g_Game.GetUIManager().GetMenu();
+		if (pauseMenu && pauseMenu.GetID() == MENU_INGAME)
+		{
+			mg.Continue();
+		}
+	}
+
 	void TickFrame(MissionGameplay mg)
 	{
 		m_Frame = m_Frame + 1;
+		ClosePauseMenu(mg);
 		RunKeyOrder();
 		EmitState();
 		string readJson = DSBX_CamEngineRegistry.Get().ReadJson();
