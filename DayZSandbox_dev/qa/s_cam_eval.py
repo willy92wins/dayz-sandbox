@@ -609,7 +609,12 @@ def _closest_row(rows: list, t_target: float, t_end: float) -> tuple[dict | None
 
 
 def _path_status(
-    rows: list, keys: list[dict], pos_mode: str, t_end: float, y_datum: float
+    rows: list,
+    keys: list[dict],
+    pos_mode: str,
+    t_end: float,
+    y_datum: float,
+    hold_dtsums: tuple[float, float] | None = None,
 ) -> tuple[str, str]:
     count = len(rows)
     if count == 0:
@@ -627,6 +632,7 @@ def _path_status(
             return "missing", f"gap_ms={dtsums[i] - dtsums[i - 1]:.1f}"
     if dtsums[-1] < t_end * 1000.0 - 100.0:
         return "missing", f"coverage_end_ms={dtsums[-1]:.1f}"
+    used_hold_jump = False
     for i, row in enumerate(rows):
         try:
             seq = float(row["seq_n"])
@@ -639,8 +645,20 @@ def _path_status(
         else:
             if dtsums[i] <= dtsums[i - 1]:
                 return "fail", "dtsum_not_increasing"
-            if abs(frame - float(rows[i - 1]["frame"]) - 1.0) > 1e-6:
-                return "fail", "frame_not_contiguous"
+            frame_delta = frame - float(rows[i - 1]["frame"])
+            if abs(frame_delta - 1.0) > 1e-6:
+                prev_dtsum = dtsums[i - 1]
+                hold_ok = (
+                    not used_hold_jump
+                    and hold_dtsums is not None
+                    and frame_delta > 1.0 + 1e-6
+                    and abs(hold_dtsums[0] - hold_dtsums[1]) <= 1.0
+                    and abs(prev_dtsum - hold_dtsums[0]) <= 1.0
+                    and abs(prev_dtsum - hold_dtsums[1]) <= 1.0
+                )
+                if not hold_ok:
+                    return "fail", "frame_not_contiguous"
+                used_hold_jump = True
         if abs(seq - i) > 1e-6:
             return "fail", "seq_n_not_contiguous"
     # La vista se ve en el frame siguiente (enmienda, hecho 2): la
@@ -1625,8 +1643,9 @@ def _check_cam_03(samples: dict) -> dict:
         y_datum = _y_datum(samples, keys)
         if y_datum is None:
             return _chk("CAM-03", "missing", "no_anchor_y")
+        hold_dtsums = _s3_hold_dtsums(samples) if dump == "path_linear_hud" else None
         status, detail = _path_status(
-            rows, keys, pos_mode, keys[-1]["t_s"], y_datum
+            rows, keys, pos_mode, keys[-1]["t_s"], y_datum, hold_dtsums=hold_dtsums
         )
         if status != "pass":
             return _chk("CAM-03", status, f"{dump}_{detail}")
@@ -2489,6 +2508,56 @@ def _recovery_row(row: dict):
         return None
 
 
+def _s3_capture_states(samples: dict) -> tuple[dict | None, dict | None]:
+    scenario = samples.get("scenario") or []
+    phase = "SCAM-S3"
+    cap_event = _capture_event(samples, "hud_during.bmp")
+    pre_cap = post_cap = None
+    if cap_event is not None:
+        for key in ("pre_step", "post_step"):
+            step = cap_event.get(key)
+            if isinstance(step, str) and step:
+                row = _state(scenario, phase, step)
+                if row is not None:
+                    if key == "pre_step":
+                        pre_cap = row
+                    else:
+                        post_cap = row
+    if pre_cap is None:
+        pre_cap = _find_state(scenario, phase, "pre_cap", "precap", "pre_capture")
+    if post_cap is None:
+        post_cap = _find_state(scenario, phase, "post_cap", "postcap", "post_capture")
+    return pre_cap, post_cap
+
+
+def _s3_hold_dtsums(samples: dict) -> tuple[float, float] | None:
+    pre_cap, post_cap = _s3_capture_states(samples)
+    if pre_cap is None or post_cap is None:
+        return None
+    pre_dt = _num(pre_cap, "cam_dtsum_ms")
+    post_dt = _num(post_cap, "cam_dtsum_ms")
+    if pre_dt is None or post_dt is None or abs(pre_dt - post_dt) > 1.0:
+        return None
+    return pre_dt, post_dt
+
+
+def _find_dtsum_row(rows: list, pre_dt: float, post_dt: float) -> dict | None:
+    mid_dt = (pre_dt + post_dt) / 2.0
+    best = None
+    best_diff = float("inf")
+    for row in rows:
+        try:
+            dt = float(row["dtsum_ms"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if abs(dt - pre_dt) <= 1.0 and abs(dt - post_dt) <= 1.0:
+            diff = abs(dt - mid_dt)
+            if diff < best_diff:
+                best_diff = diff
+                best = row
+    return best
+
+
 # CAM-09: HUD, quickbar y auxiliares ocultos en todo el recorrido, comparación
 # visual en la pose exacta de la captura, detector recursivo de overlays y
 # restauración completa de flags y auxiliares. Captura fuera de ventana, pose
@@ -2512,21 +2581,7 @@ def _check_cam_09(samples: dict) -> dict:
         missing.append("no_path_linear_hud")
 
     cap_event = _capture_event(samples, "hud_during.bmp")
-    pre_cap = post_cap = None
-    if cap_event is not None:
-        for key in ("pre_step", "post_step"):
-            step = cap_event.get(key)
-            if isinstance(step, str) and step:
-                row = _state(scenario, phase, step)
-                if row is not None:
-                    if key == "pre_step":
-                        pre_cap = row
-                    else:
-                        post_cap = row
-    if pre_cap is None:
-        pre_cap = _find_state(scenario, phase, "pre_cap", "precap", "pre_capture")
-    if post_cap is None:
-        post_cap = _find_state(scenario, phase, "post_cap", "postcap", "post_capture")
+    pre_cap, post_cap = _s3_capture_states(samples)
     if cap_event is not None and not _capture_window_ok(cap_event, rois):
         missing.append("window:hud_during")
 
@@ -2563,62 +2618,89 @@ def _check_cam_09(samples: dict) -> dict:
                 missing.append("capture_window")
         cap_frame = cap_event.get("frame")
         eff_row = None
-        by_frame = {}
-        for row in rows:
-            try:
-                by_frame[float(row["frame"])] = row
-            except (KeyError, TypeError, ValueError):
-                continue
-        for state_row, label in ((pre_cap, "pre"), (post_cap, "post")):
-            frame_v = _num(state_row, "frame")
-            path_row = by_frame.get(frame_v) if frame_v is not None else None
-            if path_row is None:
-                missing.append(f"capture_{label}_not_anchored")
-                continue
-            try:
-                if _dist(_row_pos(_nk(state_row)), _row_pos(path_row)) > 0.05:
-                    missing.append(f"capture_{label}_not_anchored")
-                if _theta3d_cells(_nk(state_row), path_row) > 0.5:
-                    missing.append(f"capture_{label}_not_anchored")
-            except (KeyError, TypeError, ValueError):
-                missing.append(f"capture_{label}_not_anchored")
-        pre_frame = _num(pre_cap, "frame")
-        post_frame = _num(post_cap, "frame")
-        if cap_frame is not None:
-            try:
-                eff_row = by_frame.get(float(cap_frame))
-            except (TypeError, ValueError):
-                eff_row = None
-            if eff_row is not None and pre_frame is not None and post_frame is not None:
-                if not (pre_frame <= float(cap_frame) <= post_frame):
-                    missing.append("capture_frame_not_anchored")
-                    eff_row = None
-        if eff_row is None and cap_event.get("capture_tick_ms") is not None:
-            try:
-                tick_v = float(cap_event["capture_tick_ms"])
-                eff_row = min(
-                    rows,
-                    key=lambda r: abs(float(r["tick_ms"]) - tick_v),
-                    default=None,
-                )
-                # La tolerancia sale del periodo de frame medido en la
-                # propia corrida (enmienda, hecho 5), no de 17 ms fijos.
-                tick_deltas = [
-                    float(rows[i]["tick_ms"]) - float(rows[i - 1]["tick_ms"])
-                    for i in range(1, len(rows))
-                ]
-                tick_deltas = [d for d in tick_deltas if d > 0.0]
-                tick_tol = _median(tick_deltas) if tick_deltas else 0.0
-                if eff_row is not None and (
-                    tick_tol <= 0.0 or abs(float(eff_row["tick_ms"]) - tick_v) > tick_tol
+        held_capture = (
+            pre_dt is not None
+            and post_dt is not None
+            and abs(post_dt - pre_dt) <= 1.0
+        )
+        if held_capture:
+            hold_row = _find_dtsum_row(rows, pre_dt, post_dt)
+            hold_frame = _col(hold_row, "frame") if hold_row is not None else None
+            for state_row, label in ((pre_cap, "pre"), (post_cap, "post")):
+                frame_v = _num(state_row, "frame")
+                if (
+                    hold_row is None
+                    or frame_v is None
+                    or hold_frame is None
+                    or frame_v < hold_frame
                 ):
+                    missing.append(f"capture_{label}_not_anchored")
+                    continue
+                try:
+                    if _dist(_row_pos(_nk(state_row)), _row_pos(hold_row)) > 0.05:
+                        missing.append(f"capture_{label}_not_anchored")
+                    if _theta3d_cells(_nk(state_row), hold_row) > 0.5:
+                        missing.append(f"capture_{label}_not_anchored")
+                except (KeyError, TypeError, ValueError):
+                    missing.append(f"capture_{label}_not_anchored")
+            eff_row = hold_row
+        else:
+            by_frame = {}
+            for row in rows:
+                try:
+                    by_frame[float(row["frame"])] = row
+                except (KeyError, TypeError, ValueError):
+                    continue
+            for state_row, label in ((pre_cap, "pre"), (post_cap, "post")):
+                frame_v = _num(state_row, "frame")
+                path_row = by_frame.get(frame_v) if frame_v is not None else None
+                if path_row is None:
+                    missing.append(f"capture_{label}_not_anchored")
+                    continue
+                try:
+                    if _dist(_row_pos(_nk(state_row)), _row_pos(path_row)) > 0.05:
+                        missing.append(f"capture_{label}_not_anchored")
+                    if _theta3d_cells(_nk(state_row), path_row) > 0.5:
+                        missing.append(f"capture_{label}_not_anchored")
+                except (KeyError, TypeError, ValueError):
+                    missing.append(f"capture_{label}_not_anchored")
+            pre_frame = _num(pre_cap, "frame")
+            post_frame = _num(post_cap, "frame")
+            if cap_frame is not None:
+                try:
+                    eff_row = by_frame.get(float(cap_frame))
+                except (TypeError, ValueError):
                     eff_row = None
                 if eff_row is not None and pre_frame is not None and post_frame is not None:
-                    if not (pre_frame <= float(eff_row["frame"]) <= post_frame):
+                    if not (pre_frame <= float(cap_frame) <= post_frame):
                         missing.append("capture_frame_not_anchored")
                         eff_row = None
-            except (KeyError, TypeError, ValueError):
-                eff_row = None
+            if eff_row is None and cap_event.get("capture_tick_ms") is not None:
+                try:
+                    tick_v = float(cap_event["capture_tick_ms"])
+                    eff_row = min(
+                        rows,
+                        key=lambda r: abs(float(r["tick_ms"]) - tick_v),
+                        default=None,
+                    )
+                    # La tolerancia sale del periodo de frame medido en la
+                    # propia corrida (enmienda, hecho 5), no de 17 ms fijos.
+                    tick_deltas = [
+                        float(rows[i]["tick_ms"]) - float(rows[i - 1]["tick_ms"])
+                        for i in range(1, len(rows))
+                    ]
+                    tick_deltas = [d for d in tick_deltas if d > 0.0]
+                    tick_tol = _median(tick_deltas) if tick_deltas else 0.0
+                    if eff_row is not None and (
+                        tick_tol <= 0.0 or abs(float(eff_row["tick_ms"]) - tick_v) > tick_tol
+                    ):
+                        eff_row = None
+                    if eff_row is not None and pre_frame is not None and post_frame is not None:
+                        if not (pre_frame <= float(eff_row["frame"]) <= post_frame):
+                            missing.append("capture_frame_not_anchored")
+                            eff_row = None
+                except (KeyError, TypeError, ValueError):
+                    eff_row = None
         if eff_row is None:
             if "capture_frame_not_anchored" not in missing:
                 missing.append("capture_frame_not_anchored")
