@@ -233,3 +233,18 @@ Sol dio NO APTO a `a0f945b`/`4a0ac0b` (`plans/f5take2-sol.md`, reproducciones en
 - **SOL-11 (PUEDE).** A `bugs.md`; no se toca en esta ronda.
 
 Aceptación: el oráculo entero en verde (incluidos T19 y K1 nuevos) y la re-revisión de Sol, que vuelve a correr sus reproducciones de Enforce (`flujo_enforce.cjs`) con las aserciones invertidas. Hecho: Sol r2 (`plans/f5take2-sol-r2.md`) dejó 2 casos abiertos; la ronda 5 (`34354bc`) los cierra y se aceptó probándolo con sus reproducciones (18 de 19; el caso 3 queda así por diseño, ver SOL-12), sin tercera ronda de revisión.
+
+## 9. Ronda 6: el ONCE no arranca con el GO (P1 de la partida del 2026-12-03)
+
+Evidencia: `plans/f52-p1-diag/LEEME.md`. act-01 (ONCE) arranca entre 2145 y 2196 ms después de `prepare`, sea cual sea el GO. Expansion no calcula el primer camino de un actor hasta 2,0 s de actualizaciones (`ExpansionPathHandler.c:493-512`), y HALT no retiene a un actor con marcas, porque solo se mira al llegar a un punto (`eAIState_TraversingWaypoints.c:148`). La cámara (2-71 ms) y el gesto (24-29 ms) ya cumplen.
+
+- **SOL-13, precarga real del ONCE/LOOP.** En `TakePrepare`, a un actor ONCE o LOOP con marcas: poner sus marcas con el comportamiento final (ONCE o LOOP, no HALT), retenerlo con `eAI_SetHalt(true)` (`eAIBase.c:11771`) y pedir el camino ya con `ForceRecalculate(true)` del path handler (`ExpansionPathHandler.c:1057`). Guardar su posición en ese momento. En `TakeGo`, soltarlo con `eAI_SetHalt(false)` en el mismo tick que el resto del GO. `Stop` y `EndTake` también lo sueltan (`eAI_SetHalt(false)`) antes de pararlo como hoy, para que no quede retenido.
+- **Q4 honesto.** `halt=1` solo si el actor no se movió 0,05 m o más en XZ entre `TakePrepare` y `TakeGo`. Si se movió (por ejemplo, porque una puerta lo soltó, `eAIBase.c:11716`), `halt=0`, y la toma no puede salir «pasa».
+- Antes de escribir, confirmar los nombres y las firmas en el código de Expansion AI instalado en Willy (las líneas citadas son del PBO del 2026-12-03). Si no existen, parar y apuntarlo en `plans/f5take2-dudas.md`.
+- Nada más (R20 y R25): ni el canal, ni el backend, ni la web.
+
+Aceptación: los 4 módulos de test en OK, el oráculo intacto, y una partida corta solo de P1 en Willy con las dos pruebas de `f52-p1-diag/LEEME.md`:
+- (a) con act-01 recién creado, GO a 0,4 s y a 1,4 s de `prepare`: el arranque debe seguir al GO, con `a_hi` ≤ 100 ms en las dos;
+- (b) `prepare` y 5 s sin GO: act-01 no se mueve.
+
+Después, las 3 tomas de P1 con `variacion` en `pasa`.
