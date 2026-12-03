@@ -1,6 +1,6 @@
 # Cámara que sigue objetos: armas en manos, accesorios, objetos sueltos y vehículos
 
-2026-11-10 · plan de una lane (Claude) · **v0.6**, tras dos revisiones R22 de Sol (`gpt-6.1-sol`, solo lectura; RECHAZADO sobre la v0.1 y sobre la v0.2; arbitrajes en §7 y §8) y la primera corrida de la sonda, S-track·1 (resultado y cambios en §9; reparto de la sonda en tres corridas, §10) · amplía la ficha **T08** del [backlog post-v1](../../backlog-post-v1.md) («Cámara que sigue al actor», M2) a cualquier objeto · contrato: `DayZSandbox_dev/product-spec.md` · cámara base: decisión #16 y F4 del [plan v2](2026-10-26-m1-cine-v2.md).
+2026-11-10 · plan de una lane (Claude) · **v0.7**, tras dos revisiones R22 de Sol (`gpt-6.1-sol`, solo lectura; RECHAZADO sobre la v0.1 y sobre la v0.2; arbitrajes en §7 y §8) y las dos primeras corridas de la sonda (S-track·1 en §9, reparto en tres corridas en §10, `mount` en manos en §11, lo medido en S-track·2 en §12) · amplía la ficha **T08** del [backlog post-v1](../../backlog-post-v1.md) («Cámara que sigue al actor», M2) a cualquier objeto · contrato: `DayZSandbox_dev/product-spec.md` · cámara base: decisión #16 y F4 del [plan v2](2026-10-26-m1-cine-v2.md).
 
 Fuentes verificadas: DayZ-Script-Diff `78be1c4` (build 1.30.164289), con rutas relativas a `scripts/`; dayz-mcp `b47d171`; lecciones del vault LL-535 y LL-551. Lo que no está verificado lleva `[sin verificar]` y lo resuelve la sonda S-track (§4).
 
@@ -317,3 +317,30 @@ Datos de S-track·2 (informe en el PC de Guillermo, `wt-r6/.../evidence/s-track2
 - No se busca una lectura más precisa.
 
 Para `mount` sobre objetos sueltos y vehículos se mantienen los umbrales de T-hook. El valor por defecto de `smooth_s` en manos sale de la medida de `mount03` en la siguiente tanda.
+
+## 12. Cambios de la v0.7: lo medido en S-track·2 (r6b y r6c)
+
+Commit `34e5099`. El informe está en `evidence/s-track2/_informe/informe.md` §8.
+
+- **`QuatLerp` en partida no es lineal.** Medido en el giro de 170° a 30 fps: el primer paso da 18,21° con `QuatLerp`, 18,22° con la slerp propia y ~12° con un nlerp. Esto contradice H13 (§1), que viene de leer `enmath3d.c` y no de medirlo. Así que la premisa de SOL-T22 («`QuatLerp` normalizado depende de los FPS») no se ha visto en el motor 1.30.
+  - **El producto se queda con la slerp propia** de §3: es determinista, está documentada y no cuesta nada.
+  - **La inyección negativa `quatlerp`** pasa a ser un nlerp explícito en el mod (r6c), porque con `QuatLerp` no inyectaba nada.
+- **T-suave ahora compara la rotación relativa** al inicio de cada giro, no la orientación absoluta. Con el evaluador r6c sobre las corridas r6b:
+  - 30 fps PASA;
+  - 60 fps PASA;
+  - 144 fps INCONCLUSO: el cliente se quedó en 59 fps. El perfil propio del banco tenía `VSync=1`, que el cliente había reescrito. Se repite con `VSync=0`, fijado por el script antes de cada lanzamiento.
+- **El suavizado por defecto con el objeto en manos** (§11) queda pendiente de la decisión de Guillermo. Datos de `mount` sobre el arma, por `smooth_s`:
+
+  | `smooth_s` | Temblor de cámara > 2 Hz, p95 | Retraso en los giros |
+  |---|---|---|
+  | 0 | 0,97° | — |
+  | 0,1 | 0,39° | 62 ms |
+  | 0,2 | 0,52° | 115 ms |
+  | 0,3 | 0,26° | 157 ms |
+  | 0,5 | 0,16° | 265 ms |
+  | 1,0 | 0,089° | 488 ms |
+
+  Solo 1,0 queda por debajo de 0,1°. La serie no es monótona: 0,2 sale peor que 0,1. La recomendación es un valor ajustable en la web, con 0,5 por defecto.
+- **Mutantes del evaluador:** mueren los 9 de 9. `mascara_ignorada` solo cae por una aserción sobre la constante `USE_MASK`, que no prueba el comportamiento. Falta un test de comportamiento (con máscara pasa y sin ella falla, sobre fondo cambiante), y está encargado.
+- **Lo que falta jugar de S-track·2**, en una sola tanda: `suave144` con `VSync=0`, `quatlerp` r6c a 30 y a 144 fps, y repetir `follow_Hb` con el giro lento. Va detrás de M1 y del tráiler en Willy y en el portátil.
+
