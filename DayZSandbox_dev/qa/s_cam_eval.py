@@ -2038,11 +2038,31 @@ def _check_cam_06(samples: dict) -> dict:
     return _chk("CAM-06", "pass", "ok")
 
 
+# Umbral mínimo de nitidez del sujeto enfocado (var_lap(roi_subject_2m) con DOF
+# dividido por la misma escena sin DOF) en CAM-07 (near2m) y CAM-08 (t1).
+# Dato medido (partida real a0bb7e5, 2026-12-03, DayZDiag 1.30.164.423; dos
+# bidones llenan roi_subject_2m con la cara a 2,0 m, 17 combinaciones de
+# OverrideDOF):
+# - sujeto enfocado: 0,39 a 0,61 (mejor 0,612; con distancia 2 m y
+#   focusLength 300 de la sonda: 0,569);
+# - mal enfocado a 1,8 m: 0,025; enfocado a 50 m: < 0,02;
+# - misma toma sin desenfoque repetida: 0,999.
+# El pase de desenfoque del motor quita siempre ~40 % de var_lap también a lo
+# enfocado, así que el 0,85 [verify] del brief no lo alcanza ningún ajuste.
+DOF_SUBJECT_SHARP_MIN_RATIO = 0.50
+
+# Contraste mínimo de foco en el sujeto entre foco a 2 m (dof_ctrl_near2m.bmp)
+# y foco a 50 m (dof_ctrl_far50m.bmp) en CAM-07: evita que un desenfoque
+# general pase al bajar DOF_SUBJECT_SHARP_MIN_RATIO de 0,85 a 0,50.
+DOF_SUBJECT_NEAR_OVER_FAR_MIN = 5.0
+
+
 # CAM-07: efecto óptico de DOF estático a 2 m y clasificación de DOF apagado o
 # no soportado para Q5. Sin configuración acreditada o con CAM-06 missing da
 # missing. Con configuración y escena aptas, mad(bg, near2m, noblur) < 0.5 da
 # fail con detail dof_not_supported_or_identical_frames. PASS exige fondo
-# <= 0.70, sujeto >= 0.85, far50m con mad >= 0.5 y fondo > 0.70, y reset a 0.
+# <= 0.70, sujeto >= 0.50, sujeto a 2 m >= 5x respecto a far50m, far50m con
+# mad >= 0.5, y reset a 0.
 def _check_cam_07(samples: dict) -> dict:
     rois = samples.get("fixtures_rois") or {}
     roi_bg = rois.get("roi_bg_50m")
@@ -2080,12 +2100,17 @@ def _check_cam_07(samples: dict) -> dict:
             if var_lap(gray_near, roi_bg) / vn > 0.70:
                 return _chk("CAM-07", "fail", "bg_not_blurred_near2m")
         if vs is not None:
-            if var_lap(gray_near, roi_subj) / vs < 0.85:
+            if var_lap(gray_near, roi_subj) / vs < DOF_SUBJECT_SHARP_MIN_RATIO:
                 return _chk("CAM-07", "fail", "subject_not_sharp_near2m")
 
     if gray_near is not None and gray_far is not None:
         if mad(gray_near, gray_far, roi_bg) < 0.5:
             return _chk("CAM-07", "fail", "far50m_no_optical_change")
+        if (
+            var_lap(gray_near, roi_subj)
+            < DOF_SUBJECT_NEAR_OVER_FAR_MIN * var_lap(gray_far, roi_subj)
+        ):
+            return _chk("CAM-07", "fail", "subject_not_selective_near2m_vs_far50m")
     # N5/D2: el ratio del fondo a 50 m es solo una metrica informativa.
 
     reset = _static_reset_fields(samples, "SCAM-S4")
@@ -2104,7 +2129,7 @@ def _check_cam_07(samples: dict) -> dict:
 # o con CAM-06 missing da missing; fases fuera de ventana o desemparejadas dan
 # missing capture_phase_unaccredited. PASS exige foco enviado < 0.25 m y blur
 # 1.0 +-0.02, set_focus_calls_n creciente de uno en uno, fondo <= 0.70 en t1 y
-# t4, sujeto >= 0.85 en t1, fondo > 0.70 y mad >= 0.5 en t3, y reset al salir.
+# t4, sujeto >= 0.50 en t1, fondo > 0.70 y mad >= 0.5 en t3, y reset al salir.
 def _phase_event_map(samples: dict, path: str) -> dict:
     out = {}
     for row in samples.get("scenario") or []:
@@ -2434,7 +2459,7 @@ def _check_cam_08(samples: dict) -> dict:
         else:
             if bg_ratio > 0.70:
                 return _chk("CAM-08", "fail", "bg_not_blurred_t1")
-            if subj_ratio < 0.85:
+            if subj_ratio < DOF_SUBJECT_SHARP_MIN_RATIO:
                 return _chk("CAM-08", "fail", "subject_not_sharp_t1")
 
     if gray["var_t3"] is not None and gray["fix_t3"] is not None:
