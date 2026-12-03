@@ -35,13 +35,13 @@ GRID_PERIOD_S = 2.5         # terminales de los dos actores casi simultaneos, co
 GRID_OFFSET_S = 2.3         # fase por defecto (usos unitarios); los e2e barren PHASE_OFFSETS
 PHASE_OFFSETS = [k * 0.25 for k in range(10)]  # barrido uniforme de todo [0, GRID_PERIOD_S)
 # Cota (iii) ronda 5 (Neon5 §3), pool y tope por fase (fases con >=4 muestras en zona):
-# sobrecoste maximo de un actor cortado por un checkpoint =
-# MAINT_OP_GUARD_S (0,60: espera hasta el checkpoint) + L_snap0_p90 (0,20: pagina 0 del
-# snapshot antes del primer poll_cb) + L_poll_p90 (0,20: sondeo de ventana obligatorio en
-# poll_cb cuando next_poll cae dentro de WINDOW_POLL_GUARD_S) + tick (0,03) = 1,03 s.
-# Sustituye a LATENCY_MARGIN_S=0.75 (0,60+0,15: no derivable, ignora ese sondeo) y a
-# PER_PHASE_LATENCY_CAP_S=1.25. Ver NOTES_s_perf_guard.md "CAMBIO DE CRITERIO (iii)".
-LATENCY_BOUND_S = 0.60 + 0.20 + 0.20 + 0.03
+# sobrecoste maximo de un actor cortado por un checkpoint. Con la cadena por tiempo
+# (S-perf gestos) los componentes son los de esa cadena, no los de la guarda por pase:
+# EMOTE_TIMED_OP_GUARD_S (0,28: diferimiento del arranque frente al checkpoint) +
+# pagina 0 del snapshot antes del primer poll_cb (p90 0,20) + sondeo de ventana
+# obligatorio en poll_cb (p90 0,20) + un reintento busy (0,20) + el arranque del otro
+# actor de gesto que va delante en el mismo pase (0,20) + tick (0,03) = 1,11 s.
+LATENCY_BOUND_S = 0.28 + 0.20 + 0.20 + 0.20 + 0.20 + 0.03
 POOL_LATENCY_CAP_S = LATENCY_BOUND_S
 PER_PHASE_LATENCY_CAP_S = LATENCY_BOUND_S
 # Limite PRF-03 entre emisiones de sondeo de ventana: cadena 2000+500 ms del
@@ -60,9 +60,9 @@ def _pct(values, q):
     return vals[lo] + (vals[hi] - vals[lo]) * (i - lo)
 
 
-def _outcome(op_id, verb, payload, issued, clock_t):
+def _outcome(op_id, verb, payload, issued, clock_t, status="done", reason=""):
     return f03_common.OpOutcome(
-        op_id=op_id, peer="server", verb=verb, status="done", reason="", dup=False,
+        op_id=op_id, peer="server", verb=verb, status=status, reason=reason, dup=False,
         issued_ms=issued * 1000.0, recv_ms=clock_t * 1000.0, done_ms=clock_t * 1000.0,
         frame_recv=1, frame_done=1, read={}, payload=payload,
     )
@@ -223,6 +223,15 @@ class FakeBridge:
 
     def _act_emote(self, args, issued):
         actor_id = str((args.get("str") or {}).get("actor_id") or "")
+        # Como la sonda (DSBX_QA_Jobs.c StartJob): si el trabajo anterior de ESTE
+        # actor sigue vivo a la recepcion, el nuevo se rechaza "busy" y no nace job.
+        own_live = [rec for j, rec in self.jobs.items()
+                    if j in self.emote_jobs and rec["actor"] == actor_id
+                    and rec["terminal"] > issued]
+        if own_live:
+            return (_outcome(self._next_id("o"), "act_emote_run",
+                             {"str": {}, "num": {}, "rows": []}, issued, self.clock.t,
+                             status="rejected", reason="busy"), "")
         job = self._next_id("e")
         terminal = self._next_terminal(self.clock.t)
         # Los actores de gesto que solapan comparten terminal (cierran ciclo a la vez): si el otro
@@ -341,6 +350,12 @@ def _run_e2e(draw_ms, *, guard=None, maintain=None, grid_offset=None):
         patches.append(mock.patch.object(r, "MAINT_OP_GUARD_S", guard))
     if maintain is not None:
         patches.append(mock.patch.object(r._ActorDriver, "maintain", maintain))
+        # El control de la politica vieja simula el runner sin cadena por tiempo:
+        # maintain_timed (que el _run_window actual llama aparte) tampoco existia.
+        patches.append(mock.patch.object(
+            r._ActorDriver, "maintain_timed",
+            lambda self, allow_new, deadline=None, cp_deadline=None, attempts_cap=4,
+            attempts_cap_rest=None: None))
     with tempfile.TemporaryDirectory() as tmp:
         ctx = FakeCtx(clock, tmp)
         for patch in patches:
@@ -946,6 +961,8 @@ class _PollGapBridge(FakeBridge):
 
     def _act_emote(self, args, issued):
         out, job = super()._act_emote(args, issued)
+        if not job:
+            return out, job  # busy de la sonda: no nace job ni se reprograma terminal
         if self.t0 is None:
             self.jobs[job]["terminal"] = float("inf")
             self._pending_emotes.append(job)
@@ -1848,7 +1865,7 @@ class E2EGuardTests(unittest.TestCase):
                     diff, PER_PHASE_LATENCY_CAP_S,
                     f"{label} fase {off}: diff por fase {diff*1000:.0f} ms > "
                     f"{PER_PHASE_LATENCY_CAP_S*1000:.0f} ms "
-                    f"(MAINT_OP_GUARD+L_snap0_p90+L_poll_p90+tick=1,03 s)")
+                    f"(guarda por tiempo+pagina+sondeo+reintento busy+otro actor+tick=1,11 s)")
         self.assertGreaterEqual(sweep["pair_in_zone"], 20,
                                 f"{label}: cobertura sum(pair_in_zone)={sweep['pair_in_zone']} < 20")
         self.assertTrue(any(0.6 <= d <= 1.3 for d in sweep["d_in"]),
@@ -1939,7 +1956,7 @@ def _sweep_is_red(sweep):
 class ControlOldPolicyTests(unittest.TestCase):
     # Ronda 5 (§3 del encargo): a 200 ms ningun criterio estructural ni el pool de
     # latencia separa nuevo de viejo (ver tabla en NOTES); el control rojo se mantiene
-    # donde si discrimina: willy, por regla #12 y por pool (iii) > 1,03 s.
+    # donde si discrimina: willy, por regla #12 y por pool (iii) > cota (iii).
     def test_control_viejo_200_no_discriminante(self):
         sweep = _collect_sweep(lambda: (lambda: CONST_200_MS),
                                guard=1.3, maintain=_legacy_maintain)
