@@ -1,15 +1,21 @@
-"""Tests unitarios de CAM-10 para el tope de incertidumbre ``u`` del ``job_stop``.
+"""Tests unitarios de CAM-10 para la incertidumbre ``u`` del ``job_stop``.
 
-Verifica con datos sinteticos (mismo esquema que ``tests/test_s_cam_offline.py``):
-- ``u = 110 ms`` con recuperacion buena da ``pass``.
-- ``u = 150.1 ms`` con la misma recuperacion da ``missing`` / ``u_over_150ms``.
-- ``u = 110 ms`` con respuesta a A a 895 ms de ``t0`` da ``fail`` /
-  ``recovery_over_1s`` (la suma 895 + 110 = 1005 >= 1000 ms), mientras que esa
-  misma traza con ``u = 100 ms`` (895 + 100 = 995 < 1000 ms) da ``pass``.
+Tras la enmienda del 2026-12-03 (tercera), CAM-10 juzga la recuperacion por el
+estado real del juego (19 columnas en ``control_recovery.jsonl``, incluida
+``control_disabled_b``) sin rafagas de raton ni tope propio de 150 ms sobre
+``u``: ``u`` entra directamente en la cota ``(tick_ms - t0) + u < 1000.0``.
+
+Verifica con datos sinteticos:
+- ``u = 110 ms`` con recuperacion a 200 ms (310 < 1000) da ``pass``.
+- ``u = 252.2 ms`` (tirón real medido en ``_cam10_datos``) con tiron de 139 ms
+  y recuperacion a 150 ms (402.2 < 1000) da ``pass``.
+- ``u = 110 ms`` con recuperacion a 895 ms de ``t0`` da ``fail`` /
+  ``recovery_over_1s`` (895 + 110 = 1005 >= 1000 ms), mientras que esa misma
+  traza con ``u = 100 ms`` (895 + 100 = 995 < 1000 ms) da ``pass``.
+- ``u < 0`` (reloj de pared incoherente) da ``missing`` / ``bad_stop_u``.
 """
 
 import json
-import math
 import sys
 import tempfile
 import unittest
@@ -25,7 +31,6 @@ CLIENT_INST = "cd" * 16
 ANCHOR_Y = 300.0
 T0_MS = 1000.0
 SEND_H_MS = 500.0
-BURST_A_H_MS = 750.0
 STEP_MS = 5.0
 
 
@@ -42,47 +47,47 @@ def _write_jsonl(path: Path, rows: list) -> None:
 
 def _control_recovery_rows(
     *,
-    response_a_ms: float,
-    peak_a_ms: float,
-    inversion_b_ms: float,
+    recover_ms: float,
     end_ms: float,
+    step_ms: float = STEP_MS,
 ) -> list:
     rows = []
-    n_steps = int(round(end_ms / STEP_MS))
+    n_steps = int(round(end_ms / step_ms))
     for i in range(n_steps + 1):
-        rel = i * STEP_MS
+        rel = i * step_ms
         tick = T0_MS + rel
         frame = 5000.0 + i
-        if rel < response_a_ms:
-            psi = 0.0
-        elif rel < peak_a_ms:
-            psi = 5.0
-        elif rel < inversion_b_ms:
-            psi = 8.0
+        recovered = rel >= recover_ms
+        if recovered:
+            eng = [4500.0, ANCHOR_Y, 9796.0]
+            mcam = 0.0
+            ctrl_disabled = 0.0
         else:
-            psi = -2.0
-        dx = math.sin(math.radians(psi))
-        dz = math.cos(math.radians(psi))
+            # Camara del estudio a ~6.36 m del jugador y control deshabilitado.
+            eng = [4502.7, ANCHOR_Y + 0.2, 9801.75]
+            mcam = 1.0
+            ctrl_disabled = 1.0
         rows.append(
             [
                 float(i),
                 frame,
                 tick,
                 rel,
-                4500.0,
-                ANCHOR_Y,
-                9800.0,
-                dx,
+                eng[0],
+                eng[1],
+                eng[2],
                 0.0,
-                dz,
+                0.0,
+                1.0,
                 0.70,
                 4500.0,
                 ANCHOR_Y,
-                9800.0,
-                dx,
+                9796.0,
                 0.0,
-                dz,
                 0.0,
+                1.0,
+                mcam,
+                ctrl_disabled,
             ]
         )
     return rows
@@ -92,11 +97,7 @@ def _write_cam10_part(
     part_dir: Path,
     *,
     u_ms: float,
-    response_a_ms: float,
-    peak_a_ms: float,
-    inversion_b_ms: float,
-    burst_b_h_ms: float,
-    end_ms: float,
+    rows: list,
 ) -> Path:
     samples = part_dir / "samples"
     samples.mkdir(parents=True, exist_ok=True)
@@ -175,34 +176,6 @@ def _write_cam10_part(
             "stop_done_ms": T0_MS + 1.0,
             "u_ms": float(u_ms),
         },
-    ]
-    for i in range(5):
-        scenario.append(
-            {
-                "ev": "pulse",
-                "phase": "SCAM-S5",
-                "step": f"a{i}",
-                "burst": "A",
-                "seq_n": i,
-                "dx_px": 40.0,
-                "issued_h_ms": BURST_A_H_MS + 40.0 * i,
-                "kind": "mouse_move",
-            }
-        )
-    for i in range(5):
-        scenario.append(
-            {
-                "ev": "pulse",
-                "phase": "SCAM-S5",
-                "step": f"b{i}",
-                "burst": "B",
-                "seq_n": 10 + i,
-                "dx_px": -40.0,
-                "issued_h_ms": burst_b_h_ms + 40.0 * i,
-                "kind": "mouse_move",
-            }
-        )
-    scenario.append(
         {
             "ev": "state",
             "phase": "SCAM-S5",
@@ -216,11 +189,10 @@ def _write_cam10_part(
                 "saved_flags_mask": 258.0,
                 "aux_vis_mask": 34.0,
                 "saved_aux_vis_mask": 34.0,
-                "input_ack_seq_n": 14.0,
             },
             "read_sk": {},
-        }
-    )
+        },
+    ]
 
     bridge = [
         {
@@ -272,15 +244,7 @@ def _write_cam10_part(
 
     _write_jsonl(samples / "scenario.jsonl", scenario)
     _write_jsonl(samples / "bridge.jsonl", bridge)
-    _write_jsonl(
-        samples / "control_recovery.jsonl",
-        _control_recovery_rows(
-            response_a_ms=response_a_ms,
-            peak_a_ms=peak_a_ms,
-            inversion_b_ms=inversion_b_ms,
-            end_ms=end_ms,
-        ),
-    )
+    _write_jsonl(samples / "control_recovery.jsonl", rows)
     _write_json(
         part_dir / "manifest.json",
         {
@@ -303,62 +267,60 @@ def _cam10_check(part_dir: Path) -> dict:
 class SCamCam10UncertaintyTests(unittest.TestCase):
     def test_u_110ms_good_recovery_passes(self):
         with tempfile.TemporaryDirectory() as tmp:
-            part = _write_cam10_part(
-                Path(tmp) / "u_110_pass",
-                u_ms=110.0,
-                response_a_ms=200.0,
-                peak_a_ms=300.0,
-                inversion_b_ms=550.0,
-                burst_b_h_ms=1000.0,
-                end_ms=700.0,
-            )
+            rows = _control_recovery_rows(recover_ms=200.0, end_ms=700.0)
+            part = _write_cam10_part(Path(tmp) / "u_110_pass", u_ms=110.0, rows=rows)
             chk = _cam10_check(part)
             self.assertEqual(chk["status"], "pass", chk)
             self.assertEqual(chk["detail"], "ok", chk)
 
-    def test_u_150_1ms_is_missing_u_over_150ms(self):
+    def test_u_252ms_real_hitch_passes_without_150ms_cap(self):
+        # Reproduce el tiron medido en _cam10_datos: u = 252.2 ms, un frame de
+        # 139 ms al hacer SelectPlayer y devolucion de vista a 150 ms de t0
+        # (150.0 + 252.2 = 402.2 < 1000.0 ms).
         with tempfile.TemporaryDirectory() as tmp:
-            part = _write_cam10_part(
-                Path(tmp) / "u_150_1_missing",
-                u_ms=150.1,
-                response_a_ms=200.0,
-                peak_a_ms=300.0,
-                inversion_b_ms=550.0,
-                burst_b_h_ms=1000.0,
-                end_ms=700.0,
-            )
+            rows = [
+                # Frame de job_stop (t0): camara aun activa, a 6.36 m.
+                [0.0, 5000.0, T0_MS, 0.0, 4502.7, ANCHOR_Y + 0.2, 9801.75, 0.0, 0.0, 1.0, 0.70, 4500.0, ANCHOR_Y, 9796.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                # Frame siguiente tras SelectPlayer: dtick=139 ms, camara ya inactiva,
+                # vista aun 1 frame atras (hecho 2).
+                [1.0, 5001.0, T0_MS + 139.0, 17.0, 4502.7, ANCHOR_Y + 0.2, 9801.75, 0.0, 0.0, 1.0, 0.70, 4500.0, ANCHOR_Y, 9796.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                # Frame siguiente: vista ya en el jugador (t0 + 150 ms).
+                [2.0, 5002.0, T0_MS + 150.0, 67.0, 4500.0, ANCHOR_Y, 9796.0, 0.0, 0.0, 1.0, 0.70, 4500.0, ANCHOR_Y, 9796.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            ]
+            tick = T0_MS + 150.0
+            dtsum = 67.0
+            for k in range(3, 40):
+                tick += 16.0
+                dtsum += 16.0
+                rows.append(
+                    [float(k), 5000.0 + k, tick, dtsum, 4500.0, ANCHOR_Y, 9796.0, 0.0, 0.0, 1.0, 0.70, 4500.0, ANCHOR_Y, 9796.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+                )
+            part = _write_cam10_part(Path(tmp) / "u_252_pass", u_ms=252.2, rows=rows)
             chk = _cam10_check(part)
-            self.assertEqual(chk["status"], "missing", chk)
-            self.assertEqual(chk["detail"], "u_over_150ms", chk)
+            self.assertEqual(chk["status"], "pass", chk)
+            self.assertEqual(chk["detail"], "ok", chk)
 
-    def test_u_110ms_with_895ms_response_fails_recovery_over_1s(self):
+    def test_u_110ms_with_895ms_recovery_fails_recovery_over_1s(self):
         with tempfile.TemporaryDirectory() as tmp:
+            rows = _control_recovery_rows(recover_ms=895.0, end_ms=1200.0)
             # Control: misma traza con u = 100 ms (895 + 100 = 995 < 1000) pasa,
             # asegurando que el fallo depende solo de superar los 1000 ms al sumar u.
-            ctrl = _write_cam10_part(
-                Path(tmp) / "u_100_resp_895_ctrl",
-                u_ms=100.0,
-                response_a_ms=895.0,
-                peak_a_ms=950.0,
-                inversion_b_ms=1050.0,
-                burst_b_h_ms=1500.0,
-                end_ms=1200.0,
-            )
+            ctrl = _write_cam10_part(Path(tmp) / "u_100_resp_895_ctrl", u_ms=100.0, rows=rows)
             ctrl_chk = _cam10_check(ctrl)
             self.assertEqual(ctrl_chk["status"], "pass", ctrl_chk)
 
-            part = _write_cam10_part(
-                Path(tmp) / "u_110_resp_895_fail",
-                u_ms=110.0,
-                response_a_ms=895.0,
-                peak_a_ms=950.0,
-                inversion_b_ms=1050.0,
-                burst_b_h_ms=1500.0,
-                end_ms=1200.0,
-            )
+            part = _write_cam10_part(Path(tmp) / "u_110_resp_895_fail", u_ms=110.0, rows=rows)
             chk = _cam10_check(part)
             self.assertEqual(chk["status"], "fail", chk)
             self.assertEqual(chk["detail"], "recovery_over_1s", chk)
+
+    def test_negative_u_is_missing_bad_stop_u(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rows = _control_recovery_rows(recover_ms=200.0, end_ms=700.0)
+            part = _write_cam10_part(Path(tmp) / "u_neg_missing", u_ms=-5.0, rows=rows)
+            chk = _cam10_check(part)
+            self.assertEqual(chk["status"], "missing", chk)
+            self.assertEqual(chk["detail"], "bad_stop_u", chk)
 
 
 if __name__ == "__main__":
