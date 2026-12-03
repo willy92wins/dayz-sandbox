@@ -1250,10 +1250,10 @@ _M20_ARGS_FIELDS = (
     ("ref array<int>", "c_fov_mdeg"), ("ref array<int>", "c_focus_mm"),
 )
 _M20_3GAME_FORBIDDEN = ("MissionGameplay", "GetMission", "IngameHud", "PlayerBase", "PlayerControlDisable")
-_M20_CLIENT_REQUIRED = ('"staticcamera"', "SetActive(true)", "SetFOV(", "SetFocus(", "PlayerControlDisable(",
+_M20_CLIENT_REQUIRED = ('"staticcamera"', "SetActive(true)", "SetFOV(", "OverrideDOF(", "PlayerControlDisable(",
                         "PlayerControlEnable(", "GetCurrentFOV", "Math3D.MatrixToQuat", "Math3D.QuatToMatrix",
                         "DSBX_Const.CAM_FOCUS_BLUR", "DSBX_Const.CAM_MAX_KEYS")
-_M20_CLIENT_FORBIDDEN = ("InterpolateTo", "FreeDebugCamera", "SetContextFlag(EHudContextFlags.HUD_HIDE, false)")
+_M20_CLIENT_FORBIDDEN = ("InterpolateTo", "FreeDebugCamera", "SetFocus(", "SetContextFlag(EHudContextFlags.HUD_HIDE, false)")
 _CAM_VERBS = ("camera.play", "camera.stop", "camera.read")
 
 
@@ -1298,8 +1298,8 @@ def check_m20(mod_dir: Path) -> list[str]:
         if not re.search(pat, args_body):
             violations.append(f"M20: DSBX_Args debe tener `{typ} {name};`")
     const_body = _find_class_body(const, "DSBX_Const")
-    if not re.search(r"\bconst\s+float\s+CAM_FOCUS_BLUR\s*=\s*0\.0\s*;", const_body):
-        violations.append("M20: falta const float CAM_FOCUS_BLUR = 0.0 en DSBX_Const (1.0 desenfocaba la imagen)")
+    if not re.search(r"\bconst\s+float\s+CAM_FOCUS_BLUR\s*=\s*1\.0\s*;", const_body):
+        violations.append("M20: falta const float CAM_FOCUS_BLUR = 1.0 en DSBX_Const (blur 4 de S-cam con OverrideDOF)")
     if not re.search(r"\bconst\s+int\s+CAM_MAX_KEYS\s*=\s*32\s*;", const_body):
         violations.append("M20: falta const int CAM_MAX_KEYS = 32 en DSBX_Const")
     # despacho solo en la rama del cliente y bajo f2 == 1
@@ -1325,6 +1325,21 @@ def check_m20(mod_dir: Path) -> list[str]:
     for tok in _M20_CLIENT_FORBIDDEN:
         if tok in cli:
             violations.append(f"M20: DSBX_CamClient.c no debe usar {tok}")
+    # enfoque por OverrideDOF con los presets medidos en S-cam (2026-12-03)
+    cli_body = _find_class_body(cli, "DSBX_CamClient")
+    focus = _find_method_body(cli_body, "ApplyCamFocus")
+    if not re.search(r"if\s*\(\s*blur\s*>\s*0\.0\s*&&\s*distM\s*>\s*0\.0\s*\)", focus) \
+            or "FocusPreset(distM, 300.0, 1050.0, 2450.0)" not in focus \
+            or "FocusPreset(distM, 100.0, 500.0, 750.0)" not in focus \
+            or not re.search(r"OverrideDOF\(\s*true\s*,\s*distM\s*,\s*focusLen\s*,\s*focusLenNear\s*,\s*blur\s*\*\s*4\.0\s*,\s*10\.0\s*\)", focus) \
+            or not re.search(r"OverrideDOF\(\s*false\s*,\s*0\.0\s*,\s*0\.0\s*,\s*0\.0\s*,\s*0\.0\s*,\s*1\.0\s*\)", focus):
+        violations.append("M20: ApplyCamFocus debe usar OverrideDOF con los presets de S-cam y apagarlo con blur o distancia 0")
+    preset = _find_method_body(cli_body, "FocusPreset")
+    if not all(t in preset for t in ("distM <= 2.0", "(distM - 2.0) / 13.0", "(distM - 15.0) / 35.0")):
+        violations.append("M20: FocusPreset debe interpolar lineal entre 2, 15 y 50 m")
+    for call in ("ApplyCamFocus(0.0, 0.0);",):
+        if cli_body.count(call) < 2:
+            violations.append("M20: Free y DestroyCam deben apagar el desenfoque con ApplyCamFocus(0.0, 0.0)")
     # enganches de MissionGameplay
     mg = _find_class_body(mission, "MissionGameplay")
     on_start = _find_method_body(mg, "OnMissionStart")
@@ -1723,6 +1738,19 @@ class TestModStatic(unittest.TestCase):
         self._assert_only_rule_fails("scripts/5_Mission/DSBX_CamClient.c",
                                      "class DSBX_CamClient : DSBX_CamEngine", "class DSBX_CamClient : Managed", "M20")
         self._assert_only_rule_fails("scripts/3_Game/DSBX_Peer.c", '"camera.read"', '"camera.reed"', "M20")
+        self._assert_only_rule_fails("scripts/5_Mission/DSBX_CamClient.c",
+                                     "g_Game.OverrideDOF(true, distM, focusLen, focusLenNear, blur * 4.0, 10.0);",
+                                     "g_Game.OverrideDOF(true, distM, focusLen, focusLenNear, blur * 4.0, 10.0);"
+                                     " if (m_Cam) { m_Cam.SetFocus(distM, blur); }", "M20")
+        self._assert_only_rule_fails("scripts/5_Mission/DSBX_CamClient.c",
+                                     "FocusPreset(distM, 300.0, 1050.0, 2450.0)",
+                                     "FocusPreset(distM, 300.0, 1050.0, 2000.0)", "M20")
+        self._assert_only_rule_fails("scripts/5_Mission/DSBX_CamClient.c",
+                                     "g_Game.OverrideDOF(false, 0.0, 0.0, 0.0, 0.0, 1.0);", "", "M20")
+        self._assert_only_rule_fails("scripts/5_Mission/DSBX_CamClient.c",
+                                     "(distM - 15.0) / 35.0", "(distM - 15.0) / 30.0", "M20")
+        self._assert_only_rule_fails("scripts/3_Game/DSBX_Const.c",
+                                     "CAM_FOCUS_BLUR = 1.0;", "CAM_FOCUS_BLUR = 0.0;", "M20")
 
     def test_m24_camara_libre(self):
         self.assertEqual(check_m24(REAL_MOD_DIR), [])

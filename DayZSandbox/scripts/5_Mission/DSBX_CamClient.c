@@ -794,11 +794,41 @@ class DSBX_CamClient : DSBX_CamEngine
 		return true;
 	}
 
+	// Enfoque por OverrideDOF, valores medidos en S-cam (Willy, 2026-12-03, CAM-01..09): Camera.SetFocus
+	// desenfocaba toda la imagen. Los presets dan la profundidad a 2, 15 y 50 m; entre medias, lineal.
+	float FocusPreset(float distM, float at2, float at15, float at50)
+	{
+		float outV = at50;
+		if (distM <= 2.0)
+		{
+			outV = at2;
+		}
+		else if (distM < 15.0)
+		{
+			outV = at2 + (at15 - at2) * (distM - 2.0) / 13.0;
+		}
+		else if (distM < 50.0)
+		{
+			outV = at15 + (at50 - at15) * (distM - 15.0) / 35.0;
+		}
+		return outV;
+	}
+
 	void ApplyCamFocus(float distM, float blur)
 	{
-		if (m_Cam)
+		if (!g_Game)
 		{
-			m_Cam.SetFocus(distM, blur);
+			return;
+		}
+		if (blur > 0.0 && distM > 0.0)
+		{
+			float focusLen = FocusPreset(distM, 300.0, 1050.0, 2450.0);
+			float focusLenNear = FocusPreset(distM, 100.0, 500.0, 750.0);
+			g_Game.OverrideDOF(true, distM, focusLen, focusLenNear, blur * 4.0, 10.0);
+		}
+		else
+		{
+			g_Game.OverrideDOF(false, 0.0, 0.0, 0.0, 0.0, 1.0);
 		}
 	}
 
