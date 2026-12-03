@@ -1627,7 +1627,15 @@ class RealPeer(Peer):
         path = Path(self._inner.client_profile) / "dsbx_qa_tecla.txt"
         tmp = path.with_suffix(".tmp")
         tmp.write_text("%d %s\n" % (self._key_seq, action), encoding="ascii", newline="\n")
-        os.replace(tmp, path)
+        for intento in range(100):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:
+                # El juego lo lee cada 30 ms y lo tiene abierto un instante.
+                if intento == 99:
+                    raise
+                time.sleep(0.01)
         want = re.compile(r"\[DSBX_F52_ORDER\] tick_ms=(\d+) seq=%d done=1" % self._key_seq)
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:
@@ -2197,6 +2205,11 @@ class Runner:
             write_json(self.run_dir / "verdict.json", verdict)
             return verdict
 
+        if getattr(self.peer, "engine_keys", False):
+            # Desde aqui la sonda cierra el menu de pausa que DayZ abre al perder el foco: en la partida completa del
+            # 2026-12-03 16:34 dejo P1 y P2 sin medir.
+            self.peer.press_key("limpia")
+            self.peer.sample_for_ms(500.0)
         if self.p1_diag:
             self._p1_diag()
         for name in TAKES_ALL:
