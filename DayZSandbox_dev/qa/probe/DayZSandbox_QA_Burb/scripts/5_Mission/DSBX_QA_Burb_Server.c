@@ -183,7 +183,7 @@ class DSBX_QA_Burb_ServerProbe : Managed
 
 	Object CreateMarker(string kind, vector pos)
 	{
-		Object made = g_Game.CreateObjectEx(kind, pos, 29361188, FLAG_RF_DEFAULT);
+		Object made = g_Game.CreateObjectEx(kind, pos, 29361188, RF_DEFAULT);
 		if (made)
 		{
 			made.SetPosition(pos);

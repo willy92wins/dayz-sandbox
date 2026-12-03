@@ -407,10 +407,16 @@ class LogTail:
             start = self.offsets.get(path.name, 0)
             if len(data) < start:
                 start = 0
-            chunk = data[start:]
-            self.offsets[path.name] = len(data)
+            # Solo lineas enteras: la ultima puede estar a medio escribir.
+            end = data.rfind(b"\n") + 1
+            if end <= start:
+                continue
+            chunk = data[start:end]
+            self.offsets[path.name] = end
             text = chunk.decode("utf-8", errors="replace")
             for line in text.splitlines():
+                if "(E): @" in line and "DayZSandbox_QA_Burb/" in line:
+                    raise RuntimeError("la sonda no compila: " + line.strip())
                 if "[DSBX_BURB_" in line:
                     events.append((line, now_ms))
         return events
