@@ -32,6 +32,7 @@ class DSBX_QA_Burb_ClientProbe : Managed
 	int m_TailCount;
 	int m_N2StartMs;
 	int m_LastN2SampleMs;
+	int m_ControlStartMs;
 	Camera m_Cam;
 	vector m_CamPos;
 	vector m_MarkerPos;
@@ -49,7 +50,7 @@ class DSBX_QA_Burb_ClientProbe : Managed
 		m_FireLo = new array<int>();
 		m_FireHi = new array<int>();
 		int i = 0;
-		while (i < 7)
+		while (i < 8)
 		{
 			m_BarrelLo.Insert(0);
 			m_BarrelHi.Insert(0);
@@ -65,6 +66,7 @@ class DSBX_QA_Burb_ClientProbe : Managed
 		m_TailCount = 0;
 		m_N2StartMs = 0;
 		m_LastN2SampleMs = -10000;
+		m_ControlStartMs = -1;
 		m_Cam = null;
 		m_CamPos = vector.Zero;
 		m_MarkerPos = vector.Zero;
@@ -125,7 +127,7 @@ class DSBX_QA_Burb_ClientProbe : Managed
 		{
 			return;
 		}
-		if (slot < 0 || slot > 6)
+		if (slot < 0 || slot > 7)
 		{
 			return;
 		}
@@ -427,6 +429,29 @@ class DSBX_QA_Burb_ClientProbe : Managed
 		}
 	}
 
+	// Control positivo: el barril y la hoguera que hay a 15 m del jugador tienen que existir aqui. Espera 10 s como mucho.
+	bool ControlDone()
+	{
+		int nowMs = TickMs();
+		if (m_ControlStartMs < 0)
+		{
+			m_ControlStartMs = nowMs;
+		}
+		int seen = 0;
+		if (g_Game.GetObjectByNetworkId(m_BarrelLo.Get(7), m_BarrelHi.Get(7)) && g_Game.GetObjectByNetworkId(m_FireLo.Get(7), m_FireHi.Get(7)))
+		{
+			seen = 1;
+		}
+		if (seen == 0 && (nowMs - m_ControlStartMs) < 10000)
+		{
+			return false;
+		}
+		string line = "[DSBX_BURB_C] kind=control tick_ms=" + nowMs.ToString();
+		line = line + " seen=" + seen.ToString();
+		Print("" + line);
+		return true;
+	}
+
 	void EmitSpectator()
 	{
 		g_Game.UpdateSpectatorPosition(m_CamPos);
@@ -450,7 +475,7 @@ class DSBX_QA_Burb_ClientProbe : Managed
 		}
 		if (m_State == 1)
 		{
-			if (m_SlotCount >= 7)
+			if (m_SlotCount >= 8 && ControlDone())
 			{
 				m_State = 2;
 				m_StopIdx = 0;

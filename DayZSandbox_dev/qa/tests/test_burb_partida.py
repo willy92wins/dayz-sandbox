@@ -108,6 +108,42 @@ class TestNegativosRotosInvalidan(_DryCase):
         self.assertEqual(report["negatives"]["N3"]["status"], "FALLA")
 
 
+class TestLogReal(unittest.TestCase):
+    """Lineas tal como las escribe la sonda en DayZDiag (partida del 2026-12-03)."""
+
+    SETUP = ("12:31:01.687 SCRIPT       : [DSBX_BURB_S] kind=setup tick_ms=57899 p0=2800,273.97,9900 t_created_ms=57876 "
+             "t_deleted_ms=57899 m_500=993,0,994,0 pos=3300,302.91,9900 m_1000=995,0,996,0 pos=3800,362.96,9900 "
+             "m_1500=997,0,998,0 pos=4300,340.43,9900 m_2000=999,0,1000,0 pos=4800,339,9900 m_3000=1001,0,1002,0 "
+             "pos=5800,289.03,9900 m_5000=1003,0,1004,0 pos=7800,407.17,9900 n1_deleted=1005,0,1006,0 "
+             "pos=3300,302.91,9900 control=1007,0,1008,0 pos=2815,274.1,9900")
+
+    def _scenario(self, *client_lines):
+        return burb.scenario_from_logs([(x, 70000.0) for x in client_lines], [(self.SETUP, 60000.0)])[0]
+
+    def test_setup_con_todos_los_marcadores(self):
+        setup = self._scenario()["setup"]
+        self.assertEqual([m["barrel_net_id"] for m in setup["markers"]],
+                         [[993, 0], [995, 0], [997, 0], [999, 0], [1001, 0], [1003, 0]])
+        self.assertEqual(setup["deleted_marker"]["fireplace_net_id"], [1006, 0])
+
+    def test_control_positivo(self):
+        line = "12:31:14.000 SCRIPT       : [DSBX_BURB_C] kind=control tick_ms=69741 seen=%d"
+        self.assertTrue(self._scenario(line % 1)["control_seen"])
+        self.assertFalse(self._scenario(line % 0)["control_seen"])
+        self.assertFalse(self._scenario()["control_seen"])
+
+
+class TestControlPositivo(_DryCase):
+    def test_sin_control_la_sonda_no_vale(self):
+        world = burb.world_h1_wins()
+        original = world.scenario if hasattr(world, "scenario") else world.build
+        name = "scenario" if hasattr(world, "scenario") else "build"
+        setattr(world, name, lambda *a, **k: dict(original(*a, **k), control_seen=False))
+        report = self.run_world(world)
+        self.assertEqual((report["status"], report["exit_code"]), ("INVALIDO", 2))
+        self.assertIn("control_positivo_no_visto", report["invalid_reasons"])
+
+
 class TestSondaEstatica(unittest.TestCase):
     def test_sonda_sin_expansion_ni_producto(self):
         probe = QA_DIR / "probe" / "DayZSandbox_QA_Burb"

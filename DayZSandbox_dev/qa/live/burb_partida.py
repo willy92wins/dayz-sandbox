@@ -303,7 +303,8 @@ def emit_and_evaluate(out_dir: Path, scenario: dict, manifest: dict) -> dict:
     write_jsonl(out_dir / "server_body.jsonl", scenario["server_body"])
     report = burb_eval().evaluate(out_dir)
     missing = scenario.get("server_missing") or []
-    if missing:
+    blind = not scenario.get("control_seen", True)
+    if missing or blind:
         report = dict(report)
         report["status"] = "INVALIDO"
         report["winner"] = None
@@ -312,6 +313,8 @@ def emit_and_evaluate(out_dir: Path, scenario: dict, manifest: dict) -> dict:
         reasons = list(report.get("invalid_reasons") or [])
         for mid in missing:
             reasons.append("server_marker_missing:%s" % mid)
+        if blind:
+            reasons.append("control_positivo_no_visto")
         report["invalid_reasons"] = reasons
     write_json(out_dir / "informe.json", report)
     return report
@@ -450,8 +453,8 @@ def scenario_from_logs(client_events, server_events) -> tuple:
         m = _RE_SETUP.search(line)
         if m:
             ids = {}
-            for tok in m.group("rest").split(" pos=")[0].split():
-                if "=" in tok and "," in tok:
+            for tok in m.group("rest").split():
+                if "=" in tok and "," in tok and not tok.startswith("pos="):
                     key, val = tok.split("=", 1)
                     parts = [int(v) for v in val.split(",")]
                     if len(parts) == 4:
@@ -543,6 +546,8 @@ def scenario_from_logs(client_events, server_events) -> tuple:
                 "stops": {"stops": stops, "n2_hold": n2},
                 "client_samples": samples, "spectator_calls": spec_calls,
                 "server_body": body, "server_missing": missing}
+    # Control positivo: si el cliente no ve ni lo que tiene al lado, "no existe" no significa nada.
+    scenario["control_seen"] = any(re.search(r"kind=control .*seen=1", line) for line, _arr in client_events)
     anchor = {"client_offset_ms": c_off, "server_offset_ms": s_off,
               "client_residual_ms": c_res, "server_residual_ms": s_res}
     return scenario, anchor
@@ -581,6 +586,19 @@ def _server_ctl(args: list, timeout_s: float = 300.0) -> list:
         if isinstance(data, dict) and "pid" in data:
             found.append(data)
     return found
+
+
+def place_spawn(work: Path) -> None:
+    """El cuerpo aparece en P0, en la copia de la mision: sin esto salia en la costa, a 8 km de los marcadores."""
+    call = 'CreatePlayer( identity, characterName, pos, 0, "NONE" )'
+    inits = list((work / "mission" / "mpmissions").glob("*/init.c"))
+    if len(inits) != 1:
+        raise RuntimeError("se esperaba un init.c en la copia de la mision: %s" % inits)
+    text = inits[0].read_bytes().decode("utf-8")
+    if text.count(call) != 1:
+        raise RuntimeError("init.c sin la llamada esperada a CreatePlayer")
+    point = "Vector(%.1f, GetGame().SurfaceY(%.1f, %.1f), %.1f)" % (P0_X, P0_X, P0_Z, P0_Z)
+    inits[0].write_bytes(text.replace(call, call.replace(" pos,", " %s," % point)).encode("utf-8"))
 
 
 def run_real(args) -> dict:
@@ -640,6 +658,7 @@ def run_real(args) -> dict:
     client_events: list = []
     server_events: list = []
     try:
+        place_spawn(work)
         _ctl("start")
         deadline = time.monotonic() + 900.0
         done = False

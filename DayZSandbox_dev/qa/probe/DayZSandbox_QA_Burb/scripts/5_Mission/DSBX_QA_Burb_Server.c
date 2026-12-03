@@ -80,7 +80,7 @@ class DSBX_QA_Burb_ServerProbe : Managed
 			return;
 		}
 		s_Instance.m_AckCount = count;
-		if (count >= 7)
+		if (count >= 8)
 		{
 			s_Instance.m_Acked = true;
 		}
@@ -205,7 +205,10 @@ class DSBX_QA_Burb_ServerProbe : Managed
 		m_P0 = Vector(p0x, p0y, p0z);
 		m_CreatedTickMs = TickMs();
 		int idx = 0;
-		while (idx < 7)
+		// Las ranuras 0-5 son los marcadores, la 6 el borrado de N1 y la 7 el control positivo: junto al jugador, tiene que
+		// existir en el cliente. Sin el, "no existe" podria ser un instrumento ciego (partida del 2026-12-03 12:30).
+		vector near = player.GetPosition();
+		while (idx < 8)
 		{
 			float d = DistAt(idx);
 			if (idx == 6)
@@ -213,10 +216,16 @@ class DSBX_QA_Burb_ServerProbe : Managed
 				d = 500.0;
 			}
 			float mx = p0x + d;
-			float my = g_Game.SurfaceY(mx, p0z);
-			vector mpos = Vector(mx, my, p0z);
+			float mz = p0z;
+			if (idx == 7)
+			{
+				mx = near[0] + 15.0;
+				mz = near[2];
+			}
+			float my = g_Game.SurfaceY(mx, mz);
+			vector mpos = Vector(mx, my, mz);
 			m_MarkerPos.Insert(mpos);
-			vector fpos = Vector(mx, my, p0z + 2.0);
+			vector fpos = Vector(mx, my, mz + 2.0);
 			Object barrel = CreateMarker("Barrel_Red", mpos);
 			Object fire = CreateMarker("Fireplace", fpos);
 			int blo = 0;
@@ -256,12 +265,16 @@ class DSBX_QA_Burb_ServerProbe : Managed
 		line = line + " t_created_ms=" + m_CreatedTickMs.ToString();
 		line = line + " t_deleted_ms=" + m_DeletedTickMs.ToString();
 		int j = 0;
-		while (j < 7)
+		while (j < 8)
 		{
 			string mid = MarkerIdAt(j);
 			if (j == 6)
 			{
 				mid = "n1_deleted";
+			}
+			if (j == 7)
+			{
+				mid = "control";
 			}
 			line = line + " " + mid + "=" + m_BarrelLo.Get(j).ToString();
 			line = line + "," + m_BarrelHi.Get(j).ToString();
@@ -276,7 +289,7 @@ class DSBX_QA_Burb_ServerProbe : Managed
 	void SendSetup(PlayerBase player)
 	{
 		int slot = 0;
-		while (slot < 7)
+		while (slot < 8)
 		{
 			ScriptRPC rpc = new ScriptRPC();
 			rpc.Write(slot);
@@ -288,7 +301,7 @@ class DSBX_QA_Burb_ServerProbe : Managed
 			slot = slot + 1;
 		}
 		ScriptRPC beginRpc = new ScriptRPC();
-		beginRpc.Write(7);
+		beginRpc.Write(8);
 		beginRpc.Send(null, DSBX_BURB_RPC_BEGIN, true, player.GetIdentity());
 	}
 
