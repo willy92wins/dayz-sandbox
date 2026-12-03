@@ -53,6 +53,10 @@ export interface CameraLiveCam {
   t_ms: number;
   dur_ms: number;
   pose: number[];
+  mode?: string;
+  ground_mm?: number;
+  mark_seq?: number;
+  marks?: number[][];
 }
 
 export interface CameraLiveLast {
@@ -115,7 +119,31 @@ export interface SceneAmbiente {
   niebla: number;
   lluvia: number;
   viento: number;
+  nieve?: number;
   [key: string]: unknown;
+}
+
+export interface EnvLiveLast {
+  op_id: string;
+  verb: string;
+  status: string;
+  reason: string | null;
+}
+
+export interface EnvLiveSnapshot {
+  ok: boolean;
+  env: Record<string, unknown> | null;
+  age_ms: number | null;
+  asked: Record<string, unknown> | null;
+  match: boolean | null;
+  diffs: string[];
+  last: EnvLiveLast | null;
+  in_flight: string | null;
+}
+
+export interface EnvApplyError {
+  code: string;
+  msg: string;
 }
 
 export interface SceneDoc {

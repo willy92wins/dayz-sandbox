@@ -1,9 +1,12 @@
-import { useEffect } from 'react';
-import { CameraLiveSnapshot, CameraPlayError, SceneCamera } from '../types';
+import { useEffect, useRef } from 'react';
+import { CameraKey, CameraLiveCam, CameraLiveSnapshot, CameraPlayError, SceneCamera } from '../types';
 import {
   commitSceneOps,
   fetchCameraLive,
+  freeCamera,
   getDockviewApi,
+  getState,
+  NO_CHANGE,
   playCamera,
   setState,
   stopCamera,
@@ -49,6 +52,7 @@ export function juegoLabel(
   }
   if (last && last.status === 'dropped') return 'La orden no llegó al juego';
   const cam = live?.cam;
+  if (cam && cam.mode === 'free') return 'Cámara libre en el juego';
   if (!cam || cam.active === 0) return 'Sin cámara del estudio en el juego';
   const named = cameras.find((c) => c.id === cam.cam_id);
   const nombre = named ? named.name : cam.cam_id;
@@ -58,11 +62,35 @@ export function juegoLabel(
   return `Quieta en ${nombre}`;
 }
 
+export function keyFromGameCam(cam: CameraLiveCam, focus: number, t: number): CameraKey {
+  const pose = cam.pose ?? [0, 0, 0, 0, 0, 0];
+  const ground = cam.ground_mm ?? 0;
+  return {
+    t,
+    x: pose[0] / 1000,
+    y: (pose[1] - ground) / 1000,
+    z: pose[2] / 1000,
+    yaw: pose[3] / 1000,
+    pitch: pose[4] / 1000,
+    fov: pose[5] / 1000,
+    focus,
+  };
+}
+
+function markLabel(mark: number[]): string {
+  const x = Math.round(mark[1] / 1000);
+  const z = Math.round(mark[3] / 1000);
+  const h = (mark[2] - mark[7]) / 1000;
+  const fov = Math.round(mark[6] / 1000);
+  return `${x}, ${z} · altura ${fmt1(h)} m · FOV ${fov}°`;
+}
+
 export function CamerasPanel() {
   const { doc, selectedIds, sinBackend, mode, camLive, camPlayError } = useStudioStore();
   const cameras = doc?.cameras ?? [];
   const selectedCam =
     selectedIds.length === 1 ? cameras.find((c) => c.id === selectedIds[0]) : undefined;
+  const baselineRef = useRef<number | null>(null);
 
   useEffect(() => {
     void fetchCameraLive();
@@ -71,6 +99,35 @@ export function CamerasPanel() {
     }, 1000);
     return () => window.clearInterval(id);
   }, []);
+
+  if (baselineRef.current === null && camLive) {
+    const marks = camLive.cam?.marks ?? [];
+    baselineRef.current = marks.reduce((m, item) => Math.max(m, item[0] ?? 0), 0);
+  }
+  const markBaseline = baselineRef.current ?? 0;
+  const marks = [...(camLive?.cam?.marks ?? [])].reverse();
+
+  const addMarkToSelected = (mark: number[]) => {
+    if (sinBackend || !selectedCam) return;
+    const camId = selectedCam.id;
+    void commitSceneOps('Añadir clave desde el juego', () => {
+      const cur = (getState().doc?.cameras ?? []).find((c) => c.id === camId);
+      if (!cur || !cur.keys.length) return NO_CHANGE;
+      const list = cur.keys.map((k) => ({ ...k }));
+      const last = list[list.length - 1];
+      const poseCam: CameraLiveCam = {
+        active: 1,
+        playing: 0,
+        cam_id: '',
+        t_ms: 0,
+        dur_ms: 0,
+        pose: mark.slice(1, 7),
+        ground_mm: mark[7],
+      };
+      list.push(keyFromGameCam(poseCam, last.focus, last.t + 1));
+      return [{ name: 'camera.set', target: camId, args: { keys: list } }];
+    });
+  };
 
   const selectCam = (id: string) => {
     setState({ selectedIds: [id] });
@@ -121,6 +178,17 @@ export function CamerasPanel() {
         >
           Parar la cámara
         </button>
+        <button
+          type="button"
+          className="btn sm"
+          id="cam-free"
+          disabled={sinBackend}
+          onClick={() => {
+            void freeCamera();
+          }}
+        >
+          Cámara libre en el juego
+        </button>
       </div>
       <div className="worldline" data-cam-juego>
         {juegoLabel(camPlayError, camLive, cameras)}
@@ -148,6 +216,34 @@ export function CamerasPanel() {
             );
           })
         )}
+        <div className="psec" data-section="marcas">
+          <div className="psec-h">
+            <span>Poses marcadas en el juego</span>
+          </div>
+          {marks.map((mark) => {
+            const seq = mark[0];
+            const isNew = seq > markBaseline;
+            return (
+              <div
+                key={seq}
+                className="trow"
+                data-mark={String(seq)}
+                data-mark-new={isNew ? 'true' : undefined}
+              >
+                <span className="meta">{markLabel(mark)}</span>
+                <button
+                  type="button"
+                  className="btn sm"
+                  data-mark-add={String(seq)}
+                  disabled={sinBackend || !selectedCam}
+                  onClick={() => addMarkToSelected(mark)}
+                >
+                  Añadir a la cámara seleccionada
+                </button>
+              </div>
+            );
+          })}
+        </div>
       </div>
     </div>
   );

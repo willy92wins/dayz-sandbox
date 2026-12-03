@@ -25,6 +25,7 @@ class DSBX_SceneGen
 	int m_Rev;
 	string m_Hash;
 	string m_PlanSha256;
+	bool m_Spent;
 
 	void DSBX_SceneGen(string session, string opId, int rev, string docHash, string planSha)
 	{
@@ -33,6 +34,7 @@ class DSBX_SceneGen
 		m_Rev = rev;
 		m_Hash = docHash;
 		m_PlanSha256 = planSha;
+		m_Spent = false;
 	}
 }
 

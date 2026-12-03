@@ -12,6 +12,9 @@ class DSBX_ActorEngine : Managed
 	string State(string lid) { return "expansion_unavailable"; }
 	string Stop(string lid) { return "expansion_unavailable"; }
 	string Despawn(string lid) { return "expansion_unavailable"; }
+	string TakePrepare(string actorId) { return "unknown_verb"; }
+	string TakeGo(string actorId, float goMs) { return "unknown_verb"; }
+	string TakeMarks(string actorId) { return ""; }
 }
 
 class DSBX_ActorEngineRegistry

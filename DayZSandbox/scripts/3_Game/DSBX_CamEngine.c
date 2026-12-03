@@ -2,6 +2,7 @@ class DSBX_CamEngine : Managed
 {
 	string Play(DSBX_Args args) { return "unknown_verb"; }
 	string Stop() { return "unknown_verb"; }
+	string Free() { return "unknown_verb"; }
 	string ReadJson() { return ""; }
 	void Tick(float timeslice) {}
 }

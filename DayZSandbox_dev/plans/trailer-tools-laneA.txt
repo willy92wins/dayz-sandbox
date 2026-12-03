@@ -1,0 +1,13 @@
+Eres el implementador de la lane A (Enforce) de dos briefs en el repo de este directorio (dayz-sandbox, rama claude/project-thread-8qcy1x, commit de este encargo). Lee enteros:
+- DayZSandbox_dev/plans/2026-12-02-m1-ambiente-brief.md (ambiente al juego con nieve): tu parte es §3 y §4.
+- DayZSandbox_dev/plans/2026-12-01-m1-f4-camara-2-brief.md (F4 parte 2, cámara libre): tu parte es §3 y §4. D6 (burbuja de red) NO se implementa todavía: la sonda S-burbuja no ha corrido; deja el comportamiento de H0 (no añadir nada).
+Son la spec exacta.
+
+Escribe o modifica SOLO:
+- DayZSandbox/config.cpp (solo la línea inputs de CfgMods) y DayZSandbox/data/inputs.xml (nuevo)
+- DayZSandbox/scripts/3_Game/DSBX_Env.c (nuevo), DSBX_CamEngine.c (Free), DSBX_Const.c (constantes de F4-2), DSBX_Messages.c (solo DSBX_Args), DSBX_Peer.c (solo StartOrderExecution)
+- DayZSandbox/scripts/5_Mission/DSBX_CamClient.c
+
+Antes de escribir, lee: DSBX_CamEngine.c y DSBX_CamClient.c (F4 parte 1: Play, Stop, ReadJson, Tick, HUD y control), StartOrderExecution y FinishEntry en DSBX_Peer.c, DSBX_Args en DSBX_Messages.c, DSBX_Const.c, y el informe de S-tiempo para la receta del clima (DayZSandbox_dev/plans: busca s-tiempo; MissionWeather(false), SetWeatherUpdateFreeze(true), SetLimits, Set(v, 0, 0), leer GetActual y nunca GetForecast). Lee también DayZSandbox_dev/app/tests/test_mod_static.py entero: las reglas M1-M23 son el juez (M17: una sola llamada que devuelva string por expresión; M21: ninguna función declara dos veces el mismo nombre local; M2: tokens prohibidos; M12: codificación). M22 y M23 y sus X4 buscan textos literales que los briefs dan en código: escríbelos tal cual (por ejemplo `class DSBX_Env : Managed`, `inputs = "DayZSandbox/data/inputs.xml";`, `<input name="UADsbxFcMark"`, `CAM_MAX_MARKS = 32;`, una declaración por línea en DSBX_Args). Las X4 piden que `MissionWeather(false)`, `SetWeatherUpdateFreeze(true)`, `SetSnowfallThresholds(`, `string ReadJson()` (en DSBX_Env.c), `"env.read"`, `"camera.free"` y `"UADsbxFcMark"` aparezcan una sola vez en su fichero.
+
+Reglas: Enforce Script de DayZ, el estilo del código que ya hay (tabs, llaves en línea propia). R25: nada que el brief no pida; R20: no refactorices lo que no hace falta. Si el brief deja algo sin decidir, no improvises: escribe la duda en DayZSandbox_dev/plans/trailer-tools-dudas-a.md y sigue. No ejecutes nada. Al acabar, escribe en tu respuesta final la lista de ficheros que cambiaste.

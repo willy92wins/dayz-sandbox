@@ -25,6 +25,7 @@ from app.backend.profile import Profile  # noqa: E402
 from app.backend.bridge import Bridge  # noqa: E402
 from app.backend.scene_live import SceneLive  # noqa: E402
 from app.backend.camera_live import CameraLive  # noqa: E402
+from app.backend.env_live import EnvLive  # noqa: E402
 from app.backend.take_live import TakeLive  # noqa: E402
 
 MAX_BODY = 1024 * 1024
@@ -49,6 +50,7 @@ STATUS = {
     "unknown_class": 422, "out_of_map": 422, "budget_exceeded": 422,
     "plan_too_large": 422, "scene_unsupported": 409,
     "client_not_in_game": 409, "camera_busy": 409,
+    "env_busy": 409, "server_not_ready": 409,
     "no_director": 409, "take_busy": 409, "take_state": 409, "scene_not_observed": 409,
 }
 
@@ -106,6 +108,7 @@ class Backend:
         self.bridge = None
         self.scene_live = None
         self.camera_live = None
+        self.env_live = None
         self.take_live = None
         self.observation = None
         if bridge_port is not None:
@@ -113,6 +116,7 @@ class Backend:
                                  log=self.log, **(bridge_kwargs or {}))
             self.scene_live = SceneLive(self.bridge)
             self.camera_live = CameraLive(self.bridge)
+            self.env_live = EnvLive(self.bridge)
             self.take_live = TakeLive(self.bridge)
 
     @property
@@ -379,12 +383,38 @@ class Backend:
                 return fail("scene_unsupported", "El servidor no soporta escena F2")
             return self.camera_live.request_read_locked()
 
+    def request_camera_free(self):
+        with self.store.lock:
+            if self.bridge is None or self.camera_live is None:
+                return fail("scene_unsupported", "El servidor no soporta escena F2")
+            return self.camera_live.request_free_locked()
+
     def get_camera(self):
         """GET /api/camera: ultima lectura valida, last e in_flight. Siempre 200."""
         if self.camera_live is None:
             return {"ok": True, "cam": None, "age_ms": None, "last": None, "in_flight": None}
         with self.store.lock:
             return self.camera_live.snapshot_locked()
+
+    def request_env_apply(self, doc_id):
+        with self.store.lock:
+            if self.bridge is None or self.env_live is None:
+                return fail("scene_unsupported", "El servidor no soporta escena F2")
+            return self.env_live.request_apply_locked(doc_id)
+
+    def request_env_read(self):
+        with self.store.lock:
+            if self.bridge is None or self.env_live is None:
+                return fail("scene_unsupported", "El servidor no soporta escena F2")
+            return self.env_live.request_read_locked()
+
+    def get_env(self):
+        """GET /api/env: ultima lectura valida, asked, match, last e in_flight. Siempre 200."""
+        if self.env_live is None:
+            return {"ok": True, "env": None, "age_ms": None, "asked": None, "match": None,
+                    "diffs": [], "last": None, "in_flight": None}
+        with self.store.lock:
+            return self.env_live.snapshot_locked()
 
     def get_take(self):
         """GET /api/take: ultima toma. Siempre 200."""
@@ -701,6 +731,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(200, self.backend.get_actor_observation())
         elif url.path == "/api/camera":
             self.send_json(200, self.backend.get_camera())
+        elif url.path == "/api/env":
+            self.send_json(200, self.backend.get_env())
         elif url.path == "/api/take":
             self.send_json(200, self.backend.get_take())
         else:
@@ -871,6 +903,20 @@ class Handler(BaseHTTPRequestHandler):
             self.send_result(self.backend.request_camera_stop())
         elif path == "/api/camera/read":
             self.send_result(self.backend.request_camera_read())
+        elif path == "/api/camera/free":
+            if not human:
+                self.send_json(403, fail("forbidden", "Solo la persona suelta la camara libre"))
+                return
+            self.send_result(self.backend.request_camera_free())
+        elif path == "/api/env/apply":
+            if not human:
+                self.send_json(403, fail("forbidden", "Solo la persona aplica el ambiente"))
+                return
+            v = self.fields(body, [("doc_id", (str,))])
+            if v is not None:
+                self.send_result(self.backend.request_env_apply(v[0]))
+        elif path == "/api/env/read":
+            self.send_result(self.backend.request_env_read())
         elif path == "/api/take/prepare":
             if not human:
                 self.send_json(403, fail("forbidden", "Solo la persona prepara la toma"))

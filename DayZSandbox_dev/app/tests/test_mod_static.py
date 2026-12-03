@@ -3,6 +3,7 @@
 import re
 import shutil
 import tempfile
+import xml.etree.ElementTree as ET
 import unittest
 from pathlib import Path
 
@@ -29,12 +30,20 @@ EXPECTED_C_FILES = (
     "scripts/3_Game/DSBX_CamEngine.c",
     "scripts/5_Mission/DSBX_CamClient.c",
     "scripts/5_Mission/DSBX_Mission.c",
+    # Ambiente (brief 2026-12-02 §4): el clima del servidor.
+    "scripts/3_Game/DSBX_Env.c",
+    # F5 parte 2 (brief 2026-12-02-m1-f5-tomas-2 §7): la toma en el mod.
+    "scripts/3_Game/DSBX_TakeEngine.c",
+    "scripts/5_Mission/DSBX_TakeServer.c",
+    "scripts/5_Mission/DSBX_TakeClient.c",
 )
 
 EXPECTED_REL_FILES = (
     "$PBOPREFIX$",
     "include.lst",
     "config.cpp",
+    # F4 parte 2 (D1): los controles de la camara libre.
+    "data/inputs.xml",
     *EXPECTED_C_FILES,
 )
 
@@ -1245,10 +1254,10 @@ _M20_ARGS_FIELDS = (
     ("ref array<int>", "c_fov_mdeg"), ("ref array<int>", "c_focus_mm"),
 )
 _M20_3GAME_FORBIDDEN = ("MissionGameplay", "GetMission", "IngameHud", "PlayerBase", "PlayerControlDisable")
-_M20_CLIENT_REQUIRED = ('"staticcamera"', "SetActive(true)", "SetFOV(", "SetFocus(", "PlayerControlDisable(",
+_M20_CLIENT_REQUIRED = ('"staticcamera"', "SetActive(true)", "SetFOV(", "OverrideDOF(", "PlayerControlDisable(",
                         "PlayerControlEnable(", "GetCurrentFOV", "Math3D.MatrixToQuat", "Math3D.QuatToMatrix",
                         "DSBX_Const.CAM_FOCUS_BLUR", "DSBX_Const.CAM_MAX_KEYS")
-_M20_CLIENT_FORBIDDEN = ("InterpolateTo", "FreeDebugCamera", "SetContextFlag(EHudContextFlags.HUD_HIDE, false)")
+_M20_CLIENT_FORBIDDEN = ("InterpolateTo", "FreeDebugCamera", "SetFocus(", "SetContextFlag(EHudContextFlags.HUD_HIDE, false)")
 _CAM_VERBS = ("camera.play", "camera.stop", "camera.read")
 
 
@@ -1293,8 +1302,8 @@ def check_m20(mod_dir: Path) -> list[str]:
         if not re.search(pat, args_body):
             violations.append(f"M20: DSBX_Args debe tener `{typ} {name};`")
     const_body = _find_class_body(const, "DSBX_Const")
-    if not re.search(r"\bconst\s+float\s+CAM_FOCUS_BLUR\s*=\s*0\.0\s*;", const_body):
-        violations.append("M20: falta const float CAM_FOCUS_BLUR = 0.0 en DSBX_Const (1.0 desenfocaba la imagen)")
+    if not re.search(r"\bconst\s+float\s+CAM_FOCUS_BLUR\s*=\s*1\.0\s*;", const_body):
+        violations.append("M20: falta const float CAM_FOCUS_BLUR = 1.0 en DSBX_Const (blur 4 de S-cam con OverrideDOF)")
     if not re.search(r"\bconst\s+int\s+CAM_MAX_KEYS\s*=\s*32\s*;", const_body):
         violations.append("M20: falta const int CAM_MAX_KEYS = 32 en DSBX_Const")
     # despacho solo en la rama del cliente y bajo f2 == 1
@@ -1320,6 +1329,21 @@ def check_m20(mod_dir: Path) -> list[str]:
     for tok in _M20_CLIENT_FORBIDDEN:
         if tok in cli:
             violations.append(f"M20: DSBX_CamClient.c no debe usar {tok}")
+    # enfoque por OverrideDOF con los presets medidos en S-cam (2026-12-03)
+    cli_body = _find_class_body(cli, "DSBX_CamClient")
+    focus = _find_method_body(cli_body, "ApplyCamFocus")
+    if not re.search(r"if\s*\(\s*blur\s*>\s*0\.0\s*&&\s*distM\s*>\s*0\.0\s*\)", focus) \
+            or "FocusPreset(distM, 300.0, 1050.0, 2450.0)" not in focus \
+            or "FocusPreset(distM, 100.0, 500.0, 750.0)" not in focus \
+            or not re.search(r"OverrideDOF\(\s*true\s*,\s*distM\s*,\s*focusLen\s*,\s*focusLenNear\s*,\s*blur\s*\*\s*4\.0\s*,\s*10\.0\s*\)", focus) \
+            or not re.search(r"OverrideDOF\(\s*false\s*,\s*0\.0\s*,\s*0\.0\s*,\s*0\.0\s*,\s*0\.0\s*,\s*1\.0\s*\)", focus):
+        violations.append("M20: ApplyCamFocus debe usar OverrideDOF con los presets de S-cam y apagarlo con blur o distancia 0")
+    preset = _find_method_body(cli_body, "FocusPreset")
+    if not all(t in preset for t in ("distM <= 2.0", "(distM - 2.0) / 13.0", "(distM - 15.0) / 35.0")):
+        violations.append("M20: FocusPreset debe interpolar lineal entre 2, 15 y 50 m")
+    for call in ("ApplyCamFocus(0.0, 0.0);",):
+        if cli_body.count(call) < 2:
+            violations.append("M20: Free y DestroyCam deben apagar el desenfoque con ApplyCamFocus(0.0, 0.0)")
     # enganches de MissionGameplay
     mg = _find_class_body(mission, "MissionGameplay")
     on_start = _find_method_body(mg, "OnMissionStart")
@@ -1418,6 +1442,214 @@ def check_m21(mod_dir: Path) -> list[str]:
     return violations
 
 
+_M24_ACTIONS = ("UADsbxFcForward", "UADsbxFcBack", "UADsbxFcLeft", "UADsbxFcRight", "UADsbxFcUp",
+                "UADsbxFcDown", "UADsbxFcFaster", "UADsbxFcSlower", "UADsbxFcZoomIn", "UADsbxFcZoomOut",
+                "UADsbxFcMark", "UADsbxFcExit")
+_M24_CONSTS = (("int", "CAM_MAX_MARKS", "32"), ("float", "CAM_FREE_SPEED", "5.0"),
+               ("int", "CAM_FREE_POW_MIN", "-3"), ("int", "CAM_FREE_POW_MAX", "6"),
+               ("float", "CAM_FOV_STEP", "2.0"), ("float", "CAM_FOV_MIN", "10.0"), ("float", "CAM_FOV_MAX", "120.0"))
+
+
+def _inputs_problems(path, names):
+    """Cada tecla va en <inputs><actions> y su boton en <preset>, hermano de <inputs>.
+
+    Con el boton dentro de <actions>, o con <preset> dentro de <inputs>, DayZDiag 1.30.164.423 escribe en el RPT
+    «Cannot read preset ..., parser error» y no carga NINGUNA tecla del mod (partida F5.2 del 2026-12-03 en Willy).
+    """
+    try:
+        root = ET.fromstring(path.read_bytes())
+    except ET.ParseError as exc:
+        return [f"inputs.xml no es XML valido: {exc}"]
+    problems = []
+    if root.tag != "modded_inputs" or [c.tag for c in root if c.tag in ("inputs", "preset")] != ["inputs", "preset"]:
+        return ["inputs.xml: <inputs> y <preset> tienen que ser hijos directos de <modded_inputs>"]
+    actions = {e.get("name") for e in root.findall("inputs/actions/input")}
+    if root.findall("inputs/actions/input/btn"):
+        problems.append("inputs.xml: los botones van en <preset>, no en <actions>")
+    bound = {e.get("name") for e in root.findall("preset/input") if e.find("btn") is not None and e.find("btn").get("name")}
+    # Nombres de P:/bin/constants.xml («kSubstract» va asi en vanilla): uno desconocido da «Attempt to Bind unknown button».
+    known = {"kAdd", "kSubstract", "kSpace", "kBackspace", "kEnd", "mWheelUp", "mWheelDown"} | {"k" + c for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"}
+    for btn in root.findall("preset/input/btn"):
+        if btn.get("name") not in known:
+            problems.append(f"inputs.xml: boton desconocido {btn.get('name')}")
+    for name in names:
+        if name not in actions:
+            problems.append(f"inputs.xml no declara {name}")
+        if name not in bound:
+            problems.append(f"inputs.xml no da tecla a {name} en <preset>")
+    return problems
+
+
+def check_m24(mod_dir: Path) -> list[str]:
+    """F4 parte 2 (brief 2026-12-01 §4 y §6): camara libre, controles propios y marcas."""
+    violations = []
+    c_files = _read_stripped_c_files(mod_dir)
+    eng = c_files.get("scripts/3_Game/DSBX_CamEngine.c", "")
+    cli = c_files.get("scripts/5_Mission/DSBX_CamClient.c", "")
+    peer = c_files.get("scripts/3_Game/DSBX_Peer.c", "")
+    const = c_files.get("scripts/3_Game/DSBX_Const.c", "")
+    inputs_path = mod_dir / "data" / "inputs.xml"
+    if not inputs_path.is_file():
+        return ["M24: falta data/inputs.xml"]
+    violations.extend("M24: " + p for p in _inputs_problems(inputs_path, _M24_ACTIONS))
+    cfg_path = mod_dir / "config.cpp"
+    cfg = _strip_comments(cfg_path.read_bytes().decode("utf-8", errors="replace")) if cfg_path.is_file() else ""
+    if not re.search(r'\binputs\s*=\s*"DayZSandbox/data/inputs\.xml"\s*;', _find_class_body(_find_class_body(cfg, "CfgMods"), "DayZSandbox")):
+        violations.append('M24: config.cpp debe enlazar inputs = "DayZSandbox/data/inputs.xml"; en CfgMods')
+    base = _find_class_body(eng, "DSBX_CamEngine")
+    if not re.search(r'return\s+"unknown_verb"\s*;', _find_method_body(base, "Free")):
+        violations.append('M24: DSBX_CamEngine.Free debe devolver "unknown_verb"')
+    const_body = _find_class_body(const, "DSBX_Const")
+    for typ, name, val in _M24_CONSTS:
+        if not re.search(r"\bconst\s+" + typ + r"\s+" + name + r"\s*=\s*" + re.escape(val) + r"\s*;", const_body):
+            violations.append(f"M24: falta const {typ} {name} = {val} en DSBX_Const")
+    cls = _find_class_body(cli, "DSBX_CamClient")
+    if not re.search(r"\bstring\s+Free\s*\(\s*\)", cls):
+        violations.append("M24: falta string Free() en DSBX_CamClient")
+    for tok in ("UADsbxFcMark", "UADsbxFcExit", "SurfaceY(", "DSBX_Const.CAM_MAX_MARKS",
+                "DSBX_Const.CAM_FREE_SPEED", "DSBX_Const.CAM_FREE_POW_MIN", "DSBX_Const.CAM_FREE_POW_MAX",
+                "DSBX_Const.CAM_FOV_STEP", "DSBX_Const.CAM_FOV_MIN", "DSBX_Const.CAM_FOV_MAX"):
+        if tok not in cli:
+            violations.append(f"M24: DSBX_CamClient.c debe usar {tok}")
+    for tok in ("FreeDebugCamera", "InterpolateTo"):
+        if tok in cli:
+            violations.append(f"M24: DSBX_CamClient.c no puede usar {tok}")
+    start = _find_method_body(peer, "StartOrderExecution")
+    client_block = _brace_block_after(start, "if (m_IsClient)")
+    if '"camera.free"' not in client_block or peer.count('"camera.free"') != client_block.count('"camera.free"'):
+        violations.append("M24: camera.free solo se despacha en la rama del cliente")
+    return violations
+
+
+_M25_REQUIRED = ("MissionWeather(false)", "SetWeatherUpdateFreeze(true)", "SetDate(", "GetActual()",
+                 "GetSnowfall()", "SetSnowfallThresholds(", "SetWindSpeed(")
+_M25_ARGS_FIELDS = (("ref array<int>", "e_date"), ("int", "e_over_m"), ("int", "e_fog_m"), ("int", "e_rain_m"),
+                    ("int", "e_wind_mmps"), ("int", "e_snow_m"))
+_ENV_VERBS = ("env.apply", "env.read")
+
+
+def check_m25(mod_dir: Path) -> list[str]:
+    """Ambiente (brief 2026-12-02-m1-ambiente §4 y §6): DSBX_Env y su despacho en el servidor."""
+    violations = []
+    c_files = _read_stripped_c_files(mod_dir)
+    env = c_files.get("scripts/3_Game/DSBX_Env.c", "")
+    peer = c_files.get("scripts/3_Game/DSBX_Peer.c", "")
+    msg = c_files.get("scripts/3_Game/DSBX_Messages.c", "")
+    if not env:
+        return ["M25: falta DSBX_Env.c"]
+    if not re.search(r"\bclass\s+DSBX_Env\s*:\s*Managed\s*\{", env):
+        violations.append("M25: DSBX_Env debe heredar de Managed")
+    cls = _find_class_body(env, "DSBX_Env")
+    if not re.search(r"\bstring\s+Apply\s*\(\s*DSBX_Args\s+\w+\s*\)", cls):
+        violations.append("M25: falta string Apply(DSBX_Args args) en DSBX_Env")
+    if not re.search(r"\bstring\s+ReadJson\s*\(\s*\)", cls):
+        violations.append("M25: falta string ReadJson() en DSBX_Env")
+    for tok in _M25_REQUIRED:
+        if tok not in env:
+            violations.append(f"M25: DSBX_Env.c debe usar {tok}")
+    if "GetForecast()" in env:
+        violations.append("M25: DSBX_Env.c no puede leer GetForecast() (plan #19)")
+    # La nieve solo se toca bajo e_snow_m >= 0; leerla en ReadJson vale.
+    rest = env.replace(_find_method_body(cls, "ReadJson"), "", 1)
+    for m in list(re.finditer(r"e_snow_m\s*>=\s*0", rest))[::-1]:
+        block = _brace_block_after(rest[m.start():], m.group(0))
+        if block:
+            rest = rest.replace(block, "", 1)
+    if "GetSnowfall()" in rest:
+        violations.append("M25: GetSnowfall() fuera de ReadJson o de un bloque e_snow_m >= 0")
+    args_body = _find_class_body(msg, "DSBX_Args")
+    for typ, name in _M25_ARGS_FIELDS:
+        pat = r"(?m)^\s*" + r"\s+".join(map(re.escape, typ.split())) + r"\s+" + name + r"\s*;"
+        if not re.search(pat, args_body):
+            violations.append(f"M25: DSBX_Args debe tener `{typ} {name};`")
+    # Despacho: solo en el bloque f2 == 1 del servidor (el que despacha actor.*).
+    start = _find_method_body(peer, "StartOrderExecution")
+    client_block = _brace_block_after(start, "if (m_IsClient)")
+    anchor = "if (entry.m_Order.args && entry.m_Order.args.f2 == 1)"
+    server = start.replace(client_block, "", 1) if client_block else start
+    f2_block = _brace_block_after(server, anchor)
+    if not all(f'"{v}"' in f2_block for v in _ENV_VERBS) or "ReadJson()" not in f2_block:
+        violations.append("M25: el bloque f2 == 1 del servidor debe despachar env.apply y env.read")
+    if '"env.' in client_block or peer.count('"env.') != f2_block.count('"env.'):
+        violations.append("M25: env.* solo se despacha en el bloque f2 == 1 del servidor")
+    return violations
+
+
+_TAKE_SERVER_VERBS = ("take.prepare", "take.arm", "take.go", "take.stop", "take.read", "take.skew")
+_TAKE_RPCS = ("DSBX_RPC_TAKE_READY", "DSBX_RPC_TAKE_GO", "DSBX_RPC_TAKE_CAM_ACK",
+              "DSBX_RPC_TAKE_STOP_KEY", "DSBX_RPC_TAKE_STOP_ACK", "DSBX_RPC_TAKE_END")
+_DECL_RE = re.compile(
+    r"(?m)^[ \t]*(?:(?:override|static|protected|private|proto|native|external)\s+)*"
+    r"[A-Za-z_][\w<>,\s]*?\s+(\w+)\s*\(([^;{}()]*)\)\s*\{")
+
+
+def check_m26(mod_dir: Path) -> list[str]:
+    """F5 parte 2 (brief 2026-12-02-m1-f5-tomas-2 §3 y §5, M26): la toma en el mod."""
+    violations = []
+    c_files = _read_stripped_c_files(mod_dir)
+    peer = c_files.get("scripts/3_Game/DSBX_Peer.c", "")
+    const = c_files.get("scripts/3_Game/DSBX_Const.c", "")
+    actor = c_files.get("scripts/3_Game/DSBX_ActorEngine.c", "")
+    for rel in ("scripts/3_Game/DSBX_TakeEngine.c", "scripts/5_Mission/DSBX_TakeServer.c",
+                "scripts/5_Mission/DSBX_TakeClient.c"):
+        if rel not in c_files:
+            violations.append(f"M26: falta {rel}")
+    # Despacho: take.cam_load solo en el bloque del cliente; el resto solo en el f2 == 1 del servidor.
+    start = _find_method_body(peer, "StartOrderExecution")
+    client_block = _brace_block_after(start, "if (m_IsClient)") or ""
+    server = start.replace(client_block, "", 1) if client_block else start
+    f2_block = _brace_block_after(server, "if (entry.m_Order.args && entry.m_Order.args.f2 == 1)") or ""
+    if '"take.cam_load"' not in client_block:
+        violations.append("M26: el bloque del cliente debe despachar take.cam_load")
+    for v in _TAKE_SERVER_VERBS:
+        if f'"{v}"' not in f2_block:
+            violations.append(f"M26: el bloque f2 == 1 del servidor debe despachar {v}")
+        if f'"{v}"' in client_block:
+            violations.append(f"M26: {v} no se despacha en el cliente")
+    if '"take.cam_load"' in f2_block:
+        violations.append("M26: take.cam_load no se despacha en el servidor")
+    # RPC: seis constantes enteras, distintas entre sí y de las demás DSBX_RPC_*.
+    values = {}
+    for m in re.finditer(r"\bconst\s+int\s+(DSBX_RPC_\w+)\s*=\s*(\d+)\s*;", const):
+        values[m.group(1)] = int(m.group(2))
+    for name in _TAKE_RPCS:
+        if name not in values:
+            violations.append(f"M26: falta const int {name} en DSBX_Const")
+    if len(set(values.values())) != len(values):
+        violations.append("M26: hay constantes DSBX_RPC_* con el mismo valor")
+    # La tecla.
+    inputs = mod_dir / "data" / "inputs.xml"
+    if not inputs.is_file():
+        violations.append("M26: falta data/inputs.xml")
+    else:
+        violations.extend("M26: " + p for p in _inputs_problems(inputs, ("UADsbxTakeStop",)))
+    # El motor de actores expone TakePrepare y TakeGo.
+    eng = _find_class_body(actor, "DSBX_ActorEngine")
+    if not re.search(r"\bstring\s+TakePrepare\s*\(\s*string\s+\w+\s*\)", eng):
+        violations.append("M26: falta string TakePrepare(string actorId) en DSBX_ActorEngine")
+    if not re.search(r"\bstring\s+TakeGo\s*\(\s*string\s+\w+\s*,\s*float\s+\w+\s*\)", eng):
+        violations.append("M26: falta string TakeGo(string actorId, float goMs) en DSBX_ActorEngine")
+    if not re.search(r"\bstring\s+TakeMarks\s*\(\s*string\s+\w+\s*\)", eng):
+        violations.append("M26: falta string TakeMarks(string actorId) en DSBX_ActorEngine")
+    # El GO y los actores en el mismo cuerpo de método (mismo tick).
+    same = False
+    for rel, code in c_files.items():
+        for m in _DECL_RE.finditer(code):
+            body = _brace_block_after(code[m.start():], m.group(0)[:-1].rstrip()) or ""
+            if re.search(r"RPCSingleParam\s*\([^;]*DSBX_RPC_TAKE_GO", body) and "TakeGo(" in body:
+                same = True
+    if not same:
+        violations.append("M26: ningún método manda el RPC DSBX_RPC_TAKE_GO y llama a TakeGo( a la vez")
+    for rel, code in c_files.items():
+        if re.search(r"SetAllowDamage\s*\(\s*true\s*\)", code):
+            violations.append(f"M26: {rel}: SetAllowDamage(true) literal; se restaura el valor guardado")
+        for m in _DECL_RE.finditer(code):
+            params = m.group(2).strip()
+            if params and params.count(",") + 1 > 16:
+                violations.append(f"M26: {rel}: {m.group(1)} tiene más de 16 parámetros")
+    return violations
+
+
 ALL_CHECKS = {
     "M1": check_m1_forma,
     "M2": check_m2_tokens_prohibidos,
@@ -1442,6 +1674,9 @@ ALL_CHECKS = {
     "M21": check_m21,
     "M22": check_m22,
     "M23": check_m23,
+    "M24": check_m24,
+    "M25": check_m25,
+    "M26": check_m26,
 }
 
 
@@ -1583,6 +1818,63 @@ class TestModStatic(unittest.TestCase):
         self._assert_only_rule_fails("scripts/5_Mission/DSBX_CamClient.c",
                                      "class DSBX_CamClient : DSBX_CamEngine", "class DSBX_CamClient : Managed", "M20")
         self._assert_only_rule_fails("scripts/3_Game/DSBX_Peer.c", '"camera.read"', '"camera.reed"', "M20")
+        self._assert_only_rule_fails("scripts/5_Mission/DSBX_CamClient.c",
+                                     "g_Game.OverrideDOF(true, distM, focusLen, focusLenNear, blur * 4.0, 10.0);",
+                                     "g_Game.OverrideDOF(true, distM, focusLen, focusLenNear, blur * 4.0, 10.0);"
+                                     " if (m_Cam) { m_Cam.SetFocus(distM, blur); }", "M20")
+        self._assert_only_rule_fails("scripts/5_Mission/DSBX_CamClient.c",
+                                     "FocusPreset(distM, 300.0, 1050.0, 2450.0)",
+                                     "FocusPreset(distM, 300.0, 1050.0, 2000.0)", "M20")
+        self._assert_only_rule_fails("scripts/5_Mission/DSBX_CamClient.c",
+                                     "g_Game.OverrideDOF(false, 0.0, 0.0, 0.0, 0.0, 1.0);", "", "M20")
+        self._assert_only_rule_fails("scripts/5_Mission/DSBX_CamClient.c",
+                                     "(distM - 15.0) / 35.0", "(distM - 15.0) / 30.0", "M20")
+        self._assert_only_rule_fails("scripts/3_Game/DSBX_Const.c",
+                                     "CAM_FOCUS_BLUR = 1.0;", "CAM_FOCUS_BLUR = 0.0;", "M20")
+
+    def test_m24_camara_libre(self):
+        self.assertEqual(check_m24(REAL_MOD_DIR), [])
+
+    def test_x4_m24_cada_mutacion_tumba_solo_m24(self):
+        self._assert_only_rule_fails("data/inputs.xml", '"UADsbxFcMark" loc', '"UADsbxFcMarca" loc', "M24")
+        self._assert_only_rule_fails("data/inputs.xml", '<input name="UADsbxFcMark">', '<input name="UADsbxFcMarca">', "M24")
+        self._assert_only_rule_fails("config.cpp", 'inputs = "DayZSandbox/data/inputs.xml";', "", "M24")
+        self._assert_only_rule_fails("scripts/3_Game/DSBX_Const.c", "CAM_MAX_MARKS = 32;", "CAM_MAX_MARKS = 33;", "M24")
+        self._assert_only_rule_fails("scripts/3_Game/DSBX_Peer.c", '"camera.free"', '"camera.freee"', "M24")
+
+    def test_m25_ambiente(self):
+        self.assertEqual(check_m25(REAL_MOD_DIR), [])
+
+    def test_x4_m25_cada_mutacion_tumba_solo_m25(self):
+        env = "scripts/3_Game/DSBX_Env.c"
+        self._assert_only_rule_fails(env, "MissionWeather(false)", "MissionWeather(true)", "M25")
+        self._assert_only_rule_fails(env, "SetWeatherUpdateFreeze(true)", "SetWeatherUpdateFreeze(false)", "M25")
+        self._assert_only_rule_fails(env, "SetSnowfallThresholds(", "SetSnowfallThresholdz(", "M25")
+        self._assert_only_rule_fails(env, "string ReadJson()", "string ReadJson()\n{\n\treturn \"\";\n}\nfloat Pronostico(Weather w) { return w.GetOvercast().GetForecast(); }\nstring ReadJsonViejo()", "M25")
+        self._assert_only_rule_fails(env, "class DSBX_Env : Managed", "class DSBX_Env", "M25")
+        self._assert_only_rule_fails("scripts/3_Game/DSBX_Messages.c",
+                                     "\tint e_snow_m;", "\tfloat e_snow_m;", "M25")
+        self._assert_only_rule_fails("scripts/3_Game/DSBX_Peer.c", '"env.read"', '"env.reed"', "M25")
+
+    def test_m26_la_toma(self):
+        self.assertEqual(check_m26(REAL_MOD_DIR), [])
+
+    def test_x4_m26_cada_mutacion_tumba_solo_m26(self):
+        # F5 parte 2: mutaciones sobre la implementacion (Claude, tras la ronda 2 de Neon)
+        srv = "scripts/5_Mission/DSBX_TakeServer.c"
+        self._assert_only_rule_fails("scripts/3_Game/DSBX_Const.c", "DSBX_RPC_TAKE_END = 26111516;",
+                                     "DSBX_RPC_TAKE_END = 26111515;", "M26")
+        self._assert_only_rule_fails("data/inputs.xml", '"UADsbxTakeStop" loc', '"UADsbxTakeStopp" loc', "M26")
+        self._assert_only_rule_fails("data/inputs.xml", '<input name="UADsbxTakeStop">', '<input name="UADsbxTakeStopp">', "M26")
+        self._assert_only_rule_fails("scripts/3_Game/DSBX_ActorEngine.c", "string TakeMarks(string actorId)",
+                                     "string TakeMark(string actorId)", "M26")
+        self._assert_only_rule_fails(srv, "DSBX_RPC_TAKE_GO, pGo", "DSBX_RPC_TAKE_END, pGo", "M26")
+        self._assert_only_rule_fails(srv, "\t\t\tm_Director.SetAllowDamage(false);",
+                                     "\t\t\tm_Director.SetAllowDamage(true);", "M26")
+        self._assert_only_rule_fails_multi("scripts/3_Game/DSBX_Peer.c", [
+            ('|| verb == "take.skew")', ")"),
+            ('\t\t\t\telse if (verb == "take.skew")\n\t\t\t\t{\n\t\t\t\t\ttakeRead = takeSrv.SkewJson(entry.m_Order.args, takeReason);\n\t\t\t\t}\n', ""),
+        ], "M26")
 
     def test_m21_sin_locales_repetidas(self):
         self.assertEqual(check_m21(REAL_MOD_DIR), [])

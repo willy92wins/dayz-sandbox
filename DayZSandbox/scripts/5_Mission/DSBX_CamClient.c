@@ -22,6 +22,37 @@ class DSBX_CamClient : DSBX_CamEngine
 	ref array<float> m_KeyQ1;
 	ref array<float> m_KeyQ2;
 	ref array<float> m_KeyQ3;
+	string m_Mode;
+	int m_FreePow;
+	float m_FreeYaw;
+	float m_FreePitch;
+	float m_FreeFovDeg;
+	vector m_FreePos;
+	int m_MarkSeqTotal;
+	ref array<int> m_MarkSeqArr;
+	ref array<int> m_MarkXMm;
+	ref array<int> m_MarkYMm;
+	ref array<int> m_MarkZMm;
+	ref array<int> m_MarkYawMdeg;
+	ref array<int> m_MarkPitchMdeg;
+	ref array<int> m_MarkFovMdeg;
+	ref array<int> m_MarkGroundMm;
+	float m_MarkHintLeft;
+	TextWidget m_MarkHint;
+	bool m_TakeMode;
+	bool m_TakeJustStarted;
+	bool m_HasTakePath;
+	string m_TakeCamId;
+	float m_TakeDur;
+	ref array<float> m_TakeKeyT;
+	ref array<vector> m_TakeKeyPos;
+	ref array<vector> m_TakeKeyYpr;
+	ref array<float> m_TakeKeyFovRad;
+	ref array<float> m_TakeKeyFocus;
+	ref array<float> m_TakeKeyQ0;
+	ref array<float> m_TakeKeyQ1;
+	ref array<float> m_TakeKeyQ2;
+	ref array<float> m_TakeKeyQ3;
 
 	void DSBX_CamClient()
 	{
@@ -52,6 +83,37 @@ class DSBX_CamClient : DSBX_CamEngine
 		m_KeyQ1 = new array<float>();
 		m_KeyQ2 = new array<float>();
 		m_KeyQ3 = new array<float>();
+		m_Mode = "";
+		m_FreePow = 0;
+		m_FreeYaw = 0.0;
+		m_FreePitch = 0.0;
+		m_FreeFovDeg = 70.0;
+		m_FreePos = Vector(0, 0, 0);
+		m_MarkSeqTotal = 0;
+		m_MarkSeqArr = new array<int>();
+		m_MarkXMm = new array<int>();
+		m_MarkYMm = new array<int>();
+		m_MarkZMm = new array<int>();
+		m_MarkYawMdeg = new array<int>();
+		m_MarkPitchMdeg = new array<int>();
+		m_MarkFovMdeg = new array<int>();
+		m_MarkGroundMm = new array<int>();
+		m_MarkHintLeft = 0.0;
+		m_MarkHint = null;
+		m_TakeMode = false;
+		m_TakeJustStarted = false;
+		m_HasTakePath = false;
+		m_TakeCamId = "";
+		m_TakeDur = 0.0;
+		m_TakeKeyT = new array<float>();
+		m_TakeKeyPos = new array<vector>();
+		m_TakeKeyYpr = new array<vector>();
+		m_TakeKeyFovRad = new array<float>();
+		m_TakeKeyFocus = new array<float>();
+		m_TakeKeyQ0 = new array<float>();
+		m_TakeKeyQ1 = new array<float>();
+		m_TakeKeyQ2 = new array<float>();
+		m_TakeKeyQ3 = new array<float>();
 	}
 
 	override string Play(DSBX_Args args)
@@ -167,6 +229,7 @@ class DSBX_CamClient : DSBX_CamEngine
 		{
 			m_Playing = false;
 		}
+		m_Mode = "path";
 		return "";
 	}
 
@@ -193,6 +256,10 @@ class DSBX_CamClient : DSBX_CamEngine
 		m_CamId = "";
 		m_T = 0.0;
 		m_Dur = 0.0;
+		m_Mode = "";
+		m_TakeMode = false;
+		m_TakeJustStarted = false;
+		HideMarkHint();
 		ClearKeys();
 		return "";
 	}
@@ -210,6 +277,8 @@ class DSBX_CamClient : DSBX_CamEngine
 		int yawMdeg = 0;
 		int pitchMdeg = 0;
 		int fovMdeg = 0;
+		int groundMm = 0;
+		string modeStr = "";
 		if (m_Active)
 		{
 			activeN = 1;
@@ -220,6 +289,7 @@ class DSBX_CamClient : DSBX_CamEngine
 			camId = m_CamId;
 			tMs = (int)Math.Round(m_T);
 			durMs = (int)Math.Round(m_Dur);
+			modeStr = m_Mode;
 			if (g_Game)
 			{
 				vector pos = g_Game.GetCurrentCameraPosition();
@@ -228,6 +298,7 @@ class DSBX_CamClient : DSBX_CamEngine
 				xMm = (int)Math.Round(pos[0] * 1000.0);
 				yMm = (int)Math.Round(pos[1] * 1000.0);
 				zMm = (int)Math.Round(pos[2] * 1000.0);
+				groundMm = (int)Math.Round(g_Game.SurfaceY(pos[0], pos[2]) * 1000.0);
 				float yawDeg = Math.Atan2(dir[0], dir[2]) * Math.RAD2DEG;
 				while (yawDeg < 0.0)
 				{
@@ -256,9 +327,12 @@ class DSBX_CamClient : DSBX_CamEngine
 				fovMdeg = (int)Math.Round(fovRad * Math.RAD2DEG * 1000.0);
 			}
 		}
+		string marksJson = BuildMarksJson();
 		string camIdJson = DSBX_Wire.WireText(camId);
+		string modeJson = DSBX_Wire.WireText(modeStr);
 		string body = "{\"cam\":{\"active\":" + activeN.ToString();
 		body = body + ",\"playing\":" + playingN.ToString();
+		body = body + ",\"mode\":" + modeJson;
 		body = body + ",\"cam_id\":" + camIdJson;
 		body = body + ",\"t_ms\":" + tMs.ToString();
 		body = body + ",\"dur_ms\":" + durMs.ToString();
@@ -267,7 +341,10 @@ class DSBX_CamClient : DSBX_CamEngine
 		body = body + "," + zMm.ToString();
 		body = body + "," + yawMdeg.ToString();
 		body = body + "," + pitchMdeg.ToString();
-		body = body + "," + fovMdeg.ToString() + "]}}";
+		body = body + "," + fovMdeg.ToString() + "]";
+		body = body + ",\"ground_mm\":" + groundMm.ToString();
+		body = body + ",\"mark_seq\":" + m_MarkSeqTotal.ToString();
+		body = body + ",\"marks\":" + marksJson + "}}";
 		return body;
 	}
 
@@ -282,8 +359,18 @@ class DSBX_CamClient : DSBX_CamEngine
 		{
 			ReassertWhileActive();
 		}
+		if (m_Mode == "free")
+		{
+			TickFree(timeslice);
+			return;
+		}
 		if (!m_Playing)
 		{
+			return;
+		}
+		if (m_TakeJustStarted)
+		{
+			m_TakeJustStarted = false;
 			return;
 		}
 		m_T = m_T + timeslice * 1000.0;
@@ -294,6 +381,427 @@ class DSBX_CamClient : DSBX_CamEngine
 			return;
 		}
 		ApplyAt(m_T);
+	}
+
+	bool IsTakeActive()
+	{
+		return m_Active && m_TakeMode;
+	}
+
+	void ClearTakeKeys()
+	{
+		m_TakeKeyT.Clear();
+		m_TakeKeyPos.Clear();
+		m_TakeKeyYpr.Clear();
+		m_TakeKeyFovRad.Clear();
+		m_TakeKeyFocus.Clear();
+		m_TakeKeyQ0.Clear();
+		m_TakeKeyQ1.Clear();
+		m_TakeKeyQ2.Clear();
+		m_TakeKeyQ3.Clear();
+		m_HasTakePath = false;
+		m_TakeCamId = "";
+		m_TakeDur = 0.0;
+	}
+
+	string LoadTakePath(DSBX_Args args)
+	{
+		if (!args || args.cam_id == "")
+		{
+			return "bad_args";
+		}
+		if (!args.c_t_ms || !args.c_x_mm || !args.c_y_mm || !args.c_z_mm || !args.c_yaw_mdeg || !args.c_pitch_mdeg || !args.c_fov_mdeg || !args.c_focus_mm)
+		{
+			return "bad_args";
+		}
+		int n = args.c_t_ms.Count();
+		if (n < 1 || n > DSBX_Const.CAM_MAX_KEYS)
+		{
+			return "bad_args";
+		}
+		if (args.c_x_mm.Count() != n || args.c_y_mm.Count() != n || args.c_z_mm.Count() != n || args.c_yaw_mdeg.Count() != n || args.c_pitch_mdeg.Count() != n || args.c_fov_mdeg.Count() != n || args.c_focus_mm.Count() != n)
+		{
+			return "bad_args";
+		}
+		if (args.c_t_ms.Get(0) != 0)
+		{
+			return "bad_args";
+		}
+		int i = 0;
+		while (i < n)
+		{
+			if (i > 0 && args.c_t_ms.Get(i) <= args.c_t_ms.Get(i - 1))
+			{
+				return "bad_args";
+			}
+			int yaw = args.c_yaw_mdeg.Get(i);
+			int pitch = args.c_pitch_mdeg.Get(i);
+			int fov = args.c_fov_mdeg.Get(i);
+			int focus = args.c_focus_mm.Get(i);
+			if (yaw < 0 || yaw >= 360000)
+			{
+				return "bad_args";
+			}
+			if (pitch < -90000 || pitch > 90000)
+			{
+				return "bad_args";
+			}
+			if (fov <= 0 || fov >= 180000)
+			{
+				return "bad_args";
+			}
+			if (focus <= 0)
+			{
+				return "bad_args";
+			}
+			i = i + 1;
+		}
+		ClearTakeKeys();
+		int k = 0;
+		while (k < n)
+		{
+			float xm = args.c_x_mm.Get(k) / 1000.0;
+			float ym = args.c_y_mm.Get(k) / 1000.0;
+			float zm = args.c_z_mm.Get(k) / 1000.0;
+			float yAbs = ym;
+			if (g_Game)
+			{
+				yAbs = g_Game.SurfaceY(xm, zm) + ym;
+			}
+			vector pos = Vector(xm, yAbs, zm);
+			float yawDeg = args.c_yaw_mdeg.Get(k) / 1000.0;
+			float pitchDeg = args.c_pitch_mdeg.Get(k) / 1000.0;
+			vector ypr = Vector(yawDeg, pitchDeg, 0);
+			float fovRad = (args.c_fov_mdeg.Get(k) / 1000.0) * Math.DEG2RAD;
+			float focusM = args.c_focus_mm.Get(k) / 1000.0;
+			vector rot[3];
+			Math3D.YawPitchRollMatrix(ypr, rot);
+			float kq[4];
+			Math3D.MatrixToQuat(rot, kq);
+			m_TakeKeyT.Insert(args.c_t_ms.Get(k));
+			m_TakeKeyPos.Insert(pos);
+			m_TakeKeyYpr.Insert(ypr);
+			m_TakeKeyFovRad.Insert(fovRad);
+			m_TakeKeyFocus.Insert(focusM);
+			m_TakeKeyQ0.Insert(kq[0]);
+			m_TakeKeyQ1.Insert(kq[1]);
+			m_TakeKeyQ2.Insert(kq[2]);
+			m_TakeKeyQ3.Insert(kq[3]);
+			k = k + 1;
+		}
+		m_TakeCamId = args.cam_id;
+		m_TakeDur = args.c_t_ms.Get(n - 1);
+		m_HasTakePath = true;
+		return "";
+	}
+
+	bool StartTakePath()
+	{
+		if (!m_HasTakePath || m_TakeKeyT.Count() < 1)
+		{
+			return false;
+		}
+		bool firstActivation = !m_Active;
+		ClearKeys();
+		int n = m_TakeKeyT.Count();
+		int k = 0;
+		while (k < n)
+		{
+			m_KeyT.Insert(m_TakeKeyT.Get(k));
+			m_KeyPos.Insert(m_TakeKeyPos.Get(k));
+			m_KeyYpr.Insert(m_TakeKeyYpr.Get(k));
+			m_KeyFovRad.Insert(m_TakeKeyFovRad.Get(k));
+			m_KeyFocus.Insert(m_TakeKeyFocus.Get(k));
+			m_KeyQ0.Insert(m_TakeKeyQ0.Get(k));
+			m_KeyQ1.Insert(m_TakeKeyQ1.Get(k));
+			m_KeyQ2.Insert(m_TakeKeyQ2.Get(k));
+			m_KeyQ3.Insert(m_TakeKeyQ3.Get(k));
+			k = k + 1;
+		}
+		m_CamId = m_TakeCamId;
+		m_T = 0.0;
+		m_Dur = m_TakeDur;
+		m_PendingRelease = false;
+		if (firstActivation)
+		{
+			HideHudAndSaveState();
+			SetPlayerControlDisabled(true);
+		}
+		ApplyAt(0.0);
+		m_Active = true;
+		m_TakeMode = true;
+		m_TakeJustStarted = true;
+		m_Mode = "path";
+		if (m_Dur > 0.0)
+		{
+			m_Playing = true;
+		}
+		else
+		{
+			m_Playing = false;
+			Stop();
+		}
+		return true;
+	}
+
+	override string Free()
+	{
+		if (m_Playing)
+		{
+			return "busy";
+		}
+		if (!g_Game)
+		{
+			return "bad_args";
+		}
+		vector pos = g_Game.GetCurrentCameraPosition();
+		vector dir = g_Game.GetCurrentCameraDirection();
+		float yawDeg = Math.Atan2(dir[0], dir[2]) * Math.RAD2DEG;
+		float dy = dir[1];
+		if (dy < -1.0)
+		{
+			dy = -1.0;
+		}
+		if (dy > 1.0)
+		{
+			dy = 1.0;
+		}
+		float pitchDeg = Math.Asin(dy) * Math.RAD2DEG;
+		float fovDeg = Camera.GetCurrentFOV() * Math.RAD2DEG;
+		while (yawDeg < 0.0)
+		{
+			yawDeg = yawDeg + 360.0;
+		}
+		while (yawDeg >= 360.0)
+		{
+			yawDeg = yawDeg - 360.0;
+		}
+		if (pitchDeg < -89.0)
+		{
+			pitchDeg = -89.0;
+		}
+		if (pitchDeg > 89.0)
+		{
+			pitchDeg = 89.0;
+		}
+		if (fovDeg < DSBX_Const.CAM_FOV_MIN)
+		{
+			fovDeg = DSBX_Const.CAM_FOV_MIN;
+		}
+		if (fovDeg > DSBX_Const.CAM_FOV_MAX)
+		{
+			fovDeg = DSBX_Const.CAM_FOV_MAX;
+		}
+		m_FreePos = pos;
+		m_FreeYaw = yawDeg;
+		m_FreePitch = pitchDeg;
+		m_FreeFovDeg = fovDeg;
+		m_FreePow = 0;
+		bool firstActivation = !m_Active;
+		if (firstActivation)
+		{
+			HideHudAndSaveState();
+			SetPlayerControlDisabled(true);
+		}
+		vector ypr = Vector(m_FreeYaw, m_FreePitch, 0);
+		EnsureActiveCam(m_FreePos, ypr, m_FreeFovDeg * Math.DEG2RAD);
+		ApplyCamFocus(0.0, 0.0);
+		m_Active = true;
+		m_Playing = false;
+		m_CamId = "";
+		m_T = 0.0;
+		m_Dur = 0.0;
+		m_Mode = "free";
+		return "";
+	}
+
+	void TickFree(float timeslice)
+	{
+		if (!g_Game)
+		{
+			return;
+		}
+		Input userInp = g_Game.GetInput();
+		if (!userInp)
+		{
+			return;
+		}
+		if (userInp.LocalPress("UADsbxFcExit"))
+		{
+			Stop();
+			return;
+		}
+		if (userInp.LocalPress("UADsbxFcMark"))
+		{
+			AddCurrentMark();
+		}
+		if (userInp.LocalPress("UADsbxFcFaster"))
+		{
+			if (m_FreePow < DSBX_Const.CAM_FREE_POW_MAX)
+			{
+				m_FreePow = m_FreePow + 1;
+			}
+		}
+		if (userInp.LocalPress("UADsbxFcSlower"))
+		{
+			if (m_FreePow > DSBX_Const.CAM_FREE_POW_MIN)
+			{
+				m_FreePow = m_FreePow - 1;
+			}
+		}
+		if (userInp.LocalPress("UADsbxFcZoomIn"))
+		{
+			m_FreeFovDeg = m_FreeFovDeg - DSBX_Const.CAM_FOV_STEP;
+			if (m_FreeFovDeg < DSBX_Const.CAM_FOV_MIN)
+			{
+				m_FreeFovDeg = DSBX_Const.CAM_FOV_MIN;
+			}
+		}
+		if (userInp.LocalPress("UADsbxFcZoomOut"))
+		{
+			m_FreeFovDeg = m_FreeFovDeg + DSBX_Const.CAM_FOV_STEP;
+			if (m_FreeFovDeg > DSBX_Const.CAM_FOV_MAX)
+			{
+				m_FreeFovDeg = DSBX_Const.CAM_FOV_MAX;
+			}
+		}
+		float lookX = GetMouseState(MouseState.X);
+		float lookY = GetMouseState(MouseState.Y);
+		m_FreeYaw = m_FreeYaw + lookX * 0.15;
+		m_FreePitch = m_FreePitch - lookY * 0.15;
+		if (m_FreePitch < -89.0)
+		{
+			m_FreePitch = -89.0;
+		}
+		if (m_FreePitch > 89.0)
+		{
+			m_FreePitch = 89.0;
+		}
+		while (m_FreeYaw < 0.0)
+		{
+			m_FreeYaw = m_FreeYaw + 360.0;
+		}
+		while (m_FreeYaw >= 360.0)
+		{
+			m_FreeYaw = m_FreeYaw - 360.0;
+		}
+		float fwdAmt = userInp.LocalValue("UADsbxFcForward") - userInp.LocalValue("UADsbxFcBack");
+		float rightAmt = userInp.LocalValue("UADsbxFcRight") - userInp.LocalValue("UADsbxFcLeft");
+		float upAmt = userInp.LocalValue("UADsbxFcUp") - userInp.LocalValue("UADsbxFcDown");
+		float speed = DSBX_Const.CAM_FREE_SPEED * Math.Pow(2.0, m_FreePow);
+		float yawRad = m_FreeYaw * Math.DEG2RAD;
+		vector fwd = Vector(Math.Sin(yawRad), 0, Math.Cos(yawRad));
+		vector right = Vector(Math.Cos(yawRad), 0, -Math.Sin(yawRad));
+		m_FreePos = m_FreePos + fwd * (fwdAmt * speed * timeslice);
+		m_FreePos = m_FreePos + right * (rightAmt * speed * timeslice);
+		m_FreePos[1] = m_FreePos[1] + upAmt * speed * timeslice;
+		float groundY = g_Game.SurfaceY(m_FreePos[0], m_FreePos[2]);
+		if (m_FreePos[1] < groundY + 0.3)
+		{
+			m_FreePos[1] = groundY + 0.3;
+		}
+		vector yprFree = Vector(m_FreeYaw, m_FreePitch, 0);
+		EnsureActiveCam(m_FreePos, yprFree, m_FreeFovDeg * Math.DEG2RAD);
+		if (m_MarkHintLeft > 0.0)
+		{
+			m_MarkHintLeft = m_MarkHintLeft - timeslice;
+			if (m_MarkHintLeft <= 0.0)
+			{
+				HideMarkHint();
+			}
+		}
+	}
+
+	void AddCurrentMark()
+	{
+		int xMm = (int)Math.Round(m_FreePos[0] * 1000.0);
+		int yMm = (int)Math.Round(m_FreePos[1] * 1000.0);
+		int zMm = (int)Math.Round(m_FreePos[2] * 1000.0);
+		int yawMdeg = (int)Math.Round(m_FreeYaw * 1000.0);
+		if (yawMdeg >= 360000)
+		{
+			yawMdeg = 0;
+		}
+		int pitchMdeg = (int)Math.Round(m_FreePitch * 1000.0);
+		int fovMdeg = (int)Math.Round(m_FreeFovDeg * 1000.0);
+		int groundMm = 0;
+		if (g_Game)
+		{
+			groundMm = (int)Math.Round(g_Game.SurfaceY(m_FreePos[0], m_FreePos[2]) * 1000.0);
+		}
+		m_MarkSeqTotal = m_MarkSeqTotal + 1;
+		m_MarkSeqArr.Insert(m_MarkSeqTotal);
+		m_MarkXMm.Insert(xMm);
+		m_MarkYMm.Insert(yMm);
+		m_MarkZMm.Insert(zMm);
+		m_MarkYawMdeg.Insert(yawMdeg);
+		m_MarkPitchMdeg.Insert(pitchMdeg);
+		m_MarkFovMdeg.Insert(fovMdeg);
+		m_MarkGroundMm.Insert(groundMm);
+		while (m_MarkSeqArr.Count() > DSBX_Const.CAM_MAX_MARKS)
+		{
+			m_MarkSeqArr.RemoveOrdered(0);
+			m_MarkXMm.RemoveOrdered(0);
+			m_MarkYMm.RemoveOrdered(0);
+			m_MarkZMm.RemoveOrdered(0);
+			m_MarkYawMdeg.RemoveOrdered(0);
+			m_MarkPitchMdeg.RemoveOrdered(0);
+			m_MarkFovMdeg.RemoveOrdered(0);
+			m_MarkGroundMm.RemoveOrdered(0);
+		}
+		ShowMarkHint(m_MarkSeqTotal);
+	}
+
+	void ShowMarkHint(int seqN)
+	{
+		string msg = "Pose " + seqN.ToString() + " marcada";
+		if (!m_MarkHint && g_Game)
+		{
+			WorkspaceWidget ws = g_Game.GetWorkspace();
+			if (ws)
+			{
+				m_MarkHint = TextWidget.Cast(ws.CreateWidget(TextWidgetTypeID, 24, 48, 420, 32, WidgetFlags.VISIBLE, 0xffffffff, 0xffffffff, null));
+			}
+		}
+		if (m_MarkHint)
+		{
+			m_MarkHint.SetText(msg);
+			m_MarkHint.Show(true);
+		}
+		m_MarkHintLeft = 1.5;
+	}
+
+	void HideMarkHint()
+	{
+		m_MarkHintLeft = 0.0;
+		if (m_MarkHint)
+		{
+			m_MarkHint.Show(false);
+		}
+	}
+
+	string BuildMarksJson()
+	{
+		string marksJson = "[";
+		int mi = 0;
+		while (mi < m_MarkSeqArr.Count())
+		{
+			if (mi > 0)
+			{
+				marksJson = marksJson + ",";
+			}
+			marksJson = marksJson + "[" + m_MarkSeqArr.Get(mi).ToString();
+			marksJson = marksJson + "," + m_MarkXMm.Get(mi).ToString();
+			marksJson = marksJson + "," + m_MarkYMm.Get(mi).ToString();
+			marksJson = marksJson + "," + m_MarkZMm.Get(mi).ToString();
+			marksJson = marksJson + "," + m_MarkYawMdeg.Get(mi).ToString();
+			marksJson = marksJson + "," + m_MarkPitchMdeg.Get(mi).ToString();
+			marksJson = marksJson + "," + m_MarkFovMdeg.Get(mi).ToString();
+			marksJson = marksJson + "," + m_MarkGroundMm.Get(mi).ToString() + "]";
+			mi = mi + 1;
+		}
+		marksJson = marksJson + "]";
+		return marksJson;
 	}
 
 	void ClearKeys()
@@ -482,11 +990,41 @@ class DSBX_CamClient : DSBX_CamEngine
 		return true;
 	}
 
+	// Enfoque por OverrideDOF, valores medidos en S-cam (Willy, 2026-12-03, CAM-01..09): Camera.SetFocus
+	// desenfocaba toda la imagen. Los presets dan la profundidad a 2, 15 y 50 m; entre medias, lineal.
+	float FocusPreset(float distM, float at2, float at15, float at50)
+	{
+		float outV = at50;
+		if (distM <= 2.0)
+		{
+			outV = at2;
+		}
+		else if (distM < 15.0)
+		{
+			outV = at2 + (at15 - at2) * (distM - 2.0) / 13.0;
+		}
+		else if (distM < 50.0)
+		{
+			outV = at15 + (at50 - at15) * (distM - 15.0) / 35.0;
+		}
+		return outV;
+	}
+
 	void ApplyCamFocus(float distM, float blur)
 	{
-		if (m_Cam)
+		if (!g_Game)
 		{
-			m_Cam.SetFocus(distM, blur);
+			return;
+		}
+		if (blur > 0.0 && distM > 0.0)
+		{
+			float focusLen = FocusPreset(distM, 300.0, 1050.0, 2450.0);
+			float focusLenNear = FocusPreset(distM, 100.0, 500.0, 750.0);
+			g_Game.OverrideDOF(true, distM, focusLen, focusLenNear, blur * 4.0, 10.0);
+		}
+		else
+		{
+			g_Game.OverrideDOF(false, 0.0, 0.0, 0.0, 0.0, 1.0);
 		}
 	}
 

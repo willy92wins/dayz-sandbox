@@ -46,6 +46,10 @@ EXPECTED_OVERRIDE_METHODS = (
     ("Stop", "string", ("string",)),
     ("Despawn", "string", ("string",)),
     ("Gestures", "string", ("string",)),
+    # F5 parte 2 (brief 2026-12-02-m1-f5-tomas-2 §3.4 y §7): precarga y GO de la toma.
+    ("TakePrepare", "string", ("string",)),
+    ("TakeGo", "string", ("string", "float")),
+    ("TakeMarks", "string", ("string",)),
 )
 
 FORBIDDEN_ADAPTER_TOKENS = (

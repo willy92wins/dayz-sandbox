@@ -1,0 +1,81 @@
+# r1: script_2026-12-03_02-36-16.log (servidor). Formato: numero de linea del log original, linea.
+# Por toma: estados, y todo lo de act-01 (Mirek) entre prepare y el arranque medido (GO si no hay medida).
+# Lo de act-02 (Linda) va contado, con las dos primeras y las dos ultimas lineas.
+
+== r1 T1 (spawn 103436, prepare 103951, arm 104150, GO 104549; ventana prepare -> arranque, 02:38:00.164 -> GO+1561 ms)
+4942: 02:38:00.164 SCRIPT       : [DSBX_QA_TAKE] kind=take tick_ms=103951 read={"take":{"take_id":"tk-00408e40af1daa4e-1","state":"preparada","origin":"","t_ms":0,"dur_ms":10000,"bad":[]}}
+4957: 02:38:00.363 SCRIPT       : [DSBX_QA_TAKE] kind=take tick_ms=104150 read={"take":{"take_id":"tk-00408e40af1daa4e-1","state":"armada","origin":"","t_ms":0,"dur_ms":10000,"bad":[]}}
+4983: 02:38:00.764 SCRIPT       : [DSBX_QA_TAKE] kind=take tick_ms=104550 read={"take":{"take_id":"tk-00408e40af1daa4e-1","state":"rodando","origin":"","t_ms":1,"dur_ms":10000,"bad":[]}}
+act-01: 0 lineas de dormant/wake up/ALTERNATE/HITCH
+act-02: 63 pares "-> dormant HALT" / "-> wake up HALT", 0 HITCH
+4945: 02:38:00.191  SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorF_Linda<0x000001FF9B554040> eAI_SurvivorF_Linda:10 -> dormant HALT
+4946: 02:38:00.193 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorF_Linda<0x000001FF9B554040> eAI_SurvivorF_Linda:10 -> wake up HALT
+7694: 02:38:02.259  SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorF_Linda<0x000001FF9B554040> eAI_SurvivorF_Linda:10 -> dormant HALT
+7695: 02:38:02.259 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorF_Linda<0x000001FF9B554040> eAI_SurvivorF_Linda:10 -> wake up HALT
+
+== r1 T2 (spawn 117951, prepare 118340, arm 118943, GO 120468; ventana prepare -> arranque, 02:38:14.555 -> GO+67 ms)
+20364: 02:38:14.555 SCRIPT       : [DSBX_QA_TAKE] kind=take tick_ms=118340 read={"take":{"take_id":"tk-00408e40af1daa4e-2","state":"preparada","origin":"","t_ms":0,"dur_ms":10000,"bad":[]}}
+20404: 02:38:15.157 SCRIPT       : [DSBX_QA_TAKE] kind=take tick_ms=118943 read={"take":{"take_id":"tk-00408e40af1daa4e-2","state":"armada","origin":"","t_ms":0,"dur_ms":10000,"bad":[]}}
+20502: 02:38:16.683 SCRIPT       : [DSBX_QA_TAKE] kind=take tick_ms=120469 read={"take":{"take_id":"tk-00408e40af1daa4e-2","state":"rodando","origin":"","t_ms":1,"dur_ms":10000,"bad":[]}}
+act-01: 0 lineas de dormant/wake up/ALTERNATE/HITCH
+act-02: 65 pares "-> dormant HALT" / "-> wake up HALT", 0 HITCH
+20368: 02:38:14.610  SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorF_Linda<0x000001F9E6E14DD0> eAI_SurvivorF_Linda:10 -> dormant HALT
+20369: 02:38:14.611 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorF_Linda<0x000001F9E6E14DD0> eAI_SurvivorF_Linda:10 -> wake up HALT
+20574: 02:38:16.741  SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorF_Linda<0x000001F9E6E14DD0> eAI_SurvivorF_Linda:10 -> dormant HALT
+20575: 02:38:16.742 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorF_Linda<0x000001F9E6E14DD0> eAI_SurvivorF_Linda:10 -> wake up HALT
+
+== r1 T3 (spawn 132796, prepare 133187, arm 133387, GO 133586; ventana prepare -> arranque, 02:38:29.401 -> GO+1797 ms)
+39702: 02:38:29.401 SCRIPT       : [DSBX_QA_TAKE] kind=take tick_ms=133187 read={"take":{"take_id":"tk-00408e40af1daa4e-3","state":"preparada","origin":"","t_ms":0,"dur_ms":10000,"bad":[]}}
+39717: 02:38:29.601 SCRIPT       : [DSBX_QA_TAKE] kind=take tick_ms=133387 read={"take":{"take_id":"tk-00408e40af1daa4e-3","state":"armada","origin":"","t_ms":0,"dur_ms":10000,"bad":[]}}
+39731: 02:38:29.802 SCRIPT       : [DSBX_QA_TAKE] kind=take tick_ms=133587 read={"take":{"take_id":"tk-00408e40af1daa4e-3","state":"rodando","origin":"","t_ms":1,"dur_ms":10000,"bad":[]}}
+act-01: 0 lineas de dormant/wake up/ALTERNATE/HITCH
+act-02: 63 pares "-> dormant HALT" / "-> wake up HALT", 0 HITCH
+39706: 02:38:29.459  SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorF_Linda<0x000001FF9A0A0330> eAI_SurvivorF_Linda:11 -> dormant HALT
+39707: 02:38:29.459 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorF_Linda<0x000001FF9A0A0330> eAI_SurvivorF_Linda:11 -> wake up HALT
+43267: 02:38:31.592  SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorF_Linda<0x000001FF9A0A0330> eAI_SurvivorF_Linda:11 -> dormant HALT
+43268: 02:38:31.594 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorF_Linda<0x000001FF9A0A0330> eAI_SurvivorF_Linda:11 -> wake up HALT
+
+== r1 T4 (spawn 146399, prepare 146888, arm 147088, GO 147388; ventana prepare -> GO, 02:38:43.102 -> GO)
+60405: 02:38:43.102 SCRIPT       : [DSBX_QA_TAKE] kind=take tick_ms=146888 read={"take":{"take_id":"tk-00408e40af1daa4e-4","state":"preparada","origin":"","t_ms":0,"dur_ms":10000,"bad":[]}}
+60420: 02:38:43.302 SCRIPT       : [DSBX_QA_TAKE] kind=take tick_ms=147088 read={"take":{"take_id":"tk-00408e40af1daa4e-4","state":"armada","origin":"","t_ms":0,"dur_ms":10000,"bad":[]}}
+60440: 02:38:43.603 SCRIPT       : [DSBX_QA_TAKE] kind=take tick_ms=147389 read={"take":{"take_id":"tk-00408e40af1daa4e-4","state":"rodando","origin":"","t_ms":1,"dur_ms":10000,"bad":[]}}
+act-01: 0 lineas de dormant/wake up/ALTERNATE/HITCH
+act-02: 15 pares "-> dormant HALT" / "-> wake up HALT", 0 HITCH
+60407: 02:38:43.136  SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorF_Linda<0x000001FF99A610F0> eAI_SurvivorF_Linda:11 -> dormant HALT
+60408: 02:38:43.136 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorF_Linda<0x000001FF99A610F0> eAI_SurvivorF_Linda:11 -> wake up HALT
+60438: 02:38:43.600  SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorF_Linda<0x000001FF99A610F0> eAI_SurvivorF_Linda:11 -> dormant HALT
+60439: 02:38:43.601 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorF_Linda<0x000001FF99A610F0> eAI_SurvivorF_Linda:11 -> wake up HALT
+
+== r1 T5 (spawn 158009, prepare 158502, arm 158701, GO 163718; ventana prepare -> GO, 02:38:54.716 -> GO)
+68400: 02:38:54.716 SCRIPT       : [DSBX_QA_TAKE] kind=take tick_ms=158502 read={"take":{"take_id":"tk-00408e40af1daa4e-5","state":"preparada","origin":"","t_ms":0,"dur_ms":10000,"bad":[]}}
+68415: 02:38:54.915 SCRIPT       : [DSBX_QA_TAKE] kind=take tick_ms=158701 read={"take":{"take_id":"tk-00408e40af1daa4e-5","state":"armada","origin":"","t_ms":0,"dur_ms":10000,"bad":[]}}
+68729: 02:38:59.933 SCRIPT       : [DSBX_QA_TAKE] kind=take tick_ms=163719 read={"take":{"take_id":"tk-00408e40af1daa4e-5","state":"rodando","origin":"","t_ms":1,"dur_ms":10000,"bad":[]}}
+act-01: 0 lineas de dormant/wake up/ALTERNATE/HITCH
+act-02: 156 pares "-> dormant HALT" / "-> wake up HALT", 0 HITCH
+68402: 02:38:54.736  SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorF_Linda<0x000001FF99D51CD0> eAI_SurvivorF_Linda:12 -> dormant HALT
+68403: 02:38:54.737 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorF_Linda<0x000001FF99D51CD0> eAI_SurvivorF_Linda:12 -> wake up HALT
+68726: 02:38:59.902  SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorF_Linda<0x000001FF99D51CD0> eAI_SurvivorF_Linda:12 -> dormant HALT
+68727: 02:38:59.903 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorF_Linda<0x000001FF99D51CD0> eAI_SurvivorF_Linda:12 -> wake up HALT
+
+== r1 T6 (spawn 178548, prepare 179036, arm 179236, GO 179739; ventana prepare -> GO, 02:39:15.251 -> GO)
+88230: 02:39:15.251 SCRIPT       : [DSBX_QA_TAKE] kind=take tick_ms=179036 read={"take":{"take_id":"tk-00408e40af1daa4e-6","state":"preparada","origin":"","t_ms":0,"dur_ms":10000,"bad":[]}}
+88245: 02:39:15.450 SCRIPT       : [DSBX_QA_TAKE] kind=take tick_ms=179236 read={"take":{"take_id":"tk-00408e40af1daa4e-6","state":"armada","origin":"","t_ms":0,"dur_ms":10000,"bad":[]}}
+88278: 02:39:15.954 SCRIPT       : [DSBX_QA_TAKE] kind=take tick_ms=179739 read={"take":{"take_id":"tk-00408e40af1daa4e-6","state":"rodando","origin":"","t_ms":0,"dur_ms":10000,"bad":[]}}
+act-01: 0 lineas de dormant/wake up/ALTERNATE/HITCH
+act-02: 21 pares "-> dormant HALT" / "-> wake up HALT", 0 HITCH
+88232: 02:39:15.268  SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorF_Linda<0x000001FF975DD6F0> eAI_SurvivorF_Linda:12 -> dormant HALT
+88233: 02:39:15.269 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorF_Linda<0x000001FF975DD6F0> eAI_SurvivorF_Linda:12 -> wake up HALT
+88275: 02:39:15.934  SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorF_Linda<0x000001FF975DD6F0> eAI_SurvivorF_Linda:12 -> dormant HALT
+88276: 02:39:15.935 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorF_Linda<0x000001FF975DD6F0> eAI_SurvivorF_Linda:12 -> wake up HALT
+
+== r1 T7 (spawn 193057, prepare 193445, arm 193645, GO 194147; ventana prepare -> GO, 02:39:29.658 -> GO)
+107887: 02:39:29.658 SCRIPT       : [DSBX_QA_TAKE] kind=take tick_ms=193445 read={"take":{"take_id":"tk-00408e40af1daa4e-7","state":"preparada","origin":"","t_ms":0,"dur_ms":10000,"bad":[]}}
+107902: 02:39:29.859 SCRIPT       : [DSBX_QA_TAKE] kind=take tick_ms=193645 read={"take":{"take_id":"tk-00408e40af1daa4e-7","state":"armada","origin":"","t_ms":0,"dur_ms":10000,"bad":[]}}
+107935: 02:39:30.361 SCRIPT       : [DSBX_QA_TAKE] kind=take tick_ms=194147 read={"take":{"take_id":"tk-00408e40af1daa4e-7","state":"rodando","origin":"","t_ms":0,"dur_ms":10000,"bad":[]}}
+act-01: 0 lineas de dormant/wake up/ALTERNATE/HITCH
+act-02: 21 pares "-> dormant HALT" / "-> wake up HALT", 0 HITCH
+107889: 02:39:29.681  SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorF_Linda<0x000001FF9BCD9070> eAI_SurvivorF_Linda:13 -> dormant HALT
+107890: 02:39:29.681 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorF_Linda<0x000001FF9BCD9070> eAI_SurvivorF_Linda:13 -> wake up HALT
+107932: 02:39:30.346  SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorF_Linda<0x000001FF9BCD9070> eAI_SurvivorF_Linda:13 -> dormant HALT
+107933: 02:39:30.346 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorF_Linda<0x000001FF9BCD9070> eAI_SurvivorF_Linda:13 -> wake up HALT
+

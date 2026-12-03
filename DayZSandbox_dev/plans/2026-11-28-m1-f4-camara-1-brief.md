@@ -17,7 +17,7 @@ No entra (otras partes o fases): la cámara libre y «guardar pose» de B1 (F4 p
 ## 2. Decisiones de este brief (reversibles)
 
 - **D1. `y` de una clave es la altura sobre el terreno** en su `x, z`, como sugiere la fixture (`cam-03`, primer plano a 1,7 m). El mod la pasa a absoluta al empezar (`y_abs = SurfaceY(x, z) + y`) e interpola en absoluto. La pose leída lleva `y` absoluta. Si Guillermo prefiere altura absoluta, solo cambia esa suma.
-- **D2. El desenfoque es fijo**: `SetFocus(distancia, DSBX_Const.CAM_FOCUS_BLUR)` con `CAM_FOCUS_BLUR = 0.0` (era 1.0; la prueba visual del 2026-12-02 en Willy dio la imagen desenfocada, nitidez ~1,4 frente a 8-16). El esquema solo tiene distancia.
+- **D2. El desenfoque es fijo**: solo `g_Game.OverrideDOF(true, distancia, focusLength, focusLengthNear, CAM_FOCUS_BLUR * 4.0, 10.0)`, sin `Camera.SetFocus`, con `CAM_FOCUS_BLUR = 1.0`; con desenfoque o distancia 0, `OverrideDOF(false, 0, 0, 0, 0, 1)`. focusLength 300/1050/2450 y focusLengthNear 100/500/750 a 2/15/50 m, lineal entre medias. Valores medidos en S-cam (Willy, 2026-12-03, CAM-01..09 pasan). Historia: `SetFocus` con 1.0 desenfocaba toda la imagen (2026-12-02) y 0.0 lo apagaba. Límite del motor: con desenfoque el sujeto queda como mucho a 0,61 de nitidez. El esquema solo tiene distancia.
 - **D3. Rodar es de la persona** (spec, H1): `play` y `stop` solo con la credencial humana. Leer vale para las dos.
 - **D4. Una orden de cámara en vuelo como mucho.** Una segunda da `409 camera_busy`. Dentro del mod, un `play` con un camino sonando se rechaza con `busy` y el camino sigue (plan B2). Un camino que ya acabó no está sonando: un `play` nuevo lo sustituye.
 - **D5. Tope de 32 claves por cámara.** 32 claves caben de sobra en `WIRE_CAP`. El backend lo comprueba igualmente con `enqueue_order`.
@@ -83,7 +83,7 @@ Un `rejected` o un `error` pueden llevar `read: {}`.
 - La interpolación, en el tramo `k` (`t_k <= t < t_{k+1}`) con `u = (t - t_k) / (t_{k+1} - t_k)`:
   - Posición: con `N == 2`, lineal. Con `N >= 3`, Catmull-Rom uniforme con los extremos duplicados (`P_{-1} = P_0`, `P_N = P_{N-1}`): `p = 0.5 * (2·P1 + (−P0 + P2)·u + (2·P0 − 5·P1 + 4·P2 − P3)·u² + (−P0 + 3·P1 − 3·P2 + P3)·u³)`.
   - Orientación: `slerp` entre los cuaterniones de `YawPitchRollMatrix(yaw, pitch, 0)` de las dos claves, por el arco corto. El roll es 0 en M1.
-  - FOV y enfoque: lineales. El FOV pasa a radianes para `SetFOV`. El enfoque se aplica con `SetFocus(dist_m, CAM_FOCUS_BLUR)`.
+  - FOV y enfoque: lineales. El FOV pasa a radianes para `SetFOV`. El enfoque se aplica con `ApplyCamFocus(dist_m, CAM_FOCUS_BLUR)` (OverrideDOF, D2).
 - `ReadJson()` construye la forma de §3.3 con `GetCurrentCameraPosition`, `GetCurrentCameraDirection` (yaw y pitch) y `Camera.GetCurrentFOV()` (de radianes a milésimas de grado). Es una sola llamada a texto por expresión (M17).
 - `Stop()` desactiva y borra la cámara, deja el HUD con el estado guardado (nunca forzado a visible) y devuelve el control. Si no había cámara activa, sale `""` sin hacer nada.
 - Ni `InterpolateTo` ni `FreeDebugCamera` (#16).
@@ -154,7 +154,7 @@ En rojo en la rama antes de implementar, por la razón correcta (rutas 404, M1/M
   - **K13** un hello nuevo del servidor, o perderlo en el barrido, no toca una orden del cliente pendiente.
   - **K14** una lectura `done` inválida del cliente da 400 en el bridge y `GET` no cambia.
   - **V1** `valid_cam_read`: una tabla de lecturas válidas y una por cada regla de §3.3 rota.
-- `app/tests/test_mod_static.py`: M1 con los dos ficheros nuevos, y una regla **M20** que comprueba lo verificable a mano de §4: la base y el registro, los campos de `DSBX_Args`, el despacho solo en la rama del cliente y bajo `f2 == 1`, los tokens prohibidos en 3_Game, en `DSBX_CamClient` los tokens obligatorios (`staticcamera`, `SetActive(true)`, `SetFOV(`, `SetFocus(`, `PlayerControlDisable(`, `PlayerControlEnable(`, `GetCurrentFOV`, `Math3D.MatrixToQuat`, `Math3D.QuatToMatrix`) y los prohibidos (`InterpolateTo`, `FreeDebugCamera` y `SetContextFlag(EHudContextFlags.HUD_HIDE, false)`), y los tres enganches de `MissionGameplay`. Más su X4: cada mutación tumba solo M20.
+- `app/tests/test_mod_static.py`: M1 con los dos ficheros nuevos, y una regla **M20** que comprueba lo verificable a mano de §4: la base y el registro, los campos de `DSBX_Args`, el despacho solo en la rama del cliente y bajo `f2 == 1`, los tokens prohibidos en 3_Game, en `DSBX_CamClient` los tokens obligatorios (`staticcamera`, `SetActive(true)`, `SetFOV(`, `OverrideDOF(`, `PlayerControlDisable(`, `PlayerControlEnable(`, `GetCurrentFOV`, `Math3D.MatrixToQuat`, `Math3D.QuatToMatrix`) y los prohibidos (`InterpolateTo`, `FreeDebugCamera`, `SetFocus(` y `SetContextFlag(EHudContextFlags.HUD_HIDE, false)`), y los tres enganches de `MissionGameplay`. Más su X4: cada mutación tumba solo M20.
 - Las mutaciones (`plans/f4cam-mutants.py`) se fijan después de la implementación, como en F3-web.
 
 Gate: el offline entero de `reference-cloud-gate-m1` (unittest, build, `e2e_web`, `e2e_studio` S, C y AC). Para aceptar no cuenta que sea «verde en mi máquina», solo el gate en la nube.
@@ -183,7 +183,7 @@ Compilar en DayZDiag. Después, en partida: `play` de `cam-02` muestreado por fr
 
 ## 10. Prueba visual del 2026-12-02 (Willy, producto 0b0c93b)
 
-- **Borroso:** `CAM_FOCUS_BLUR = 1.0` desenfocaba toda la imagen. Pasa a 0.0 (D2). Si hace falta profundidad de campo, que salga de un valor bajo medido con fotos.
+- **Borroso:** `CAM_FOCUS_BLUR = 1.0` desenfocaba toda la imagen. Pasó a 0.0 y el 2026-12-03 a OverrideDOF con los valores medidos en S-cam (D2).
 - **Esc:** al cerrar el menú de pausa, `MissionGameplay.Continue()` quita el grupo `"menu"` (el mismo que pone `PlayerControlDisable(INPUT_EXCLUDE_ALL)`) y la máscara del HUD perdía `QUICKBAR_DISABLE` (455 → 327). Con la cámara activa, `Tick` llama a `ReassertWhileActive()`: repone el corte si falta `"menu"`, las banderas ocultas (`CAM_HUD_HIDDEN_BITS = 391`) y los widgets sueltos. Regla M22 y mutantes `plans/f4esc-mutants.py` E1-E4.
 - **Fin del camino** (Guillermo, 2026-12-02): al acabar un camino con duración, la cámara suelta sola (`Tick` llama a `Stop()`) y devuelve el control. Una cámara de una sola clave (pose fija) sigue quieta hasta `stop`. La lectura tras el final es la de inactiva (K2 cambia).
 - **Parar con el menú abierto:** `Stop()` ya no devuelve el control mientras haya un menú abierto. El grupo `"menu"` es también del menú de pausa, y quitarlo con el menú en pantalla dejaba el control del jugador a medias (pista de Guillermo: pantalla o controlador «colgados»). Queda `m_PendingRelease` y `Tick` lo devuelve en cuanto se cierra el menú. Regla M23, mutantes E5-E7. **Sin probar en partida**: la pantalla casi negra durante unos 4 s puede tener otra causa; el hilo de M1 lo comprueba en la ronda 2.

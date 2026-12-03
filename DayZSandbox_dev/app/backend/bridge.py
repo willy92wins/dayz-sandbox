@@ -320,6 +320,13 @@ class Bridge:
                 continue
             reason = "mundo_reiniciado" if (order["epoch"] and new_epoch
                                             and order["epoch"] != new_epoch) else "conexion_perdida"
+            if isinstance(order.get("verb"), str) and order["verb"].startswith("env."):
+                if order["bstate"] in ("pendiente", "ejecutando"):
+                    order["bstate"] = "descartada"
+                    el = getattr(self.backend, "env_live", None)
+                    if el is not None:
+                        el.on_dropped_locked(order, reason)
+                continue
             if order["bstate"] == "parcial":
                 # §4.4 (solo F2): un `parcial` de otro `epoch` se queda
                 # `parcial/mundo_reiniciado` y no se reconcilia ni se compensa. Con el
@@ -365,6 +372,13 @@ class Bridge:
                         order["bstate"] = "descartada"
                         self._internal_dropped_locked(order, "conexion_perdida")
                     continue
+                if isinstance(order.get("verb"), str) and order["verb"].startswith("env."):
+                    if order["bstate"] in ("pendiente", "ejecutando"):
+                        order["bstate"] = "descartada"
+                        el = getattr(self.backend, "env_live", None)
+                        if el is not None:
+                            el.on_dropped_locked(order, "conexion_perdida")
+                    continue
                 if order["bstate"] == "pendiente":
                     order["bstate"] = "terminal"
                     if order["op_id"] in self.backend.ops:
@@ -404,6 +418,12 @@ class Bridge:
                     tl = getattr(self.backend, "take_live", None)
                     if tl is not None:
                         tl.on_dropped_locked(order, "sin_resultado")
+                    continue
+                if isinstance(order.get("verb"), str) and order["verb"].startswith("env."):
+                    order["bstate"] = "descartada"
+                    el = getattr(self.backend, "env_live", None)
+                    if el is not None:
+                        el.on_dropped_locked(order, "sin_resultado")
                     continue
                 if order["bstate"] == "pendiente":
                     order["bstate"] = "terminal"
@@ -672,20 +692,32 @@ class Bridge:
                 return _err(400, "bad_request")
             sl = getattr(self.backend, "scene_live", None)
             cl = getattr(self.backend, "camera_live", None)
+            el = getattr(self.backend, "env_live", None)
             tl = getattr(self.backend, "take_live", None)
             is_cam = order.get("verb", "").startswith("camera.")
+            is_env = order.get("verb", "").startswith("env.")
             is_take = order.get("verb", "").startswith("take.")
             is_f2 = sl is not None and sl.is_f2_order(order)
             if is_take:
                 from app.backend.take_live import valid_ready_read, valid_take_read
+                from app.backend.take_skew import valid_skew_read
                 if status == "done":
-                    ok_read = (valid_ready_read(read) if order.get("verb") == "take.cam_load"
-                               else valid_take_read(read))
+                    t_verb = order.get("verb")
+                    if t_verb == "take.cam_load":
+                        ok_read = valid_ready_read(read)
+                    elif t_verb == "take.skew":
+                        ok_read = valid_skew_read(read)
+                    else:
+                        ok_read = valid_take_read(read)
                     if not ok_read:
                         return _err(400, "bad_request")
             elif is_cam:
                 from app.backend.camera_live import valid_cam_read
                 if status == "done" and not valid_cam_read(read):
+                    return _err(400, "bad_request")
+            elif is_env:
+                from app.backend.env_live import valid_env_read
+                if status == "done" and not valid_env_read(read):
                     return _err(400, "bad_request")
             elif is_f2:
                 # D1/A10: una orden F2 se valida con §3.2 y la juzga SceneLive.
@@ -721,6 +753,13 @@ class Bridge:
             if is_cam:
                 if cl is not None:
                     cl.on_result_locked(order, status, reason, read)
+                order["result_seen"] = True
+                order["bstate"] = "terminal"
+                self.cond.notify_all()
+                return 200, {"ok": True}
+            if is_env:
+                if el is not None:
+                    el.on_result_locked(order, status, reason, read)
                 order["result_seen"] = True
                 order["bstate"] = "terminal"
                 self.cond.notify_all()
