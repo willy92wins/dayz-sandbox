@@ -490,17 +490,36 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 		return true;
 	}
 
+	// Interpola un parametro del desenfoque entre los presets de vanilla (pluginconfigdebugprofile.c:380-530): 2 m, 15 m y 50 m.
+	float FocusPreset(float distM, float at2, float at15, float at50)
+	{
+		float outV = at50;
+		if (distM <= 2.0)
+		{
+			outV = at2;
+		}
+		else if (distM < 15.0)
+		{
+			outV = at2 + (at15 - at2) * (distM - 2.0) / 13.0;
+		}
+		else if (distM < 50.0)
+		{
+			outV = at15 + (at50 - at15) * (distM - 15.0) / 35.0;
+		}
+		return outV;
+	}
+
+	// Solo OverrideDOF, con los valores de los presets de vanilla. Camera.SetFocus mas OverrideDOF(dist, 1.0, 0.5, blur, 0.0)
+	// desenfocaba la imagen entera, tambien el sujeto enfocado (fotos de la partida del 2026-12-03). blur va de 0 a 1.
 	void ApplyCamFocus(float distM, float blur)
 	{
-		if (m_Cam)
-		{
-			m_Cam.SetFocus(distM, blur);
-		}
 		if (g_Game)
 		{
-			if (blur > 0.0 || distM > 0.0)
+			if (blur > 0.0 && distM > 0.0)
 			{
-				g_Game.OverrideDOF(true, distM, 1.0, 0.5, blur, 0.0);
+				float focusLen = FocusPreset(distM, 750.0, 1050.0, 2450.0);
+				float focusLenNear = FocusPreset(distM, 500.0, 500.0, 750.0);
+				g_Game.OverrideDOF(true, distM, focusLen, focusLenNear, blur * 4.0, 10.0);
 			}
 			else
 			{
@@ -1360,9 +1379,11 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 		vector plPos = Vector(anchorX, g_Game.SurfaceY(anchorX, plZ), plZ);
 		player.SetPosition(plPos);
 
-		float subjX = anchorX + 0.28;
+		// El bidon mide 0,9 m: en el suelo, a 2 m y con la camara a 1,6 m, queda fuera de roi_subject_2m. Se sube para que
+		// ocupe ese recorte (x 0,55-0,78; y 0,42-0,78 de la imagen).
+		float subjX = anchorX + 0.43;
 		float subjZ = anchorZ + subjDist;
-		vector subjPos = Vector(subjX, g_Game.SurfaceY(subjX, subjZ), subjZ);
+		vector subjPos = Vector(subjX, anchorY - 0.6, subjZ);
 		Object subjObj = g_Game.CreateObjectEx("Barrel_Red", subjPos, ECE_LOCAL);
 		float subjPresentB = 0.0;
 		if (subjObj)
