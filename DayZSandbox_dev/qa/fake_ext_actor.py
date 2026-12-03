@@ -111,6 +111,7 @@ STOP_RADIUS_M = 1.3
 SETTLE_DELAY_MS = 3000.0  # t_s = t_in + 3000 ms de dtsum (brief, enmienda del 24-nov, punto 2)
 
 EMOTE_START_DELAY_MS = 300.0
+EMOTE_START_DELAY_SPERF_MS = 130.0  # S-perf (cancel_retry_ms > 0): mediana medida en la partida real f3924d8
 EMOTE_PLAY_MS = 900.0
 # S-perf (cancel_retry_ms > 0, como la sonda con m_CancelRetryMs > 0: sin cierre anticipado
 # sticky) el clap del motor acaba SOLO a los 3,0 s de arrancar (partida real f3924d8, cb_normal).
@@ -592,7 +593,8 @@ class Req:
         self.settle_tick = 0.0  # r4: inicio de la quietud cuando no hay limpieza (mutante accept_stale_cb)
         self.cause = ""
         self.state = "pedido"
-        self.start_due = None if (self.blocked or case == "require_combat") else now + EMOTE_START_DELAY_MS
+        start_delay = EMOTE_START_DELAY_SPERF_MS if self.cancel_retry > 0.0 else EMOTE_START_DELAY_MS
+        self.start_due = None if (self.blocked or case == "require_combat") else now + start_delay
         if case == "interrupt_between_samples":
             self.start_due = None
         self.finish_due = None
