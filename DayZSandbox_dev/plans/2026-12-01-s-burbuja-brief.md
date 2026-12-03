@@ -47,8 +47,10 @@ Resultados:
 Negativos que tienen que salir como se espera, o la sonda no vale:
 
 - **N1.** Un marcador borrado en el servidor antes de la parada no existe en el cliente con ninguna hipótesis (comprueba que el oráculo no da siempre «existe»).
-- **N2.** Con H1, al soltar la cámara y dejar de llamar a `UpdateSpectatorPosition`, el marcador de 5 km deja de existir en ≤ 30 s (comprueba que lo que movió la burbuja fue H1 y no otra cosa).
+- **N2.** Con la cámara quieta sobre el marcador de 5 km después de una parada de H1, se deja de llamar a `UpdateSpectatorPosition` sin soltar la cámara, y el marcador deja de existir en ≤ 30 s (comprueba que lo que movió la burbuja fue H1 y no la cámara). Solo se juzga si con H0 el marcador de 5 km no es visible; si lo es, H1 no hace falta y N2 no aplica.
 - **N3.** Durante toda la sonda, el cuerpo no se mueve más de 0,5 m de `P0` con H0, H1 y H2.
+
+Enmienda del 2026-12-03, antes de correr nada: N2 decía «al soltar la cámara y dejar de llamar», que mezclaba dos causas, y habría invalidado una victoria de H0. Con seis distancias por hipótesis, el p95 es el peor caso.
 
 ## 5. Salida
 
