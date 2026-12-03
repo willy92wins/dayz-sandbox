@@ -79,7 +79,8 @@ function Set-AmbServerCfg([string]$CfgPath) {
         $name = $pair[0]; $value = $pair[1]
         $re = [regex]("(?im)^(\s*" + $name + "\s*=\s*)[^;]*(;)")
         if ($re.IsMatch($t)) {
-            $t = $re.Replace($t, ('$1' + $value + '$2'), 1)
+            # Con '$1' seguido de un digito, .NET lee el grupo 11 y deja "$11;" en la cfg: el servidor moria al arrancar.
+            $t = $re.Replace($t, ('${1}' + $value + '${2}'), 1)
         } else {
             $m = [regex]'(?im)^(\s*class\s+Missions)'
             if ($m.IsMatch($t)) {
@@ -88,6 +89,9 @@ function Set-AmbServerCfg([string]$CfgPath) {
                 $t = ($name + ' = ' + $value + ";`r`n") + $t
             }
         }
+    }
+    foreach ($linea in 'serverTimeAcceleration\s*=\s*1;', 'serverNightTimeAcceleration\s*=\s*1;', 'serverTimePersistent\s*=\s*0;') {
+        if ($t -notmatch $linea) { throw ("serverDZ.cfg sin {0}" -f $linea) }
     }
     [IO.File]::WriteAllText($CfgPath, $t, (New-Object Text.UTF8Encoding $false))
 }
