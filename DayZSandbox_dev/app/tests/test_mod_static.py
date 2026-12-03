@@ -1448,6 +1448,11 @@ def _inputs_problems(path, names):
     if root.findall("inputs/actions/input/btn"):
         problems.append("inputs.xml: los botones van en <preset>, no en <actions>")
     bound = {e.get("name") for e in root.findall("preset/input") if e.find("btn") is not None and e.find("btn").get("name")}
+    # Nombres de P:/bin/constants.xml («kSubstract» va asi en vanilla): uno desconocido da «Attempt to Bind unknown button».
+    known = {"kAdd", "kSubstract", "kSpace", "kBackspace", "kEnd", "mWheelUp", "mWheelDown"} | {"k" + c for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"}
+    for btn in root.findall("preset/input/btn"):
+        if btn.get("name") not in known:
+            problems.append(f"inputs.xml: boton desconocido {btn.get('name')}")
     for name in names:
         if name not in actions:
             problems.append(f"inputs.xml no declara {name}")
@@ -1727,7 +1732,10 @@ class TestModStatic(unittest.TestCase):
         self._assert_only_rule_fails("data/inputs.xml", '<input name="UADsbxFcMark">', '<input name="UADsbxFcMarca">', "M24")
         # el boton dentro de <actions> (como estaba): DayZ no carga ninguna tecla
         self._assert_only_rule_fails("data/inputs.xml", '<input name="UADsbxFcExit" loc="" />',
-                                     '<input name="UADsbxFcExit" loc=""><btn name="kBack" /></input>', "M24")
+                                     '<input name="UADsbxFcExit" loc=""><btn name="kBackspace" /></input>', "M24")
+        # nombres de boton que DayZ no conoce (estaban asi): «Attempt to Bind unknown button»
+        self._assert_only_rule_fails("data/inputs.xml", '<btn name="kBackspace" />', '<btn name="kBack" />', "M24")
+        self._assert_only_rule_fails("data/inputs.xml", '<btn name="kSubstract" />', '<btn name="kSubtract" />', "M24")
         self._assert_only_rule_fails("config.cpp", 'inputs = "DayZSandbox/data/inputs.xml";', "", "M24")
         self._assert_only_rule_fails("scripts/3_Game/DSBX_Const.c", "CAM_MAX_MARKS = 32;", "CAM_MAX_MARKS = 33;", "M24")
         self._assert_only_rule_fails("scripts/3_Game/DSBX_Peer.c", '"camera.free"', '"camera.freee"', "M24")
