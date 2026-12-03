@@ -168,6 +168,24 @@ class RealPeerInterfaceTests(unittest.TestCase):
         need = {n for n in vars(amb.Peer) if not n.startswith("_") and callable(getattr(amb.Peer, n))} - {"capture"}
         self.assertEqual(sorted(n for n in need if not callable(getattr(real, n, None))), [])
 
+    def test_espera_a_que_el_backend_procese_el_resultado(self):
+        import types
+        peer = amb._make_real_peer_class().__new__(amb._make_real_peer_class())
+        seen = iter([{"last": None}, {"last": {"op_id": "rd-0"}}, {"last": {"op_id": "rd-1"}}])
+        asked = []
+
+        def http(method, path, body=None):
+            if method == "POST":
+                return 200, {"op_id": "rd-1"}
+            asked.append(path)
+            return 200, next(seen)
+        peer.tap = types.SimpleNamespace(records=[])
+        peer.now_ms = lambda: 0.0
+        peer._http = http
+        peer._result_for = lambda op_id, since, timeout: ({"t_ms": 5.0}, {"status": "done", "read": {"env": {}}})
+        self.assertEqual(peer.read()["status"], "done")
+        self.assertEqual(len(asked), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

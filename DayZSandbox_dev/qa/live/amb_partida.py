@@ -560,6 +560,14 @@ def _make_real_peer_class():
                 return {"t_req_ms": t_req, "t_result_ms": float(self.now_ms()),
                         "op_id": op_id, "verb": verb, "status": "error",
                         "reason": "sin_resultado", "read": {}}
+            # El tap ve el resultado un instante antes de que el backend lo procese: preguntar ya a /api/env daba la lectura
+            # anterior (partida del 2026-12-03 19:43). Si en 3 s no lo ha procesado, se sigue y el oraculo lo vera.
+            limit = time.monotonic() + 3.0
+            while time.monotonic() < limit:
+                last = self.get_api_env().get("last") or {}
+                if last.get("op_id") == op_id:
+                    break
+                time.sleep(0.01)
             st = str(res.get("status") or "error")
             return {"t_req_ms": t_req, "t_result_ms": float(rec["t_ms"]),
                     "op_id": op_id, "verb": verb, "status": st,
