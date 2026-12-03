@@ -2,42 +2,56 @@
 <modded_inputs>
 	<inputs>
 		<actions>
-			<input name="UADsbxFcForward" loc="">
-				<btn name="kW" />
-			</input>
-			<input name="UADsbxFcBack" loc="">
-				<btn name="kS" />
-			</input>
-			<input name="UADsbxFcLeft" loc="">
-				<btn name="kA" />
-			</input>
-			<input name="UADsbxFcRight" loc="">
-				<btn name="kD" />
-			</input>
-			<input name="UADsbxFcUp" loc="">
-				<btn name="kE" />
-			</input>
-			<input name="UADsbxFcDown" loc="">
-				<btn name="kQ" />
-			</input>
-			<input name="UADsbxFcFaster" loc="">
-				<btn name="mWheelUp" />
-			</input>
-			<input name="UADsbxFcSlower" loc="">
-				<btn name="mWheelDown" />
-			</input>
-			<input name="UADsbxFcZoomIn" loc="">
-				<btn name="kAdd" />
-			</input>
-			<input name="UADsbxFcZoomOut" loc="">
-				<btn name="kSubtract" />
-			</input>
-			<input name="UADsbxFcMark" loc="">
-				<btn name="kSpace" />
-			</input>
-			<input name="UADsbxFcExit" loc="">
-				<btn name="kBack" />
-			</input>
+			<input name="UADsbxFcForward" loc="" />
+			<input name="UADsbxFcBack" loc="" />
+			<input name="UADsbxFcLeft" loc="" />
+			<input name="UADsbxFcRight" loc="" />
+			<input name="UADsbxFcUp" loc="" />
+			<input name="UADsbxFcDown" loc="" />
+			<input name="UADsbxFcFaster" loc="" />
+			<input name="UADsbxFcSlower" loc="" />
+			<input name="UADsbxFcZoomIn" loc="" />
+			<input name="UADsbxFcZoomOut" loc="" />
+			<input name="UADsbxFcMark" loc="" />
+			<input name="UADsbxFcExit" loc="" />
 		</actions>
 	</inputs>
+	<preset>
+		<input name="UADsbxFcForward">
+			<btn name="kW" />
+		</input>
+		<input name="UADsbxFcBack">
+			<btn name="kS" />
+		</input>
+		<input name="UADsbxFcLeft">
+			<btn name="kA" />
+		</input>
+		<input name="UADsbxFcRight">
+			<btn name="kD" />
+		</input>
+		<input name="UADsbxFcUp">
+			<btn name="kE" />
+		</input>
+		<input name="UADsbxFcDown">
+			<btn name="kQ" />
+		</input>
+		<input name="UADsbxFcFaster">
+			<btn name="mWheelUp" />
+		</input>
+		<input name="UADsbxFcSlower">
+			<btn name="mWheelDown" />
+		</input>
+		<input name="UADsbxFcZoomIn">
+			<btn name="kAdd" />
+		</input>
+		<input name="UADsbxFcZoomOut">
+			<btn name="kSubtract" />
+		</input>
+		<input name="UADsbxFcMark">
+			<btn name="kSpace" />
+		</input>
+		<input name="UADsbxFcExit">
+			<btn name="kBack" />
+		</input>
+	</preset>
 </modded_inputs>
