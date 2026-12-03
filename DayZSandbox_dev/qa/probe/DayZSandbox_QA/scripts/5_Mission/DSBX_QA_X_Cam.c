@@ -81,6 +81,11 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 	bool m_PathHold;
 	// Parada automatica al llegar a este dtsum (ms); -1 = ninguna. La fija el arnes con path_hold_at_ms.
 	float m_PathHoldAtMs;
+	// Ajuste del desenfoque solo para barridos de medida (scam_dof_set, argumentos opcionales); -1 = preset.
+	float m_DofLen;
+	float m_DofLenNear;
+	float m_DofBlurMul;
+	float m_DofDepthOffset;
 	bool m_PathRow0Emitted;
 	int m_PathEmitFrame;
 	int m_PathWarmupLeft;
@@ -151,6 +156,7 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 		m_PathHold = false;
 		m_PathHoldAtMs = -1.0;
 		m_PathRow0Emitted = false;
+		ResetDofTuning();
 		m_PathEmitFrame = 0;
 		m_PathWarmupLeft = 0;
 		m_PendingDestroyCameras = false;
@@ -262,6 +268,7 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 		m_PathHold = false;
 		m_PathHoldAtMs = -1.0;
 		m_PathWarmupLeft = 0;
+		ResetDofTuning();
 		m_PendingDestroyCameras = false;
 		m_PendingPreserveFocus = false;
 		m_SavedPoses.Clear();
@@ -509,6 +516,14 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 		return outV;
 	}
 
+	void ResetDofTuning()
+	{
+		m_DofLen = -1.0;
+		m_DofLenNear = -1.0;
+		m_DofBlurMul = -1.0;
+		m_DofDepthOffset = -1.0;
+	}
+
 	// Solo OverrideDOF, con los valores de los presets de vanilla. Camera.SetFocus mas OverrideDOF(dist, 1.0, 0.5, blur, 0.0)
 	// desenfocaba la imagen entera, tambien el sujeto enfocado (fotos de la partida del 2026-12-03). blur va de 0 a 1.
 	void ApplyCamFocus(float distM, float blur)
@@ -518,8 +533,26 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 			if (blur > 0.0 && distM > 0.0)
 			{
 				float focusLen = FocusPreset(distM, 750.0, 1050.0, 2450.0);
-				float focusLenNear = FocusPreset(distM, 500.0, 500.0, 750.0);
-				g_Game.OverrideDOF(true, distM, focusLen, focusLenNear, blur * 4.0, 10.0);
+				float focusLenNear = FocusPreset(distM, 100.0, 500.0, 750.0);
+				float blurMul = 4.0;
+				float depthOffset = 10.0;
+				if (m_DofLen >= 0.0)
+				{
+					focusLen = m_DofLen;
+				}
+				if (m_DofLenNear >= 0.0)
+				{
+					focusLenNear = m_DofLenNear;
+				}
+				if (m_DofBlurMul >= 0.0)
+				{
+					blurMul = m_DofBlurMul;
+				}
+				if (m_DofDepthOffset >= 0.0)
+				{
+					depthOffset = m_DofDepthOffset;
+				}
+				g_Game.OverrideDOF(true, distM, focusLen, focusLenNear, blur * blurMul, depthOffset);
 			}
 			else
 			{
@@ -1379,11 +1412,19 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 		vector plPos = Vector(anchorX, g_Game.SurfaceY(anchorX, plZ), plZ);
 		player.SetPosition(plPos);
 
-		// El bidon mide 0,9 m: en el suelo, a 2 m y con la camara a 1,6 m, queda fuera de roi_subject_2m. Se sube para que
-		// ocupe ese recorte (x 0,55-0,78; y 0,42-0,78 de la imagen).
-		float subjX = anchorX + 0.43;
-		float subjZ = anchorZ + subjDist;
-		vector subjPos = Vector(subjX, anchorY - 0.6, subjZ);
+		// El bidon mide 0,9 m de alto y 0,6 de ancho: en el suelo, a 2 m y con la camara a 1,6 m, queda fuera de
+		// roi_subject_2m (x 0,55-0,78; y 0,42-0,78 de la imagen). Dos bidones juntos y levantados lo llenan, con la cara
+		// de delante a subjDist (el centro, 0,3 m mas alla).
+		float subjX = anchorX + 0.47;
+		float subjZ = anchorZ + subjDist + 0.3;
+		vector subjPos = Vector(subjX, anchorY - 0.62, subjZ);
+		vector subjPos2 = Vector(subjX + 0.6, anchorY - 0.62, subjZ);
+		Object subjObj2 = g_Game.CreateObjectEx("Barrel_Red", subjPos2, ECE_LOCAL);
+		if (subjObj2)
+		{
+			subjObj2.SetPosition(subjPos2);
+			m_FixtureEntities.Insert(subjObj2);
+		}
 		Object subjObj = g_Game.CreateObjectEx("Barrel_Red", subjPos, ECE_LOCAL);
 		float subjPresentB = 0.0;
 		if (subjObj)
@@ -1894,6 +1935,24 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 			Reject(res, "no_active_cam");
 			return;
 		}
+		ResetDofTuning();
+		float tune;
+		if (GetNum(args, "tune_len", tune))
+		{
+			m_DofLen = tune;
+		}
+		if (GetNum(args, "tune_len_near", tune))
+		{
+			m_DofLenNear = tune;
+		}
+		if (GetNum(args, "tune_blur_mul", tune))
+		{
+			m_DofBlurMul = tune;
+		}
+		if (GetNum(args, "tune_depth_offset", tune))
+		{
+			m_DofDepthOffset = tune;
+		}
 		if (enableB == 0.0 || fault == "cam_dof_off")
 		{
 			ApplyCamFocus(0.0, 0.0);
@@ -2279,6 +2338,7 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 		m_EngineInterpSwitched = false;
 		m_PathHold = true;
 		m_PathHoldAtMs = -1.0;
+		ResetDofTuning();
 		// Warmup minimo: el hecho 2 solo necesita un frame para asentar la
 		// vista en la clave 0. 32 frames (~1.35 s a 24 FPS) alargaban el
 		// camino y hacian que el muestreo de S5 acabara antes del stop.
