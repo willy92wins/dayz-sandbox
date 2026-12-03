@@ -84,6 +84,7 @@ class DSBX_ExpActor : Managed
 	int m_TakeFto;
 	int m_TakeHalt;
 	string m_TakeKind;
+	vector m_TakePrepPos;
 	vector m_TakeGoPos;
 	float m_TakePrevTickMs;
 	int m_TakeLoMs;
@@ -647,6 +648,10 @@ class DSBX_ExpansionEngine : DSBX_ActorEngine
 		{
 			return "";
 		}
+		if (rec.m_Ai)
+		{
+			rec.m_Ai.eAI_SetHalt(false);
+		}
 		HaltGroup(rec.m_Ai);
 		rec.m_MarkI = -1;
 		rec.m_MarkSt = "idle";
@@ -718,6 +723,7 @@ class DSBX_ExpansionEngine : DSBX_ActorEngine
 		}
 		eAIBase.s_eAI_FTO = 0;
 		rec.m_TakeFto = eAIBase.s_eAI_FTO;
+		rec.m_TakePrepPos = rec.m_Ai.GetPosition();
 
 		eAIGroup group = rec.m_Ai.GetGroup();
 		if ((rec.m_Behaviour == "ONCE" || rec.m_Behaviour == "LOOP") && rec.m_Marks && rec.m_Marks.Count() > 0 && group)
@@ -729,7 +735,21 @@ class DSBX_ExpansionEngine : DSBX_ActorEngine
 				group.AddWaypoint(rec.m_Marks.Get(wi));
 				wi = wi + 1;
 			}
-			group.SetWaypointBehaviour(eAIWaypointBehavior.HALT);
+			if (rec.m_Behaviour == "ONCE")
+			{
+				group.SetWaypointBehaviour(eAIWaypointBehavior.ONCE);
+			}
+			else
+			{
+				group.SetWaypointBehaviour(eAIWaypointBehavior.LOOP);
+			}
+			rec.m_Ai.eAI_SetHalt(true);
+			ExpansionPathHandler pf = rec.m_Ai.GetPathFinding();
+			if (pf)
+			{
+				pf.SetTarget(rec.m_Marks.Get(0));
+				pf.ForceRecalculate(true);
+			}
 			rec.m_TakeHoldingOnce = true;
 			rec.m_TakeHalt = 0;
 			rec.m_MarkI = 0;
@@ -737,12 +757,14 @@ class DSBX_ExpansionEngine : DSBX_ActorEngine
 		}
 		else if (rec.m_Behaviour == "HOLD")
 		{
+			rec.m_Ai.eAI_SetHalt(false);
 			HaltGroup(rec.m_Ai);
 			rec.m_TakeHoldingOnce = false;
 			rec.m_TakeHalt = 1;
 		}
 		else if (rec.m_Behaviour == "ROAM")
 		{
+			rec.m_Ai.eAI_SetHalt(false);
 			HaltGroup(rec.m_Ai);
 			rec.m_TakeHoldingOnce = false;
 			rec.m_TakeHalt = 0;
@@ -751,6 +773,7 @@ class DSBX_ExpansionEngine : DSBX_ActorEngine
 		}
 		else
 		{
+			rec.m_Ai.eAI_SetHalt(false);
 			rec.m_TakeHoldingOnce = false;
 			rec.m_TakeHalt = 0;
 		}
@@ -787,10 +810,19 @@ class DSBX_ExpansionEngine : DSBX_ActorEngine
 		rec.m_TakePrevTickMs = goMs;
 		rec.m_TakeGoPos = rec.m_Ai.GetPosition();
 		rec.m_TakeKind = "";
+		bool stayedStill = rec.m_TakePrepared && DistXZ(rec.m_TakeGoPos, rec.m_TakePrepPos) < 0.05;
+		rec.m_Ai.eAI_SetHalt(false);
 
 		if (rec.m_Behaviour == "HOLD")
 		{
-			rec.m_TakeHalt = 1;
+			if (stayedStill)
+			{
+				rec.m_TakeHalt = 1;
+			}
+			else
+			{
+				rec.m_TakeHalt = 0;
+			}
 		}
 		else if (rec.m_Behaviour == "ONCE" && rec.m_Marks && rec.m_Marks.Count() > 0)
 		{
@@ -799,7 +831,14 @@ class DSBX_ExpansionEngine : DSBX_ActorEngine
 			{
 				if (rec.m_TakeHoldingOnce)
 				{
-					rec.m_TakeHalt = 1;
+					if (stayedStill)
+					{
+						rec.m_TakeHalt = 1;
+					}
+					else
+					{
+						rec.m_TakeHalt = 0;
+					}
 				}
 				else
 				{
@@ -810,9 +849,9 @@ class DSBX_ExpansionEngine : DSBX_ActorEngine
 						groupOnce.AddWaypoint(rec.m_Marks.Get(wi));
 						wi = wi + 1;
 					}
+					groupOnce.SetWaypointBehaviour(eAIWaypointBehavior.ONCE);
 					rec.m_TakeHalt = 0;
 				}
-				groupOnce.SetWaypointBehaviour(eAIWaypointBehavior.ONCE);
 				rec.m_TakeHoldingOnce = false;
 				rec.m_MarkI = 0;
 				rec.m_MarkSt = "moving";
@@ -840,8 +879,8 @@ class DSBX_ExpansionEngine : DSBX_ActorEngine
 						groupLoop.AddWaypoint(rec.m_Marks.Get(wl));
 						wl = wl + 1;
 					}
+					groupLoop.SetWaypointBehaviour(eAIWaypointBehavior.LOOP);
 				}
-				groupLoop.SetWaypointBehaviour(eAIWaypointBehavior.LOOP);
 				rec.m_TakeHoldingOnce = false;
 				rec.m_TakeHalt = 0;
 				rec.m_MarkI = 0;
