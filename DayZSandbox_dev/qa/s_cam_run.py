@@ -2026,22 +2026,7 @@ def _run_scam_s3(
     )
 
     _wait_job_terminal(ctx, hud_job_id, timeout_s=20.0)
-    hud_rows = _dump_job_jsonl(ctx, hud_job_id, s_cam_eval.PATH_COLS_36, "path_linear_hud.jsonl")
     post_hud_out = _read_state(ctx, phase, "post_path_hud")
-    if mutant in s3_fault_map:
-        qb_leak_n = sum(1 for r in hud_rows if float(r.get("qb_vis_b", 0.0)) >= 0.5)
-        ctx.write_injection(
-            mutant=mutant,
-            kind="qa_fault",
-            target="client:scam_path_start:linear_hud_6s",
-            observable_effect={
-                "job_id": hud_job_id,
-                "post_flags_mask": float(post_hud_out.payload["num"].get("flags_mask", -1.0)),
-                "qa_fault": s3_fault,
-                "qb_leak_rows_n": qb_leak_n,
-            },
-        )
-
     _issue_op(
         ctx,
         phase,
@@ -2051,13 +2036,9 @@ def _run_scam_s3(
         record=False,
     )
 
-    # Pose efectiva exacta de la fila capturada para las referencias emparejadas.
-    eff_row = None
-    cap_dtsum = float(pre_nk.get("cam_dtsum_ms", 0.0))
-    if hud_rows:
-        eff_row = min(hud_rows, key=lambda r: abs(float(r["dtsum_ms"]) - cap_dtsum))
-    if eff_row is None:
-        eff_row = pre_nk
+    # Referencia limpia en la pose de la foto. Va antes de descargar las filas: con 30 s entre las dos fotos las nubes
+    # se habian movido y la comparacion fallaba sin que hubiera HUD (partida del 2026-12-03).
+    eff_row = pre_nk
 
     _issue_op(
         ctx,
@@ -2164,6 +2145,22 @@ def _run_scam_s3(
         record=False,
     )
 
+    # Filas del recorrido, sin prisa.
+    hud_rows = _dump_job_jsonl(ctx, hud_job_id, s_cam_eval.PATH_COLS_36, "path_linear_hud.jsonl")
+    if mutant in s3_fault_map:
+        qb_leak_n = sum(1 for r in hud_rows if float(r.get("qb_vis_b", 0.0)) >= 0.5)
+        ctx.write_injection(
+            mutant=mutant,
+            kind="qa_fault",
+            target="client:scam_path_start:linear_hud_6s",
+            observable_effect={
+                "job_id": hud_job_id,
+                "post_flags_mask": float(post_hud_out.payload["num"].get("flags_mask", -1.0)),
+                "qa_fault": s3_fault,
+                "qb_leak_rows_n": qb_leak_n,
+            },
+        )
+
 
 def _run_dof_path_with_phases(
     ctx: f03_common.PartContext,
@@ -2240,6 +2237,28 @@ def _run_dof_path_with_phases(
     rows = _dump_job_jsonl(ctx, jid, s_cam_eval.PATH_COLS_36, dump_file)
     post_done_out = _read_state(ctx, phase, post_step)
     return jid, rows, post_done_out
+
+
+def _dof_sweep(ctx: f03_common.PartContext, phase: str) -> None:
+    """Barrido de parametros de OverrideDOF con fotos aparte (samples/sweep). No entra en el veredicto."""
+    out = ctx.part_dir / "samples" / "sweep"
+    out.mkdir(parents=True, exist_ok=True)
+    combos = [(2.0, ln, near, mul, off) for ln, near, mul, off in (
+        (750.0, 100.0, 4.0, 10.0), (750.0, 500.0, 4.0, 10.0), (750.0, 50.0, 4.0, 10.0), (750.0, 10.0, 4.0, 10.0),
+        (450.0, 100.0, 4.0, 10.0), (300.0, 100.0, 4.0, 10.0), (200.0, 50.0, 4.0, 10.0), (750.0, 100.0, 2.0, 10.0),
+        (750.0, 100.0, 1.0, 10.0), (450.0, 50.0, 2.0, 10.0), (750.0, 100.0, 4.0, 5.0), (750.0, 100.0, 4.0, 2.0),
+        (750.0, 100.0, 4.0, 20.0))]
+    combos += [(d, 750.0, 100.0, 4.0, 10.0) for d in (1.8, 2.2, 2.5, 3.0)]
+    rows = []
+    for n, (dist, ln, near, mul, off) in enumerate(combos):
+        _issue_op(ctx, phase, f"sweep_{n}", "scam_dof_set", wire.pack_payload(scalars_num={
+            "enable_b": 1.0, "focus_blur": 1.0, "focus_dist_m": dist, "tune_blur_mul": mul,
+            "tune_depth_offset": off, "tune_len": ln, "tune_len_near": near}), record=False)
+        time.sleep(0.25)
+        name = f"sweep_{n:02d}.bmp"
+        capture_window(find_dayz_window(), out / name)
+        rows.append({"file": name, "dist": dist, "len": ln, "near": near, "blur_mul": mul, "offset": off})
+    (out / "sweep.json").write_text(json.dumps(rows, indent=1), encoding="utf-8")
 
 
 def _run_scam_s4(
@@ -2411,6 +2430,8 @@ def _run_scam_s4(
         "ctrl_far50m_post",
     )
     _read_state(ctx, phase, "ctrl_far50m_post")
+    if os.environ.get("DSBX_QA_DOF_SWEEP") == "1" and ctx.build != "offline" and mutant is None:
+        _dof_sweep(ctx, phase)
 
     if mutant == "dof_off":
         ctx.write_injection(
