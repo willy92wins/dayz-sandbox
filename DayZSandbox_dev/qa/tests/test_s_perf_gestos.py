@@ -257,6 +257,15 @@ class GestureGapTests(unittest.TestCase):
                              f"(gaps={[round(g*1000) for g in gaps_sorted[-5:]]})")
         self.assertLess(median, 0.6,
                         f"hueco habitual (mediana) {median*1000:.0f} ms >= 600 ms en {step_id}")
+        # El oraculo sellado da PRF-02 por fallido con un solo act_* rechazado.
+        rejected = [op for op in bridge.ops if op["verb"] == "act_emote_run" and op["status"] != "done"]
+        self.assertEqual(rejected, [], f"gestos rechazados en {step_id}")
+        # PRF-03: 2000+500 ms entre sondeos de ventana, tambien con las esperas de la cadena por tiempo.
+        polls = [op["issued"] for op in bridge.ops if op["verb"] == "job_read" and op["job"] == bridge.window_job]
+        self.assertGreater(len(polls), 20)
+        # El checkpoint final lee 5 paginas seguidas sin sondeo: ese hueco lo cubre test_s_perf_guard.py.
+        fin = bridge.t0 + (r.WARMUP_MS + r.DURATION_MS) / 1000.0 - 2.5
+        self.assertLessEqual(max(b - a for a, b in zip(polls, polls[1:]) if a < fin), 2.5)
         # Prueba 2: un solo job_free por trabajo, ningun trabajo sin leer,
         # terminales cb_normal en la evidencia leida.
         bad_free = {j: bridge.releases[j] for j in bridge.emote_jobs if bridge.releases[j] != 1}

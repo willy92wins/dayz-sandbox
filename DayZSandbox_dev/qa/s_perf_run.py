@@ -58,17 +58,14 @@ ACTOR_EMOTE_POLL_S = 0.10
 # El clap dura ~3 s: no se sondea el job antes de EMOTE_FIRST_POLL_S (libera el slot del peer) y despues cada 0,15 s.
 EMOTE_FIRST_POLL_S = 2.0
 # Cadena por TIEMPO (partida real f3924d8, 2026-12-03, sin carga): el clap acaba SOLO a los
-# EMOTE_NATURAL_S de arrancar en el motor (onfinish pCanceled=0, terminal cb_normal, sin marca
-# de cancelacion; 82 de 85 gestos) porque la sonda lo mantiene despierto (KeepEmoteActorAwake).
-# El siguiente gesto se pide a los EMOTE_NATURAL_S + EMOTE_TIMED_MARGIN_S desde la emision
-# conocida del anterior, SIN leer antes el trabajo viejo: si la sonda contesta busy (el trabajo
-# anterior sigue vivo: StartJob recurso actor:<id>, DSBX_QA_Jobs.c) se reintenta enseguida
-# durante EMOTE_BUSY_WINDOW_S y despues se cae a la via clasica de sondeo. El trabajo viejo se
-# lee entero, se archiva (emote_cycle) y se libera una sola vez despues, sin prisa (_archive).
+# EMOTE_NATURAL_S de arrancar en el motor (terminal cb_normal). Medido en 83 gestos con el reloj del
+# servidor: el trabajo termina como mucho 3,248 s despues de RECIBIR la orden. El siguiente gesto se
+# pide UNA vez, a los EMOTE_NATURAL_S + EMOTE_TIMED_MARGIN_S de la RESPUESTA del anterior (siempre
+# posterior a la recepcion), asi que la sonda nunca contesta busy: el oraculo sellado da PRF-02 por
+# fallido con un solo act_* rechazado. El trabajo viejo se lee entero, se archiva (emote_cycle) y se
+# libera una sola vez despues, sin prisa (_archive).
 EMOTE_NATURAL_S = 3.0
-EMOTE_TIMED_MARGIN_S = 0.15
-EMOTE_BUSY_RETRY_S = 0.05
-EMOTE_BUSY_WINDOW_S = 0.6
+EMOTE_TIMED_MARGIN_S = 0.22
 # Guarda BLANDA frente al siguiente checkpoint, solo de los arranques por tiempo: el
 # limite PRF-03 del sondeo se protege con la guarda dura de _fits (MAINT_OP_GUARD_S,
 # derivada de la op mas lenta medida, 0,507 s), pero frente al checkpoint una op de
@@ -76,10 +73,8 @@ EMOTE_BUSY_WINDOW_S = 0.6
 # pagina en su propia latencia, que la cadencia de checkpoints de 4-6 s absorbe; en
 # cambio, diferir el arranque a la siguiente pagina (0,5 s) rompia el hueco de 0,9 s.
 EMOTE_TIMED_OP_GUARD_S = 0.28
-# Anticipo del intento por tiempo: entre paginas de snapshot las oportunidades de
-# mantenimiento distan pagina+sondeo (~0,7 s); un vencimiento que cae justo despues
-# de un pase no puede esperar al siguiente. El intento anticipado contesta busy y el
-# bucle de reintentos inmediatos de _timed_start cubre el resto hasta el fin real.
+# Entre paginas de snapshot las oportunidades de mantenimiento distan pagina+sondeo (~0,7 s): si a un
+# vencimiento le falta menos que esto, se ESPERA a que llegue en vez de dejarlo para el siguiente pase.
 EMOTE_TIMED_EARLY_S = 0.25
 # Reinicio del gesto en la via clasica (terminal visto por sondeo): no antes de
 # EMOTE_RESTART_DELAY_S tras ver el terminal (el reinicio inmediato dejo 6 s con el gesto
@@ -670,8 +665,7 @@ class _ActorDriver:
                     "pending_out": None,
                     "pending_seen": 0.0,
                     "started_at": issued if job else 0.0,
-                    "due_at": (issued + EMOTE_NATURAL_S + EMOTE_TIMED_MARGIN_S) if job else 0.0,
-                    "timed_retry_at": 0.0,
+                    "due_at": (time.monotonic() + EMOTE_NATURAL_S + EMOTE_TIMED_MARGIN_S) if job else 0.0,
                     "timed_fallback": False,
                 })
         if self.emotes:
@@ -717,73 +711,45 @@ class _ActorDriver:
             st["pending_free"] = ""
             self._queue_free(job)
 
-    def _timed_start(self, st, deadline, cp_deadline=None, attempts_cap=4):
-        """Pide el siguiente gesto por tiempo, sin leer el trabajo viejo.
+    def _timed_start(self, st, due, deadline, cp_deadline=None):
+        """Pide el siguiente gesto por tiempo, una sola vez y sin leer el trabajo viejo.
 
-        ``deadline`` es el limite PRF-03 del sondeo (guarda dura de _fits) y
-        ``cp_deadline`` el siguiente checkpoint (guarda blanda
-        EMOTE_TIMED_OP_GUARD_S; None = sin checkpoint a la vista).
-        Devuelve "started" (el viejo pasa a _archive), "busy" (reintento en
-        EMOTE_BUSY_RETRY_S), "fallback" (busy tras EMOTE_BUSY_WINDOW_S: el
-        llamador sigue con la via clasica de sondeo) o "nofit" (sin presupuesto).
+        Espera a ``due`` si aun falta (como mucho EMOTE_TIMED_EARLY_S). ``deadline`` es el limite PRF-03 del
+        sondeo (guarda dura de _fits) y ``cp_deadline`` el siguiente checkpoint (guarda blanda
+        EMOTE_TIMED_OP_GUARD_S; None = sin checkpoint a la vista). Devuelve "started" (el viejo pasa a
+        _archive), "fallback" (rechazado: el llamador sigue con la via clasica de sondeo, sin insistir) o
+        "nofit" (sin presupuesto para la espera y la op).
         """
+        wait = max(0.0, due - time.monotonic())
+        if not self._fits(None if deadline is None else deadline - wait):
+            return "nofit"
+        if cp_deadline is not None and cp_deadline - time.monotonic() - wait < EMOTE_TIMED_OP_GUARD_S - 1e-9:
+            return "nofit"
+        if wait:
+            time.sleep(wait)
         old = st["job"]
-        attempts = 0
-        while True:
-            if not self._fits(deadline):
-                if attempts:
-                    st["timed_retry_at"] = time.monotonic() + EMOTE_BUSY_RETRY_S
-                    return "busy"
-                return "nofit"
-            if (cp_deadline is not None
-                    and (cp_deadline - time.monotonic()) < EMOTE_TIMED_OP_GUARD_S - 1e-9):
-                if attempts:
-                    st["timed_retry_at"] = time.monotonic() + EMOTE_BUSY_RETRY_S
-                    return "busy"
-                return "nofit"
-            attempts += 1
-            issued = time.monotonic()
-            if attempts == 1 and not st.get("timed_first_try"):
-                # La ventana busy corre desde el primer intento REAL: los pases
-                # diferidos por las guardas no queman la ventana ni caen a sondeo
-                # antes de haber probado una sola vez.
-                st["timed_first_try"] = issued
-            out = _start_emote(self.ctx, st["actor_id"])
-            job = str(out.payload.get("str", {}).get("job") or "") if out.status == "done" else ""
-            if job:
-                entry_out = st.get("pending_out")
-                st["pending_out"] = None
-                st["pending_seen"] = 0.0
-                if old and old != job:
-                    self._archive.append({"actor_id": st["actor_id"], "job": old,
-                                          "out": entry_out, "next_try": 0.0})
-                st["job"] = job
-                st["started_at"] = issued
-                st["due_at"] = issued + EMOTE_NATURAL_S + EMOTE_TIMED_MARGIN_S
-                st["timed_retry_at"] = 0.0
-                st["timed_fallback"] = False
-                st["timed_first_try"] = 0.0
-                st["next_poll"] = time.monotonic() + EMOTE_FIRST_POLL_S
-                # #12: tras pedir el siguiente de ESTE actor, su free retenido es emitible.
-                self._release_pending_free(st)
-                return "started"
-            now = time.monotonic()
-            if now >= (st.get("timed_first_try") or st.get("due_at") or 0.0) + EMOTE_BUSY_WINDOW_S:
-                st["timed_fallback"] = True
-                st["timed_first_try"] = 0.0
-                st["next_poll"] = now
-                return "fallback"
-            if attempts >= attempts_cap:
-                # Ocupado persistente: el siguiente pase reintenta (o cae a sondeo
-                # al vencer EMOTE_BUSY_WINDOW_S); no se gira en vacio sobre el puente.
-                st["timed_retry_at"] = now + EMOTE_BUSY_RETRY_S
-                return "busy"
-            # Ocupado transitorio (el trabajo viejo acaba de terminar en la sonda y
-            # aun no lo ha soltado): repetir ENSEGUIDA, sin esperar al siguiente pase
-            # (entre paginas de snapshot ese pase puede tardar 0,5 s o mas).
+        issued = time.monotonic()
+        out = _start_emote(self.ctx, st["actor_id"])
+        job = str(out.payload.get("str", {}).get("job") or "") if out.status == "done" else ""
+        if not job:
+            st["timed_fallback"] = True
+            st["next_poll"] = time.monotonic()
+            return "fallback"
+        if old and old != job:
+            self._archive.append({"actor_id": st["actor_id"], "job": old,
+                                  "out": st.get("pending_out"), "next_try": 0.0})
+        st["pending_out"] = None
+        st["pending_seen"] = 0.0
+        st["job"] = job
+        st["started_at"] = issued
+        st["due_at"] = time.monotonic() + EMOTE_NATURAL_S + EMOTE_TIMED_MARGIN_S
+        st["timed_fallback"] = False
+        st["next_poll"] = time.monotonic() + EMOTE_FIRST_POLL_S
+        # #12: tras pedir el siguiente de ESTE actor, su free retenido es emitible.
+        self._release_pending_free(st)
+        return "started"
 
-    def _timed_phase(self, allow_new, deadline, cp_deadline=None, attempts_cap=4,
-                     attempts_cap_rest=None):
+    def _timed_phase(self, allow_new, deadline, cp_deadline=None):
         """Fase A de maintain: arranques por tiempo vencidos, por due_at.
 
         Devuelve (ids en modo por tiempo que la via clasica no debe sondear en
@@ -796,22 +762,12 @@ class _ActorDriver:
                  if st.get("job") and (st.get("started_at") or 0.0)
                  and not st.get("timed_fallback")),
                 key=lambda st: st.get("due_at") or 0.0)
-            attempted = False
             for st in timed:
-                now = time.monotonic()
-                due = st.get("due_at") or (
-                    (st.get("started_at") or 0.0) + EMOTE_NATURAL_S + EMOTE_TIMED_MARGIN_S)
-                if now < due - EMOTE_TIMED_EARLY_S or now < (st.get("timed_retry_at") or 0.0):
+                due = st["due_at"]
+                if time.monotonic() < due - EMOTE_TIMED_EARLY_S:
                     timed_ids.add(id(st))
                     continue
-                # Si el llamador acota el resto (pase previo a un snapshot), solo
-                # el primer actor gasta la secuencia busy completa y los demas un
-                # intento: acota el trabajo que retrasa la primera pagina.
-                cap = attempts_cap
-                if attempted and attempts_cap_rest is not None:
-                    cap = attempts_cap_rest
-                res = self._timed_start(st, deadline, cp_deadline, cap)
-                attempted = True
+                res = self._timed_start(st, due, deadline, cp_deadline)
                 if res == "nofit":
                     stop_pass = True
                     break
@@ -819,14 +775,13 @@ class _ActorDriver:
                     timed_ids.add(id(st))
         return timed_ids, stop_pass
 
-    def maintain_timed(self, allow_new, deadline=None, cp_deadline=None, attempts_cap=4,
-                       attempts_cap_rest=None):
+    def maintain_timed(self, allow_new, deadline=None, cp_deadline=None):
         """Solo arranques por tiempo (sin leer ni archivar trabajos viejos).
 
         Lo usa el bucle de ventana justo antes de un snapshot: un vencimiento
         que cae en la zona de guarda previa al checkpoint no puede esperar a
         que corra la primera pagina (0,5 s) para pedir el siguiente gesto."""
-        self._timed_phase(allow_new, deadline, cp_deadline, attempts_cap, attempts_cap_rest)
+        self._timed_phase(allow_new, deadline, cp_deadline)
 
     def _archive_pending(self, deadline):
         """Lee, archiva (emote_cycle) y libera los trabajos ya sustituidos, sin prisa.
@@ -886,9 +841,7 @@ class _ActorDriver:
         st["job"] = ""
         st["started_at"] = 0.0
         st["due_at"] = 0.0
-        st["timed_retry_at"] = 0.0
         st["timed_fallback"] = False
-        st["timed_first_try"] = 0.0
         if cyc.get("cancel_req_tick_ms") and not cyc.get("cancel_clean_b"):
             # terminal sin limpieza: el clap viejo puede seguir vivo; no se pide otro encima (job sin
             # start de 5 s) y el free no espera a un siguiente que aun no se va a pedir.
@@ -997,8 +950,7 @@ class _ActorDriver:
                 if job:
                     st["job"] = job
                     st["started_at"] = issued
-                    st["due_at"] = issued + EMOTE_NATURAL_S + EMOTE_TIMED_MARGIN_S
-                    st["timed_retry_at"] = 0.0
+                    st["due_at"] = time.monotonic() + EMOTE_NATURAL_S + EMOTE_TIMED_MARGIN_S
                     st["timed_fallback"] = False
                     st["next_poll"] = time.monotonic() + EMOTE_FIRST_POLL_S
                     # #12: solo ahora, tras pedir el siguiente de ESTE actor, su free viejo es emitible.
@@ -1335,16 +1287,14 @@ def _run_window(ctx, fixture, step_id, *, fault=None, expected_sig=None,
                     else:
                         _snap_cb = _poll_and_maintain
                     # Arranques por tiempo vencidos ANTES de la primera pagina
-                    # (intentos acotados por actor, sin el bucle busy completo
-                    # que retrase esa pagina): la guarda del bucle principal los
+                    # (un intento por actor): la guarda del bucle principal los
                     # difiere en la zona previa al checkpoint y la siguiente
                     # oportunidad entre paginas puede tardar pagina+sondeo. En
                     # el checkpoint final, ademas, la reserva de paginas
                     # bloquea los intentos de dentro.
                     driver.maintain_timed(allow_new=_allow_new(),
                                           deadline=_timed_deadline(0),
-                                          cp_deadline=_next_cp(),
-                                          attempts_cap=3, attempts_cap_rest=1)
+                                          cp_deadline=_next_cp())
                     last_snap_start = now
                     _snap_all(ctx, step_id, poll_cb=_snap_cb)
                     if fatal:

@@ -1633,6 +1633,10 @@ class ActorFakeExt(FakeExt):
             return ("done", "", self.jobs.fill_start_read(jid, resource))
         if case == "require_combat" and (self.combat is None or self.combat["actor_id"] != aid):
             return ("rejected", "bad_args", wire.empty_payload())
+        # Como DoEmoteRun en la sonda: si StartJob rechaza (busy), el gesto anterior no se toca.
+        err = self.jobs.start_job(self, jid, resource, list(E_NCOLS), list(E_SCOLS), 4, 4096, 900000.0, "stop")
+        if err:
+            return ("rejected", err, wire.empty_payload())
         prev_req = self.actor_reqs.get(aid)
         leftover_cb = (
             (prev_req is not None and prev_req.playing and prev_req.on_finish == 0)
@@ -1648,9 +1652,6 @@ class ActorFakeExt(FakeExt):
             prev_req.finish_normal(now)
         if case != "require_combat" and self.combat and self.combat.get("actor_id") == aid:
             self.combat = None
-        err = self.jobs.start_job(self, jid, resource, list(E_NCOLS), list(E_SCOLS), 4, 4096, 900000.0, "stop")
-        if err:
-            return ("rejected", err, wire.empty_payload())
         if case in HOLD_CASES:
             # C arreglo r13: ClearHands no vacía el mismo tick; espera ticks (tope HOLD_CLEAR_MS).
             # C viejo (fd1ba79): ClearHands + GetItemInHands + CreateInHands en el mismo frame -> spawn_failed.
