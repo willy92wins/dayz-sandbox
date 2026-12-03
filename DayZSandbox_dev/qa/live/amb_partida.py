@@ -503,6 +503,8 @@ def _make_real_peer_class():
         def sleep_ms(self, ms: float) -> None:
             time.sleep(max(0.0, float(ms) / 1000.0))
 
+        sleep_until_ms = Peer.sleep_until_ms
+
         def wait_in_world(self, timeout_s: float = 180.0) -> dict:
             # No vale bridge.client_in_world(): pide una escena reconciliada, que esta partida no usa, y el 2026-12-03 no se
             # cumplio en 180 s con los dos peers conectados. Basta con que los dos hayan hecho hello y sigan vivos.

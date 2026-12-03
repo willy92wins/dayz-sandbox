@@ -158,5 +158,16 @@ class TestUtilidadesReales(unittest.TestCase):
         self.assertEqual(amb.parse_server_cfg(""), (1.0, 1.0))
 
 
+
+class RealPeerInterfaceTests(unittest.TestCase):
+    """La partida del 2026-12-03 murio a los 20 s porque al peer real le faltaba un metodo que el falso si tiene."""
+
+    def test_el_peer_real_tiene_todo_lo_que_usa_el_escenario(self):
+        real = amb._make_real_peer_class()
+        # La captura la hace RealCapture, no el peer.
+        need = {n for n in vars(amb.Peer) if not n.startswith("_") and callable(getattr(amb.Peer, n))} - {"capture"}
+        self.assertEqual(sorted(n for n in need if not callable(getattr(real, n, None))), [])
+
+
 if __name__ == "__main__":
     unittest.main()

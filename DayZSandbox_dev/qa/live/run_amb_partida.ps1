@@ -148,7 +148,9 @@ $serverCfg = Join-Path $missionDir 'server\serverDZ.cfg'
 Set-AmbServerCfg $serverCfg
 
 $modsServer = Join-Path $ModsRoot '@DayZSandbox'
-$modsClient = Join-Path $ModsRoot '@DayZSandbox'
+# La sonda de camara libre va en el cliente solo para cerrar el menu de pausa, que DayZ abre al perder el foco y taparia
+# las capturas. No pulsa nada sin ordenes.
+$modsClient = (Join-Path $ModsRoot '@DayZSandbox') + ';' + (Join-Path $ModsRoot '@DayZSandbox_QA_FC')
 $srvArgs = "-server `"-config=$serverCfg`" `"-profiles=$serverProfile`" `"-mission=$missionPath`" `"-mod=$modsServer`" -port=$Port -dologs -adminlog -freezecheck"
 # Cliente DayZDiag como en run_f4_partida.ps1 (diag), sin sonda QA.
 $cliArgs = "`"-mod=$modsClient`" -connect=127.0.0.1 -port=$Port `"-profiles=$clientProfile`" -name=DSBXQA -window -x=1280 -y=720 -noPause"

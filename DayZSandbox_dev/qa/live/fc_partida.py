@@ -1103,8 +1103,16 @@ class RealPeer(Peer):
         seq = self._key_seq
         profile = Path(self.client_profile)
         profile.mkdir(parents=True, exist_ok=True)
-        (profile / "dsbx_qa_fc.txt").write_bytes(
-            ("%d %s %s %d\n" % (seq, verb, action, int(count))).encode("utf-8"))
+        data = ("%d %s %s %d\n" % (seq, verb, action, int(count))).encode("utf-8")
+        for intento in range(100):
+            try:
+                (profile / "dsbx_qa_fc.txt").write_bytes(data)
+                break
+            except PermissionError:
+                # El juego lo lee varias veces por segundo y lo tiene abierto un instante (partida del 2026-12-03 16:58).
+                if intento == 99:
+                    raise
+                time.sleep(0.01)
         deadline = time.monotonic() + timeout_s
         armed_t = None
         offset = self._tick_offset()
