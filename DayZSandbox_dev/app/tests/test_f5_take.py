@@ -6,6 +6,7 @@ mod falso con la toma de `fake_take.py` y la cámara de `fake_camera.py`.
 import copy
 import hashlib
 import json
+import threading
 import time
 import unittest
 
@@ -377,6 +378,206 @@ class T14Descartada(TakeBase):
         t = self.wait_state("fallida", timeout=12)
         self.assertEqual(t["reason"], "sin_resultado")
         self.assertEqual(self.take_orders("take.arm"), [])
+
+
+
+# --- F5 parte 2 (brief `plans/2026-12-02-m1-f5-tomas-2-brief.md` §4.2-§4.3) -------------------
+
+D_A1 = {"actor_id": "a1", "kind": "move", "lo_ms": 57, "hi_ms": 77}
+D_A2 = {"actor_id": "a2", "kind": "gesture", "lo_ms": 9, "hi_ms": 23}
+
+
+def _skew(a1=(88, 95), a2=(40, 41), cam=(18, 31), q4_fto=0):
+    return {"cam_lo_ms": cam[0], "cam_hi_ms": cam[1],
+            "actors": [{"actor_id": "a1", "kind": "move", "lo_ms": a1[0], "hi_ms": a1[1]},
+                       {"actor_id": "a2", "kind": "gesture", "lo_ms": a2[0], "hi_ms": a2[1]}],
+            "q4": [{"actor_id": "a1", "awake": 1, "fto": q4_fto, "halt": 1},
+                   {"actor_id": "a2", "awake": 1, "fto": 0, "halt": 1}]}
+
+
+class SkewBase(TakeBase):
+    def full_take(self):
+        tid = self.armed()
+        status, body = self.post("/api/take/go", {"take_id": tid})
+        self.assertEqual(status, 200, body)
+        self.wait_state("terminada")
+        return self.wait_take(lambda t: t["take_id"] == tid and t.get("desfase") is not None,
+                              "desfase de %s" % tid)
+
+
+class T15Desfase(SkewBase):
+    def test_t15_al_terminar_se_mide_una_vez(self):
+        t = self.full_take()
+        self.assertEqual(t["desfase"], {"estado": "medido", "actores": [D_A1, D_A2], "q4_ok": True})
+        self.assertIsNone(t["variacion"])
+        time.sleep(0.5)
+        sk = self.take_orders("take.skew")
+        self.assertEqual(len(sk), 1)
+        self.assertEqual((sk[0]["role"], sk[0]["internal"]), ("server", True))
+        self.assertEqual(sk[0]["args"], {"f2": 1, "take_id": t["take_id"]})
+        self.assertEqual(self.take(key=AK)["desfase"]["estado"], "medido")
+
+    def test_t15b_lectura_malformada_queda_sin_medir(self):
+        self.fake.take.skew_malformed = True
+        tid = self.armed()
+        self.post("/api/take/go", {"take_id": tid})
+        self.wait_state("terminada")
+        t = self.wait_take(lambda t: t.get("desfase") is not None, "sin_medir", timeout=15)
+        self.assertEqual(t["desfase"], {"estado": "sin_medir"})
+        self.assertEqual(t["state"], "terminada")
+        self.assertIsNone(t["variacion"])
+
+
+class T16Variacion(SkewBase):
+    def test_t16_tres_tomas_pasan(self):
+        for _ in range(2):
+            t = self.full_take()
+            self.assertIsNone(t["variacion"])  # con menos de 3 tomas medidas no hay variacion (G6)
+        t = self.full_take()
+        self.assertEqual(t["variacion"], {"tomas": 3, "actores": [
+            {"actor_id": "a1", "lo_ms": 0, "hi_ms": 20, "veredicto": "pasa"},
+            {"actor_id": "a2", "lo_ms": 0, "hi_ms": 14, "veredicto": "pasa"}]})
+
+    def test_t16b_jitter_de_160_ms_falla(self):
+        self.fake.take.skew_plan = [_skew(), _skew(a1=(248, 255)), _skew()]
+        for _ in range(3):
+            t = self.full_take()
+        v = {a["actor_id"]: a for a in t["variacion"]["actores"]}
+        self.assertEqual((v["a1"]["lo_ms"], v["a1"]["hi_ms"], v["a1"]["veredicto"]), (140, 180, "falla"))
+        self.assertEqual(v["a2"]["veredicto"], "pasa")
+
+    def test_t16c_q4_sin_acreditar_no_pasa(self):
+        self.fake.take.skew_plan = [_skew(), _skew(), _skew(q4_fto=2)]
+        for _ in range(3):
+            t = self.full_take()
+        self.assertFalse(t["desfase"]["q4_ok"])
+        self.assertEqual([a["veredicto"] for a in t["variacion"]["actores"]],
+                         ["inconcluso", "inconcluso"])
+
+    def test_t16d_solo_cuentan_las_tres_ultimas(self):
+        self.fake.take.skew_plan = [_skew(a1=(500, 510)), _skew(), _skew(), _skew()]
+        for _ in range(4):
+            t = self.full_take()
+        self.assertEqual(t["variacion"]["actores"][0]["veredicto"], "pasa")
+
+
+class T17NoRodo(SkewBase):
+    def test_t17_parada_a_mitad_se_mide(self):
+        tid = self.rolling()
+        self.post("/api/take/stop", {"take_id": tid})
+        self.wait_state("parada")
+        t = self.wait_take(lambda t: t.get("desfase") is not None, "desfase")
+        self.assertEqual(t["desfase"]["estado"], "medido")
+
+    def test_t17b_sin_rodar_no_se_mide(self):
+        tid = self.armed()
+        self.post("/api/take/stop", {"take_id": tid})
+        self.wait_state("parada")
+        time.sleep(0.8)
+        self.assertEqual(self.take_orders("take.skew"), [])
+        self.assertIsNone(self.take()["desfase"])
+        self.assertIsNone(self.take()["variacion"])
+
+
+class T18RevNuevo(SkewBase):
+    def test_t18_cambiar_el_rev_reinicia_la_serie(self):
+        self.full_take()
+        self.full_take()
+        doc = copy.deepcopy(self.env.snap()["doc"])
+        doc["cameras"][2]["name"] = "Otro"
+        self.env.set_doc(doc)
+        self.apply_and_observe()
+        t = self.full_take()
+        self.assertIsNone(t["variacion"])
+        self.full_take()
+        t = self.full_take()
+        self.assertEqual(t["variacion"]["tomas"], 3)
+
+
+class T19Sol(SkewBase):
+    """Revision de Sol de F5 parte 2 (plans/f5take2-sol.md): SOL-03, SOL-08 y SOL-10 en el backend."""
+
+    def _hold(self, verb, pred):
+        """Retiene la respuesta del mod falso a `verb` mientras pred(args) hasta liberar."""
+        entered, release = threading.Event(), threading.Event()
+        execute = self.fake.take.execute
+
+        def held(role, v, args):
+            res = execute(role, v, args)
+            if v == verb and pred(args) and res[0] == "done":
+                entered.set()
+                if not release.wait(5):
+                    raise RuntimeError("no se libero la respuesta retenida")
+            return res
+
+        self.fake.take.execute = held
+        return entered, release
+
+    def test_t19a_sol10_un_segundo_go_en_vuelo_se_rechaza_y_la_toma_rueda(self):
+        tid = self.armed("cam-l")
+        entered, release = self._hold("take.go", lambda a: True)
+        self.assertEqual(self.post("/api/take/go", {"take_id": tid})[0], 200)
+        try:
+            self.assertTrue(entered.wait(5), "el mod falso no ejecuto el primer GO")
+            status, res = self.post("/api/take/go", {"take_id": tid})
+        finally:
+            release.set()
+        self.assertEqual((status, res.get("code")), (409, "take_state"))
+        self.assertEqual(len(self.take_orders("take.go")), 1)
+        self.assertEqual(self.wait_state("rodando")["reason"], None)
+
+    def test_t19b_sol03_ready_tardio_se_reintenta_y_arma(self):
+        execute = self.fake.take.execute
+        held = []
+
+        def late_ready(role, verb, args):
+            res = execute(role, verb, args)
+            if verb == "take.cam_load" and res[0] == "done":
+                with self.fake.take._lock:
+                    held.append(self.fake.take.loaded)
+                    self.fake.take.loaded = None
+            elif verb == "take.arm" and res[:2] == ("rejected", "cam_not_ready") and held:
+                with self.fake.take._lock:
+                    self.fake.take.loaded = held.pop()
+            return res
+
+        self.fake.take.execute = late_ready
+        self.assertEqual(self.prepare()[0], 200)
+        self.wait_state("armada")
+        self.assertGreaterEqual(len(self.take_orders("take.arm")), 2)
+
+    def test_t19c_sol03_sin_ready_acaba_fallida_cam_not_ready(self):
+        execute = self.fake.take.execute
+
+        def never_ready(role, verb, args):
+            res = execute(role, verb, args)
+            if verb == "take.cam_load" and res[0] == "done":
+                with self.fake.take._lock:
+                    self.fake.take.loaded = None
+            return res
+
+        self.fake.take.execute = never_ready
+        self.assertEqual(self.prepare()[0], 200)
+        t = self.wait_state("fallida", timeout=15.0)
+        self.assertEqual(t["reason"], "cam_not_ready")
+
+    def test_t19d_sol08_la_lectura_tardia_de_la_toma_anterior_cuenta(self):
+        first = self.armed()
+        entered, release = self._hold("take.skew", lambda a: a["take_id"] == first)
+        self.assertEqual(self.post("/api/take/go", {"take_id": first})[0], 200)
+        try:
+            self.assertTrue(entered.wait(5), "el mod falso no leyo take.skew")
+            self.wait_state("terminada")
+            status, second = self.prepare()
+            self.assertEqual(status, 200, second)
+        finally:
+            release.set()
+        self.wait_state("armada")
+        self.assertEqual(self.post("/api/take/go", second)[0], 200)
+        self.wait_take(lambda t: t["desfase"] is not None, "desfase de la segunda")
+        third = self.full_take()
+        self.assertIsNotNone(third["variacion"], "se perdio la lectura tardia de la primera toma")
+        self.assertEqual(third["variacion"]["tomas"], 3)
 
 
 class V1Lecturas(unittest.TestCase):

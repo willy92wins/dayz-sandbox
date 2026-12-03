@@ -14,6 +14,7 @@
 			<input name="UADsbxFcZoomOut" loc="" />
 			<input name="UADsbxFcMark" loc="" />
 			<input name="UADsbxFcExit" loc="" />
+			<input name="UADsbxTakeStop" loc="" />
 		</actions>
 	</inputs>
 	<preset>
@@ -52,6 +53,9 @@
 		</input>
 		<input name="UADsbxFcExit">
 			<btn name="kBackspace" />
+		</input>
+		<input name="UADsbxTakeStop">
+			<btn name="kEnd" />
 		</input>
 	</preset>
 </modded_inputs>

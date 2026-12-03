@@ -138,3 +138,15 @@ Lo que aparece fuera del alcance de una tanda, o lo que un arbitraje aplaza, se 
 - **Qué pasa:** `DSBX_CamClient.EnsureActiveCam` devuelve `false` si `CreateObject("staticcamera")` falla, pero sus cuatro llamadas (líneas ~390, 487, 960 y 970) ignoran el valor, así que `Play` y `Free` devuelven `""` y la orden termina `done` sin cámara. Lo señaló la revisión Neon del council (N6) y está comprobado en el código.
 - **Por qué no se arregla aquí:** R20; el brief de F4 no fija el motivo del rechazo y no se ha visto fallar en partida.
 - **Arreglo propuesto:** si `EnsureActiveCam` falla en `Play` o `Free`, devolver `"camera_unavailable"`, con regla estática y prueba en el falso.
+
+## 2026-12-02 · F5.2 · `take.prepare` no comprueba el vestuario ni el ambiente (P3)
+
+- **Qué pasa:** el brief de F5 parte 2 (§3) solo comprueba en `take.prepare` la escena, las marcas y el director. Si el vestuario de un actor o el ambiente pedido no se aplicaron, la toma arranca igual.
+- **Por qué no se arregla aquí:** R20 y R25; el brief lo deja fuera para no frenar el GO, y B5 no lo necesita.
+- **Arreglo propuesto:** comprobar en `take.prepare` que el vestuario y `env.read` coinciden con la escena, y rechazar con un motivo propio, con prueba en el falso.
+
+## 2026-12-02 · F5.2 · CAM_ACK aunque falle la creación de la cámara (SOL-11, P3)
+
+- **Qué pasa:** si `EnsureActiveCam` devuelve `false`, `ApplyAt(0)` descarta el fallo, el arranque se da por activo y el cliente manda `TAKE_CAM_ACK` sin cámara. Lo señaló Sol en la revisión de F5 parte 2; no se reprodujo.
+- **Por qué no se arregla aquí:** R20; va con el fallo hermano de `Play` y `Free` (entrada de F4 de arriba).
+- **Arreglo propuesto:** acusar solo con la cámara activa y la primera pose aplicada.

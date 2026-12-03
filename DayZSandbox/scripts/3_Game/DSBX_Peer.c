@@ -386,6 +386,15 @@ class DSBX_Peer : Managed
 		return g_Game.GetTickTime() * 1000.0;
 	}
 
+	bool IsLeaseExpired(float now)
+	{
+		if (!m_HasLastOkPoll)
+		{
+			return false;
+		}
+		return (now - m_LastOkPollMs) > m_LeaseMs;
+	}
+
 	string BuildName()
 	{
 #ifdef DIAG_DEVELOPER
@@ -1289,6 +1298,21 @@ class DSBX_Peer : Managed
 					}
 					return;
 				}
+				if (camVerb == "take.cam_load")
+				{
+					DSBX_TakeEngine takeCli = DSBX_TakeEngineRegistry.GetClient();
+					string loadReason = takeCli.CamLoad(this, entry.m_Order.args);
+					if (loadReason == "")
+					{
+						string readyRead = takeCli.ReadyJson();
+						FinishEntry(entry, "done", "", readyRead);
+					}
+					else
+					{
+						FinishEntry(entry, "rejected", loadReason, "{}");
+					}
+					return;
+				}
 			}
 			FinishEntry(entry, "rejected", "unknown_verb", "{}");
 			return;
@@ -1342,6 +1366,61 @@ class DSBX_Peer : Managed
 				DSBX_Env envReader = new DSBX_Env();
 				string envBody = envReader.ReadJson();
 				FinishEntry(entry, "done", "", envBody);
+				return;
+			}
+			if (verb == "take.prepare" || verb == "take.arm" || verb == "take.go" || verb == "take.stop" || verb == "take.read" || verb == "take.skew")
+			{
+				DSBX_TakeEngine takeSrv = DSBX_TakeEngineRegistry.GetServer();
+				string takeReason = "";
+				string takeRead = "{}";
+				if (verb == "take.prepare")
+				{
+					takeReason = takeSrv.Prepare(this, entry.m_Order.args);
+					if (takeReason == "")
+					{
+						takeRead = takeSrv.ReadJson();
+					}
+				}
+				else if (verb == "take.arm")
+				{
+					takeReason = takeSrv.Arm(this, entry.m_Order.args);
+					if (takeReason == "")
+					{
+						takeRead = takeSrv.ReadJson();
+					}
+				}
+				else if (verb == "take.go")
+				{
+					takeReason = takeSrv.Go(this, entry.m_Order.args);
+					if (takeReason == "")
+					{
+						takeRead = takeSrv.ReadJson();
+					}
+				}
+				else if (verb == "take.stop")
+				{
+					takeReason = takeSrv.Stop(this, entry.m_Order.args);
+					if (takeReason == "")
+					{
+						takeRead = takeSrv.ReadJson();
+					}
+				}
+				else if (verb == "take.read")
+				{
+					takeRead = takeSrv.ReadJson();
+				}
+				else if (verb == "take.skew")
+				{
+					takeRead = takeSrv.SkewJson(entry.m_Order.args, takeReason);
+				}
+				if (takeReason == "")
+				{
+					FinishEntry(entry, "done", "", takeRead);
+				}
+				else
+				{
+					FinishEntry(entry, "rejected", takeReason, "{}");
+				}
 				return;
 			}
 			FinishEntry(entry, "rejected", "unknown_verb", "{}");
@@ -1522,6 +1601,7 @@ class DSBX_Peer : Managed
 		bool hadEpoch = m_Epoch != "";
 		m_Epoch = newEpoch;
 		m_NextConfigMs = 0.0;
+		DSBX_TakeEngineRegistry.GetClient().OnEpochChanged(newEpoch);
 		Log("client epoch received");
 		if (hadEpoch && m_State == DSBX_Const.ST_LISTO)
 		{
@@ -1548,6 +1628,22 @@ class DSBX_Peer : Managed
 			if (s_ServerPeer)
 			{
 				s_ServerPeer.OnEpochReqRpc(sender);
+			}
+			return;
+		}
+		if (rpc_type == DSBX_RPC_TAKE_READY || rpc_type == DSBX_RPC_TAKE_CAM_ACK || rpc_type == DSBX_RPC_TAKE_STOP_KEY)
+		{
+			if (s_ServerPeer)
+			{
+				DSBX_TakeEngineRegistry.GetServer().OnRpc(sender, rpc_type, ctx);
+			}
+			return;
+		}
+		if (rpc_type == DSBX_RPC_TAKE_GO || rpc_type == DSBX_RPC_TAKE_STOP_ACK || rpc_type == DSBX_RPC_TAKE_END)
+		{
+			if (s_ClientPeer)
+			{
+				DSBX_TakeEngineRegistry.GetClient().OnRpc(sender, rpc_type, ctx);
 			}
 		}
 	}

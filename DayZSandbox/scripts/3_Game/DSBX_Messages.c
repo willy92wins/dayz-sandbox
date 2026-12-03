@@ -75,6 +75,9 @@ class DSBX_Args
 	int e_rain_m;
 	int e_wind_mmps;
 	int e_snow_m;
+	string take_id;
+	string cam_hash;
+	int dur_ms;
 }
 
 class DSBX_Order

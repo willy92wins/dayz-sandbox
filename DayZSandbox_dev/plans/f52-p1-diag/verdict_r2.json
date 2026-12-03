@@ -1,0 +1,307 @@
+{
+  "criteria": {
+    "P1": {
+      "metrics": {
+        "cam_id": "cam-02",
+        "cause_attribution": {
+          "cause": "expansion",
+          "delivery_cam_lo_spread_ms": 0,
+          "delivery_interval_var_ms": 67,
+          "delivery_max_span_ms": 67,
+          "expansion_actors": {
+            "act-01": {
+              "raw_hi_ms": 757,
+              "raw_lo_ms": 755
+            }
+          }
+        },
+        "doc_id": "d-7c19e2a4",
+        "q4_ok_per_take": [
+          true,
+          true,
+          true
+        ],
+        "rev": 1,
+        "take_ids": [
+          "tk-776b25b1e8b6491b-1",
+          "tk-776b25b1e8b6491b-2",
+          "tk-776b25b1e8b6491b-3"
+        ],
+        "variation": [
+          {
+            "actor_id": "act-01",
+            "hi_ms": 824,
+            "lo_ms": 698,
+            "veredicto": "falla"
+          },
+          {
+            "actor_id": "act-02",
+            "hi_ms": 68,
+            "lo_ms": 0,
+            "veredicto": "pasa"
+          }
+        ]
+      },
+      "reason": "variacion_supera_100ms",
+      "verdict": "falla"
+    },
+    "P2": {
+      "metrics": {
+        "actors_still": {
+          "metrics": {
+            "max_drift_m": {
+              "act-01": 0.0,
+              "act-02": 0.0
+            },
+            "max_gap_ms": 1576.912,
+            "samples_n": 5,
+            "span_ms": 4826.82
+          },
+          "reason": "hueco_muestreo_actores_post_stop",
+          "verdict": "inconcluso"
+        },
+        "client_restore": {
+          "metrics": {
+            "hud_restored": {
+              "aux_vis_mask": 113,
+              "hud_flags_mask": 64,
+              "hud_visible": true,
+              "quickbar_visible": true
+            },
+            "latency_hi_ms": 653.273,
+            "latency_lo_ms": 44.887,
+            "max_active_view_dist_m": 57.998,
+            "max_player_dist_m": 5.0,
+            "max_restore_ms": 1000.0,
+            "post_samples_n": 102,
+            "restore_t_ms": 168564.512,
+            "restore_view_dist_m": 1.65,
+            "stop_at_ms": 3365.42,
+            "t_origin_hi_ms": 168163.932,
+            "t_origin_lo_ms": 168163.932,
+            "t_rolling_start_ms": 164798.51219999697,
+            "uncertainty_ms": 252.693
+          },
+          "reason": null,
+          "verdict": "pasa"
+        },
+        "second_stop": {
+          "metrics": {
+            "http_status": 409,
+            "second_stop_delay_ms": 638.931,
+            "transitions_n": 4
+          },
+          "reason": null,
+          "verdict": "pasa"
+        },
+        "state": {
+          "metrics": {
+            "final_take": {
+              "bad": [],
+              "dur_ms": 10000,
+              "origin": "web",
+              "state": "parada",
+              "t_ms": 3532,
+              "take_id": "tk-776b25b1e8b6491b-4"
+            }
+          },
+          "reason": null,
+          "verdict": "pasa"
+        }
+      },
+      "reason": "actors_still:hueco_muestreo_actores_post_stop",
+      "verdict": "inconcluso"
+    },
+    "P3": {
+      "metrics": {
+        "neg_chat_open": {
+          "metrics": {},
+          "reason": "neg_chat_key_press_invalido",
+          "verdict": "inconcluso"
+        },
+        "neg_no_take": {
+          "metrics": {},
+          "reason": "tecla_no_demostrada_en_juego",
+          "verdict": "inconcluso"
+        },
+        "positive": {
+          "metrics": {
+            "final_take": {
+              "bad": [],
+              "dur_ms": 10000,
+              "origin": "",
+              "state": "terminada",
+              "t_ms": 10000,
+              "take_id": "tk-776b25b1e8b6491b-5"
+            }
+          },
+          "reason": "estado_no_parada_juego",
+          "verdict": "falla"
+        }
+      },
+      "reason": "positive:estado_no_parada_juego",
+      "verdict": "falla"
+    },
+    "P4": {
+      "metrics": {
+        "client_release": {
+          "metrics": {
+            "hud_restored": {
+              "aux_vis_mask": 113,
+              "hud_flags_mask": 64,
+              "hud_visible": true,
+              "quickbar_visible": true
+            },
+            "latency_hi_ms": 1989.258,
+            "latency_lo_ms": 1374.872,
+            "max_active_view_dist_m": 56.057,
+            "max_player_dist_m": 5.0,
+            "max_restore_ms": 5000.0,
+            "post_samples_n": 135,
+            "restore_t_ms": 215813.461,
+            "restore_view_dist_m": 1.65,
+            "t_origin_hi_ms": 214076.896,
+            "t_origin_lo_ms": 214076.896,
+            "t_rolling_start_ms": 212978.4610000467,
+            "uncertainty_ms": 252.693
+          },
+          "reason": null,
+          "verdict": "pasa"
+        },
+        "damage_restore": {
+          "metrics": {
+            "allow_damage_after": true,
+            "allow_damage_before": true,
+            "allow_damage_during": false,
+            "director_uid": "REDACTADO"
+          },
+          "reason": null,
+          "verdict": "pasa"
+        },
+        "server_deadman": {
+          "metrics": {
+            "deadman_tick_ms": 213460,
+            "final_take": {
+              "bad": [],
+              "dur_ms": 10000,
+              "origin": "hombre_muerto",
+              "state": "parada",
+              "t_ms": 4201,
+              "take_id": "tk-776b25b1e8b6491b-7"
+            },
+            "lease_lost_age_ms": 3000,
+            "lease_lost_tick_ms": 213460
+          },
+          "reason": null,
+          "verdict": "pasa"
+        }
+      },
+      "reason": null,
+      "verdict": "pasa"
+    },
+    "P5": {
+      "metrics": {
+        "fto_restoration": "verified_by_optional_probe",
+        "takes": {
+          "T1": {
+            "fto_probe": {
+              "after": 2,
+              "before": 2
+            },
+            "q4": [
+              {
+                "actor_id": "act-01",
+                "awake": 1,
+                "fto": 0,
+                "halt": 1
+              },
+              {
+                "actor_id": "act-02",
+                "awake": 1,
+                "fto": 0,
+                "halt": 1
+              }
+            ],
+            "q4_ok": true,
+            "take_id": "tk-776b25b1e8b6491b-1"
+          },
+          "T2": {
+            "fto_probe": {
+              "after": 2,
+              "before": 2
+            },
+            "q4": [
+              {
+                "actor_id": "act-01",
+                "awake": 1,
+                "fto": 0,
+                "halt": 1
+              },
+              {
+                "actor_id": "act-02",
+                "awake": 1,
+                "fto": 0,
+                "halt": 1
+              }
+            ],
+            "q4_ok": true,
+            "take_id": "tk-776b25b1e8b6491b-2"
+          },
+          "T3": {
+            "fto_probe": {
+              "after": 2,
+              "before": 2
+            },
+            "q4": [
+              {
+                "actor_id": "act-01",
+                "awake": 1,
+                "fto": 0,
+                "halt": 1
+              },
+              {
+                "actor_id": "act-02",
+                "awake": 1,
+                "fto": 0,
+                "halt": 1
+              }
+            ],
+            "q4_ok": true,
+            "take_id": "tk-776b25b1e8b6491b-3"
+          }
+        }
+      },
+      "reason": null,
+      "verdict": "pasa"
+    },
+    "P6": {
+      "metrics": {
+        "cam_dur_ms": 10000,
+        "hud_restored": {
+          "aux_vis_mask": 113,
+          "hud_flags_mask": 64,
+          "hud_visible": true,
+          "quickbar_visible": true
+        },
+        "last_active_cam_t_ms": 9994,
+        "latency_hi_ms": 482.693,
+        "latency_lo_ms": 0.0,
+        "max_active_view_dist_m": 65.591,
+        "max_player_dist_m": 5.0,
+        "max_restore_ms": 1000.0,
+        "post_samples_n": 31,
+        "restore_t_ms": 210211.434,
+        "restore_view_dist_m": 1.639,
+        "t_origin_hi_ms": 210104.434,
+        "t_origin_lo_ms": 209981.434,
+        "t_rolling_start_ms": 199965.43430000124,
+        "uncertainty_ms": 252.693
+      },
+      "reason": null,
+      "verdict": "pasa"
+    }
+  },
+  "exit_code": 1,
+  "schema": "dsbx-f52-verdict/1",
+  "verdict": "falla"
+}

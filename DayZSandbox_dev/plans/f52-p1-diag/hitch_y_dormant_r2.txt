@@ -1,0 +1,27 @@
+7105: 03:09:04.075 SCRIPT       : eAI_SurvivorM_Mirek<0x000002441BC1F9A0> eAI_SurvivorM_Mirek:0 ExpansionPathHandler::OnUpdate HITCH: 3977.89ms
+7297: 03:09:04.272 SCRIPT       : eAI_SurvivorF_Linda<0x000002441BA6B110> eAI_SurvivorF_Linda:0 ExpansionPathHandler::OnUpdate HITCH: 14140.6ms
+7373: 03:09:04.809  SCRIPT       : eAI_SurvivorF_Linda<0x000002441BC1F9A0> eAI_SurvivorF_Linda:11 eAICommandMove::PreAnimUpdate HITCH: 5.2325ms
+7566: 03:09:07.205  SCRIPT       : eAI_SurvivorF_Linda<0x000002441BC1F9A0> eAI_SurvivorF_Linda:11 eAICommandMove::PreAnimUpdate HITCH: 2.3607ms
+8671: 03:09:18.139 SCRIPT       : eAI_SurvivorM_Mirek<0x000002441BE13030> eAI_SurvivorM_Mirek:0 ExpansionPathHandler::OnUpdate HITCH: 2039.93ms
+8861: 03:09:18.338 SCRIPT       : eAI_SurvivorF_Linda<0x000002441BC1F9A0> eAI_SurvivorF_Linda:0 ExpansionPathHandler::OnUpdate HITCH: 12202.4ms
+10200: 03:09:32.269 SCRIPT       : eAI_SurvivorM_Mirek<0x0000024419F520C0> eAI_SurvivorM_Mirek:0 ExpansionPathHandler::OnUpdate HITCH: 3016.7ms
+10395: 03:09:32.573 SCRIPT       : eAI_SurvivorF_Linda<0x000002441BE13030> eAI_SurvivorF_Linda:0 ExpansionPathHandler::OnUpdate HITCH: 13288.6ms
+11050: 03:09:44.691  SCRIPT       : eAI_SurvivorM_Mirek<0x000002441B640160> eAI_SurvivorM_Mirek:11 eAICommandMove::PreAnimUpdate HITCH: 2.4091ms
+11461: 03:09:48.206 SCRIPT       : eAI_SurvivorM_Mirek<0x000002441B640160> eAI_SurvivorM_Mirek:0 ExpansionPathHandler::OnUpdate HITCH: 9241.05ms
+11653: 03:09:48.410 SCRIPT       : eAI_SurvivorF_Linda<0x000002441C569420> eAI_SurvivorF_Linda:0 ExpansionPathHandler::OnUpdate HITCH: 12917.8ms
+13524: 03:10:09.101 SCRIPT       : eAI_SurvivorM_Mirek<0x00000244199E43D0> eAI_SurvivorM_Mirek:0 ExpansionPathHandler::OnUpdate HITCH: 3212.93ms
+13716: 03:10:09.307 SCRIPT       : eAI_SurvivorF_Linda<0x000002441B640160> eAI_SurvivorF_Linda:0 ExpansionPathHandler::OnUpdate HITCH: 13407.6ms
+15046: 03:10:22.813 SCRIPT       : eAI_SurvivorM_Mirek<0x0000024419F4A0B0> eAI_SurvivorM_Mirek:0 ExpansionPathHandler::OnUpdate HITCH: 2177.88ms
+15238: 03:10:23.014 SCRIPT       : eAI_SurvivorF_Linda<0x000002441C570450> eAI_SurvivorF_Linda:0 ExpansionPathHandler::OnUpdate HITCH: 12354.5ms
+
+# Primer y ultimo "-> dormant" de act-01 de cada entidad (siempre despues de acabar o parar la toma)
+6660: 03:09:00.347 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002441BC1F9A0> eAI_SurvivorM_Mirek:10 -> dormant HALT
+6966: 03:09:03.945 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002441BC1F9A0> eAI_SurvivorM_Mirek:10 -> dormant HALT
+8293: 03:09:16.349 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002441BE13030> eAI_SurvivorM_Mirek:11 -> dormant HALT
+8534: 03:09:18.110 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002441BE13030> eAI_SurvivorM_Mirek:11 -> dormant HALT
+9792: 03:09:29.527 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x0000024419F520C0> eAI_SurvivorM_Mirek:11 -> dormant HALT
+10059: 03:09:32.081 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x0000024419F520C0> eAI_SurvivorM_Mirek:11 -> dormant HALT
+13105: 03:10:06.138 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x00000244199E43D0> eAI_SurvivorM_Mirek:12 -> dormant HALT
+13383: 03:10:08.949 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x00000244199E43D0> eAI_SurvivorM_Mirek:12 -> dormant HALT
+14668: 03:10:20.886 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x0000024419F4A0B0> eAI_SurvivorM_Mirek:12 -> dormant HALT
+14907: 03:10:22.679 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x0000024419F4A0B0> eAI_SurvivorM_Mirek:12 -> dormant HALT
