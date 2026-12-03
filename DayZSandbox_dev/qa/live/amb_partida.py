@@ -214,19 +214,18 @@ def check_env_apply_args(args) -> str:
     return ""
 
 
-def judge_env_static(asked, env):
-    """(match, diffs) estatico de app/backend/env_live.py:53-76."""
+def judge_env_static(asked, env, hour_ok=None):
+    """(match, diffs) de app/backend/env_live.py judge_env: la hora solo se juzga en la lectura del apply."""
     if asked is None or env is None:
         return None, []
     diffs = []
-    try:
-        delta = abs((datetime(*env["date"]) - datetime(*asked["e_date"]))
-                    .total_seconds())
-    except (TypeError, ValueError):
+    if hour_ok is None:
+        try:
+            hour_ok = abs((datetime(*env["date"]) - datetime(*asked["e_date"])).total_seconds()) <= 60
+        except (TypeError, ValueError):
+            hour_ok = False
+    if not hour_ok:
         diffs.append("hora")
-    else:
-        if delta > 60:
-            diffs.append("hora")
     for got, want, name, tol in (("over_m", "e_over_m", "nubes", 10),
                                  ("fog_m", "e_fog_m", "niebla", 10),
                                  ("rain_m", "e_rain_m", "lluvia", 10),
@@ -359,6 +358,7 @@ class FakePeer(Peer):
         self._env = {"date": [2026, 6, 15, 12, 0], "over_m": 300, "fog_m": 0,
                      "rain_m": 0, "wind_mmps": 2000, "snow_m": 0, "frozen": 0}
         self._asked = None
+        self._hour_ok = None
         self._last = None
         self._last_env = None
         self._base_dt = None
@@ -426,7 +426,9 @@ class FakePeer(Peer):
             self._env["snow_m"] = args["e_snow_m"]
         elif self.faults.get("snow_touched"):
             self._env["snow_m"] = 0
-        return self._done("env.apply")
+        op = self._done("env.apply")
+        self._hour_ok = "hora" not in judge_env_static(args, op["read"]["env"])[1]
+        return op
 
     def read(self):
         self._read_n += 1
@@ -436,7 +438,7 @@ class FakePeer(Peer):
 
     def get_api_env(self) -> dict:
         env = copy.deepcopy(self._last_env) if self._last_env is not None else None
-        match, diffs = judge_env_static(self._asked, env)
+        match, diffs = judge_env_static(self._asked, env, self._hour_ok)
         return {"ok": True, "env": env, "age_ms": 0,
                 "asked": copy.deepcopy(self._asked), "match": match,
                 "diffs": diffs, "last": copy.deepcopy(self._last),
