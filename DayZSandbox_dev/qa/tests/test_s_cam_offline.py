@@ -931,6 +931,8 @@ def _write_images(samples):
     roi_qb = rois["roi_quickbar"]
     noise = _noise_image()
     blurred = _blur_region(noise, roi_bg)
+    # Enfocando a 50 m, el sujeto sale borroso (CAM-07, near2m >= 5 x far50m en el sujeto).
+    subj_blurred = _blur_region(noise, rois["roi_subject_2m"])
     hud = _noise_image(4321)
     hud_visible = _paint_region(hud, roi_qb, 200)
 
@@ -943,7 +945,7 @@ def _write_images(samples):
         "dof_ctrl_noblur.bmp": noise,
         "dof_ctrl_noblur_repeat.bmp": noise,
         "dof_ctrl_near2m.bmp": blurred,
-        "dof_ctrl_far50m.bmp": noise,
+        "dof_ctrl_far50m.bmp": subj_blurred,
         "var_t1.bmp": blurred,
         "fix_t1.bmp": noise,
         "var_t2.bmp": blurred,
@@ -1887,15 +1889,16 @@ class SCamOfflineTests(unittest.TestCase):
             )
             self.assertEqual(out["status"], "error", out)
             self.assertEqual(out["reason"], "lease_expired", out)
-            # Tras dos ticks de 50 ms el camino ya aplico el lerp de foco
-            # (brief:147-152): 2,0 + (50-2,0) * 0,1/6 = 2,8, no 2,0.
-            self.assertEqual(read(call("scam_state_read", wire.pack_payload()))["num"]["sent_focus_dist_m"], 2.8)
+            # El primer tick solo emite la fila 0 y no suma su dt (como la sonda);
+            # el segundo aplica el lerp de foco (brief:147-152):
+            # 2,0 + (50-2,0) * 0,05/6 = 2,4, no 2,0.
+            self.assertEqual(read(call("scam_state_read", wire.pack_payload()))["num"]["sent_focus_dist_m"], 2.4)
 
             out = call("scam_pose_apply", wire.pack_payload(scalars_str={"name": "P0"}))
             self.assertEqual(out["status"], "error", out)
             self.assertEqual(out["reason"], "lease_expired", out)
-            # El camino avanzo en esos dos ticks: x = 4500 + 6 * 0,1/6.
-            self.assertEqual(read(call("scam_state_read", wire.pack_payload()))["num"]["x_m"], 4500.1)
+            # El camino avanzo 50 ms: x = 4500 + 6 * 0,05/6.
+            self.assertEqual(read(call("scam_state_read", wire.pack_payload()))["num"]["x_m"], 4500.05)
 
             out = call("scam_sample_start", wire.pack_payload(scalars_num={"duration_ms": 3500.0}))
             self.assertEqual(out["status"], "error", out)
@@ -1933,7 +1936,7 @@ class SCamOfflineTests(unittest.TestCase):
             state = read(call("scam_state_read", wire.pack_payload()))
             self.assertEqual(state["str"]["cam_job_id"], job_id)
             self.assertEqual(state["str"]["cam_job_state"], "running")
-            self.assertEqual(state["num"]["x_m"], 4500.1)
+            self.assertEqual(state["num"]["x_m"], 4500.05)
 
             out = call(
                 "scam_free_op",
@@ -2151,6 +2154,7 @@ class SCamOfflineTests(unittest.TestCase):
             rois = _load_json(FIXTURES / "s_cam_rois.json")
             noise = _noise_image()
             far = _blur_region(noise, rois["roi_bg_50m"], passes=1)
+            far = _blur_region(far, rois["roi_subject_2m"])
             marked = bytearray(far)
             marked[12345] ^= 0x01
             _write_bmp(src, marked)
@@ -3113,7 +3117,7 @@ class SCamOfflineTests(unittest.TestCase):
         lectura hud_preset llegue tarde con 2."""
         def mut(part):
             def fn(rows):
-                for phase, post_step, boundary in (("SCAM-S3", "post_path_hud", "path_hud_start"), ("SCAM-S5", "post_stop_state", "stop")):
+                for phase, post_step, boundary in (("SCAM-S3", "post_path_hud", "path_hud_start"), ("SCAM-S5", "post_stop_state", "stop_op")):
                     for row in rows:
                         if row.get("ev") == "state" and row.get("phase") == phase and row.get("step") == post_step:
                             row["read_nk"]["aux_vis_mask"] = 2.0
