@@ -453,19 +453,8 @@ async function runS1(browser) {
         "El mapa llega con S-mapa.",
         "Mientras tanto, coloca con Intro desde Añadir y escribe X y Z en Propiedades.",
       ],
-      historial: [
-        "El historial llega en la parte 2.",
-        "Deshacer y Rehacer ya funcionan desde la barra de arriba.",
-      ],
-      ia: ["La pestaña de la IA llega en la parte 2."],
-      camaras: [
-        "Llega con F4 y F5.",
-        "Aquí irán las cámaras, las tomas, la preparación y la vista previa del mapa.",
-      ],
-      tomas: [
-        "Llega con F4 y F5.",
-        "Aquí irán las cámaras, las tomas, la preparación y la vista previa del mapa.",
-      ],
+      // historial e ia dejaron de ser huecos con F6-web parte 2 (brief §8.3), camaras con F4-web (§4)
+      // y tomas con F5 parte 1 (§6).
       preparacion: [
         "Llega con F4 y F5.",
         "Aquí irán las cámaras, las tomas, la preparación y la vista previa del mapa.",
@@ -2804,15 +2793,15 @@ async function runS6(browser) {
     }
     await page.setViewportSize({ width: 1280, height: 720 });
 
-    // Negativo: Actores existe, desactivada, con «Llega con F3» en su title
+    // F3-web §5.3: Actores existe y está activa, sin el title «Llega con F3»
     const actoresTab = tablist.locator('[role="tab"], button', { hasText: /^Actores\b/ }).first();
     const actCheck = await actoresTab.evaluate((el) => ({
       disabled: !!(el.disabled || el.getAttribute("aria-disabled") === "true"),
       title: el.getAttribute("title") || "",
     }));
     assert(
-      actCheck.disabled && /Llega con F3/.test(actCheck.title),
-      "S6(-): pestaña Actores no desactivada o sin title 'Llega con F3': " + JSON.stringify(actCheck)
+      !actCheck.disabled && !/Llega con F3/.test(actCheck.title),
+      "S6: pestaña Actores desactivada o con title 'Llega con F3': " + JSON.stringify(actCheck)
     );
 
     // Positivo: el buscador #libq se conserva al cambiar de pestaña
@@ -3090,10 +3079,12 @@ async function runS7(browser) {
     await page.keyboard.type("7734");
     await page.keyboard.press("Enter");
 
-    await waitForSnap(
+    const snapMoved = await waitForSnap(
       (s) => s.doc.entities[0] && s.doc.entities[0].x === 7712 && s.doc.entities[0].z === 7734,
       "mover X=7712, Z=7734 con teclado"
     );
+    // Ctrl+Intro aplica la rev que la web ya enseña: esperar a que la web la tenga, no solo el backend.
+    await page.getByRole("button", { name: "Aplicar rev " + snapMoved.rev }).waitFor({ state: "visible", timeout: 5000 });
 
     // Ctrl+Intro -> op-N Pendiente con origen backend en Actividad
     const opsBeforeApply = await cmd({ cmd: "count_ops" });
@@ -3507,7 +3498,9 @@ async function runS8(browser) {
       await page.keyboard.down("Shift");
       await page.keyboard.down("F8");
       const sf8Resp = await sf8RespP;
-      assert(sf8Resp.status() === 200, "S8(-): primer POST /api/apply con Shift+F8 no dio 200: " + sf8Resp.status());
+      // bugs.md 2026-11-28: un 409 intermitente; se guarda su cuerpo para ver el code.
+      const sf8Body = sf8Resp.status() === 200 ? "" : await sf8Resp.text().catch(() => "");
+      assert(sf8Resp.status() === 200, "S8(-): primer POST /api/apply con Shift+F8 no dio 200: " + sf8Resp.status() + " " + sf8Body);
       await page.waitForFunction(
         () => {
           const b = document.querySelector('[data-testid="accion-principal"] button');
@@ -4549,9 +4542,9 @@ async function runS11(browser) {
       await activatePanel(page, "validacion");
       await checkView("validacion");
       await activatePanel(page, "historial");
-      await checkView("historial-hueco");
+      await checkView("historial");
       await activatePanel(page, "ia");
-      await checkView("ia-hueco");
+      await checkView("ia");
       await activatePanel(page, "actividad");
       await checkView("actividad-chips");
 
@@ -4824,7 +4817,10 @@ async function runS11(browser) {
 
       // Comprobacion DOM y ejecucion tras mostrar todo sin disparar peticiones nuevas en reposo
       const reqsAfterRender = [];
-      const onIdleHostile = (req) => reqsAfterRender.push(req.url());
+      // La lectura periódica de /api/coedit (F6-web parte 2 §3) no la dispara el texto hostil.
+      const onIdleHostile = (req) => {
+        if (new URL(req.url()).pathname !== "/api/coedit") reqsAfterRender.push(req.url());
+      };
       page.on("request", onIdleHostile);
       await sleep(400);
       page.off("request", onIdleHostile);

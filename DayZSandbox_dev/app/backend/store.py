@@ -18,7 +18,7 @@ _PREFIX = {
 }
 _ACTOR_EXTRA = ("wardrobe", "behaviour", "roam", "marks", "gestures")
 _SET_FIELDS = ("cls", "name", "yaw", "wardrobe", "behaviour", "roam")
-_AMB_FIELDS = ("fecha", "hora", "nubes", "niebla", "lluvia", "viento")
+_AMB_FIELDS = ("fecha", "hora", "nubes", "niebla", "lluvia", "viento", "nieve")
 _FIXTURE = "fixtures/escena-basica-cine.json"
 
 
@@ -120,6 +120,23 @@ class Store:
             return self._apply_inverse(
                 author, request_id, canon, info, label, revert_of=batch_id, direction=-1
             )
+
+    def coedit_view(self, author) -> dict:
+        """Solo lectura (F6-web parte 2 §2.2): pilas con la misma regla que _undo_redo_locked, sin
+        podar, y la menor since_rev que records_since acepta."""
+        with self.lock:
+            key = _author_key(author)
+
+            def top_reverted(stack):
+                pile = stack.get(key) or []
+                if not pile:
+                    return None
+                info = self._inv.get(pile[-1])
+                return None if info is None else bool(info.get("reverted"))
+
+            return {"can_undo": top_reverted(self._undo) is False,
+                    "can_redo": top_reverted(self._redo) is True,
+                    "history_since": self._rev - len(self._hist)}
 
     def freeze(self, doc_id, rev, hash) -> dict:
         with self.lock:
@@ -859,7 +876,13 @@ def _ambient(doc, i, args, fp):
     amb = doc.setdefault("ambiente", {})
     for key in _AMB_FIELDS:
         if key in args:
-            amb[key] = copy.deepcopy(args[key])
+            val = args[key]
+            if val is None:
+                if key != "nieve":
+                    return _fail("bad_op", "/ops/" + str(i) + "/args/" + key, "null no vale")
+                amb.pop("nieve", None)
+            else:
+                amb[key] = copy.deepcopy(val)
             fp.append((i, "ambiente", key))
     return None
 

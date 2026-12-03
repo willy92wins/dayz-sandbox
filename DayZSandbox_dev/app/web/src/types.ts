@@ -46,6 +46,72 @@ export interface SceneCamera {
   keys: CameraKey[];
 }
 
+export interface CameraLiveCam {
+  active: number;
+  playing: number;
+  cam_id: string;
+  t_ms: number;
+  dur_ms: number;
+  pose: number[];
+  mode?: string;
+  ground_mm?: number;
+  mark_seq?: number;
+  marks?: number[][];
+}
+
+export interface CameraLiveLast {
+  op_id: string;
+  verb: string;
+  status: string;
+  reason: string | null;
+}
+
+export interface CameraLiveSnapshot {
+  ok: boolean;
+  cam: CameraLiveCam | null;
+  age_ms: number | null;
+  last: CameraLiveLast | null;
+  in_flight: string | null;
+}
+
+export interface CameraPlayError {
+  code: string;
+  msg: string;
+}
+
+export type TakeLiveState =
+  | 'preparando'
+  | 'armada'
+  | 'rodando'
+  | 'terminada'
+  | 'parada'
+  | 'fallida';
+
+export type TakeOrigin = 'web' | 'juego' | 'hombre_muerto';
+
+export interface TakeLiveTake {
+  take_id: string;
+  doc_id: string;
+  rev: number;
+  cam_id: string;
+  state: TakeLiveState;
+  origin: TakeOrigin | null;
+  reason: string | null;
+  bad: string[];
+  t_ms: number;
+  dur_ms: number;
+}
+
+export interface TakeLiveSnapshot {
+  ok: boolean;
+  take: TakeLiveTake | null;
+}
+
+export interface TakeError {
+  code: string;
+  msg: string;
+}
+
 export interface SceneAmbiente {
   fecha: string;
   hora: string;
@@ -53,7 +119,31 @@ export interface SceneAmbiente {
   niebla: number;
   lluvia: number;
   viento: number;
+  nieve?: number;
   [key: string]: unknown;
+}
+
+export interface EnvLiveLast {
+  op_id: string;
+  verb: string;
+  status: string;
+  reason: string | null;
+}
+
+export interface EnvLiveSnapshot {
+  ok: boolean;
+  env: Record<string, unknown> | null;
+  age_ms: number | null;
+  asked: Record<string, unknown> | null;
+  match: boolean | null;
+  diffs: string[];
+  last: EnvLiveLast | null;
+  in_flight: string | null;
+}
+
+export interface EnvApplyError {
+  code: string;
+  msg: string;
 }
 
 export interface SceneDoc {
@@ -111,6 +201,7 @@ export interface CatalogResponse {
   caps: Record<EntityKind, number>;
   wardrobes: string[];
   emotes: string[];
+  wardrobe_items: Record<string, string[]>;
 }
 
 export interface JsonSchemaProperty {

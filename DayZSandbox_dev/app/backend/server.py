@@ -24,6 +24,9 @@ from app.backend.lease import Leases  # noqa: E402
 from app.backend.profile import Profile  # noqa: E402
 from app.backend.bridge import Bridge  # noqa: E402
 from app.backend.scene_live import SceneLive  # noqa: E402
+from app.backend.camera_live import CameraLive  # noqa: E402
+from app.backend.env_live import EnvLive  # noqa: E402
+from app.backend.take_live import TakeLive  # noqa: E402
 
 MAX_BODY = 1024 * 1024
 CLIENT_QUEUE = 1000
@@ -43,9 +46,12 @@ STATUS = {
     "unauthorized": 401, "forbidden": 403, "author_mismatch": 403, "csrf_failed": 403,
     "bad_request": 400, "not_found": 404, "internal": 500,
     "queue_full": 409, "wire_cap_exceeded": 500,
-    "expansion_unavailable": 422, "catalog_pending": 409,
+    "expansion_unavailable": 422, "actor_invalid": 422, "catalog_pending": 409,
     "unknown_class": 422, "out_of_map": 422, "budget_exceeded": 422,
     "plan_too_large": 422, "scene_unsupported": 409,
+    "client_not_in_game": 409, "camera_busy": 409,
+    "env_busy": 409, "server_not_ready": 409,
+    "no_director": 409, "take_busy": 409, "take_state": 409, "scene_not_observed": 409,
 }
 
 
@@ -81,6 +87,9 @@ class Backend:
         self.horizon = horizon
         self.log = log if log is not None else sys.stderr
         self.paused = False
+        self.ai_last_call = None  # clock() de la última petición de la IA (F6-web parte 2 §2.1)
+        self.ai_revoked = False  # «Desconectar» (plan de coedición §2.3): hasta reiniciar el backend
+        self.ai_clients = set()  # colas SSE abiertas con la clave de la IA
         self.take_state = "libre"
         self.seq = 0
         self.ring = deque(maxlen=horizon)  # (seq, tipo, data_json)
@@ -98,11 +107,17 @@ class Backend:
         self.httpd.backend = self
         self.bridge = None
         self.scene_live = None
+        self.camera_live = None
+        self.env_live = None
+        self.take_live = None
         self.observation = None
         if bridge_port is not None:
             self.bridge = Bridge(self, peer_key, port=bridge_port, clock=self.clock,
                                  log=self.log, **(bridge_kwargs or {}))
             self.scene_live = SceneLive(self.bridge)
+            self.camera_live = CameraLive(self.bridge)
+            self.env_live = EnvLive(self.bridge)
+            self.take_live = TakeLive(self.bridge)
 
     @property
     def port(self):
@@ -241,12 +256,33 @@ class Backend:
     def unsubscribe(self, q):
         with self.store.lock:
             self.clients.discard(q)
+            self.ai_clients.discard(q)
+
+    def coedit_view(self):
+        """GET /api/coedit (F6-web parte 2 §2.1): pausa, última llamada de la IA, pilas e historial."""
+        with self.store.lock:
+            paused = self.paused
+            last = self.ai_last_call
+        age = None if last is None else max(0, int((self.clock() - last) * 1000))
+        view = {"ok": True, "paused": paused, "ai_last_call_age_ms": age, "ai_revoked": self.ai_revoked}
+        view.update(self.store.coedit_view(HUMAN))
+        return view
 
     def set_paused(self, paused):
         with self.store.lock:
             self.paused = paused
             self._emit("ai.state", {"paused": paused})
         return {"ok": True, "paused": paused}
+
+    def disconnect_ai(self):
+        """POST /api/ai/disconnect: la clave de la IA deja de valer hasta reiniciar el backend."""
+        with self.store.lock:
+            self.ai_revoked = True
+            for q in list(self.ai_clients):
+                self.ai_clients.discard(q)
+                self._close_client(q)
+            self._emit("ai.state", {"paused": self.paused, "revoked": True})
+        return {"ok": True, "revoked": True}
 
     def set_op_state(self, op_id, state, origin, reason=None):
         with self.store.lock:
@@ -276,7 +312,8 @@ class Backend:
                 if self.scene_live._scene_queue_len_locked() >= self.bridge.queue_max:
                     return fail("queue_full", "Cola del bridge llena")
                 ok, order = self.scene_live.enqueue_apply_locked(
-                    None, res["plan"], res["expectation"])
+                    None, res["plan"], res["expectation"],
+                    actor_orders=res.get("actor_orders"))
                 if not ok:
                     return order
                 return {"ok": True, "op_id": order["op_id"]}
@@ -314,6 +351,96 @@ class Backend:
                 return fail("scene_unsupported", "El servidor no soporta escena F2")
             return self.scene_live.request_observe_locked(doc_id)
 
+    def request_actor_observe(self, doc_id):
+        """POST /api/actors/observe (F3-offline-2 §5)."""
+        with self.store.lock:
+            if self.bridge is None or self.scene_live is None:
+                return fail("scene_unsupported", "El servidor no soporta escena F2")
+            return self.scene_live.request_actor_observe_locked(doc_id)
+
+    def get_actor_observation(self):
+        """GET /api/actors/observation (F3-offline-2 §5): siempre 200, con null sin lectura."""
+        if self.scene_live is None:
+            return {"ok": True, "observation": None, "age_ms": None}
+        with self.store.lock:
+            return self.scene_live.actor_observation_locked()
+
+    def request_camera_play(self, doc_id, cam_id, key=None):
+        with self.store.lock:
+            if self.bridge is None or self.camera_live is None:
+                return fail("scene_unsupported", "El servidor no soporta escena F2")
+            return self.camera_live.request_play_locked(doc_id, cam_id, key)
+
+    def request_camera_stop(self):
+        with self.store.lock:
+            if self.bridge is None or self.camera_live is None:
+                return fail("scene_unsupported", "El servidor no soporta escena F2")
+            return self.camera_live.request_stop_locked()
+
+    def request_camera_read(self):
+        with self.store.lock:
+            if self.bridge is None or self.camera_live is None:
+                return fail("scene_unsupported", "El servidor no soporta escena F2")
+            return self.camera_live.request_read_locked()
+
+    def request_camera_free(self):
+        with self.store.lock:
+            if self.bridge is None or self.camera_live is None:
+                return fail("scene_unsupported", "El servidor no soporta escena F2")
+            return self.camera_live.request_free_locked()
+
+    def get_camera(self):
+        """GET /api/camera: ultima lectura valida, last e in_flight. Siempre 200."""
+        if self.camera_live is None:
+            return {"ok": True, "cam": None, "age_ms": None, "last": None, "in_flight": None}
+        with self.store.lock:
+            return self.camera_live.snapshot_locked()
+
+    def request_env_apply(self, doc_id):
+        with self.store.lock:
+            if self.bridge is None or self.env_live is None:
+                return fail("scene_unsupported", "El servidor no soporta escena F2")
+            return self.env_live.request_apply_locked(doc_id)
+
+    def request_env_read(self):
+        with self.store.lock:
+            if self.bridge is None or self.env_live is None:
+                return fail("scene_unsupported", "El servidor no soporta escena F2")
+            return self.env_live.request_read_locked()
+
+    def get_env(self):
+        """GET /api/env: ultima lectura valida, asked, match, last e in_flight. Siempre 200."""
+        if self.env_live is None:
+            return {"ok": True, "env": None, "age_ms": None, "asked": None, "match": None,
+                    "diffs": [], "last": None, "in_flight": None}
+        with self.store.lock:
+            return self.env_live.snapshot_locked()
+
+    def get_take(self):
+        """GET /api/take: ultima toma. Siempre 200."""
+        if self.take_live is None:
+            return {"ok": True, "take": None}
+        with self.store.lock:
+            return self.take_live.snapshot_locked()
+
+    def request_take_prepare(self, doc_id, cam_id):
+        with self.store.lock:
+            if self.bridge is None or self.take_live is None:
+                return fail("scene_unsupported", "El servidor no soporta escena F2")
+            return self.take_live.request_prepare_locked(doc_id, cam_id)
+
+    def request_take_go(self, take_id):
+        with self.store.lock:
+            if self.bridge is None or self.take_live is None:
+                return fail("scene_unsupported", "El servidor no soporta escena F2")
+            return self.take_live.request_go_locked(take_id)
+
+    def request_take_stop(self, take_id):
+        with self.store.lock:
+            if self.bridge is None or self.take_live is None:
+                return fail("scene_unsupported", "El servidor no soporta escena F2")
+            return self.take_live.request_stop_locked(take_id)
+
     def get_observation(self):
         """GET /api/observation (§4.2): ultima lectura `now` y su antiguedad.
 
@@ -331,6 +458,8 @@ class Backend:
         for key, author in self._keys:
             if token is not None and hmac.compare_digest(token.encode(), key.encode()):
                 found = author
+        if found is AI and self.ai_revoked:
+            return None
         return found
 
     def create_session(self):
@@ -466,6 +595,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.discard_body()
                 self.send_json(401, fail("unauthorized", "Credencial no válida"))
                 return None
+            if author["role"] == "ai":
+                self.backend.ai_last_call = self.backend.clock()
             return author, "bearer", None
         session = self.backend.session_for(self.headers.get("Cookie"), self.backend.port)
         if session is None:
@@ -578,6 +709,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(403, fail("forbidden", "Solo la persona lee el perfil"))
             else:
                 self.send_json(200, self.backend.profile.get_profile())
+        elif self.path == "/api/coedit":
+            if author["role"] != "human":
+                self.send_json(403, fail("forbidden", "Solo la persona lee la vista de coedición"))
+            else:
+                self.send_json(200, self.backend.coedit_view())
         elif url.path == "/api/scene/changes":
             q = parse_qs(url.query)
             try:
@@ -588,9 +724,17 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self.send_result(self.backend.changes(since, wait))
         elif self.path == "/api/events":
-            self.stream_events()
+            self.stream_events(author)
         elif url.path == "/api/observation":
             self.send_json(200, self.backend.get_observation())
+        elif url.path == "/api/actors/observation":
+            self.send_json(200, self.backend.get_actor_observation())
+        elif url.path == "/api/camera":
+            self.send_json(200, self.backend.get_camera())
+        elif url.path == "/api/env":
+            self.send_json(200, self.backend.get_env())
+        elif url.path == "/api/take":
+            self.send_json(200, self.backend.get_take())
         else:
             self.send_json(404, fail("not_found", "Ruta desconocida"))
 
@@ -677,6 +821,11 @@ class Handler(BaseHTTPRequestHandler):
             v = self.fields(body, [("paused", (bool,))])
             if v is not None:
                 self.send_json(200, self.backend.set_paused(v[0]))
+        elif path == "/api/ai/disconnect":
+            if not human:
+                self.send_json(403, fail("forbidden", "Solo la persona desconecta a la IA"))
+                return
+            self.send_json(200, self.backend.disconnect_ai())
         elif path == "/api/scene/validate":
             v = self.fields(body, [("doc_id", (str,)), ("base_rev", (int,)), ("ops", (list,))])
             if v is not None:
@@ -726,16 +875,97 @@ class Handler(BaseHTTPRequestHandler):
             v = self.fields(body, [("doc_id", (str,))])
             if v is not None:
                 self.send_result(self.backend.request_observe(v[0]))
+        elif path == "/api/actors/observe":
+            v = self.fields(body, [("doc_id", (str,))])
+            if v is not None:
+                res = self.backend.request_actor_observe(v[0])
+                # §5: `expansion_unavailable` va con el 409 de la respuesta, sin tocar el 422 de F2.
+                status = 200 if res.get("ok") else res.get("http") or STATUS.get(res.get("code"), 409)
+                self.send_json(status, res)
+        elif path == "/api/camera/play":
+            if not human:
+                self.send_json(403, fail("forbidden", "Solo la persona rueda la camara"))
+                return
+            v = self.fields(body, [("doc_id", (str,)), ("cam_id", (str,))])
+            if v is not None:
+                key = None
+                if "key" in body:
+                    kv = body["key"]
+                    if not isinstance(kv, int) or isinstance(kv, bool):
+                        self.send_json(400, fail("bad_request", "Falta o tiene mal tipo: key", "/key"))
+                        return
+                    key = kv
+                self.send_result(self.backend.request_camera_play(v[0], v[1], key))
+        elif path == "/api/camera/stop":
+            if not human:
+                self.send_json(403, fail("forbidden", "Solo la persona para la camara"))
+                return
+            self.send_result(self.backend.request_camera_stop())
+        elif path == "/api/camera/read":
+            self.send_result(self.backend.request_camera_read())
+        elif path == "/api/camera/free":
+            if not human:
+                self.send_json(403, fail("forbidden", "Solo la persona suelta la camara libre"))
+                return
+            self.send_result(self.backend.request_camera_free())
+        elif path == "/api/env/apply":
+            if not human:
+                self.send_json(403, fail("forbidden", "Solo la persona aplica el ambiente"))
+                return
+            v = self.fields(body, [("doc_id", (str,))])
+            if v is not None:
+                self.send_result(self.backend.request_env_apply(v[0]))
+        elif path == "/api/env/read":
+            self.send_result(self.backend.request_env_read())
+        elif path == "/api/take/prepare":
+            if not human:
+                self.send_json(403, fail("forbidden", "Solo la persona prepara la toma"))
+                return
+            v = self.fields(body, [("doc_id", (str,)), ("cam_id", (str,))])
+            if v is not None:
+                if not v[0] or not v[1]:
+                    self.send_json(400, fail("bad_request", "Falta o tiene mal tipo: cam_id",
+                                             "/cam_id" if v[0] else "/doc_id"))
+                    return
+                self.send_result(self.backend.request_take_prepare(v[0], v[1]))
+        elif path == "/api/take/go":
+            if not human:
+                self.send_json(403, fail("forbidden", "Solo la persona rueda la toma"))
+                return
+            v = self.fields(body, [("take_id", (str,))])
+            if v is not None:
+                if not v[0]:
+                    self.send_json(400, fail("bad_request", "Falta o tiene mal tipo: take_id",
+                                             "/take_id"))
+                    return
+                self.send_result(self.backend.request_take_go(v[0]))
+        elif path == "/api/take/stop":
+            if not human:
+                self.send_json(403, fail("forbidden", "Solo la persona para la toma"))
+                return
+            v = self.fields(body, [("take_id", (str,))])
+            if v is not None:
+                if not v[0]:
+                    self.send_json(400, fail("bad_request", "Falta o tiene mal tipo: take_id",
+                                             "/take_id"))
+                    return
+                self.send_result(self.backend.request_take_stop(v[0]))
         else:
             self.send_json(404, fail("not_found", "Ruta desconocida"))
 
-    def stream_events(self):
+    def stream_events(self, author):
         raw = self.headers.get("Last-Event-ID")
         try:
             last = int(raw) if raw is not None else None
         except ValueError:
             last = None
         q = self.backend.subscribe(last)
+        if author["role"] == "ai":
+            with self.backend.store.lock:
+                if self.backend.ai_revoked:
+                    self.backend._close_client(q)
+                else:
+                    self.backend.ai_clients.add(q)
         try:
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")

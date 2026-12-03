@@ -172,11 +172,11 @@ class TestValidateA1(unittest.TestCase):
 
     def test_a1_negative_bad_ref_gesture_at_without_mark(self) -> None:
         doc_no_marks = self._clone_doc()
-        doc_no_marks["entities"][1]["gestures"] = [{"emote": "EmoteGreeting", "at": 1}]
+        doc_no_marks["entities"][1]["gestures"] = [{"emote": "EmoteNod", "at": 1}]
         self._assert_single_error(doc_no_marks, "bad_ref", "/entities/1/gestures/0/at")
 
         doc_exceed_marks = self._clone_doc()
-        doc_exceed_marks["entities"][0]["gestures"] = [{"emote": "EmotePoint", "at": 3}]
+        doc_exceed_marks["entities"][0]["gestures"] = [{"emote": "EmoteShake", "at": 3}]
         self._assert_single_error(doc_exceed_marks, "bad_ref", "/entities/0/gestures/0/at")
 
     def test_a1_negative_bad_order_camera_keys(self) -> None:
@@ -272,7 +272,7 @@ class TestValidateA1(unittest.TestCase):
                     {
                         "name": "entity.gestures",
                         "target": "act-02",
-                        "args": {"gestures": [{"emote": "EmoteGreeting", "at": 1}]},
+                        "args": {"gestures": [{"emote": "EmoteNod", "at": 1}]},
                     }
                 ],
                 [
@@ -324,3 +324,41 @@ class TestValidateA1(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestValidateNieve(unittest.TestCase):
+    """Ambiente §5.2 (brief plans/2026-12-02-m1-ambiente-brief.md): `nieve` opcional en [0, 1]."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.base_doc = json.loads(SCENE_PATH.read_text(encoding="utf-8"))
+        cls.catalog = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
+        cls.schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+
+    def _with(self, value):
+        doc = copy.deepcopy(self.base_doc)
+        doc["ambiente"]["nieve"] = value
+        return doc
+
+    def test_nieve_en_rango_vale(self) -> None:
+        for v in (0, 0.0, 0.5, 1, 1.0):
+            self.assertEqual(validate(self._with(v), self.catalog), [], v)
+
+    def test_nieve_fuera_de_rango_o_de_tipo(self) -> None:
+        for v, code in ((-0.1, "bad_value"), (1.5, "bad_value"), ("0.5", "bad_type"),
+                        (True, "bad_type"), (None, "bad_type")):
+            errs = validate(self._with(v), self.catalog)
+            self.assertEqual([(e["code"], e["pointer"]) for e in errs],
+                             [(code, "/ambiente/nieve")], v)
+
+    def test_sin_nieve_sigue_valido_y_con_el_mismo_hash(self) -> None:
+        doc = copy.deepcopy(self.base_doc)
+        self.assertNotIn("nieve", doc["ambiente"])
+        h = _doc_hash(doc)
+        self.assertEqual(validate(doc, self.catalog), [])
+        self.assertEqual(_doc_hash(doc), h)
+
+    def test_esquema_publica_nieve_opcional(self) -> None:
+        amb = self.schema["$defs"]["ambiente"]
+        self.assertNotIn("nieve", amb["required"])
+        self.assertEqual(amb["properties"]["nieve"], {"type": "number", "minimum": 0, "maximum": 1})

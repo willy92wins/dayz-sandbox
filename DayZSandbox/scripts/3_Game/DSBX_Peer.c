@@ -174,6 +174,7 @@ class DSBX_Peer : Managed
 	ref DSBX_World m_World;
 	ref DSBX_Scene m_Scene;
 	ref DSBX_SceneOps m_SceneOps;
+	ref DSBX_ActorOps m_ActorOps;
 	ref DSBX_Cache m_Cache;
 	ref DSBX_Catalog m_Catalog;
 	ref array<ref DSBX_CacheEntry> m_PendingResults;
@@ -258,6 +259,7 @@ class DSBX_Peer : Managed
 		m_World = world;
 		m_Scene = null;
 		m_SceneOps = null;
+		m_ActorOps = null;
 		m_Cache = new DSBX_Cache(m_CacheCap);
 		m_Catalog = null;
 		m_PendingResults = new array<ref DSBX_CacheEntry>();
@@ -290,6 +292,7 @@ class DSBX_Peer : Managed
 			GatherServerEnv();
 			m_Scene = new DSBX_Scene();
 			m_SceneOps = new DSBX_SceneOps(m_World, m_Scene);
+			m_ActorOps = new DSBX_ActorOps();
 			m_Catalog = new DSBX_Catalog();
 			m_Catalog.StartScan(CatalogBuildName(), m_Modset);
 			s_ServerPeer = this;
@@ -365,6 +368,7 @@ class DSBX_Peer : Managed
 			m_SceneOps.ResetActive();
 			m_SceneOps = null;
 		}
+		m_ActorOps = null;
 		m_Scene = null;
 		m_Ctx = null;
 		// created_n and the in-flight requests bound the engine's exit report
@@ -380,6 +384,15 @@ class DSBX_Peer : Managed
 	float NowMs()
 	{
 		return g_Game.GetTickTime() * 1000.0;
+	}
+
+	bool IsLeaseExpired(float now)
+	{
+		if (!m_HasLastOkPoll)
+		{
+			return false;
+		}
+		return (now - m_LastOkPollMs) > m_LeaseMs;
 	}
 
 	string BuildName()
@@ -1231,7 +1244,80 @@ class DSBX_Peer : Managed
 
 	void StartOrderExecution(DSBX_CacheEntry entry)
 	{
-		if (m_IsClient || !m_World)
+		if (m_IsClient)
+		{
+			if (entry.m_Order.args && entry.m_Order.args.f2 == 1)
+			{
+				string camVerb = entry.m_Order.verb;
+				DSBX_CamEngine engine = DSBX_CamEngineRegistry.Get();
+				if (camVerb == "camera.play")
+				{
+					string playReason = engine.Play(entry.m_Order.args);
+					if (playReason == "")
+					{
+						string playRead = engine.ReadJson();
+						FinishEntry(entry, "done", "", playRead);
+					}
+					else
+					{
+						FinishEntry(entry, "rejected", playReason, "{}");
+					}
+					return;
+				}
+				if (camVerb == "camera.stop")
+				{
+					string stopReason = engine.Stop();
+					if (stopReason == "")
+					{
+						string stopRead = engine.ReadJson();
+						FinishEntry(entry, "done", "", stopRead);
+					}
+					else
+					{
+						FinishEntry(entry, "rejected", stopReason, "{}");
+					}
+					return;
+				}
+				if (camVerb == "camera.read")
+				{
+					string readBody = engine.ReadJson();
+					FinishEntry(entry, "done", "", readBody);
+					return;
+				}
+				if (camVerb == "camera.free")
+				{
+					string freeReason = engine.Free();
+					if (freeReason == "")
+					{
+						string freeRead = engine.ReadJson();
+						FinishEntry(entry, "done", "", freeRead);
+					}
+					else
+					{
+						FinishEntry(entry, "rejected", freeReason, "{}");
+					}
+					return;
+				}
+				if (camVerb == "take.cam_load")
+				{
+					DSBX_TakeEngine takeCli = DSBX_TakeEngineRegistry.GetClient();
+					string loadReason = takeCli.CamLoad(this, entry.m_Order.args);
+					if (loadReason == "")
+					{
+						string readyRead = takeCli.ReadyJson();
+						FinishEntry(entry, "done", "", readyRead);
+					}
+					else
+					{
+						FinishEntry(entry, "rejected", loadReason, "{}");
+					}
+					return;
+				}
+			}
+			FinishEntry(entry, "rejected", "unknown_verb", "{}");
+			return;
+		}
+		if (!m_World)
 		{
 			FinishEntry(entry, "rejected", "unknown_verb", "{}");
 			return;
@@ -1251,6 +1337,91 @@ class DSBX_Peer : Managed
 					m_SceneOps.StartOrder(this, entry);
 					return;
 				}
+			}
+			if (verb == "actor.apply" || verb == "actor.reset" || verb == "actor.observe")
+			{
+				if (m_ActorOps)
+				{
+					m_ActorOps.StartOrder(this, entry);
+					return;
+				}
+			}
+			if (verb == "env.apply")
+			{
+				DSBX_Env envApply = new DSBX_Env();
+				string applyReason = envApply.Apply(entry.m_Order.args);
+				if (applyReason == "")
+				{
+					string envRead = envApply.ReadJson();
+					FinishEntry(entry, "done", "", envRead);
+				}
+				else
+				{
+					FinishEntry(entry, "rejected", applyReason, "{}");
+				}
+				return;
+			}
+			if (verb == "env.read")
+			{
+				DSBX_Env envReader = new DSBX_Env();
+				string envBody = envReader.ReadJson();
+				FinishEntry(entry, "done", "", envBody);
+				return;
+			}
+			if (verb == "take.prepare" || verb == "take.arm" || verb == "take.go" || verb == "take.stop" || verb == "take.read" || verb == "take.skew")
+			{
+				DSBX_TakeEngine takeSrv = DSBX_TakeEngineRegistry.GetServer();
+				string takeReason = "";
+				string takeRead = "{}";
+				if (verb == "take.prepare")
+				{
+					takeReason = takeSrv.Prepare(this, entry.m_Order.args);
+					if (takeReason == "")
+					{
+						takeRead = takeSrv.ReadJson();
+					}
+				}
+				else if (verb == "take.arm")
+				{
+					takeReason = takeSrv.Arm(this, entry.m_Order.args);
+					if (takeReason == "")
+					{
+						takeRead = takeSrv.ReadJson();
+					}
+				}
+				else if (verb == "take.go")
+				{
+					takeReason = takeSrv.Go(this, entry.m_Order.args);
+					if (takeReason == "")
+					{
+						takeRead = takeSrv.ReadJson();
+					}
+				}
+				else if (verb == "take.stop")
+				{
+					takeReason = takeSrv.Stop(this, entry.m_Order.args);
+					if (takeReason == "")
+					{
+						takeRead = takeSrv.ReadJson();
+					}
+				}
+				else if (verb == "take.read")
+				{
+					takeRead = takeSrv.ReadJson();
+				}
+				else if (verb == "take.skew")
+				{
+					takeRead = takeSrv.SkewJson(entry.m_Order.args, takeReason);
+				}
+				if (takeReason == "")
+				{
+					FinishEntry(entry, "done", "", takeRead);
+				}
+				else
+				{
+					FinishEntry(entry, "rejected", takeReason, "{}");
+				}
+				return;
 			}
 			FinishEntry(entry, "rejected", "unknown_verb", "{}");
 			return;
@@ -1430,6 +1601,7 @@ class DSBX_Peer : Managed
 		bool hadEpoch = m_Epoch != "";
 		m_Epoch = newEpoch;
 		m_NextConfigMs = 0.0;
+		DSBX_TakeEngineRegistry.GetClient().OnEpochChanged(newEpoch);
 		Log("client epoch received");
 		if (hadEpoch && m_State == DSBX_Const.ST_LISTO)
 		{
@@ -1456,6 +1628,22 @@ class DSBX_Peer : Managed
 			if (s_ServerPeer)
 			{
 				s_ServerPeer.OnEpochReqRpc(sender);
+			}
+			return;
+		}
+		if (rpc_type == DSBX_RPC_TAKE_READY || rpc_type == DSBX_RPC_TAKE_CAM_ACK || rpc_type == DSBX_RPC_TAKE_STOP_KEY)
+		{
+			if (s_ServerPeer)
+			{
+				DSBX_TakeEngineRegistry.GetServer().OnRpc(sender, rpc_type, ctx);
+			}
+			return;
+		}
+		if (rpc_type == DSBX_RPC_TAKE_GO || rpc_type == DSBX_RPC_TAKE_STOP_ACK || rpc_type == DSBX_RPC_TAKE_END)
+		{
+			if (s_ClientPeer)
+			{
+				DSBX_TakeEngineRegistry.GetClient().OnRpc(sender, rpc_type, ctx);
 			}
 		}
 	}

@@ -26,9 +26,15 @@ from urllib.parse import quote
 
 try:
     from app.tests.fake_world import FakeWorld
+    from app.tests.fake_camera import FakeCamera
+    from app.tests.fake_env import FakeEnv
+    from app.tests.fake_take import FakeTake
 except ImportError:  # CLI: python app/tests/fake_mod.py
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
     from app.tests.fake_world import FakeWorld
+    from app.tests.fake_camera import FakeCamera
+    from app.tests.fake_env import FakeEnv
+    from app.tests.fake_take import FakeTake
 
 WIRE_CAP = 3500
 # El motor corta a 1023 caracteres cada cadena que lee con JsonSerializer (medido en la partida diag
@@ -48,6 +54,9 @@ def _truncate_strings(obj, limit=MAX_STRING_CHARS):
     if isinstance(obj, dict):
         return {k: _truncate_strings(v, limit) for k, v in obj.items()}
     return obj
+
+
+_ACTOR_VERBS = ("actor.apply", "actor.reset", "actor.observe")
 
 
 def _is_f2_marked(args):
@@ -289,7 +298,8 @@ class _Peer:
                 world_size = self.fake.world.world_size
                 scene = 1
             body.update({"map": "chernarus", "world_size": world_size,
-                         "modset": ["DayZSandbox"], "actor_engine": "none"})
+                         "modset": ["DayZSandbox"],
+                         "actor_engine": self.fake.actor_engine})
             if scene is not None:
                 body["scene"] = scene
         try:
@@ -478,10 +488,34 @@ class _Peer:
     def _execute(self, entry):
         order = entry.order
         verb = order["verb"]
+        if verb.startswith("take."):
+            # F5 parte 1 §3.4: la toma del mod falso, en los dos peers.
+            status, reason, read = self.fake.take.execute(self.role, verb, order.get("args"))
+            self._finish(entry, status, reason, read)
+            return
+        if verb.startswith("env.") and getattr(self, "role", "server") == "server" \
+                and _is_f2_marked(order.get("args")):
+            # Ambiente §4: solo el servidor sabe de ambiente.
+            status, reason, read = self.fake.env.execute(verb, order.get("args"))
+            self._finish(entry, status, reason, read)
+            return
+        if getattr(self, "role", "server") == "client":
+            # F4 parte 1 §4.1: el cliente solo sabe de camara; el resto, unknown_verb.
+            status, reason, read = self.fake.camera.execute(verb, order.get("args"))
+            self._finish(entry, status, reason, read)
+            return
         if self.fake.world is not None and verb in (
                 "state.read", "scene.apply", "scene.reset", "scene.observe") \
                 and _is_f2_marked(order.get("args")):
             # T-02 (DP-5, §3.5): el camino F2 lo elige la marca de la orden, no tener mundo.
+            self._execute_world(entry, verb)
+            return
+        if self.fake.world is not None and verb in _ACTOR_VERBS \
+                and _is_f2_marked(order.get("args")):
+            # F3-offline-2 §6: sin motor, el mod rechaza los verbos de actor.
+            if self.fake.actor_engine != "expansion":
+                self._finish(entry, "rejected", "expansion_unavailable", {})
+                return
             self._execute_world(entry, verb)
             return
         if verb == "state.read":
@@ -558,6 +592,12 @@ class _Peer:
             status, reason, read = self.fake.world.apply(order2, check=check, tick=tick)
         elif verb == "scene.reset":
             status, reason, read = self.fake.world.reset(order2, check=check, tick=tick)
+        elif verb == "actor.apply":
+            status, reason, read = self.fake.world.actor_apply(order2)
+        elif verb == "actor.reset":
+            status, reason, read = self.fake.world.actor_reset(order2)
+        elif verb == "actor.observe":
+            status, reason, read = self.fake.world.actor_observe(order2)
         else:
             status, reason, read = self.fake.world.observe(order2)
         self._finish(entry, status, reason, read)
@@ -722,7 +762,8 @@ class FakeMod:
                  deadline_margin_ms=100, retention_extra_ms=1000,
                  work_before_ms=0, work_between_ms=0,
                  catalog_classes=None, catalog_page_size=1,
-                 mod_ver="fake-1", epoch=None, world=None, r_retry_unknown=False):
+                 mod_ver="fake-1", epoch=None, world=None, r_retry_unknown=False,
+                 actor_engine="none"):
         self.bridge_url = bridge_url
         self.peer_key = peer_key
         self.cache_capacity = int(cache_capacity)
@@ -736,7 +777,11 @@ class FakeMod:
         # reintenta como cualquier fallo, hasta el cuarto.
         self.r_retry_unknown = bool(r_retry_unknown)
         self.mod_ver = mod_ver
+        self.actor_engine = actor_engine
         self.world = world
+        self.camera = FakeCamera()
+        self.env = FakeEnv()
+        self.take = FakeTake(self)
         if catalog_classes is None and world is not None:
             catalog_classes = world.catalog_classes()
         self.catalog_classes = catalog_classes or [["FakeClaseA", "BaseA"],
@@ -903,6 +948,7 @@ class FakeMod:
     def close(self):
         for p in list(self.peers.values()):
             p.stop()
+        self.take.close()
 
     stop = close
 

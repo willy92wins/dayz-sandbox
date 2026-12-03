@@ -90,3 +90,63 @@ Lo que aparece fuera del alcance de una tanda, o lo que un arbitraje aplaza, se 
   - **el registro que anota el peer:** valores exactos, una sola muestra de reloj en la frontera del lease (reloj que avanza en cada lectura) y lecturas que no cambian después.
 - **Mitigaciones que se mantienen:** `_write_cfg` reintenta hasta 40 veces con 50 ms si `Path.replace` da `PermissionError` (`test_write_cfg_retries_a_busy_file`, `test_write_cfg_retry_is_bounded`); los burners de la prueba de carga se crean dentro del bloque protegido (`test_cpu_load_kills_partially_created_burners`).
 - **Residual (M2):** con carga extrema (2 x núcleos de procesos girando, a veces con otras suites a la vez) puede fallar M2 (`p95 >= 1000 ms`) y arrastrar N5/N4/N6. Es un residual del entorno, no del código: los plazos son contrato y no se tocan. La prueba de carga corre solo con `DSBX_STRESS=1`, fuera del gate determinista; su docstring lo deja dicho.
+
+## 2026-11-26 · F3-offline-2 · `test_apply_33_censo_checkpoint_y_deriva` lee `sent_results` sin esperar
+
+- **Qué pasa:** la prueba (test_f2_live, F2A2Apply) lee `fake.server.sent_results` en cuanto el op llega a `observado`, pero el mod falso añade el resultado a esa lista al volver el POST (`fake_mod.py:618`), en su hilo; el mismo aviso está en `test_fake_mod.py:115`, que ya espera con `wait_until`. Con la máquina cargada (dos suites a la vez) falló 2 de 10; sola, 0 de 12 con y sin los cambios de F3-offline-2, y 0 de 30 en `39c972e`.
+- **Por qué no se arregla aquí:** R20; la prueba es de F2 y no la toca esta tarea.
+- **Arreglo propuesto:** esperar con un plazo a que `sent_results` tenga la entrada antes de leerla.
+- **Arreglado 2026-11-28** (F3-foto, PR #33): la prueba espera con `wait_until`.
+
+## 2026-11-28 · F3-foto · S8 de `e2e_studio.py` falló una vez con 409 en el primer `POST /api/apply` con Mayús+F8
+
+- **Qué pasa:** en el gate de F3-foto (`aa1d92d`), S8(-) dio «primer POST /api/apply con Shift+F8 no dio 200: 409» y S9-S12 no corrieron; repetidas solas, S8-S12 pasan. En el gate de F3-web (`78e05ad`) pasó. No hay actores en esa escena, así que el cambio de F3-foto (solo con actores) no entra en ese camino.
+- **Por qué no se arregla aquí:** R20; no se ha reproducido y la causa no está identificada (sospecha: un `stale_apply` como el de S7 en #31, la web aplica una rev que el backend ya movió).
+- **Arreglo propuesto:** registrar el cuerpo del 409 en el guion para ver su `code` la próxima vez que salga.
+- **2026-11-28:** el guion ya guarda el cuerpo del 409 en el mensaje de S8. S8 sola, 3 de 3 OK; sin reproducir.
+
+- 2026-11-28 F4 parte 1 (MAY, sin reproducir en partida): `DSBX_CamClient.Play` devuelve `""` (done) aunque `EnsureActiveCam` no consiga crear la `staticcamera`; la lectura diría `active 1` sin cámara. Comprobarlo en la medida de §7 del brief de F4 parte 1 antes de darle código propio.
+- 2026-11-28 F4 parte 1: ninguna regla estática caza una variable local declarada dos veces en la misma función (Enforce no compila). Se coló en `StartOrderExecution` (`string verb`), arreglado a mano. Candidata a regla M21. **Hecho 2026-11-28:** regla M21 en `test_mod_static.py` (caza la versión 8c0bba5 de `DSBX_Peer.c`), con su X4.
+
+## 2026-11-28 · F3-adaptador · la foto de actores no cabe en el cable con muchos gestos (Sol 6.2, N12)
+
+- **Qué pasa:** un actor con 64 gestos temporizados pasa la validación del documento y del actor (su orden mide 2 354 B), pero una foto válida con 192 eventos de éxito mide 7 211 B sin la envolvente, frente a `WIRE_CAP` = 3 500 B; tres actores así dan 576 eventos y superan el tope de 512 de `actor_wire.py:114`. El adaptador guarda los eventos desde la creación (`DSBX_ExpEngine.c`, `Gestures`).
+- **Por qué no se arregla aquí:** cambia la admisión de F3 (presupuesto de la foto además del de la orden, `scene_plan.py:403`); Guillermo lo dejó para otra PR (27-nov, «retoma» sobre la propuesta).
+- **Arreglo propuesto:** un negativo offline del tamaño agregado con la envolvente real y que la admisión de F3 mida también la foto peor (actores × eventos por gesto).
+- **Arreglado 2026-11-28** (F3-foto, PR #33): `_actor_errors` mide la foto peor de `actor.observe` con la envolvente del mod y rechaza con `actor_invalid` si pasa de `WIRE_CAP`.
+
+## 2026-12-01 · `test_fake_mod.BR22ConfirmacionTardia.test_done_tardio_aplicado_observado_y_repetido_nada` falla a ratos
+
+- **Qué pasa:** el `wait_until(... sent_results ... >= 2, 15)` de `test_fake_mod.py:611` no llega a 2 resultados. En la nube, sola: 2 de 6 en `main` (`26456fd`) y 1 de 6 en la rama que junta #33, #35 y #32. Es anterior a esa rama.
+- **Por qué no se arregla aquí:** R20; la prueba es de F1b y la rama no toca el mod falso de ese camino.
+- **Arreglo propuesto:** averiguar por qué el segundo `done` tardío a veces no se reenvía (registrar `sent_results` al fallar).
+
+## 2026-12-01 · F3-adaptador · `DSBX_ExpansionEngine` se queda sin liberar al cerrar (P3)
+
+- **Qué pasa:** al cerrar DayZDiag 1.30.164.423 con la head de #43 sale «Leaked 'DSBX_ExpansionEngine' script instance (1x)». La referencia estática `s_Engine` de `DSBX_ActorEngineRegistry` no se suelta.
+- **Por qué no se arregla aquí:** R20; no afecta a la partida y solo se ve al cerrar.
+- **Arreglo propuesto:** soltar `s_Engine` en el cierre de la misión.
+
+## 2026-12-02 · Ambiente · `asked` cambia aunque el `apply` se rechace (P3)
+
+- **Qué pasa:** `EnvLive._enqueue_locked` guarda `asked` al encolar. Si el mod rechaza el `apply` (`weather_unavailable`, `bad_args`) o se descarta, `GET /api/env` juzga la lectura vieja contra lo pedido que nunca se aplicó y puede decir «no coincide». La web enseña antes el rechazo, así que hoy no se ve.
+- **Por qué no se arregla aquí:** R20; el brief no fija cuándo cambia `asked` y E8 solo mira `env`.
+- **Arreglo propuesto:** guardar `asked` solo cuando el `apply` termina `done`, con una prueba que lo fije.
+
+## 2026-12-02 · F4 · `Play` y `Free` dan `done` aunque no se cree la cámara (P2)
+
+- **Qué pasa:** `DSBX_CamClient.EnsureActiveCam` devuelve `false` si `CreateObject("staticcamera")` falla, pero sus cuatro llamadas (líneas ~390, 487, 960 y 970) ignoran el valor, así que `Play` y `Free` devuelven `""` y la orden termina `done` sin cámara. Lo señaló la revisión Neon del council (N6) y está comprobado en el código.
+- **Por qué no se arregla aquí:** R20; el brief de F4 no fija el motivo del rechazo y no se ha visto fallar en partida.
+- **Arreglo propuesto:** si `EnsureActiveCam` falla en `Play` o `Free`, devolver `"camera_unavailable"`, con regla estática y prueba en el falso.
+
+## 2026-12-02 · F5.2 · `take.prepare` no comprueba el vestuario ni el ambiente (P3)
+
+- **Qué pasa:** el brief de F5 parte 2 (§3) solo comprueba en `take.prepare` la escena, las marcas y el director. Si el vestuario de un actor o el ambiente pedido no se aplicaron, la toma arranca igual.
+- **Por qué no se arregla aquí:** R20 y R25; el brief lo deja fuera para no frenar el GO, y B5 no lo necesita.
+- **Arreglo propuesto:** comprobar en `take.prepare` que el vestuario y `env.read` coinciden con la escena, y rechazar con un motivo propio, con prueba en el falso.
+
+## 2026-12-02 · F5.2 · CAM_ACK aunque falle la creación de la cámara (SOL-11, P3)
+
+- **Qué pasa:** si `EnsureActiveCam` devuelve `false`, `ApplyAt(0)` descarta el fallo, el arranque se da por activo y el cliente manda `TAKE_CAM_ACK` sin cámara. Lo señaló Sol en la revisión de F5 parte 2; no se reprodujo.
+- **Por qué no se arregla aquí:** R20; va con el fallo hermano de `Play` y `Free` (entrada de F4 de arriba).
+- **Arreglo propuesto:** acusar solo con la cámara activa y la primera pose aplicada.

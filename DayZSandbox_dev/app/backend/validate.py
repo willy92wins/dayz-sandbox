@@ -17,18 +17,19 @@ NEXT_KEYS = ("act", "obj", "zmb", "ani", "cam")
 BEHAVIOURS = ("HOLD", "ONCE", "LOOP", "ROAM")
 DEFAULT_WARDROBES = ("partisano", "civil", "medica", "cazador")
 DEFAULT_EMOTES = (
-    "EmoteGreeting",
-    "EmotePoint",
-    "EmoteThumb",
-    "EmoteSurrender",
-    "EmoteSalute",
-    "EmoteFacepalm",
-    "EmoteTaunt",
-    "EmoteHeart",
+    "EmoteNod",
+    "EmoteShake",
+    "EmoteShrug",
+    "EmoteClap",
+    "EmoteMove",
+    "EmoteDown",
+    "EmoteCome",
+    "EmoteTauntThink",
 )
 
 ROOT_FIELDS = ("schema", "doc_id", "name", "map", "ambiente", "entities", "cameras", "next")
 AMBIENTE_FIELDS = ("fecha", "hora", "nubes", "niebla", "lluvia", "viento")
+AMBIENTE_OPTIONAL = ("nieve",)
 BASE_ENTITY_FIELDS = ("id", "kind", "cls", "name", "x", "z", "yaw")
 ACTOR_EXTRA_FIELDS = ("wardrobe", "behaviour", "roam", "marks", "gestures")
 ACTOR_FIELDS = BASE_ENTITY_FIELDS + ACTOR_EXTRA_FIELDS
@@ -172,8 +173,9 @@ def validate(doc: dict, catalog: dict) -> list[dict]:
         if not isinstance(amb, dict):
             errors.append(_err("bad_type", _ptr("ambiente"), "ambiente debe ser un objeto."))
         else:
+            allowed = set(AMBIENTE_FIELDS) | set(AMBIENTE_OPTIONAL)
             for k in amb:
-                if k not in AMBIENTE_FIELDS:
+                if k not in allowed:
                     errors.append(
                         _err("unknown_field", _ptr("ambiente", k), f"Campo desconocido '{k}'.")
                     )
@@ -213,7 +215,7 @@ def validate(doc: dict, catalog: dict) -> list[dict]:
                     errors.append(
                         _err("bad_value", _ptr("ambiente", "hora"), "hora debe tener formato HH:MM.")
                     )
-            for weather_key in ("nubes", "niebla", "lluvia"):
+            for weather_key in ("nubes", "niebla", "lluvia", "nieve"):
                 if weather_key in amb:
                     v = amb[weather_key]
                     p = _ptr("ambiente", weather_key)

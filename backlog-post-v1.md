@@ -62,6 +62,10 @@ Votos = a favor/5. Prio = mediana de las 5 (1 alta, 3 baja). TOP5 = cuántas lan
 | T13 | Paquetes comunitarios curados con procedencia y licencia, sin ejecutables ni assets | 4/5 | post-M3 | Opus en contra: exige moderación antes de tener un solo usuario externo |
 | T23 | Banco visual A/B para modders | 5/5 | post-M3 | Tolerancias fijadas antes de ejecutar |
 
+## v1.1: gestos pendientes de certificar
+
+Decidido por Guillermo (2026-11-30): v1.0 sale solo con los 8 gestos que certificó S3 (EmoteNod, EmoteShake, EmoteShrug, EmoteClap, EmoteMove, EmoteDown, EmoteCome, EmoteTauntThink). Para v1.1 quedan los 8 del catálogo anterior, que entran cuando una partida los certifique como hizo S3: EmoteGreeting (`ID_EMOTE_GREETING`), EmotePoint, EmoteThumb, EmoteSurrender, EmoteSalute, EmoteFacepalm, EmoteTaunt, EmoteHeart. Para añadirlos basta una línea en `fixtures/catalog-m1.json`, `DEFAULT_EMOTES` de `app/backend/validate.py` y la tabla `EmoteId` de `DayZSandbox_Expansion/scripts/4_World/DSBX_ExpEngine.c`.
+
 ## Rechazado
 
 | # | Tema | Votos | Motivo |

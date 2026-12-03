@@ -47,6 +47,37 @@ class DSBX_Args
 	ref array<int> yaw_mdeg;
 	ref DSBX_IfPending if_pending;
 	string at;
+	string a_lid;
+	string a_cls;
+	string a_behaviour;
+	int a_x_mm;
+	int a_z_mm;
+	int a_yaw_mdeg;
+	int a_roam_mm;
+	ref array<string> a_items;
+	ref array<string> g_emote;
+	ref array<int> mk_x_mm;
+	ref array<int> mk_z_mm;
+	ref array<int> g_at;
+	ref array<int> g_t_ms;
+	string cam_id;
+	ref array<int> c_t_ms;
+	ref array<int> c_x_mm;
+	ref array<int> c_y_mm;
+	ref array<int> c_z_mm;
+	ref array<int> c_yaw_mdeg;
+	ref array<int> c_pitch_mdeg;
+	ref array<int> c_fov_mdeg;
+	ref array<int> c_focus_mm;
+	ref array<int> e_date;
+	int e_over_m;
+	int e_fog_m;
+	int e_rain_m;
+	int e_wind_mmps;
+	int e_snow_m;
+	string take_id;
+	string cam_hash;
+	int dur_ms;
 }
 
 class DSBX_Order

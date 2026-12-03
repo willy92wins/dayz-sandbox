@@ -1,6 +1,12 @@
 const int DSBX_WIRE_CAP = 3500;
 const int DSBX_RPC_EPOCH = 26111501;
 const int DSBX_RPC_EPOCH_REQ = 26111502;
+const int DSBX_RPC_TAKE_READY = 26111511;
+const int DSBX_RPC_TAKE_GO = 26111512;
+const int DSBX_RPC_TAKE_CAM_ACK = 26111513;
+const int DSBX_RPC_TAKE_STOP_KEY = 26111514;
+const int DSBX_RPC_TAKE_STOP_ACK = 26111515;
+const int DSBX_RPC_TAKE_END = 26111516;
 
 class DSBX_Const
 {
@@ -47,4 +53,17 @@ class DSBX_Const
 
 	const string MOD_VER = "0.1.0";
 	const string EMPTY_REG_SHA256 = "0000000000000000000000000000000000000000000000000000000000000000";
+
+	const float CAM_FOCUS_BLUR = 1.0;
+	const int CAM_MAX_KEYS = 32;
+	const int CAM_MAX_MARKS = 32;
+	const float CAM_FREE_SPEED = 5.0;
+	const int CAM_FREE_POW_MIN = -3;
+	const int CAM_FREE_POW_MAX = 6;
+	const float CAM_FOV_STEP = 2.0;
+	const float CAM_FOV_MIN = 10.0;
+	const float CAM_FOV_MAX = 120.0;
+
+	const int TAKE_STOP_RETRY_MS = 250;
+	const int TAKE_SKEW_WINDOW_MS = 3000;
 }

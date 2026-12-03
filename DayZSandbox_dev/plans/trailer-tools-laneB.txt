@@ -1,0 +1,15 @@
+Eres el implementador de la lane B (Python y web) de dos briefs en el repo de este directorio (dayz-sandbox, rama claude/project-thread-8qcy1x, commit de este encargo). Lee enteros:
+- DayZSandbox_dev/plans/2026-12-02-m1-ambiente-brief.md (ambiente al juego con nieve): tu parte es §3 y §5.
+- DayZSandbox_dev/plans/2026-12-01-m1-f4-camara-2-brief.md (F4 parte 2, cámara libre): tu parte es §3 y §5.
+Son la spec exacta.
+
+Escribe o modifica SOLO:
+- DayZSandbox_dev/app/backend/env_live.py (nuevo, mismo patrón que camera_live.py), camera_live.py, server.py (rutas /api/env*, /api/camera/free, STATUS y lo mínimo para crear env_live junto a camera_live), bridge.py solo si hace falta, store.py (nieve en ambient.set: null la quita, y solo nieve admite null) y validate.py (nieve opcional)
+- DayZSandbox_dev/schemas/scene.schema.json (nieve opcional)
+- DayZSandbox_dev/app/web/src/ (inspector de Ambiente en PropertiesPanel.tsx, panel Cámaras y Propiedades de cámara, store.ts y types.ts si hace falta)
+
+No toques app/tests/, app/web/e2e/ ni nada fuera de esa lista. Sin dependencias nuevas (Python: solo biblioteca estándar; web: las que ya hay).
+
+Antes de escribir, lee: camera_live.py y cómo server.py lo crea y enruta (el patrón de orden en vuelo, última lectura válida y juez); en bridge.py enqueue_order, handle_result, sweep y peer; store.py _ambient y _AMB_FIELDS; validate.py el bloque de ambiente; PropertiesPanel.tsx (EDITABLE_AMBIENT_FIELDS, FIELD_LABELS, las claves de cámara) y CamerasPanel.tsx ([data-cam-juego] y el sondeo de GET /api/camera). El juez son las pruebas, léelas enteras sin cambiarlas: app/tests/test_env_live.py (E1-E10, V3), fake_env.py, test_validate.py (TestValidateNieve), test_store.py (test_nieve_*), test_f4_camera.py (K1-K21, V1, V2), fake_camera.py, app/web/e2e/ambiente.e2e.cjs (AM1-AM5) y app/web/e2e/camaras.e2e.cjs (CM1-CM13). Los textos, ids y atributos data-* de la web salen literales de esos guiones y de los briefs. Nada de lo que ya pasa puede romperse (test_bridge.py, test_f2_live.py, test_server*.py, test_store*.py, los guiones studio, coedit, actores, tomas).
+
+Reglas: Python 3 y TypeScript/React con el estilo del código que ya hay. El estado de env_live y camera_live solo se toca bajo el lock del bridge. R25: nada que el brief no pida; R20: no refactorices lo que no hace falta. Si el brief deja algo sin decidir, no improvises: escribe la duda en DayZSandbox_dev/plans/trailer-tools-dudas-b.md y sigue. No ejecutes nada. Al acabar, escribe en tu respuesta final la lista de ficheros que cambiaste.

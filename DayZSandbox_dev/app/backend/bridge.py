@@ -218,29 +218,29 @@ class Bridge:
         return len(body)
 
     def _public_order(self, order, now_ms):
-        srv = self.peers.get("server") or {}
+        peer = self.peers.get(order.get("role") or "server") or {}
         return {
             "op_id": order["op_id"], "session": self.session,
             "conn": order["conn"],
-            "epoch": order["epoch"] if order["epoch"] is not None else srv.get("epoch", "0" * 32),
-            "inst": order["inst"] if order["inst"] is not None else srv.get("inst", "0" * 32),
+            "epoch": order["epoch"] if order["epoch"] is not None else peer.get("epoch", "0" * 32),
+            "inst": order["inst"] if order["inst"] is not None else peer.get("inst", "0" * 32),
             "verb": order["verb"], "args": copy.deepcopy(order["args"]),
             "issued_ms": order["issued_ms"], "ttl_ms": order["ttl_ms"],
         }
 
-    def enqueue_order(self, verb, args, op_id=None, ttl_ms=None, internal=False):
+    def enqueue_order(self, verb, args, op_id=None, ttl_ms=None, internal=False, role="server"):
         """Encola una orden. Devuelve (True, orden) o (False, 'wire_cap_exceeded')."""
         with self.cond:
             if op_id is None:
                 self._rd_n += 1
                 op_id = "rd-%d" % self._rd_n
             now = self._now()
-            srv = self.peers.get("server") or {}
+            rec = self.peers.get(role) or {}
             order = {
                 "op_id": op_id, "verb": verb, "args": copy.deepcopy(args),
-                "role": "server", "internal": bool(internal),
-                "conn": int(srv.get("conn", 0)),
-                "epoch": srv.get("epoch"), "inst": srv.get("inst"),
+                "role": role, "internal": bool(internal),
+                "conn": int(rec.get("conn", 0)),
+                "epoch": rec.get("epoch"), "inst": rec.get("inst"),
                 "session": self.session, "issued_ms": self._ms(now),
                 "enqueued_mono": now, "ttl_ms": int(ttl_ms if ttl_ms is not None else self.ttl_ms),
                 "bstate": "pendiente", "delivered_inst": None, "last_delivery": None,
@@ -250,6 +250,8 @@ class Bridge:
             self._seq += 1
             if verb == "state.read":
                 order["priority"] = 0
+            if verb == "take.stop":
+                order["priority"] = -1
             public = self._public_order(order, self._ms(now))
             if self._wire_poll_len(public, self._ms(now)) > WIRE_CAP:
                 return False, "wire_cap_exceeded"
@@ -291,18 +293,40 @@ class Bridge:
         self._read_next_at = self._now() + self.read_retry_ms[idx] / 1000.0
         self._read_backoff = min(self._read_backoff + 1, len(self.read_retry_ms) - 1)
 
+    def _internal_dropped_locked(self, order, reason):
+        """F3-offline-2 §4.4: avisa a SceneLive de una orden interna descartada."""
+        sl = getattr(self.backend, "scene_live", None)
+        if sl is not None:
+            sl.on_internal_dropped_locked(order, reason)
+        tl = getattr(self.backend, "take_live", None)
+        if tl is not None:
+            tl.on_dropped_locked(order, reason)
+
     def _transition_conn_orders_locked(self, new_conn, new_epoch):
         for order in list(self.orders.values()):
+            if order.get("role", "server") != "server":
+                continue
             if order["conn"] == new_conn:
                 continue
             if order["internal"]:
                 if order["bstate"] in ("pendiente", "ejecutando"):
                     order["bstate"] = "descartada"
+                    self._internal_dropped_locked(
+                        order, "mundo_reiniciado" if (order["epoch"] and new_epoch
+                                                      and order["epoch"] != new_epoch)
+                        else "conexion_perdida")
                 continue
             if order["bstate"] not in ("pendiente", "ejecutando", "parcial"):
                 continue
             reason = "mundo_reiniciado" if (order["epoch"] and new_epoch
                                             and order["epoch"] != new_epoch) else "conexion_perdida"
+            if isinstance(order.get("verb"), str) and order["verb"].startswith("env."):
+                if order["bstate"] in ("pendiente", "ejecutando"):
+                    order["bstate"] = "descartada"
+                    el = getattr(self.backend, "env_live", None)
+                    if el is not None:
+                        el.on_dropped_locked(order, reason)
+                continue
             if order["bstate"] == "parcial":
                 # §4.4 (solo F2): un `parcial` de otro `epoch` se queda
                 # `parcial/mundo_reiniciado` y no se reconcilia ni se compensa. Con el
@@ -339,11 +363,21 @@ class Bridge:
             old_conn = int(srv["conn"])
             new_conn = old_conn + 1
             for order in list(self.orders.values()):
+                if order.get("role", "server") != "server":
+                    continue
                 if order["conn"] != old_conn:
                     continue
                 if order["internal"]:
                     if order["bstate"] in ("pendiente", "ejecutando"):
                         order["bstate"] = "descartada"
+                        self._internal_dropped_locked(order, "conexion_perdida")
+                    continue
+                if isinstance(order.get("verb"), str) and order["verb"].startswith("env."):
+                    if order["bstate"] in ("pendiente", "ejecutando"):
+                        order["bstate"] = "descartada"
+                        el = getattr(self.backend, "env_live", None)
+                        if el is not None:
+                            el.on_dropped_locked(order, "conexion_perdida")
                     continue
                 if order["bstate"] == "pendiente":
                     order["bstate"] = "terminal"
@@ -372,8 +406,24 @@ class Bridge:
                     continue
                 if order["internal"]:
                     order["bstate"] = "descartada"
+                    self._internal_dropped_locked(order, "sin_resultado")
                     if not self.reconciled or self._has_live_parcial_locked():
                         self._schedule_read_retry_locked()
+                    continue
+                if order.get("role") == "client":
+                    order["bstate"] = "descartada"
+                    cl = getattr(self.backend, "camera_live", None)
+                    if cl is not None:
+                        cl.on_dropped_locked(order, "sin_resultado")
+                    tl = getattr(self.backend, "take_live", None)
+                    if tl is not None:
+                        tl.on_dropped_locked(order, "sin_resultado")
+                    continue
+                if isinstance(order.get("verb"), str) and order["verb"].startswith("env."):
+                    order["bstate"] = "descartada"
+                    el = getattr(self.backend, "env_live", None)
+                    if el is not None:
+                        el.on_dropped_locked(order, "sin_resultado")
                     continue
                 if order["bstate"] == "pendiente":
                     order["bstate"] = "terminal"
@@ -398,6 +448,9 @@ class Bridge:
                     and t >= self._read_next_at and self._active_read_locked() is None:
                 if not self.reconciled or self._has_live_parcial_locked():
                     self._trigger_state_read_locked()
+            tl = getattr(self.backend, "take_live", None)
+            if tl is not None:
+                tl.tick_locked()
             self.cond.notify_all()
 
     def _has_live_parcial_locked(self):
@@ -444,6 +497,19 @@ class Bridge:
             new_conn = int(old["conn"]) + 1 if old else 1
             if peer == "server":
                 self._transition_conn_orders_locked(new_conn, epoch)
+            elif peer == "client":
+                cl = getattr(self.backend, "camera_live", None)
+                tl = getattr(self.backend, "take_live", None)
+                for order in list(self.orders.values()):
+                    if order.get("role") != "client":
+                        continue
+                    if order.get("bstate") not in ("pendiente", "ejecutando"):
+                        continue
+                    order["bstate"] = "descartada"
+                    if cl is not None:
+                        cl.on_dropped_locked(order, "conexion_perdida")
+                    if tl is not None:
+                        tl.on_dropped_locked(order, "conexion_perdida")
             self.peers[peer] = {
                 "peer": peer, "inst": inst, "epoch": epoch, "conn": new_conn,
                 "mod_ver": body.get("mod_ver"), "build": body.get("build"),
@@ -465,6 +531,9 @@ class Bridge:
                 sl = getattr(self.backend, "scene_live", None)
                 if sl is not None:
                     sl.on_server_hello_locked(self.peers[peer])
+                tl = getattr(self.backend, "take_live", None)
+                if tl is not None:
+                    tl.on_server_hello_locked(self.peers[peer])
                 self._trigger_state_read_locked()
             self.cond.notify_all()
             return 200, {"ok": True, "session": self.session, "conn": new_conn,
@@ -555,11 +624,11 @@ class Bridge:
                 record["inflight"] = max(0, record.get("inflight", 1) - 1)
 
     def _pick_order_locked(self, peer, record):
-        if peer != "server":
-            return None
         now = self._now()
         orders = sorted(self.orders.values(), key=lambda o: (o["priority"], o["_seq"]))
         for o in orders:
+            if o.get("role", "server") != peer:
+                continue
             if o["bstate"] == "ejecutando" and o["conn"] == record["conn"] \
                     and o["delivered_inst"] == record["inst"] and not o["result_seen"]:
                 if (now - o["enqueued_mono"]) * 1000.0 > o["ttl_ms"]:
@@ -567,16 +636,20 @@ class Bridge:
                 if o["last_delivery"] is not None and (now - o["last_delivery"]) * 1000.0 >= self.retry_ms:
                     return o
         for o in orders:
+            if o.get("role", "server") != peer:
+                continue
             if o["bstate"] == "ejecutando" and o["conn"] == record["conn"] and not o["result_seen"]:
                 return None
         for o in orders:
+            if o.get("role", "server") != peer:
+                continue
             if o["bstate"] != "pendiente":
                 continue
             if o["conn"] != int(record["conn"]):
                 continue
             if (now - o["enqueued_mono"]) * 1000.0 > o["ttl_ms"]:
                 continue
-            if o["verb"] in ("scene.apply", "scene.reset") and not self.reconciled:
+            if peer == "server" and o["verb"] in ("scene.apply", "scene.reset") and not self.reconciled:
                 continue
             return o
         return None
@@ -618,8 +691,35 @@ class Bridge:
             if epoch != order["epoch"]:
                 return _err(400, "bad_request")
             sl = getattr(self.backend, "scene_live", None)
+            cl = getattr(self.backend, "camera_live", None)
+            el = getattr(self.backend, "env_live", None)
+            tl = getattr(self.backend, "take_live", None)
+            is_cam = order.get("verb", "").startswith("camera.")
+            is_env = order.get("verb", "").startswith("env.")
+            is_take = order.get("verb", "").startswith("take.")
             is_f2 = sl is not None and sl.is_f2_order(order)
-            if is_f2:
+            if is_take:
+                from app.backend.take_live import valid_ready_read, valid_take_read
+                from app.backend.take_skew import valid_skew_read
+                if status == "done":
+                    t_verb = order.get("verb")
+                    if t_verb == "take.cam_load":
+                        ok_read = valid_ready_read(read)
+                    elif t_verb == "take.skew":
+                        ok_read = valid_skew_read(read)
+                    else:
+                        ok_read = valid_take_read(read)
+                    if not ok_read:
+                        return _err(400, "bad_request")
+            elif is_cam:
+                from app.backend.camera_live import valid_cam_read
+                if status == "done" and not valid_cam_read(read):
+                    return _err(400, "bad_request")
+            elif is_env:
+                from app.backend.env_live import valid_env_read
+                if status == "done" and not valid_env_read(read):
+                    return _err(400, "bad_request")
+            elif is_f2:
                 # D1/A10: una orden F2 se valida con §3.2 y la juzga SceneLive.
                 if status == "done" and not sl.valid_read(order, read):
                     return _err(400, "bad_request")
@@ -643,6 +743,27 @@ class Bridge:
                     order["result_seen"] = True
                     order["bstate"] = "terminal"
                     return 200, {"ok": True}
+            if is_take:
+                if tl is not None:
+                    tl.on_result_locked(order, status, reason, read)
+                order["result_seen"] = True
+                order["bstate"] = "terminal"
+                self.cond.notify_all()
+                return 200, {"ok": True}
+            if is_cam:
+                if cl is not None:
+                    cl.on_result_locked(order, status, reason, read)
+                order["result_seen"] = True
+                order["bstate"] = "terminal"
+                self.cond.notify_all()
+                return 200, {"ok": True}
+            if is_env:
+                if el is not None:
+                    el.on_result_locked(order, status, reason, read)
+                order["result_seen"] = True
+                order["bstate"] = "terminal"
+                self.cond.notify_all()
+                return 200, {"ok": True}
             if is_f2:
                 # A10: SceneLive antes de marcar result_seen; el no lo marca.
                 sl.on_result_locked(order, status, reason, read)
