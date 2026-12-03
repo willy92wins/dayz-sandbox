@@ -497,7 +497,9 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 		return true;
 	}
 
-	// Interpola un parametro del desenfoque entre los presets de vanilla (pluginconfigdebugprofile.c:380-530): 2 m, 15 m y 50 m.
+	// Interpola un parametro del desenfoque entre 2, 15 y 50 m. Son los presets de vanilla (pluginconfigdebugprofile.c:380-530)
+	// salvo a 2 m, donde focusLength baja de 750 a 300: el sujeto conserva mas nitidez (0,57 frente a 0,39) y el fondo sigue
+	// desenfocado (0,005). Medido con 17 combinaciones en la partida a0bb7e5 del 2026-12-03.
 	float FocusPreset(float distM, float at2, float at15, float at50)
 	{
 		float outV = at50;
@@ -532,7 +534,7 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 		{
 			if (blur > 0.0 && distM > 0.0)
 			{
-				float focusLen = FocusPreset(distM, 750.0, 1050.0, 2450.0);
+				float focusLen = FocusPreset(distM, 300.0, 1050.0, 2450.0);
 				float focusLenNear = FocusPreset(distM, 100.0, 500.0, 750.0);
 				float blurMul = 4.0;
 				float depthOffset = 10.0;
