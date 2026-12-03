@@ -88,7 +88,7 @@ Toda orden `env.apply` o `env.read` terminada en `done` devuelve el objeto `read
 | `wind_mmps` | `int` en `[0, 100000]`, mm/s (`Math.Round(GetWindSpeed() * 1000)`) | `DSBX_Env.c:155,175`; `env_live.py:37-39`. |
 | `frozen` | `int` (`0` \| `1`, nunca `bool`), `GetWeatherUpdateFrozen()` | `DSBX_Env.c:161-164,177`; `env_live.py:40-41`. |
 
-Tras cada lectura (`"0"`, `"60"`, `"300"`), el runner consulta `GET /api/env` (`app/backend/server.py:734-735`, `env_live.py:118-138`) y guarda el cuerpo exacto en `api_env`: `{ok, env, age_ms, asked, match, diffs, last, in_flight}`.
+Tras cada lectura (`"0"`, `"60"`, `"300"`), el runner consulta `GET /api/env` (`app/backend/server.py:734-735`, `env_live.py:132-152`) y guarda el cuerpo exacto en `api_env`: `{ok, env, age_ms, asked, match, diffs, last, in_flight}`.
 
 ### 2.1 Estructura de `doc_<nombre>.json`
 
@@ -150,8 +150,8 @@ Tras cada lectura (`"0"`, `"60"`, `"300"`), el runner consulta `GET /api/env` (`
 |---|---|---|
 | `doc` | `dict` con `doc_id`, `map == "chernarusplus"` y `ambiente` válido | `schemas/scene.schema.json:59-105`; `app/backend/validate.py:171-235`; `server.py:701-702`. |
 | `apply_op.t_req_ms`, `t_result_ms` | `float`, ms monotónicos del arnés al enviar `POST /api/env/apply` y al recibir su `/result` en el bridge | `[ASSUMPTION]` (`server.py:911-917`; `bridge.py:658-760`). |
-| `apply_op.op_id`, `verb`, `status`, `reason`, `read` | Resultado del cable (`verb == "env.apply"`, `status` en `done\|rejected\|error\|dropped`) | `bridge.py:234-236,669-675`; `DSBX_Wire.c:221-251`; `DSBX_Peer.c:1325-1339`; `env_live.py:140-166`. |
-| `readings["0"\|"60"\|"300"]` | Tres hitos obligatorios: `"0"` acepta `env.apply` (reutilizando `apply_op`) o `env.read` inmediato; `"60"` y `"300"` son `env.read` (`server.py:918-919`, `DSBX_Peer.c:1340-1346`). Cada uno trae `t_req_ms`, `t_result_ms`, `op_id`, `verb`, `status`, `reason`, `read` y `api_env` | `server.py:734-735,918-919`; `env_live.py:118-138,188-189`; `DSBX_Peer.c:1340-1346`. Tiempos `[ASSUMPTION]`. |
+| `apply_op.op_id`, `verb`, `status`, `reason`, `read` | Resultado del cable (`verb == "env.apply"`, `status` en `done\|rejected\|error\|dropped`) | `bridge.py:234-236,669-675`; `DSBX_Wire.c:221-251`; `DSBX_Peer.c:1325-1339`; `env_live.py:154-183`. |
+| `readings["0"\|"60"\|"300"]` | Tres hitos obligatorios: `"0"` acepta `env.apply` (reutilizando `apply_op`) o `env.read` inmediato; `"60"` y `"300"` son `env.read` (`server.py:918-919`, `DSBX_Peer.c:1340-1346`). Cada uno trae `t_req_ms`, `t_result_ms`, `op_id`, `verb`, `status`, `reason`, `read` y `api_env` | `server.py:734-735,918-919`; `env_live.py:132-152,206-207`; `DSBX_Peer.c:1340-1346`. Tiempos `[ASSUMPTION]`. |
 
 ### 2.2 Perfil de los tres documentos (antitautología §7) y ventanas de tiempo
 
@@ -169,13 +169,13 @@ Instantes medidos con `elapsed_s = (reading.t_result_ms - apply_op.t_result_ms) 
 
 **Reglas de `reloj` y `juez`:**
 - `reloj`: en los 3 documentos, `date` es monótono no decreciente, avanza estrictamente (`D_300 > D_60` y `D_300 > D_0`, y `D_60 > D_0` si el avance esperado a 60 s es `>= 2 min`) y encaja con `server_time_acceleration` (y `server_night_time_acceleration` de noche) a `±1 min`.
-- `juez`: en las 9 lecturas de los 3 documentos y en `neg_sin_nieve.api_env`, `api_env.last.op_id` coincide con la lectura, `api_env.env == read.env`, `api_env.asked` coincide con lo calculado desde `doc.ambiente`, y `(api_env.match, api_env.diffs)` coincide con el cálculo independiente de §5.1 (`env_live.py:53-76`, comparación estática contra `e_date` a ±1 min, por lo que a 300 s con reloj avanzando lo correcto es `match=false, diffs=["hora"]`).
+- `juez`: en las 9 lecturas de los 3 documentos y en `neg_sin_nieve.api_env`, `api_env.last.op_id` coincide con la lectura, `api_env.env == read.env`, `api_env.asked` coincide con lo calculado desde `doc.ambiente`, y `(api_env.match, api_env.diffs)` coincide con el cálculo independiente de §5.1 (`env_live.py:53-89,172-174`): la hora se juzga una sola vez con la lectura devuelta por `apply_op` (`±1 min` contra `e_date`), y las lecturas posteriores juzgan nubes, niebla, lluvia, viento y nieve conservando ese veredicto de la hora. En una partida sana se espera `match: true` y `diffs: []` en las tres lecturas (`"0"`, `"60"`, `"300"`); si `apply_op` salió con la hora mal, `"hora"` debe seguir en `diffs` en las tres. Un backend con la regla antigua (`diffs: ["hora"]` a los 300 s por el avance natural del reloj) da `FALLA`.
 
 ---
 
 ## 3. `neg_sin_nieve.json` (criterio `neg_sin_nieve`)
 
-Acredita que aplicar un documento **sin** clave `nieve` tras uno con `nieve == 0,8` deja `snow_m` en `800 ± 10` (`DSBX_Env.c:101-110`, `env_live.py:84-85`, brief §7).
+Acredita que aplicar un documento **sin** clave `nieve` tras uno con `nieve == 0,8` deja `snow_m` en `800 ± 10` (`DSBX_Env.c:101-110`, `env_live.py:97-98`, brief §7).
 
 ```json
 {
@@ -196,7 +196,7 @@ Acredita que aplicar un documento **sin** clave `nieve` tras uno con `nieve == 0
 
 Una o más líneas JSON; cada línea prueba un `env.apply` con `f2 == 1` y argumentos que violan `DSBX_Env.Apply` (`DSBX_Env.c:5-57`: p. ej. `mes` fuera de `1..12`, `e_rain_m > 1000`, `e_wind_mmps > 20000`, `e_snow_m < -1` o `len(e_date) != 5`).
 
-> **Inyección `[ASSUMPTION]`:** como `POST /api/env/apply` rechaza documentos inválidos con `422 invalid` (`env_live.py:199-203`), el runner encola los args inválidos por `bridge.enqueue_order("env.apply", bad_args, role="server")` (`bridge.py:231-263`).
+> **Inyección `[ASSUMPTION]`:** como `POST /api/env/apply` rechaza documentos inválidos con `422 invalid` (`env_live.py:217-221`), el runner encola los args inválidos por `bridge.enqueue_order("env.apply", bad_args, role="server")` (`bridge.py:231-263`).
 
 ```json
 {"before_read": {"t_req_ms": 320000.0, "t_result_ms": 320040.0, "op_id": "rd-9", "verb": "env.read", "status": "done", "reason": null, "read": {"env": {"date": [2026, 6, 15, 14, 1], "over_m": 100, "fog_m": 0, "rain_m": 0, "wind_mmps": 2000, "snow_m": 800, "frozen": 1}}}, "attempt_op": {"t_req_ms": 320100.0, "t_result_ms": 320140.0, "op_id": "rd-10", "verb": "env.apply", "args": {"f2": 1, "e_date": [2026, 13, 15, 14, 0], "e_over_m": 900, "e_fog_m": 900, "e_rain_m": 900, "e_wind_mmps": 15000, "e_snow_m": 0}, "status": "rejected", "reason": "bad_args", "read": {}}, "after_read": {"t_req_ms": 320200.0, "t_result_ms": 320240.0, "op_id": "rd-11", "verb": "env.read", "status": "done", "reason": null, "read": {"env": {"date": [2026, 6, 15, 14, 1], "over_m": 100, "fog_m": 0, "rain_m": 0, "wind_mmps": 2000, "snow_m": 800, "frozen": 1}}}}

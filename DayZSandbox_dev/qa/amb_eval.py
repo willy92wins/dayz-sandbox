@@ -344,14 +344,26 @@ def _check_doc_profile(doc_key: str, parsed: dict[str, Any]) -> str | None:
     return "perfil_desconocido"
 
 
-def independent_judge_env(expected_asked: dict[str, Any], raw_env: dict[str, Any]) -> tuple[bool, list[str]]:
-    """Cálculo independiente del juez §5.1 desde el documento y la lectura cruda."""
-    diffs: list[str] = []
+def independent_hour_ok(expected_asked: dict[str, Any], apply_env: dict[str, Any]) -> bool:
+    """Veredicto independiente de la hora a partir de la lectura devuelta por `env.apply` (§5.1)."""
     asked_dt = _parse_env_date(expected_asked["e_date"])
-    obs_dt = _parse_env_date(raw_env["date"])
+    obs_dt = _parse_env_date(apply_env["date"])
     if asked_dt is None or obs_dt is None:
-        diffs.append("hora")
-    elif abs((obs_dt - asked_dt).total_seconds()) > TOL_CLOCK_S:
+        return False
+    return abs((obs_dt - asked_dt).total_seconds()) <= TOL_CLOCK_S
+
+
+def independent_judge_env(
+    expected_asked: dict[str, Any],
+    raw_env: dict[str, Any],
+    hour_ok: bool | None = None,
+) -> tuple[bool, list[str]]:
+    """Cálculo independiente del juez §5.1 desde el documento, el veredicto de hora del apply y la lectura cruda."""
+    diffs: list[str] = []
+    if hour_ok is None:
+        if not independent_hour_ok(expected_asked, raw_env):
+            diffs.append("hora")
+    elif not hour_ok:
         diffs.append("hora")
 
     checks = (
@@ -712,6 +724,7 @@ def _eval_juez_point(
     expected_asked: dict[str, Any],
     op: dict[str, Any] | None,
     api_env: Any,
+    hour_ok: bool,
 ) -> dict[str, Any]:
     if op is None:
         return _criterion("INCONCLUSO", "lectura_ausente")
@@ -749,7 +762,7 @@ def _eval_juez_point(
             {"api_asked": api_env["asked"], "expected_asked": expected_asked},
         )
 
-    exp_match, exp_diffs = independent_judge_env(expected_asked, raw_env)
+    exp_match, exp_diffs = independent_judge_env(expected_asked, raw_env, hour_ok=hour_ok)
     got_match = api_env["match"]
     has_dups = len(got_diffs) != len(set(got_diffs))
     unknown_fields = [d for d in got_diffs if d not in _DIFF_FIELDS]
@@ -762,10 +775,11 @@ def _eval_juez_point(
                 "exp_match": exp_match,
                 "got_diffs": got_diffs,
                 "exp_diffs": exp_diffs,
+                "apply_hour_ok": hour_ok,
             },
         )
 
-    return _criterion("PASA", None, {"match": got_match, "diffs": got_diffs})
+    return _criterion("PASA", None, {"match": got_match, "diffs": got_diffs, "apply_hour_ok": hour_ok})
 
 
 def _eval_juez(doc_bundles: dict[str, dict[str, Any]], neg_sin_nieve_ctx: dict[str, Any] | None) -> dict[str, Any]:
@@ -775,24 +789,50 @@ def _eval_juez(doc_bundles: dict[str, dict[str, Any]], neg_sin_nieve_ctx: dict[s
         if b.get("error"):
             parts[dk] = _criterion("INCONCLUSO", b["error"])
             continue
+        apply_op, aerr = _check_op_times(b.get("apply_op"), ("env.apply",))
+        if apply_op is None or apply_op["status"] != "done" or not valid_env_read(apply_op.get("read")):
+            reason = aerr if apply_op is None else (
+                apply_op["status"] if apply_op["status"] != "done" else "lectura_invalida"
+            )
+            parts[dk] = _criterion("INCONCLUSO", f"apply_op:{reason}")
+            continue
         readings = b.get("readings")
         if not isinstance(readings, dict):
             parts[dk] = _criterion("INCONCLUSO", "readings_invalido")
             continue
         expected_asked = b["parsed"]["expected_asked"]
+        apply_hour_ok = independent_hour_ok(expected_asked, apply_op["read"]["env"])
         for rk in READING_KEYS:
             rec = readings.get(rk)
             if not isinstance(rec, dict):
                 parts[f"{dk}:{rk}"] = _criterion("INCONCLUSO", "lectura_ausente")
             else:
-                parts[f"{dk}:{rk}"] = _eval_juez_point(expected_asked, rec, rec.get("api_env"))
+                parts[f"{dk}:{rk}"] = _eval_juez_point(
+                    expected_asked,
+                    rec,
+                    rec.get("api_env"),
+                    hour_ok=apply_hour_ok,
+                )
 
     if neg_sin_nieve_ctx is not None:
-        parts["neg_sin_nieve"] = _eval_juez_point(
-            neg_sin_nieve_ctx["expected_asked"],
-            neg_sin_nieve_ctx["after_read"],
-            neg_sin_nieve_ctx["api_env"],
-        )
+        neg_apply = neg_sin_nieve_ctx.get("apply_op")
+        if (
+            not isinstance(neg_apply, dict)
+            or neg_apply.get("status") != "done"
+            or not valid_env_read(neg_apply.get("read"))
+        ):
+            parts["neg_sin_nieve"] = _criterion("INCONCLUSO", "neg_sin_nieve_apply_invalido")
+        else:
+            neg_hour_ok = independent_hour_ok(
+                neg_sin_nieve_ctx["expected_asked"],
+                neg_apply["read"]["env"],
+            )
+            parts["neg_sin_nieve"] = _eval_juez_point(
+                neg_sin_nieve_ctx["expected_asked"],
+                neg_sin_nieve_ctx["after_read"],
+                neg_sin_nieve_ctx["api_env"],
+                hour_ok=neg_hour_ok,
+            )
     else:
         parts["neg_sin_nieve"] = _criterion("INCONCLUSO", "neg_sin_nieve_no_disponible")
 
@@ -843,6 +883,7 @@ def _eval_neg_sin_nieve(run_dir: Path, manifest: dict[str, Any]) -> tuple[dict[s
 
     juez_ctx = {
         "expected_asked": parsed["expected_asked"],
+        "apply_op": apply_op,
         "after_read": after,
         "api_env": data.get("api_env"),
         "apply_t_req_ms": float(apply_op["t_req_ms"]),

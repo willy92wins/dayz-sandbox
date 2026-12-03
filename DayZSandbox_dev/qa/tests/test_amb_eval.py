@@ -125,7 +125,7 @@ def _build_valid_run(run_dir: Path) -> None:
             "readings": {
                 "0": {"t_req_ms": 10000.0, "t_result_ms": 10100.0, "op_id": "rd-1", "verb": "env.apply", "status": "done", "reason": None, "read": {"env": dia_e0}, "api_env": _make_api_env(dia_e0, dia_asked, "rd-1", "env.apply", True, [])},
                 "60": {"t_req_ms": 70000.0, "t_result_ms": 70100.0, "op_id": "rd-2", "verb": "env.read", "status": "done", "reason": None, "read": {"env": dia_e60}, "api_env": _make_api_env(dia_e60, dia_asked, "rd-2", "env.read", True, [])},
-                "300": {"t_req_ms": 310000.0, "t_result_ms": 310100.0, "op_id": "rd-3", "verb": "env.read", "status": "done", "reason": None, "read": {"env": dia_e300}, "api_env": _make_api_env(dia_e300, dia_asked, "rd-3", "env.read", False, ["hora"])},
+                "300": {"t_req_ms": 310000.0, "t_result_ms": 310100.0, "op_id": "rd-3", "verb": "env.read", "status": "done", "reason": None, "read": {"env": dia_e300}, "api_env": _make_api_env(dia_e300, dia_asked, "rd-3", "env.read", True, [])},
             },
         },
     )
@@ -157,7 +157,7 @@ def _build_valid_run(run_dir: Path) -> None:
             "readings": {
                 "0": {"t_req_ms": 320000.0, "t_result_ms": 320100.0, "op_id": "rd-4", "verb": "env.apply", "status": "done", "reason": None, "read": {"env": nieve_e0}, "api_env": _make_api_env(nieve_e0, nieve_asked, "rd-4", "env.apply", True, [])},
                 "60": {"t_req_ms": 380000.0, "t_result_ms": 380100.0, "op_id": "rd-5", "verb": "env.read", "status": "done", "reason": None, "read": {"env": nieve_e60}, "api_env": _make_api_env(nieve_e60, nieve_asked, "rd-5", "env.read", True, [])},
-                "300": {"t_req_ms": 620000.0, "t_result_ms": 620100.0, "op_id": "rd-6", "verb": "env.read", "status": "done", "reason": None, "read": {"env": nieve_e300}, "api_env": _make_api_env(nieve_e300, nieve_asked, "rd-6", "env.read", False, ["hora"])},
+                "300": {"t_req_ms": 620000.0, "t_result_ms": 620100.0, "op_id": "rd-6", "verb": "env.read", "status": "done", "reason": None, "read": {"env": nieve_e300}, "api_env": _make_api_env(nieve_e300, nieve_asked, "rd-6", "env.read", True, [])},
             },
         },
     )
@@ -217,7 +217,7 @@ def _build_valid_run(run_dir: Path) -> None:
             "readings": {
                 "0": {"t_req_ms": 640000.0, "t_result_ms": 640100.0, "op_id": "rd-10", "verb": "env.apply", "status": "done", "reason": None, "read": {"env": noche_e0}, "api_env": _make_api_env(noche_e0, noche_asked, "rd-10", "env.apply", True, [])},
                 "60": {"t_req_ms": 700000.0, "t_result_ms": 700100.0, "op_id": "rd-11", "verb": "env.read", "status": "done", "reason": None, "read": {"env": noche_e60}, "api_env": _make_api_env(noche_e60, noche_asked, "rd-11", "env.read", True, [])},
-                "300": {"t_req_ms": 940000.0, "t_result_ms": 940100.0, "op_id": "rd-12", "verb": "env.read", "status": "done", "reason": None, "read": {"env": noche_e300}, "api_env": _make_api_env(noche_e300, noche_asked, "rd-12", "env.read", False, ["hora"])},
+                "300": {"t_req_ms": 940000.0, "t_result_ms": 940100.0, "op_id": "rd-12", "verb": "env.read", "status": "done", "reason": None, "read": {"env": noche_e300}, "api_env": _make_api_env(noche_e300, noche_asked, "rd-12", "env.read", True, [])},
             },
         },
     )
@@ -304,13 +304,13 @@ class TestBaselineAndManifest(TestAmbEvalBase):
         root = self._make_run()
         self._mutate_json(root / "manifest.json", lambda m: m.update({"server_time_acceleration": 4.0}))
 
-        # A 4x: +4 min a los 60 s y +20 min a los 300 s; a 60 s ya supera ±1 min estático del juez (§5.1)
+        # A 4x: +4 min a los 60 s y +20 min a los 300 s; el juez conserva el veredicto de hora del apply (match=True, diffs=[])
         def _upd_doc(d: dict[str, Any], dt60: list[int], dt300: list[int]) -> None:
             for rk, dt in (("60", dt60), ("300", dt300)):
                 d["readings"][rk]["read"]["env"]["date"] = dt
                 d["readings"][rk]["api_env"]["env"]["date"] = dt
-                d["readings"][rk]["api_env"]["match"] = False
-                d["readings"][rk]["api_env"]["diffs"] = ["hora"]
+                d["readings"][rk]["api_env"]["match"] = True
+                d["readings"][rk]["api_env"]["diffs"] = []
 
         self._mutate_json(root / "doc_dia.json", lambda d: _upd_doc(d, [2026, 6, 15, 12, 4], [2026, 6, 15, 12, 20]))
         self._mutate_json(root / "doc_nieve.json", lambda d: _upd_doc(d, [2026, 12, 21, 7, 34], [2026, 12, 21, 7, 50]))
@@ -353,7 +353,7 @@ class TestDocCriteria(TestAmbEvalBase):
             r300["read"]["env"]["rain_m"] = 0
             r300["api_env"]["env"]["rain_m"] = 0
             r300["api_env"]["match"] = False
-            r300["api_env"]["diffs"] = ["hora", "lluvia"]
+            r300["api_env"]["diffs"] = ["lluvia"]
 
         self._mutate_json(root / "doc_noche.json", _break)
         res = amb_eval.evaluate(root)
@@ -425,7 +425,8 @@ class TestDocCriteria(TestAmbEvalBase):
             d["readings"].pop("60")
             d["readings"]["300"]["read"]["env"]["rain_m"] = 0
             d["readings"]["300"]["api_env"]["env"]["rain_m"] = 0
-            d["readings"]["300"]["api_env"]["diffs"] = ["hora", "lluvia"]
+            d["readings"]["300"]["api_env"]["match"] = False
+            d["readings"]["300"]["api_env"]["diffs"] = ["lluvia"]
 
         self._mutate_json(root / "doc_noche.json", _break)
         res = amb_eval.evaluate(root)
@@ -508,8 +509,6 @@ class TestReloj(TestAmbEvalBase):
         def _too_fast(d: dict[str, Any]) -> None:
             d["readings"]["60"]["read"]["env"]["date"] = [2026, 6, 15, 12, 4]
             d["readings"]["60"]["api_env"]["env"]["date"] = [2026, 6, 15, 12, 4]
-            d["readings"]["60"]["api_env"]["match"] = False
-            d["readings"]["60"]["api_env"]["diffs"] = ["hora"]
             d["readings"]["300"]["read"]["env"]["date"] = [2026, 6, 15, 12, 20]
             d["readings"]["300"]["api_env"]["env"]["date"] = [2026, 6, 15, 12, 20]
 
@@ -538,20 +537,113 @@ class TestJuez(TestAmbEvalBase):
         self.assertIn("juez_no_coincide", res["criteria"]["juez"]["reason"])
         self.assertEqual(res["criteria"]["doc_noche"]["verdict"], "FALLA")
 
-    def test_juez_only_failure_when_match_true_at_300s_clock_drift(self) -> None:
+    def test_juez_old_rule_hora_diff_at_300s_fails(self) -> None:
         root = self._make_run()
 
-        def _lie_300(d: dict[str, Any]) -> None:
-            d["readings"]["300"]["api_env"]["match"] = True
-            d["readings"]["300"]["api_env"]["diffs"] = []
+        def _old_backend_300(d: dict[str, Any]) -> None:
+            # Regla vieja: el reloj avanzó +5 min a los 300 s y el backend marca diffs=["hora"]
+            d["readings"]["300"]["api_env"]["match"] = False
+            d["readings"]["300"]["api_env"]["diffs"] = ["hora"]
 
-        self._mutate_json(root / "doc_dia.json", _lie_300)
+        self._mutate_json(root / "doc_dia.json", _old_backend_300)
         res = amb_eval.evaluate(root)
         self.assertEqual(res["verdict"], "FALLA")
+        self.assertEqual(res["exit_code"], 1)
         self.assertEqual(res["criteria"]["juez"]["verdict"], "FALLA")
+        self.assertIn("juez_no_coincide", res["criteria"]["juez"]["reason"])
+        m300 = res["criteria"]["juez"]["metrics"]["doc_dia:300"]["metrics"]
+        self.assertIs(m300["exp_match"], True)
+        self.assertEqual(m300["exp_diffs"], [])
         for cid in amb_eval.CRITERIA_ORDER:
             if cid != "juez":
                 self.assertEqual(res["criteria"][cid]["verdict"], "PASA", cid)
+
+    def test_juez_bad_hour_on_apply_persists_hora_across_all_three_readings(self) -> None:
+        root = self._make_run()
+
+        def _bad_apply_hour_honest_judge(d: dict[str, Any]) -> None:
+            # El apply pidió 12:00 pero devolvió 12:05 (fuera de ±1 min); reloj avanza 12:05 -> 12:06 -> 12:10
+            dates = {"0": [2026, 6, 15, 12, 5], "60": [2026, 6, 15, 12, 6], "300": [2026, 6, 15, 12, 10]}
+            d["apply_op"]["read"]["env"]["date"] = dates["0"]
+            for rk, dt in dates.items():
+                d["readings"][rk]["read"]["env"]["date"] = dt
+                d["readings"][rk]["api_env"]["env"]["date"] = dt
+                d["readings"][rk]["api_env"]["match"] = False
+                d["readings"][rk]["api_env"]["diffs"] = ["hora"]
+
+        self._mutate_json(root / "doc_dia.json", _bad_apply_hour_honest_judge)
+        res = amb_eval.evaluate(root)
+        # El juez dijo la verdad conservando "hora" en las tres lecturas -> juez PASA; doc_dia y reloj FALLA
+        self.assertEqual(res["criteria"]["juez"]["verdict"], "PASA", res["criteria"]["juez"])
+        self.assertEqual(res["criteria"]["doc_dia"]["verdict"], "FALLA")
+        self.assertEqual(res["criteria"]["reloj"]["verdict"], "FALLA")
+        self.assertEqual(res["verdict"], "FALLA")
+
+        # Si el backend borra "hora" en una lectura posterior (incluso si la fecha leída cuadrara), juez FALLA
+        def _drop_hora_at_300(d: dict[str, Any]) -> None:
+            d["readings"]["300"]["read"]["env"]["date"] = [2026, 6, 15, 12, 0]
+            d["readings"]["300"]["api_env"]["env"]["date"] = [2026, 6, 15, 12, 0]
+            d["readings"]["300"]["api_env"]["match"] = True
+            d["readings"]["300"]["api_env"]["diffs"] = []
+
+        self._mutate_json(root / "doc_dia.json", _drop_hora_at_300)
+        res2 = amb_eval.evaluate(root)
+        self.assertEqual(res2["criteria"]["juez"]["verdict"], "FALLA")
+        self.assertIn("juez_no_coincide", res2["criteria"]["juez"]["reason"])
+        m300 = res2["criteria"]["juez"]["metrics"]["doc_dia:300"]["metrics"]
+        self.assertIs(m300["exp_match"], False)
+        self.assertEqual(m300["exp_diffs"], ["hora"])
+
+    def test_juez_bad_hour_on_apply_combines_with_weather_diff_later(self) -> None:
+        root = self._make_run()
+
+        def _bad_hour_and_later_clouds(d: dict[str, Any]) -> None:
+            dates = {"0": [2026, 6, 15, 12, 5], "60": [2026, 6, 15, 12, 6], "300": [2026, 6, 15, 12, 10]}
+            d["apply_op"]["read"]["env"]["date"] = dates["0"]
+            for rk, dt in dates.items():
+                d["readings"][rk]["read"]["env"]["date"] = dt
+                d["readings"][rk]["api_env"]["env"]["date"] = dt
+                d["readings"][rk]["api_env"]["match"] = False
+                d["readings"][rk]["api_env"]["diffs"] = ["hora"]
+            d["readings"]["300"]["read"]["env"]["over_m"] = 500
+            d["readings"]["300"]["api_env"]["env"]["over_m"] = 500
+            d["readings"]["300"]["api_env"]["diffs"] = ["hora", "nubes"]
+
+        self._mutate_json(root / "doc_dia.json", _bad_hour_and_later_clouds)
+        res = amb_eval.evaluate(root)
+        self.assertEqual(res["criteria"]["juez"]["verdict"], "PASA", res["criteria"]["juez"])
+
+        # Si el backend solo reporta ["nubes"] y olvida "hora" del apply -> juez FALLA
+        self._mutate_json(
+            root / "doc_dia.json",
+            lambda d: d["readings"]["300"]["api_env"].update({"diffs": ["nubes"]}),
+        )
+        res2 = amb_eval.evaluate(root)
+        self.assertEqual(res2["criteria"]["juez"]["verdict"], "FALLA")
+        self.assertIn("juez_no_coincide", res2["criteria"]["juez"]["reason"])
+
+    def test_juez_neg_sin_nieve_preserves_apply_hour_verdict(self) -> None:
+        root = self._make_run()
+
+        def _bad_neg_apply_hour(d: dict[str, Any]) -> None:
+            d["apply_op"]["read"]["env"]["date"] = [2026, 6, 15, 14, 5]
+            d["after_read"]["read"]["env"]["date"] = [2026, 6, 15, 14, 0]
+            d["api_env"]["env"]["date"] = [2026, 6, 15, 14, 0]
+            d["api_env"]["match"] = False
+            d["api_env"]["diffs"] = ["hora"]
+
+        self._mutate_json(root / "neg_sin_nieve.json", _bad_neg_apply_hour)
+        res = amb_eval.evaluate(root)
+        self.assertEqual(res["criteria"]["juez"]["verdict"], "PASA", res["criteria"]["juez"])
+        self.assertEqual(res["criteria"]["neg_sin_nieve"]["verdict"], "FALLA")
+
+        self._mutate_json(
+            root / "neg_sin_nieve.json",
+            lambda d: d["api_env"].update({"match": True, "diffs": []}),
+        )
+        res2 = amb_eval.evaluate(root)
+        self.assertEqual(res2["criteria"]["juez"]["verdict"], "FALLA")
+        self.assertIn("neg_sin_nieve:juez_no_coincide", res2["criteria"]["juez"]["reason"])
 
     def test_juez_missing_api_env_inconcluso(self) -> None:
         root = self._make_run()
