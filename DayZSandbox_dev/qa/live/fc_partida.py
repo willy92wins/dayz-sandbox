@@ -782,6 +782,10 @@ class RealPeer(Peer):
         self.client_pid = 0
         self._stale_logs = {q.name for q in Path(client_profile).glob(
             "script_*.log")} if client_profile else set()
+        if client_profile:
+            # Una orden de la partida anterior se ejecutaria al entrar y dejaria por vistas las nuevas, que empiezan en 1
+            # (partida del 2026-12-03 19:17).
+            (Path(client_profile) / "dsbx_qa_fc.txt").unlink(missing_ok=True)
 
     def now_ms(self) -> float:
         return (time.monotonic() - self._t0) * 1000.0

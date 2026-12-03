@@ -222,8 +222,10 @@ class BackendRealTests(unittest.TestCase):
             root = Path(tmp)
             for name in ("s", "c", "w"):
                 (root / name).mkdir()
+            (root / "c" / "dsbx_qa_fc.txt").write_text("15 release UADsbxFcBack 1", encoding="ascii")
             peer = fc.RealPeer(work_dir=root / "w", server_profile=str(root / "s"),
                                client_profile=str(root / "c"), doc=fc.load_fc_doc())
+            self.assertFalse((root / "c" / "dsbx_qa_fc.txt").exists(), "orden vieja sin borrar")
             peer.start()
             try:
                 args = peer.set_mark_camera([1, 6150000, 152300, 7600000, 28000, -15000, 50000, 148100])
