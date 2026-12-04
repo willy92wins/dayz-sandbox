@@ -3828,7 +3828,10 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 			}
 			return;
 		}
-		if (req.m_OnFinish == 0 && StickyAdditiveKey(req.m_EmoteKey))
+		// El cierre anticipado es de S3. S-perf (m_CancelRetryMs > 0) sostiene el gesto hasta finish_timeout: cortado a los
+		// 1,8 s acababa a los ~3 s como cb_normal, sin marca de cancelacion (partida fa9e8b5 del 2026-12-02, PRF-02).
+		bool cutEarly = req.m_OnFinish == 0 && req.m_CancelRetryMs <= 0.0;
+		if (cutEarly && StickyAdditiveKey(req.m_EmoteKey))
 		{
 			float age = now - req.m_StartTick;
 			if (age >= DSBX_QA_ACT_STICKY_FINISH_MS && age <= DSBX_QA_ACT_STICKY_UNTIL_MS)
@@ -3842,7 +3845,7 @@ class DSBX_QA_X_Actor : DSBX_QA_Ext
 				}
 			}
 		}
-		if (req.m_OnFinish == 0 && !StickyAdditiveKey(req.m_EmoteKey))
+		if (cutEarly && !StickyAdditiveKey(req.m_EmoteKey))
 		{
 			float fage = now - req.m_StartTick;
 			if (fage >= DSBX_QA_ACT_FINITE_FINISH_MS && fage <= DSBX_QA_ACT_STICKY_UNTIL_MS)

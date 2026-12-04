@@ -111,7 +111,11 @@ STOP_RADIUS_M = 1.3
 SETTLE_DELAY_MS = 3000.0  # t_s = t_in + 3000 ms de dtsum (brief, enmienda del 24-nov, punto 2)
 
 EMOTE_START_DELAY_MS = 300.0
+EMOTE_START_DELAY_SPERF_MS = 130.0  # S-perf (cancel_retry_ms > 0): mediana medida en la partida real f3924d8
 EMOTE_PLAY_MS = 900.0
+# S-perf (cancel_retry_ms > 0, como la sonda con m_CancelRetryMs > 0: sin cierre anticipado
+# sticky) el clap del motor acaba SOLO a los 3,0 s de arrancar (partida real f3924d8, cb_normal).
+EMOTE_NATURAL_FINISH_MS = 3000.0
 EMOTE_DRAIN_MS = 200.0
 EMOTE_DRAIN_INTERRUPT_MS = 40.0
 EMOTE_CLEANUP_MS = 50.0
@@ -557,6 +561,7 @@ class Req:
         self.step = float(args.get("sample_step_ms", 250.0))
         self.start_timeout = float(args.get("start_timeout_ms", 5000.0))
         self.finish_timeout = float(args.get("finish_timeout_ms", 15000.0))
+        self.cancel_retry = float(args.get("cancel_retry_ms", 0.0) or 0.0)
         self.post_watch = float(args.get("post_watch_ms", 3000.0))
         self.row_seq = 0
         self.periodic_seq = 0
@@ -588,7 +593,8 @@ class Req:
         self.settle_tick = 0.0  # r4: inicio de la quietud cuando no hay limpieza (mutante accept_stale_cb)
         self.cause = ""
         self.state = "pedido"
-        self.start_due = None if (self.blocked or case == "require_combat") else now + EMOTE_START_DELAY_MS
+        start_delay = EMOTE_START_DELAY_SPERF_MS if self.cancel_retry > 0.0 else EMOTE_START_DELAY_MS
+        self.start_due = None if (self.blocked or case == "require_combat") else now + start_delay
         if case == "interrupt_between_samples":
             self.start_due = None
         self.finish_due = None
@@ -870,7 +876,12 @@ class Req:
                 # tambien puede acabar antes del job_stop del runner.
                 if self.case in ("normal", "cancel_after_start"):
                     if self.key in STICKY_KEYS:
-                        self.sticky_due = now + STICKY_FINISH_MS
+                        # Con cancel_retry (S-perf) la sonda no corta el sticky a 1,8 s:
+                        # el clap acaba solo a los 3,0 s del arranque, como el motor.
+                        self.sticky_due = now + (
+                            EMOTE_NATURAL_FINISH_MS
+                            if self.key == "clap" and self.cancel_retry > 0.0
+                            else STICKY_FINISH_MS)
                     elif ext.finite_never_finishes and self.key in FINITE_KEYS:
                         self.finite_due = now + FINITE_FINISH_MS
                     else:
@@ -1624,6 +1635,10 @@ class ActorFakeExt(FakeExt):
             return ("done", "", self.jobs.fill_start_read(jid, resource))
         if case == "require_combat" and (self.combat is None or self.combat["actor_id"] != aid):
             return ("rejected", "bad_args", wire.empty_payload())
+        # Como DoEmoteRun en la sonda: si StartJob rechaza (busy), el gesto anterior no se toca.
+        err = self.jobs.start_job(self, jid, resource, list(E_NCOLS), list(E_SCOLS), 4, 4096, 900000.0, "stop")
+        if err:
+            return ("rejected", err, wire.empty_payload())
         prev_req = self.actor_reqs.get(aid)
         leftover_cb = (
             (prev_req is not None and prev_req.playing and prev_req.on_finish == 0)
@@ -1639,9 +1654,6 @@ class ActorFakeExt(FakeExt):
             prev_req.finish_normal(now)
         if case != "require_combat" and self.combat and self.combat.get("actor_id") == aid:
             self.combat = None
-        err = self.jobs.start_job(self, jid, resource, list(E_NCOLS), list(E_SCOLS), 4, 4096, 900000.0, "stop")
-        if err:
-            return ("rejected", err, wire.empty_payload())
         if case in HOLD_CASES:
             # C arreglo r13: ClearHands no vacía el mismo tick; espera ticks (tope HOLD_CLEAR_MS).
             # C viejo (fd1ba79): ClearHands + GetItemInHands + CreateInHands en el mismo frame -> spawn_failed.

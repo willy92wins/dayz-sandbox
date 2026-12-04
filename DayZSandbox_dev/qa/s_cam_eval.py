@@ -44,8 +44,6 @@ fase), ``t_ms``/``h_ms`` (ms, reloj de pared del arnés, de
   ``capture_tick_ms`` para localizar la fila del recorrido).
 - ``ev="stop"``: ``job_id``, ``stop_send_h_ms``, ``stop_ack_h_ms``,
   ``stop_recv_ms``, ``stop_done_ms``, ``u_ms`` (``job_stop`` y respuesta).
-- ``ev="pulse"``: ``burst`` (``"A"|"B"``), ``seq_n``, ``dx_px``,
-  ``issued_h_ms``, ``kind`` (``"mouse_move"``).
 - ``ev="phase"``: ``path`` (``"dof_var_6s"|"dof_fixed_6s"``),
   ``phase_k`` (1..4), ``pre_step``/``post_step``, ``pre_dtsum_ms``,
   ``post_dtsum_ms``.
@@ -93,8 +91,8 @@ camara preparada. ``SCAM-S1``: ``wire``, ``pre_0``/``neg_0``/``post_0``,
 ``SCAM-S5``: ``hud_preset``, los arranques ``scam_sample_start`` y
 ``scam_path_start`` (cada uno ancla su trabajo con ``job == op_id``),
 ``stop_op`` (op ``job_stop`` cuyo RESULT nombra ese trabajo y observa
-``state == "stopped"``), ``stop``, pulsos ``a*``/``b*``,
-``post_stop_state``.
+``state == "stopped"``), ``stop`` (resumen opcional coherente con el
+bridge) y ``post_stop_state``.
 
 ``samples/scenario.jsonl``: ``read_nk`` de ``ev="state"`` (45 columnas)
 -----------------------------------------------------------------------
@@ -148,12 +146,15 @@ de las mismas API que ``scam_state_read``;
 
 ``samples/control_recovery.jsonl``
 ----------------------------------
-Páginas de ``job_read`` del trabajo ``"cam_sample"``; lista de 18 floats:
-``seq_n``, ``frame``, ``tick_ms`` (ms), ``dtsum_ms`` (ms),
-``eng_x_m,eng_y_m,eng_z_m`` (m), ``eng_dx,eng_dy,eng_dz`` (unitario),
-``fov_rad`` (rad), ``pl_cam_x_m,pl_cam_y_m,pl_cam_z_m`` (m),
-``pl_cam_dx,pl_cam_dy,pl_cam_dz`` (unitario,
-``DayZPlayer.GetCurrentCameraTransform``), ``mcam_active_b`` (bool).
+Páginas de ``job_read`` del trabajo ``"cam_sample"``; lista de 19 floats
+(enmienda 2026-12-03, tercera: las 18 columnas previas más
+``control_disabled_b``): ``seq_n``, ``frame``, ``tick_ms`` (ms),
+``dtsum_ms`` (ms), ``eng_x_m,eng_y_m,eng_z_m`` (m),
+``eng_dx,eng_dy,eng_dz`` (unitario), ``fov_rad`` (rad),
+``pl_cam_x_m,pl_cam_y_m,pl_cam_z_m`` (m), ``pl_cam_dx,pl_cam_dy,pl_cam_dz``
+(unitario, ``DayZPlayer.GetCurrentCameraTransform``), ``mcam_active_b``
+(bool 0/1) y ``control_disabled_b`` (bool 0/1,
+``MissionGameplay.IsControlDisabled()``).
 
 ``samples/*.bmp``
 -----------------
@@ -221,6 +222,9 @@ SAMPLE_COLS_18 = (
     "fov_rad", "pl_cam_x_m", "pl_cam_y_m", "pl_cam_z_m",
     "pl_cam_dx", "pl_cam_dy", "pl_cam_dz", "mcam_active_b",
 )
+# Enmienda 2026-12-03 (tercera): estado real de control del jugador
+# (MissionGameplay.IsControlDisabled(), missiongameplay.c:1119-1132).
+SAMPLE_COLS_19 = SAMPLE_COLS_18 + ("control_disabled_b",)
 POSE_SCALARS = ("x_m", "y_m", "z_m", "yaw_deg", "pitch_deg", "roll_deg", "fov_rad")
 POSE_CELLS = tuple(f"m{r}{c}" for r in range(3) for c in range(3))
 PATH_DUMPS = (
@@ -279,6 +283,39 @@ def _path_rows_load(rows: list):
     return out, False
 
 
+def _sample_rows_load(rows: list):
+    """Filas de ``control_recovery.jsonl``: las 19 columnas de la enmienda.
+
+    Devuelve ``(filas, err)``. Si falta ``control_disabled_b`` (p. ej. un
+    volcado viejo de 18 columnas o un dict sin esa clave), devuelve
+    ``([], "missing_control_disabled_col")`` para que CAM-10 de ``missing``
+    y nunca ``pass``.
+    """
+    if not rows:
+        return [], "no_control_recovery"
+    out = []
+    cols_19 = set(SAMPLE_COLS_19)
+    for row in rows:
+        if isinstance(row, dict):
+            keys = set(row)
+            if keys == cols_19:
+                out.append(dict(row))
+            elif "control_disabled_b" not in keys:
+                return [], "missing_control_disabled_col"
+            else:
+                return [], "bad_control_columns"
+        elif isinstance(row, list):
+            if len(row) == len(SAMPLE_COLS_19):
+                out.append({name: row[i] for i, name in enumerate(SAMPLE_COLS_19)})
+            elif len(row) == len(SAMPLE_COLS_18):
+                return [], "missing_control_disabled_col"
+            else:
+                return [], "bad_control_columns"
+        else:
+            return [], "bad_control_columns"
+    return out, None
+
+
 def _load_samples(part_dir) -> dict:
     pdir = Path(part_dir)
     sdir = pdir / "samples"
@@ -286,6 +323,7 @@ def _load_samples(part_dir) -> dict:
     samples = {
         "captures": {},
         "control_recovery": [],
+        "control_recovery_err": "no_control_recovery",
         "fixtures_paths": {},
         "fixtures_rois": {},
         "manifest": {},
@@ -305,9 +343,11 @@ def _load_samples(part_dir) -> dict:
         )
         samples["paths"][name] = rows
         samples["path_bad_columns"][name] = bad
-    samples["control_recovery"] = _rows_as_dicts(
-        f03_common.read_jsonl(sdir / "control_recovery.jsonl"), SAMPLE_COLS_18
+    rec_rows, rec_err = _sample_rows_load(
+        f03_common.read_jsonl(sdir / "control_recovery.jsonl")
     )
+    samples["control_recovery"] = rec_rows
+    samples["control_recovery_err"] = rec_err
     if sdir.is_dir():
         samples["captures"] = {p.name: p for p in sorted(sdir.glob("*.bmp"))}
     fp = fdir / "s_cam_paths.json"
@@ -609,7 +649,12 @@ def _closest_row(rows: list, t_target: float, t_end: float) -> tuple[dict | None
 
 
 def _path_status(
-    rows: list, keys: list[dict], pos_mode: str, t_end: float, y_datum: float
+    rows: list,
+    keys: list[dict],
+    pos_mode: str,
+    t_end: float,
+    y_datum: float,
+    hold_dtsums: tuple[float, float] | None = None,
 ) -> tuple[str, str]:
     count = len(rows)
     if count == 0:
@@ -627,6 +672,7 @@ def _path_status(
             return "missing", f"gap_ms={dtsums[i] - dtsums[i - 1]:.1f}"
     if dtsums[-1] < t_end * 1000.0 - 100.0:
         return "missing", f"coverage_end_ms={dtsums[-1]:.1f}"
+    used_hold_jump = False
     for i, row in enumerate(rows):
         try:
             seq = float(row["seq_n"])
@@ -639,8 +685,20 @@ def _path_status(
         else:
             if dtsums[i] <= dtsums[i - 1]:
                 return "fail", "dtsum_not_increasing"
-            if abs(frame - float(rows[i - 1]["frame"]) - 1.0) > 1e-6:
-                return "fail", "frame_not_contiguous"
+            frame_delta = frame - float(rows[i - 1]["frame"])
+            if abs(frame_delta - 1.0) > 1e-6:
+                prev_dtsum = dtsums[i - 1]
+                hold_ok = (
+                    not used_hold_jump
+                    and hold_dtsums is not None
+                    and frame_delta > 1.0 + 1e-6
+                    and abs(hold_dtsums[0] - hold_dtsums[1]) <= 1.0
+                    and abs(prev_dtsum - hold_dtsums[0]) <= 1.0
+                    and abs(prev_dtsum - hold_dtsums[1]) <= 1.0
+                )
+                if not hold_ok:
+                    return "fail", "frame_not_contiguous"
+                used_hold_jump = True
         if abs(seq - i) > 1e-6:
             return "fail", "seq_n_not_contiguous"
     # La vista se ve en el frame siguiente (enmienda, hecho 2): la
@@ -878,7 +936,9 @@ def _initial_aux(samples: dict, phase: str, boundary_ev: str, boundary_step: str
         if row.get("phase") != phase:
             continue
         if boundary_ev == "stop":
-            if row.get("ev") == "stop":
+            if row.get("ev") == "stop" or (
+                row.get("ev") == "op" and row.get("step") == boundary_step
+            ):
                 boundary_idx = i
                 break
         elif row.get("ev") == "op" and row.get("step") == boundary_step:
@@ -1625,8 +1685,9 @@ def _check_cam_03(samples: dict) -> dict:
         y_datum = _y_datum(samples, keys)
         if y_datum is None:
             return _chk("CAM-03", "missing", "no_anchor_y")
+        hold_dtsums = _s3_hold_dtsums(samples) if dump == "path_linear_hud" else None
         status, detail = _path_status(
-            rows, keys, pos_mode, keys[-1]["t_s"], y_datum
+            rows, keys, pos_mode, keys[-1]["t_s"], y_datum, hold_dtsums=hold_dtsums
         )
         if status != "pass":
             return _chk("CAM-03", status, f"{dump}_{detail}")
@@ -2019,11 +2080,31 @@ def _check_cam_06(samples: dict) -> dict:
     return _chk("CAM-06", "pass", "ok")
 
 
+# Umbral mínimo de nitidez del sujeto enfocado (var_lap(roi_subject_2m) con DOF
+# dividido por la misma escena sin DOF) en CAM-07 (near2m) y CAM-08 (t1).
+# Dato medido (partida real a0bb7e5, 2026-12-03, DayZDiag 1.30.164.423; dos
+# bidones llenan roi_subject_2m con la cara a 2,0 m, 17 combinaciones de
+# OverrideDOF):
+# - sujeto enfocado: 0,39 a 0,61 (mejor 0,612; con distancia 2 m y
+#   focusLength 300 de la sonda: 0,569);
+# - mal enfocado a 1,8 m: 0,025; enfocado a 50 m: < 0,02;
+# - misma toma sin desenfoque repetida: 0,999.
+# El pase de desenfoque del motor quita siempre ~40 % de var_lap también a lo
+# enfocado, así que el 0,85 [verify] del brief no lo alcanza ningún ajuste.
+DOF_SUBJECT_SHARP_MIN_RATIO = 0.50
+
+# Contraste mínimo de foco en el sujeto entre foco a 2 m (dof_ctrl_near2m.bmp)
+# y foco a 50 m (dof_ctrl_far50m.bmp) en CAM-07: evita que un desenfoque
+# general pase al bajar DOF_SUBJECT_SHARP_MIN_RATIO de 0,85 a 0,50.
+DOF_SUBJECT_NEAR_OVER_FAR_MIN = 5.0
+
+
 # CAM-07: efecto óptico de DOF estático a 2 m y clasificación de DOF apagado o
 # no soportado para Q5. Sin configuración acreditada o con CAM-06 missing da
 # missing. Con configuración y escena aptas, mad(bg, near2m, noblur) < 0.5 da
 # fail con detail dof_not_supported_or_identical_frames. PASS exige fondo
-# <= 0.70, sujeto >= 0.85, far50m con mad >= 0.5 y fondo > 0.70, y reset a 0.
+# <= 0.70, sujeto >= 0.50, sujeto a 2 m >= 5x respecto a far50m, far50m con
+# mad >= 0.5, y reset a 0.
 def _check_cam_07(samples: dict) -> dict:
     rois = samples.get("fixtures_rois") or {}
     roi_bg = rois.get("roi_bg_50m")
@@ -2061,12 +2142,17 @@ def _check_cam_07(samples: dict) -> dict:
             if var_lap(gray_near, roi_bg) / vn > 0.70:
                 return _chk("CAM-07", "fail", "bg_not_blurred_near2m")
         if vs is not None:
-            if var_lap(gray_near, roi_subj) / vs < 0.85:
+            if var_lap(gray_near, roi_subj) / vs < DOF_SUBJECT_SHARP_MIN_RATIO:
                 return _chk("CAM-07", "fail", "subject_not_sharp_near2m")
 
     if gray_near is not None and gray_far is not None:
         if mad(gray_near, gray_far, roi_bg) < 0.5:
             return _chk("CAM-07", "fail", "far50m_no_optical_change")
+        if (
+            var_lap(gray_near, roi_subj)
+            < DOF_SUBJECT_NEAR_OVER_FAR_MIN * var_lap(gray_far, roi_subj)
+        ):
+            return _chk("CAM-07", "fail", "subject_not_selective_near2m_vs_far50m")
     # N5/D2: el ratio del fondo a 50 m es solo una metrica informativa.
 
     reset = _static_reset_fields(samples, "SCAM-S4")
@@ -2085,7 +2171,7 @@ def _check_cam_07(samples: dict) -> dict:
 # o con CAM-06 missing da missing; fases fuera de ventana o desemparejadas dan
 # missing capture_phase_unaccredited. PASS exige foco enviado < 0.25 m y blur
 # 1.0 +-0.02, set_focus_calls_n creciente de uno en uno, fondo <= 0.70 en t1 y
-# t4, sujeto >= 0.85 en t1, fondo > 0.70 y mad >= 0.5 en t3, y reset al salir.
+# t4, sujeto >= 0.50 en t1, fondo > 0.70 y mad >= 0.5 en t3, y reset al salir.
 def _phase_event_map(samples: dict, path: str) -> dict:
     out = {}
     for row in samples.get("scenario") or []:
@@ -2223,36 +2309,88 @@ def _check_cam_08(samples: dict) -> dict:
     # propia corrida (enmienda, hecho 5): hacen falta las filas que
     # cubren hasta la ultima fase (5,6 s) a ese periodo, sin huecos
     # mayores que 100 ms ni que 2,5 periodos, la cota que sea mayor.
-    def _coverage_ok(dump_rows):
+    def _coverage_gap_max(dump_rows):
         if len(dump_rows) < 2:
-            return False
+            return None
         try:
             deltas = [
                 float(dump_rows[i]["dtsum_ms"]) - float(dump_rows[i - 1]["dtsum_ms"])
                 for i in range(1, len(dump_rows))
             ]
         except (KeyError, TypeError, ValueError):
-            return False
+            return None
         positive = [d for d in deltas if d > 0.0]
         if not positive:
-            return False
+            return None
         period = _median(positive)
         needed = math.ceil(5600.0 / period)
         gap_max = max(100.0, 2.5 * period)
-        return len(dump_rows) >= needed and all(d <= gap_max for d in deltas)
+        if len(dump_rows) >= needed and all(d <= gap_max for d in deltas):
+            return gap_max
+        return None
+
+    def _coverage_ok(dump_rows):
+        return _coverage_gap_max(dump_rows) is not None
+
+    fix_phases = _phase_event_map(samples, "dof_fixed_6s")
+
+    def _match_fix_hold_phase(prev_dtsum: float, used_phases: set[int]) -> int | None:
+        """Fase de dof_fixed_6s en SCAM-S4 que justifica un salto por path_hold."""
+        for k in sorted(fix_phases):
+            if k in used_phases:
+                continue
+            event = fix_phases[k]
+            if event.get("pre_dtsum_ms") is None or event.get("post_dtsum_ms") is None:
+                continue
+            try:
+                pre_ev = float(event["pre_dtsum_ms"])
+                post_ev = float(event["post_dtsum_ms"])
+            except (TypeError, ValueError):
+                continue
+            if (
+                abs(pre_ev - post_ev) > 1.0
+                or abs(pre_ev - prev_dtsum) > 1.0
+                or abs(post_ev - prev_dtsum) > 1.0
+            ):
+                continue
+            phase_mid = _phase_mid(samples, event)
+            if phase_mid is None:
+                continue
+            pre_raw, post_raw, _ = phase_mid
+            if (
+                abs(pre_raw - post_raw) > 1.0
+                or abs(pre_raw - prev_dtsum) > 1.0
+                or abs(post_raw - prev_dtsum) > 1.0
+            ):
+                continue
+            return k
+        return None
 
     fix_rows = samples.get("paths", {}).get("path_dof_fix") or []
     if (samples.get("path_bad_columns") or {}).get("path_dof_fix"):
         missing.append("bad_columns_fix")
-    if not _coverage_ok(fix_rows):
+    fix_gap_max = _coverage_gap_max(fix_rows)
+    if fix_gap_max is None:
         missing.append("no_path_dof_fix_coverage")
     else:
+        used_hold_phases: set[int] = set()
         for i, row in enumerate(fix_rows):
             try:
                 if abs(float(row["seq_n"]) - i) > 1e-6:
                     return _chk("CAM-08", "fail", "fix_seq")
-                if i and abs(float(row["frame"]) - float(fix_rows[i - 1]["frame"]) - 1.0) > 1e-6:
-                    return _chk("CAM-08", "fail", "fix_frame")
+                if i:
+                    frame_delta = float(row["frame"]) - float(fix_rows[i - 1]["frame"])
+                    if abs(frame_delta - 1.0) > 1e-6:
+                        prev_dtsum = float(fix_rows[i - 1]["dtsum_ms"])
+                        dt_jump = float(row["dtsum_ms"]) - prev_dtsum
+                        hold_k = (
+                            _match_fix_hold_phase(prev_dtsum, used_hold_phases)
+                            if frame_delta > 1.0 + 1e-6 and 0.0 <= dt_jump <= fix_gap_max
+                            else None
+                        )
+                        if hold_k is None:
+                            return _chk("CAM-08", "fail", "fix_frame")
+                        used_hold_phases.add(hold_k)
                 if abs(float(row["sent_focus_dist_m"]) - 50.0) >= 0.25:
                     return _chk("CAM-08", "fail", f"fix_dist_row_{i}")
                 if abs(float(row["sent_focus_blur"]) - 0.0) >= 0.02:
@@ -2363,7 +2501,7 @@ def _check_cam_08(samples: dict) -> dict:
         else:
             if bg_ratio > 0.70:
                 return _chk("CAM-08", "fail", "bg_not_blurred_t1")
-            if subj_ratio < 0.85:
+            if subj_ratio < DOF_SUBJECT_SHARP_MIN_RATIO:
                 return _chk("CAM-08", "fail", "subject_not_sharp_t1")
 
     if gray["var_t3"] is not None and gray["fix_t3"] is not None:
@@ -2425,16 +2563,79 @@ def _path_row_hidden(row: dict):
 
 def _recovery_row(row: dict):
     try:
-        return {
-            "tick_ms": float(row["tick_ms"]),
-            "mcam": float(row["mcam_active_b"]),
-            "eng_pos": _row_pos(row, "eng_"),
-            "eng_dir": _row_dir(row, "eng_"),
-            "pl_pos": _row_pos(row, "pl_cam_"),
-            "pl_dir": _row_dir(row, "pl_cam_"),
-        }
+        tick_ms = float(row["tick_ms"])
+        mcam = float(row["mcam_active_b"])
+        ctrl_disabled = float(row["control_disabled_b"])
+        eng_pos = _row_pos(row, "eng_")
+        eng_dir = _row_dir(row, "eng_")
+        pl_pos = _row_pos(row, "pl_cam_")
+        pl_dir = _row_dir(row, "pl_cam_")
     except (KeyError, TypeError, ValueError):
         return None
+    vals = [tick_ms, mcam, ctrl_disabled, *eng_pos, *eng_dir, *pl_pos, *pl_dir]
+    if not all(math.isfinite(v) for v in vals):
+        return None
+    if mcam not in (0.0, 1.0) or ctrl_disabled not in (0.0, 1.0):
+        return None
+    return {
+        "tick_ms": tick_ms,
+        "mcam": mcam,
+        "ctrl_disabled": ctrl_disabled,
+        "eng_pos": eng_pos,
+        "eng_dir": eng_dir,
+        "pl_pos": pl_pos,
+        "pl_dir": pl_dir,
+    }
+
+
+def _s3_capture_states(samples: dict) -> tuple[dict | None, dict | None]:
+    scenario = samples.get("scenario") or []
+    phase = "SCAM-S3"
+    cap_event = _capture_event(samples, "hud_during.bmp")
+    pre_cap = post_cap = None
+    if cap_event is not None:
+        for key in ("pre_step", "post_step"):
+            step = cap_event.get(key)
+            if isinstance(step, str) and step:
+                row = _state(scenario, phase, step)
+                if row is not None:
+                    if key == "pre_step":
+                        pre_cap = row
+                    else:
+                        post_cap = row
+    if pre_cap is None:
+        pre_cap = _find_state(scenario, phase, "pre_cap", "precap", "pre_capture")
+    if post_cap is None:
+        post_cap = _find_state(scenario, phase, "post_cap", "postcap", "post_capture")
+    return pre_cap, post_cap
+
+
+def _s3_hold_dtsums(samples: dict) -> tuple[float, float] | None:
+    pre_cap, post_cap = _s3_capture_states(samples)
+    if pre_cap is None or post_cap is None:
+        return None
+    pre_dt = _num(pre_cap, "cam_dtsum_ms")
+    post_dt = _num(post_cap, "cam_dtsum_ms")
+    if pre_dt is None or post_dt is None or abs(pre_dt - post_dt) > 1.0:
+        return None
+    return pre_dt, post_dt
+
+
+def _find_dtsum_row(rows: list, pre_dt: float, post_dt: float) -> dict | None:
+    mid_dt = (pre_dt + post_dt) / 2.0
+    best = None
+    best_diff = float("inf")
+    for row in rows:
+        try:
+            dt = float(row["dtsum_ms"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if abs(dt - pre_dt) <= 1.0 and abs(dt - post_dt) <= 1.0:
+            diff = abs(dt - mid_dt)
+            if diff < best_diff:
+                best_diff = diff
+                best = row
+    return best
 
 
 # CAM-09: HUD, quickbar y auxiliares ocultos en todo el recorrido, comparación
@@ -2460,21 +2661,7 @@ def _check_cam_09(samples: dict) -> dict:
         missing.append("no_path_linear_hud")
 
     cap_event = _capture_event(samples, "hud_during.bmp")
-    pre_cap = post_cap = None
-    if cap_event is not None:
-        for key in ("pre_step", "post_step"):
-            step = cap_event.get(key)
-            if isinstance(step, str) and step:
-                row = _state(scenario, phase, step)
-                if row is not None:
-                    if key == "pre_step":
-                        pre_cap = row
-                    else:
-                        post_cap = row
-    if pre_cap is None:
-        pre_cap = _find_state(scenario, phase, "pre_cap", "precap", "pre_capture")
-    if post_cap is None:
-        post_cap = _find_state(scenario, phase, "post_cap", "postcap", "post_capture")
+    pre_cap, post_cap = _s3_capture_states(samples)
     if cap_event is not None and not _capture_window_ok(cap_event, rois):
         missing.append("window:hud_during")
 
@@ -2511,62 +2698,89 @@ def _check_cam_09(samples: dict) -> dict:
                 missing.append("capture_window")
         cap_frame = cap_event.get("frame")
         eff_row = None
-        by_frame = {}
-        for row in rows:
-            try:
-                by_frame[float(row["frame"])] = row
-            except (KeyError, TypeError, ValueError):
-                continue
-        for state_row, label in ((pre_cap, "pre"), (post_cap, "post")):
-            frame_v = _num(state_row, "frame")
-            path_row = by_frame.get(frame_v) if frame_v is not None else None
-            if path_row is None:
-                missing.append(f"capture_{label}_not_anchored")
-                continue
-            try:
-                if _dist(_row_pos(_nk(state_row)), _row_pos(path_row)) > 0.05:
-                    missing.append(f"capture_{label}_not_anchored")
-                if _theta3d_cells(_nk(state_row), path_row) > 0.5:
-                    missing.append(f"capture_{label}_not_anchored")
-            except (KeyError, TypeError, ValueError):
-                missing.append(f"capture_{label}_not_anchored")
-        pre_frame = _num(pre_cap, "frame")
-        post_frame = _num(post_cap, "frame")
-        if cap_frame is not None:
-            try:
-                eff_row = by_frame.get(float(cap_frame))
-            except (TypeError, ValueError):
-                eff_row = None
-            if eff_row is not None and pre_frame is not None and post_frame is not None:
-                if not (pre_frame <= float(cap_frame) <= post_frame):
-                    missing.append("capture_frame_not_anchored")
-                    eff_row = None
-        if eff_row is None and cap_event.get("capture_tick_ms") is not None:
-            try:
-                tick_v = float(cap_event["capture_tick_ms"])
-                eff_row = min(
-                    rows,
-                    key=lambda r: abs(float(r["tick_ms"]) - tick_v),
-                    default=None,
-                )
-                # La tolerancia sale del periodo de frame medido en la
-                # propia corrida (enmienda, hecho 5), no de 17 ms fijos.
-                tick_deltas = [
-                    float(rows[i]["tick_ms"]) - float(rows[i - 1]["tick_ms"])
-                    for i in range(1, len(rows))
-                ]
-                tick_deltas = [d for d in tick_deltas if d > 0.0]
-                tick_tol = _median(tick_deltas) if tick_deltas else 0.0
-                if eff_row is not None and (
-                    tick_tol <= 0.0 or abs(float(eff_row["tick_ms"]) - tick_v) > tick_tol
+        held_capture = (
+            pre_dt is not None
+            and post_dt is not None
+            and abs(post_dt - pre_dt) <= 1.0
+        )
+        if held_capture:
+            hold_row = _find_dtsum_row(rows, pre_dt, post_dt)
+            hold_frame = _col(hold_row, "frame") if hold_row is not None else None
+            for state_row, label in ((pre_cap, "pre"), (post_cap, "post")):
+                frame_v = _num(state_row, "frame")
+                if (
+                    hold_row is None
+                    or frame_v is None
+                    or hold_frame is None
+                    or frame_v < hold_frame
                 ):
+                    missing.append(f"capture_{label}_not_anchored")
+                    continue
+                try:
+                    if _dist(_row_pos(_nk(state_row)), _row_pos(hold_row)) > 0.05:
+                        missing.append(f"capture_{label}_not_anchored")
+                    if _theta3d_cells(_nk(state_row), hold_row) > 0.5:
+                        missing.append(f"capture_{label}_not_anchored")
+                except (KeyError, TypeError, ValueError):
+                    missing.append(f"capture_{label}_not_anchored")
+            eff_row = hold_row
+        else:
+            by_frame = {}
+            for row in rows:
+                try:
+                    by_frame[float(row["frame"])] = row
+                except (KeyError, TypeError, ValueError):
+                    continue
+            for state_row, label in ((pre_cap, "pre"), (post_cap, "post")):
+                frame_v = _num(state_row, "frame")
+                path_row = by_frame.get(frame_v) if frame_v is not None else None
+                if path_row is None:
+                    missing.append(f"capture_{label}_not_anchored")
+                    continue
+                try:
+                    if _dist(_row_pos(_nk(state_row)), _row_pos(path_row)) > 0.05:
+                        missing.append(f"capture_{label}_not_anchored")
+                    if _theta3d_cells(_nk(state_row), path_row) > 0.5:
+                        missing.append(f"capture_{label}_not_anchored")
+                except (KeyError, TypeError, ValueError):
+                    missing.append(f"capture_{label}_not_anchored")
+            pre_frame = _num(pre_cap, "frame")
+            post_frame = _num(post_cap, "frame")
+            if cap_frame is not None:
+                try:
+                    eff_row = by_frame.get(float(cap_frame))
+                except (TypeError, ValueError):
                     eff_row = None
                 if eff_row is not None and pre_frame is not None and post_frame is not None:
-                    if not (pre_frame <= float(eff_row["frame"]) <= post_frame):
+                    if not (pre_frame <= float(cap_frame) <= post_frame):
                         missing.append("capture_frame_not_anchored")
                         eff_row = None
-            except (KeyError, TypeError, ValueError):
-                eff_row = None
+            if eff_row is None and cap_event.get("capture_tick_ms") is not None:
+                try:
+                    tick_v = float(cap_event["capture_tick_ms"])
+                    eff_row = min(
+                        rows,
+                        key=lambda r: abs(float(r["tick_ms"]) - tick_v),
+                        default=None,
+                    )
+                    # La tolerancia sale del periodo de frame medido en la
+                    # propia corrida (enmienda, hecho 5), no de 17 ms fijos.
+                    tick_deltas = [
+                        float(rows[i]["tick_ms"]) - float(rows[i - 1]["tick_ms"])
+                        for i in range(1, len(rows))
+                    ]
+                    tick_deltas = [d for d in tick_deltas if d > 0.0]
+                    tick_tol = _median(tick_deltas) if tick_deltas else 0.0
+                    if eff_row is not None and (
+                        tick_tol <= 0.0 or abs(float(eff_row["tick_ms"]) - tick_v) > tick_tol
+                    ):
+                        eff_row = None
+                    if eff_row is not None and pre_frame is not None and post_frame is not None:
+                        if not (pre_frame <= float(eff_row["frame"]) <= post_frame):
+                            missing.append("capture_frame_not_anchored")
+                            eff_row = None
+                except (KeyError, TypeError, ValueError):
+                    eff_row = None
         if eff_row is None:
             if "capture_frame_not_anchored" not in missing:
                 missing.append("capture_frame_not_anchored")
@@ -2746,19 +2960,35 @@ def _check_cam_09(samples: dict) -> dict:
     return _chk("CAM-09", "pass", "ok")
 
 
-# CAM-10: parar a mitad devuelve el control en < 1 s de reloj de pared. Exige
-# u <= 100 ms y ráfagas A/B; si faltan, missing (INCONCLUSO). PASS exige una
-# fila post-parada con mcam_active_b 0 y cámara del jugador, estabilidad
-# pre-pulso < 0.5 grados, respuesta a A >= +3.0 grados antes de 1000 ms desde
-# la parada, inversión a B <= -2.0 grados, y restauración de flags y auxiliares.
-# FAIL en caso contrario.
+# Distancia maxima vista-jugador al devolver el control (CAM-10).
+# Misma cota que F4 (f4_eval.py:169, VIEW_PLAYER_MAX_DIST_M = 5.0).
+VIEW_PLAYER_MAX_DIST_M = 5.0
+# Hueco maximo de muestreo en el tramo que decide de CAM-10 [t0, fin].
+# Misma cota que F4 (f4_eval.py:170, CAM02_MAX_GAP_MS = 250.0). En la partida
+# real (_cam10_datos/control_recovery.jsonl) el tiron de SelectPlayer fue de
+# 139,03 ms en un solo frame, por debajo de 250 ms.
+CAM10_MAX_GAP_MS = 250.0
+
+
+# CAM-10: parar a mitad devuelve el control en < 1 s de reloj de pared, juzgado
+# por el estado real del juego (como F4) sin rafagas de raton simuladas ni tope
+# propio de 150 ms sobre u (la suma (tick_ms - t0) + u ya tiene que quedar por
+# debajo de 1000 ms). PASS exige ancla de parada e identidad del trabajo parado,
+# filas de control_recovery con las 19 columnas (incluida control_disabled_b),
+# sin huecos > 250 ms en [t0, fin], una primera fila post-parada con
+# mcam_active_b == 0, dist(eng_pos, pl_cam_pos) <= 5.0 m y
+# control_disabled_b == 0 antes de 1000 ms sumando u, sostenida hasta el final
+# del muestreo, y restauracion de flags y auxiliares en post_stop_state.
+# MISSING si faltan anclas, la columna nueva o hay hueco de muestreo; FAIL en
+# caso contrario.
 def _check_cam_10(samples: dict) -> dict:
     scenario = samples.get("scenario") or []
     phase = "SCAM-S5"
     rows = samples.get("control_recovery") or []
+    rec_err = samples.get("control_recovery_err")
     missing = []
     if not rows:
-        return _chk("CAM-10", "missing", "no_control_recovery")
+        missing.append(rec_err or "no_control_recovery")
 
     # La base temporal sale del job_stop real (op enlazada y su bridge:
     # enq.t_ms, result.t_ms y result.recv_ms), no del resumen ev=stop.
@@ -2811,10 +3041,12 @@ def _check_cam_10(samples: dict) -> dict:
     if u is None:
         if "no_stop_anchor" not in missing:
             missing.append("no_stop_u")
-    elif u > 100.0:
-        missing.append("u_over_100ms")
+    elif not math.isfinite(u) or u < 0.0:
+        missing.append("bad_stop_u")
     if t0 is None and "no_stop_anchor" not in missing:
         missing.append("no_stop_recv")
+    elif t0 is not None and not math.isfinite(t0):
+        missing.append("bad_stop_recv")
 
     # Identidad del trabajo parado (brief:140,227): el arranque de S5
     # ancla su trabajo con job == op_id (StartJob con el op_id), el
@@ -2901,60 +3133,10 @@ def _check_cam_10(samples: dict) -> dict:
                     elif str(sample_job) == str(anchor_job) or str(sample_job) in earlier_jobs:
                         identity_fail = identity_fail or "s5_sample_job_mismatch"
 
-    pulses = {"A": [], "B": []}
-    for row in scenario:
-        if row.get("ev") != "pulse" or row.get("phase") != phase:
-            continue
-        burst = row.get("burst")
-        if burst not in pulses:
-            continue
-        try:
-            issued = float(row["issued_h_ms"])
-        except (KeyError, TypeError, ValueError):
-            continue
-        pulses[burst].append((issued, row))
-    for burst in ("A", "B"):
-        if not pulses[burst]:
-            missing.append(f"no_burst_{burst}")
-
     if identity_fail is not None:
         return _chk("CAM-10", "fail", identity_fail)
     if missing:
         return _chk("CAM-10", "missing", missing[0])
-
-    # Rafagas completas: cada pulso con dx_px y seq; el signo se exige
-    # en todos los pulsos, y el acuse del peer cubre cada seq usado.
-    for burst, sign in (("A", 1.0), ("B", -1.0)):
-        for _issued, row in pulses[burst]:
-            if row.get("kind") != "mouse_move" or row.get("dx_px") is None or row.get("seq_n") is None:
-                return _chk("CAM-10", "missing", f"burst_{burst.lower()}_incomplete")
-            try:
-                if float(row["dx_px"]) * sign <= 0.0:
-                    return _chk("CAM-10", "fail", f"burst_{burst.lower()}_sign")
-            except (TypeError, ValueError):
-                return _chk("CAM-10", "missing", f"burst_{burst.lower()}_incomplete")
-    # El acuse solo tiene productor en offline (brief:127). En offline
-    # tiene que cubrir los seq_n de los pulsos usados en A y en B; su
-    # ausencia o un 0 es missing, nunca fail. En retail/diag no entra.
-    build = str((samples.get("manifest") or {}).get("build") or "")
-    if build == "offline":
-        post_stop_ack = _find_state(scenario, phase, "post_stop_state")
-        ack_seq = _num(post_stop_ack, "input_ack_seq_n") if post_stop_ack is not None else None
-        used_seqs = []
-        for burst in ("A", "B"):
-            for _issued, row in pulses[burst]:
-                try:
-                    used_seqs.append(float(row["seq_n"]))
-                except (TypeError, ValueError):
-                    pass
-        if ack_seq is None:
-            missing.append("no_input_ack")
-        elif used_seqs and ack_seq < max(used_seqs):
-            missing.append("input_ack_not_covering")
-    if missing:
-        return _chk("CAM-10", "missing", missing[0])
-    pulse_a_h = min((issued for issued, _ in pulses["A"]), default=None)
-    pulse_b_h = min((issued for issued, _ in pulses["B"]), default=None)
 
     rec = []
     for i, row in enumerate(rows):
@@ -2997,97 +3179,55 @@ def _check_cam_10(samples: dict) -> dict:
         if drift > frame_period:
             return _chk("CAM-10", "missing", "tick_dtsum_mismatch")
 
-    if t0 is None or pulse_a_h is None or pulse_b_h is None or u is None or send is None or ack is None:
+    if t0 is None or u is None:
         return _chk("CAM-10", "missing", "no_stop_timing")
-    # Conversion acotada entre relojes: el stop llego al peer en un
-    # instante del arnes dentro de [send, ack], asi que un pulso emitido
-    # en h llega al peer en [t0+(h-ack), t0+(h-send)]. Un pulso cuyo
-    # intervalo solapa el handoff no puede contar como anterior a el.
-    def _arrival(issued_h):
-        return t0 + (issued_h - ack), t0 + (issued_h - send)
 
-    def handoff(item):
-        return (
-            item["mcam"] == 0.0
-            and _dist(item["eng_pos"], item["pl_pos"]) < 0.02
-            and _angle_between(item["eng_dir"], item["pl_dir"]) < 0.2
-        )
+    post_indices = [idx for idx, item in enumerate(rec) if item["tick_ms"] >= t0]
+    if not post_indices:
+        return _chk("CAM-10", "missing", "no_post_stop_rows")
 
-    # N2: el handoff puede caer en cualquier instante antes de la cota
-    # de 1 s; no se exige antes del primer pulso.
-    r0 = None
-    for idx, item in enumerate(rec):
-        if item["tick_ms"] >= t0 and handoff(item):
-            r0 = idx
+    def _row_fail_reason(item: dict) -> str | None:
+        if item["mcam"] != 0.0:
+            return "cam_still_active"
+        if _dist(item["eng_pos"], item["pl_pos"]) > VIEW_PLAYER_MAX_DIST_M:
+            return "view_not_at_player"
+        if item["ctrl_disabled"] != 0.0:
+            return "control_still_disabled"
+        return None
+
+    first_post = post_indices[0]
+    r_ok = None
+    for idx in post_indices:
+        if _row_fail_reason(rec[idx]) is None:
+            r_ok = idx
             break
-    if r0 is None:
-        return _chk("CAM-10", "fail", "no_handoff_row")
-    handoff_tick = rec[r0]["tick_ms"]
-    a_candidates = [
-        issued for issued, _ in pulses["A"] if _arrival(issued)[1] >= handoff_tick
-    ]
-    if not a_candidates:
-        return _chk("CAM-10", "missing", "no_stimulus_after_handoff")
-    pulse_a_min = _arrival(min(a_candidates))[0]
-    # B llega en el intervalo [pulse_b_min, pulse_b_max]: el extremo
-    # temprano es solo la llegada mas temprana posible, no la real.
-    # Una inversion solo se acredita tras el extremo tardio, y B solo
-    # precede con seguridad a la respuesta de A si hasta su llegada
-    # mas tardia es anterior a ella.
-    pulse_b_min, pulse_b_max = _arrival(pulse_b_h)
-    pre_a = [idx for idx, item in enumerate(rec) if r0 <= idx and item["tick_ms"] < pulse_a_min]
-    if not pre_a:
-        pre_a = [r0]
-    psi0 = math.degrees(
-        math.atan2(rec[r0]["pl_dir"][0], rec[r0]["pl_dir"][2])
-    )
-    for idx in pre_a:
-        item = rec[idx]
-        if item["mcam"] != 0.0 or not (
-            _dist(item["eng_pos"], item["pl_pos"]) < 0.02
-            and _angle_between(item["eng_dir"], item["pl_dir"]) < 0.2
-        ):
-            return _chk("CAM-10", "fail", "handoff_not_player_cam")
-        psi = math.degrees(math.atan2(item["pl_dir"][0], item["pl_dir"][2]))
-        if abs(_wrap180(psi - psi0)) >= 0.5:
-            return _chk("CAM-10", "fail", "pre_pulse_drift")
-    r_pre_a = pre_a[-1]
-    psi_pre = math.degrees(
-        math.atan2(rec[r_pre_a]["pl_dir"][0], rec[r_pre_a]["pl_dir"][2])
-    )
 
-    r1 = None
-    for idx, item in enumerate(rec):
-        if item["tick_ms"] < pulse_a_min or not handoff(item):
-            continue
-        psi = math.degrees(math.atan2(item["pl_dir"][0], item["pl_dir"][2]))
-        if _wrap180(psi - psi_pre) >= 3.0:
-            r1 = idx
-            break
-    if r1 is None:
-        return _chk("CAM-10", "fail", "no_burst_a_response")
-    if (rec[r1]["tick_ms"] - t0) + u >= 1000.0:
+    sampling_gap = None
+    if rec[first_post]["tick_ms"] - t0 > CAM10_MAX_GAP_MS:
+        sampling_gap = f"sampling_gap_after_stop_ms={rec[first_post]['tick_ms'] - t0:.1f}"
+    else:
+        for i in range(first_post + 1, len(rec)):
+            dtick = rec[i]["tick_ms"] - rec[i - 1]["tick_ms"]
+            if dtick > CAM10_MAX_GAP_MS:
+                sampling_gap = f"sampling_gap_ms={dtick:.1f}"
+                break
+
+    if r_ok is None:
+        end_fail = _row_fail_reason(rec[-1])
+        return _chk("CAM-10", "fail", end_fail or "recovery_not_observed")
+
+    for idx in range(r_ok + 1, len(rec)):
+        lost_reason = _row_fail_reason(rec[idx])
+        if lost_reason is not None:
+            return _chk("CAM-10", "fail", f"recovery_lost:{lost_reason}")
+
+    if r_ok > first_post and (rec[r_ok - 1]["tick_ms"] - t0) + u >= 1000.0:
         return _chk("CAM-10", "fail", "recovery_over_1s")
 
-    peak_delta = -180.0
-    for item in rec:
-        if pulse_a_min <= item["tick_ms"] < pulse_b_max:
-            psi = math.degrees(math.atan2(item["pl_dir"][0], item["pl_dir"][2]))
-            peak_delta = max(peak_delta, _wrap180(psi - psi_pre))
-    psi_peak = _wrap180(psi_pre + peak_delta) if peak_delta > -180.0 else psi_pre
-
-    if pulse_b_max <= rec[r1]["tick_ms"]:
-        return _chk("CAM-10", "fail", "burst_b_before_a_response")
-    r2 = None
-    for idx, item in enumerate(rec):
-        if item["tick_ms"] < pulse_b_max or idx <= r1 or not handoff(item):
-            continue
-        psi = math.degrees(math.atan2(item["pl_dir"][0], item["pl_dir"][2]))
-        if _wrap180(psi - psi_peak) <= -2.0:
-            r2 = idx
-            break
-    if r2 is None:
-        return _chk("CAM-10", "fail", "no_burst_b_inversion")
+    if sampling_gap is not None:
+        missing.append(sampling_gap)
+    elif (rec[r_ok]["tick_ms"] - t0) + u >= 1000.0:
+        return _chk("CAM-10", "fail", "recovery_over_1s")
 
     post_stop = _find_state(
         scenario, phase, "post_stop_state", "post_stop", "post_stop_hud", "after_stop"
