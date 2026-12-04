@@ -29,7 +29,7 @@ class TestScamR4Impl(unittest.TestCase):
         self.assertIn("hud.ShowHud(false)", self.cam)
 
     def test_cam07_override_dof_from_apply_cam_focus(self):
-        self.assertIn("g_Game.OverrideDOF(true, distM, 1.0, 0.5, blur, 0.0)", self.cam)
+        self.assertIn("g_Game.OverrideDOF(true, distM, focusLen, focusLenNear, blur * blurMul, depthOffset)", self.cam)
         self.assertIn("g_Game.OverrideDOF(false, 0.0, 0.0, 0.0, 0.0, 1.0)", self.cam)
         self.assertNotIn("Depth of Field activado en Opciones", self.run_src)
 
