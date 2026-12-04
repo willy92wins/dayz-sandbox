@@ -30,9 +30,21 @@ APP_IMPORTERS = {
 }
 
 
-def _local(name):
-    top = name.split(".", 1)[0]
-    return (QA / f"{top}.py").is_file() or (QA / top).is_dir()
+# Esta prueba de S-mapa se escribio para pytest (usa sus marcas y fixtures). Es la unica que puede importarlo.
+PYTEST_IMPORTERS = frozenset({"tests/test_s_mapa_recert_recertvu.py"})
+
+
+def _local(name, rel=""):
+    """`name` es un modulo de qa: con el prefijo `qa.`, sin el, o un vecino de tests/ si quien importa esta ahi."""
+    parts = name.split(".")
+    if parts[0] == QA.name:
+        parts = parts[1:]
+        if not parts:
+            return True
+    top = parts[0]
+    if (QA / f"{top}.py").is_file() or (QA / top).is_dir():
+        return True
+    return rel.startswith("tests/") and (QA / "tests" / f"{top}.py").is_file()
 
 
 def _app_package(module):
@@ -72,12 +84,24 @@ class StdlibOnlyTests(unittest.TestCase):
                     continue
                 for module in _imported_modules(node):
                     top = module.split(".", 1)[0]
-                    if top in sys.stdlib_module_names or _local(module):
+                    rel = path.relative_to(QA).as_posix()
+                    if top in sys.stdlib_module_names or _local(module, rel):
                         continue
-                    if top == "app" and _app_import_allowed(path.relative_to(QA).as_posix(), module):
+                    if top == "pytest" and rel in PYTEST_IMPORTERS:
+                        continue
+                    if top == "app" and _app_import_allowed(rel, module):
                         continue
                     offenders.append(f"{path.relative_to(QA)}:{node.lineno} {module}")
         self.assertEqual(offenders, [])
+
+    def test_local_modules(self):
+        self.assertTrue(_local("qa"))
+        self.assertTrue(_local("qa.fake_peer"))
+        self.assertTrue(_local("fake_peer"))
+        self.assertTrue(_local("test_stdlib_only", "tests/test_s_perf_eval_b.py"))
+        self.assertFalse(_local("test_stdlib_only", "s_perf_run.py"))
+        self.assertFalse(_local("qa.no_existe"))
+        self.assertFalse(_local("numpy", "tests/test_s_perf_eval_b.py"))
 
     def test_app_exception_is_closed_by_module(self):
         # F2P: solo los modulos de su conjunto; cualquier otro de app falla.
