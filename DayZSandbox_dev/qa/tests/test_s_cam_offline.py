@@ -2822,7 +2822,7 @@ class SCamOfflineTests(unittest.TestCase):
     def test_e1_r2_los_asertos_salen_del_brief(self):
         """Nuevo 1, con la mascara del punto 7 de r3: el E1 compara los
         auxiliares con la basal observada mas los bits del preset, y
-        afirma 2,8 y 4500,1 tras dos ticks, sin afirmar la pose con la
+        afirma 2,4 y 4500,05 tras dos ticks (el primero solo emite la fila 0), sin afirmar la pose con la
         camara destruida."""
         src = Path(__file__).read_text(encoding="utf-8")
         seg = src[src.index("def test_e2e_e1_real_peer"):src.index("# ---------------------------------------------------------------- ronda 1")]
@@ -2830,12 +2830,12 @@ class SCamOfflineTests(unittest.TestCase):
         self.assertIn("expected_aux", seg)
         self.assertNotIn('["aux_vis_mask"], 34.0', seg)
         self.assertNotIn('["aux_vis_mask"], 1.0', seg)
-        self.assertIn('["sent_focus_dist_m"], 2.8', seg)
-        self.assertIn('["x_m"], 4500.1', seg)
+        self.assertIn('["sent_focus_dist_m"], 2.4', seg)
+        self.assertIn('["x_m"], 4500.05', seg)
         # Aritmetica del brief sobre la secuencia del propio test.
         self.assertEqual((1 << 1) | (1 << 5), 34)
-        self.assertAlmostEqual(2.0 + (50.0 - 2.0) * (0.1 / 6.0), 2.8)
-        self.assertAlmostEqual(4500.0 + 6.0 * (0.1 / 6.0), 4500.1)
+        self.assertAlmostEqual(2.0 + (50.0 - 2.0) * (0.05 / 6.0), 2.4)
+        self.assertAlmostEqual(4500.0 + 6.0 * (0.05 / 6.0), 4500.05)
 
     def test_r2_18_cam09_sin_arbol_de_widgets_pasa(self):
         """Nuevo 2: sin ev=hud_tree, ovl_vis_b acredita el overlay."""
