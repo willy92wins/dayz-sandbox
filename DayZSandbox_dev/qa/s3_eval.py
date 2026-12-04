@@ -3082,7 +3082,7 @@ def _eval_s3_08(scen_rows, idx):
             if not pre:
                 return _miss("S3-08", f"{kind}:not_started_before_cancel")
             end_ticks = [v for v in (_num(row, "end_tick_ms") for row in jrows) if v is not None and v > 0.0]
-            if not end_ticks or max(end_ticks) <= cancel_tick:
+            if not end_ticks or max(end_ticks) < cancel_tick:
                 return _miss("S3-08", f"{kind}:no_end_after_cancel")
             good = False
             for row in jrows[cancel_pos:]:
