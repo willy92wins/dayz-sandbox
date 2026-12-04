@@ -79,6 +79,13 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 	bool m_FaultHudForced;
 	bool m_EngineInterpSwitched;
 	bool m_PathHold;
+	// Parada automatica al llegar a este dtsum (ms); -1 = ninguna. La fija el arnes con path_hold_at_ms.
+	float m_PathHoldAtMs;
+	// Ajuste del desenfoque solo para barridos de medida (scam_dof_set, argumentos opcionales); -1 = preset.
+	float m_DofLen;
+	float m_DofLenNear;
+	float m_DofBlurMul;
+	float m_DofDepthOffset;
 	bool m_PathRow0Emitted;
 	int m_PathEmitFrame;
 	int m_PathWarmupLeft;
@@ -147,7 +154,9 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 		m_FaultHudForced = false;
 		m_EngineInterpSwitched = false;
 		m_PathHold = false;
+		m_PathHoldAtMs = -1.0;
 		m_PathRow0Emitted = false;
+		ResetDofTuning();
 		m_PathEmitFrame = 0;
 		m_PathWarmupLeft = 0;
 		m_PendingDestroyCameras = false;
@@ -229,6 +238,7 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 		m_SampleNcol.Insert("pl_cam_dy");
 		m_SampleNcol.Insert("pl_cam_dz");
 		m_SampleNcol.Insert("mcam_active_b");
+		m_SampleNcol.Insert("control_disabled_b");
 
 		m_AuxWidgetNames = new array<string>();
 		m_AuxWidgetNames.Insert("CursorIcons");
@@ -257,7 +267,9 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 		m_ActiveSampleJobId = "";
 		m_PathFault = "";
 		m_PathHold = false;
+		m_PathHoldAtMs = -1.0;
 		m_PathWarmupLeft = 0;
+		ResetDofTuning();
 		m_PendingDestroyCameras = false;
 		m_PendingPreserveFocus = false;
 		m_SavedPoses.Clear();
@@ -438,6 +450,63 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 		return mg.m_Hud;
 	}
 
+	float ReadControlDisabledB()
+	{
+		MissionGameplay mg = GetMissionGameplay();
+		if (!mg)
+		{
+			return 0.0;
+		}
+		if (mg.IsControlDisabled())
+		{
+			return 1.0;
+		}
+		return 0.0;
+	}
+
+	// DayZ abre el menu de pausa si pierde el foco; con ese menu abierto
+	// IsControlDisabled() da cierto sin ser culpa de la camara (Pause() en
+	// missiongameplay.c anade el exclude "menu" y la restriccion INVENTORY).
+	// Se cierra como haria el jugador solo mientras dura S5 (muestreo y
+	// camino vivos) y antes de la parada: tras job_stop el trabajo de camara
+	// ya no esta "running" y cerrar aqui taparia un fallo de verdad. El
+	// exclude "menu" de la camara comparte nombre, pero el modo legado
+	// (m_ControlDisabledMode >= INPUT_EXCLUDE_ALL, fijado por
+	// PlayerControlDisable(INPUT_EXCLUDE_ALL)) mantiene la lectura a 1.0
+	// mientras la camara esta activa, asi que la columna sigue midiendola.
+	void ClosePauseMenuDuringS5()
+	{
+		if (m_ActiveSampleJobId == "" || m_ActiveCamJobId == "" || !m_Jobs)
+		{
+			return;
+		}
+		if (m_Jobs.GetState(m_ActiveCamJobId) != "running" || m_Jobs.GetState(m_ActiveSampleJobId) != "running")
+		{
+			return;
+		}
+		if (!g_Game)
+		{
+			return;
+		}
+		UIManager uim = g_Game.GetUIManager();
+		if (!uim)
+		{
+			return;
+		}
+		UIScriptedMenu menu = uim.GetMenu();
+		if (!menu || menu.GetID() != MENU_INGAME)
+		{
+			return;
+		}
+		MissionGameplay mg = GetMissionGameplay();
+		if (!mg)
+		{
+			return;
+		}
+		mg.Continue();
+		Print("[DSBX_QA] scam_s5 pause menu closed frame=" + m_Probe.m_Frame.ToString() + " tick_ms=" + m_Probe.NowMs().ToString());
+	}
+
 	void SetPlayerControlDisabled(bool disabled)
 	{
 		MissionGameplay mg = GetMissionGameplay();
@@ -486,17 +555,64 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 		return true;
 	}
 
+	// Interpola un parametro del desenfoque entre 2, 15 y 50 m. Son los presets de vanilla (pluginconfigdebugprofile.c:380-530)
+	// salvo a 2 m, donde focusLength baja de 750 a 300: el sujeto conserva mas nitidez (0,57 frente a 0,39) y el fondo sigue
+	// desenfocado (0,005). Medido con 17 combinaciones en la partida a0bb7e5 del 2026-12-03.
+	float FocusPreset(float distM, float at2, float at15, float at50)
+	{
+		float outV = at50;
+		if (distM <= 2.0)
+		{
+			outV = at2;
+		}
+		else if (distM < 15.0)
+		{
+			outV = at2 + (at15 - at2) * (distM - 2.0) / 13.0;
+		}
+		else if (distM < 50.0)
+		{
+			outV = at15 + (at50 - at15) * (distM - 15.0) / 35.0;
+		}
+		return outV;
+	}
+
+	void ResetDofTuning()
+	{
+		m_DofLen = -1.0;
+		m_DofLenNear = -1.0;
+		m_DofBlurMul = -1.0;
+		m_DofDepthOffset = -1.0;
+	}
+
+	// Solo OverrideDOF, con los valores de los presets de vanilla. Camera.SetFocus mas OverrideDOF(dist, 1.0, 0.5, blur, 0.0)
+	// desenfocaba la imagen entera, tambien el sujeto enfocado (fotos de la partida del 2026-12-03). blur va de 0 a 1.
 	void ApplyCamFocus(float distM, float blur)
 	{
-		if (m_Cam)
-		{
-			m_Cam.SetFocus(distM, blur);
-		}
 		if (g_Game)
 		{
-			if (blur > 0.0 || distM > 0.0)
+			if (blur > 0.0 && distM > 0.0)
 			{
-				g_Game.OverrideDOF(true, distM, 1.0, 0.5, blur, 0.0);
+				float focusLen = FocusPreset(distM, 300.0, 1050.0, 2450.0);
+				float focusLenNear = FocusPreset(distM, 100.0, 500.0, 750.0);
+				float blurMul = 4.0;
+				float depthOffset = 10.0;
+				if (m_DofLen >= 0.0)
+				{
+					focusLen = m_DofLen;
+				}
+				if (m_DofLenNear >= 0.0)
+				{
+					focusLenNear = m_DofLenNear;
+				}
+				if (m_DofBlurMul >= 0.0)
+				{
+					blurMul = m_DofBlurMul;
+				}
+				if (m_DofDepthOffset >= 0.0)
+				{
+					depthOffset = m_DofDepthOffset;
+				}
+				g_Game.OverrideDOF(true, distM, focusLen, focusLenNear, blur * blurMul, depthOffset);
 			}
 			else
 			{
@@ -508,8 +624,20 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 		m_SetFocusCallsN = m_SetFocusCallsN + 1;
 	}
 
+	// Desactivar y borrar la staticcamera no devuelve la vista: el motor sigue pintando desde su ultima pose. Medido el
+	// 2026-12-02 en DayZDiag 1.30.164.423 (10 formas de soltarla); seleccionar otra vez al jugador local la devuelve.
+	void ReturnViewToPlayer()
+	{
+		if (!g_Game || !g_Game.GetPlayer())
+		{
+			return;
+		}
+		g_Game.SelectPlayer(null, g_Game.GetPlayer());
+	}
+
 	void DestroyCameras()
 	{
+		bool hadCam = m_Cam != null;
 		if (m_Cam)
 		{
 			m_Cam.StopInterpolation();
@@ -532,10 +660,15 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 			}
 			m_CamTarget = null;
 		}
+		if (hadCam)
+		{
+			ReturnViewToPlayer();
+		}
 	}
 
 	void DestroyCamerasPreserveFocus()
 	{
+		bool hadCam = m_Cam != null;
 		if (m_Cam)
 		{
 			m_Cam.StopInterpolation();
@@ -555,6 +688,10 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 				g_Game.ObjectDelete(m_CamTarget);
 			}
 			m_CamTarget = null;
+		}
+		if (hadCam)
+		{
+			ReturnViewToPlayer();
 		}
 	}
 
@@ -1217,10 +1354,19 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 		if (GetNum(args, "path_hold_b", holdB))
 		{
 			m_PathHold = holdB >= 0.5;
+			m_PathHoldAtMs = -1.0;
+		}
+		else if (GetNum(args, "path_hold_at_ms", holdB))
+		{
+			// Con el puente a 100-250 ms por orden, parar al leer el estado dejaba las fases 130-300 ms tarde (partida del
+			// 2026-12-02). Repetir la misma orden mientras espera no suelta el camino.
+			m_PathHoldAtMs = holdB;
+			m_PathHold = m_PathRow0Emitted && m_PathDtSumMs >= holdB;
 		}
 		else if (verb != "scam_path_start")
 		{
 			m_PathHold = false;
+			m_PathHoldAtMs = -1.0;
 		}
 		string fault = m_Probe.GetOpFault();
 		PlayerBase player = null;
@@ -1326,9 +1472,19 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 		vector plPos = Vector(anchorX, g_Game.SurfaceY(anchorX, plZ), plZ);
 		player.SetPosition(plPos);
 
-		float subjX = anchorX + 0.28;
-		float subjZ = anchorZ + subjDist;
-		vector subjPos = Vector(subjX, g_Game.SurfaceY(subjX, subjZ), subjZ);
+		// El bidon mide 0,9 m de alto y 0,6 de ancho: en el suelo, a 2 m y con la camara a 1,6 m, queda fuera de
+		// roi_subject_2m (x 0,55-0,78; y 0,42-0,78 de la imagen). Dos bidones juntos y levantados lo llenan, con la cara
+		// de delante a subjDist (el centro, 0,3 m mas alla).
+		float subjX = anchorX + 0.47;
+		float subjZ = anchorZ + subjDist + 0.3;
+		vector subjPos = Vector(subjX, anchorY - 0.62, subjZ);
+		vector subjPos2 = Vector(subjX + 0.6, anchorY - 0.62, subjZ);
+		Object subjObj2 = g_Game.CreateObjectEx("Barrel_Red", subjPos2, ECE_LOCAL);
+		if (subjObj2)
+		{
+			subjObj2.SetPosition(subjPos2);
+			m_FixtureEntities.Insert(subjObj2);
+		}
 		Object subjObj = g_Game.CreateObjectEx("Barrel_Red", subjPos, ECE_LOCAL);
 		float subjPresentB = 0.0;
 		if (subjObj)
@@ -1839,6 +1995,24 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 			Reject(res, "no_active_cam");
 			return;
 		}
+		ResetDofTuning();
+		float tune;
+		if (GetNum(args, "tune_len", tune))
+		{
+			m_DofLen = tune;
+		}
+		if (GetNum(args, "tune_len_near", tune))
+		{
+			m_DofLenNear = tune;
+		}
+		if (GetNum(args, "tune_blur_mul", tune))
+		{
+			m_DofBlurMul = tune;
+		}
+		if (GetNum(args, "tune_depth_offset", tune))
+		{
+			m_DofDepthOffset = tune;
+		}
 		if (enableB == 0.0 || fault == "cam_dof_off")
 		{
 			ApplyCamFocus(0.0, 0.0);
@@ -2223,6 +2397,8 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 		m_FaultHudForced = false;
 		m_EngineInterpSwitched = false;
 		m_PathHold = true;
+		m_PathHoldAtMs = -1.0;
+		ResetDofTuning();
 		// Warmup minimo: el hecho 2 solo necesita un frame para asentar la
 		// vista en la clave 0. 32 frames (~1.35 s a 24 FPS) alargaban el
 		// camino y hacian que el muestreo de S5 acabara antes del stop.
@@ -2324,6 +2500,7 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 		row.Insert(plDir[1]);
 		row.Insert(plDir[2]);
 		row.Insert(mcamActiveB);
+		row.Insert(ReadControlDisabledB());
 		m_Jobs.AppendRow(jobId, row, m_NoScol);
 	}
 
@@ -2470,6 +2647,10 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 
 	void TickPathJob(float timeslice)
 	{
+		if (m_PathHoldAtMs >= 0.0 && m_PathRow0Emitted && m_PathDtSumMs >= m_PathHoldAtMs)
+		{
+			m_PathHold = true;
+		}
 		if (m_PathHold)
 		{
 			return;
@@ -2650,6 +2831,7 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 			m_Jobs.EndJob(m_ActiveSampleJobId, "failed", "lease_expired");
 			return;
 		}
+		ClosePauseMenuDuringS5();
 		m_SampleSeq = m_SampleSeq + 1;
 		m_SampleDtSumMs = m_SampleDtSumMs + timeslice * 1000.0;
 		EmitSampleRow(m_ActiveSampleJobId, m_SampleSeq, m_SampleDtSumMs);
@@ -2702,6 +2884,7 @@ class DSBX_QA_X_Cam : DSBX_QA_Ext
 			bool hudByJob = m_HudHiddenByJob;
 			m_ActiveCamJobId = "";
 			m_PathFault = "";
+			m_PathHoldAtMs = -1.0;
 			m_PathHold = false;
 			m_HudHiddenByJob = false;
 			m_PendingDestroyCameras = true;

@@ -35,6 +35,18 @@ class EnsureWindowOnTopTests(unittest.TestCase):
         self.assertEqual([r["on_top"] for r in rows], [False, False, True])
         self.assertEqual(u.SetWindowPos.call_count, 2)
 
+    def test_still_covered_after_retries_is_an_error_not_a_capture(self):
+        u = self._fake_user32([777] * 6)
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(s_cam_run.ctypes, "windll", mock.Mock(user32=u), create=True), \
+                mock.patch.object(s_cam_run, "_window_info", return_value={"title": "Seguridad de Windows"}), \
+                mock.patch.object(s_cam_run, "_dayz_process_windows", return_value=[]), \
+                mock.patch.object(s_cam_run, "focus_window", return_value=True), \
+                mock.patch.object(s_cam_run, "_restore_dayz_window_by_process", return_value=None), \
+                mock.patch.object(s_cam_run.time, "sleep"):
+            with self.assertRaisesRegex(RuntimeError, "tapada por.*Seguridad de Windows"):
+                s_cam_run._ensure_window_on_top(555, tmp + "/hud_during.bmp")
+
 
 if __name__ == "__main__":
     unittest.main()

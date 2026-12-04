@@ -2,6 +2,7 @@
 import ctypes
 import datetime
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -22,7 +23,7 @@ class TestScamR3DpiPreconfirm(unittest.TestCase):
 
         class FakeUser:
             def SetProcessDpiAwarenessContext(self, ctx):
-                calls.append(("ctx", int(ctx)))
+                calls.append(("ctx", ctypes.c_ssize_t(ctx.value).value))
                 return 1
 
             def SetProcessDPIAware(self):
@@ -70,7 +71,7 @@ class TestScamR3DpiPreconfirm(unittest.TestCase):
 
         class FakeUser:
             def SetProcessDpiAwarenessContext(self, ctx):
-                calls.append(("ctx", int(ctx)))
+                calls.append(("ctx", ctypes.c_ssize_t(ctx.value).value))
                 raise OSError("no")
 
             def SetProcessDPIAware(self):
@@ -99,6 +100,44 @@ class TestScamR3DpiPreconfirm(unittest.TestCase):
         self.assertEqual(result, "per_monitor")
         self.assertEqual(calls[0], ("ctx", -4))
         self.assertEqual(calls[1], ("aware", 2))
+
+    def test_dpi_call_that_returns_failure_is_not_success(self):
+        class FakeUser:
+            def SetProcessDpiAwarenessContext(self, ctx):
+                return 0
+
+            def SetProcessDPIAware(self):
+                return 0
+
+        class FakeShcore:
+            def SetProcessDpiAwareness(self, v):
+                return -2147024891  # E_ACCESSDENIED
+
+        class FakeWindll:
+            user32 = FakeUser()
+            shcore = FakeShcore()
+
+        orig = getattr(ctypes, "windll", None)
+        ctypes.windll = FakeWindll()
+        try:
+            result = s_cam_run.ensure_process_dpi_aware()
+        finally:
+            if orig is None:
+                delattr(ctypes, "windll")
+            else:
+                ctypes.windll = orig
+        self.assertEqual(result, "unavailable")
+
+    @unittest.skipUnless(sys.platform == "win32", "API de Windows")
+    def test_dpi_awareness_is_real_in_a_fresh_process(self):
+        code = (
+            "import ctypes, sys; sys.path.insert(0, sys.argv[1]); import s_cam_run; "
+            "s_cam_run.ensure_process_dpi_aware(); u = ctypes.windll.user32; "
+            "u.GetThreadDpiAwarenessContext.restype = ctypes.c_void_p; "
+            "print(u.GetAwarenessFromDpiAwarenessContext(ctypes.c_void_p(u.GetThreadDpiAwarenessContext())))"
+        )
+        out = subprocess.run([sys.executable, "-c", code, str(QA)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(out.stdout.strip(), "2", out.stderr)  # DPI_AWARENESS_PER_MONITOR_AWARE
 
     def test_preconfirm_valid_file(self):
         now = datetime.datetime.now(datetime.timezone.utc)

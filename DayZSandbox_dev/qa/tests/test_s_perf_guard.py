@@ -87,6 +87,21 @@ def _in_snapshot_cb():
     return False
 
 
+# Los trabajos falsos de este fichero acaban en instantes arbitrarios: es la via clasica, la de los gestos que no
+# acaban solos. La cadena por tiempo, con claps de 3,0 s, se prueba en test_s_perf_gestos.py.
+_SIN_CADENA = mock.patch.multiple(r._ActorDriver, _timed_phase=lambda self, *a, **k: (set(), False),
+                                  _quiet_deadline=lambda self, allow_new, deadline: deadline,
+                                  timed_due=lambda self: False)
+
+
+def setUpModule():
+    _SIN_CADENA.start()
+
+
+def tearDownModule():
+    _SIN_CADENA.stop()
+
+
 class VClock:
     def __init__(self, start=1000.0):
         self.t = float(start)
@@ -291,7 +306,7 @@ class FakeCtx:
 
 # Politica vieja (8c82bc3): sin presupuesto por operacion y free inmediato. Se usa como control y como base de
 # M-pase-07 (guarda fija por pase via _maintain_ok_main + MAINT_OP_GUARD_S).
-def _legacy_maintain(self, allow_new, deadline=None):
+def _legacy_maintain(self, allow_new, deadline=None, archive_deadline=None):
     now = r.time.monotonic()
     for st in self.emotes:
         pending_free = ""
@@ -1243,10 +1258,49 @@ class _P99FinalCpBridge(_SolR7FinalCpBridge):
         return super().issue_one(ctx, peer, verb, payload, **kwargs)
 
 
+class _LateThenFastSnapBridge(_PollGapBridge):
+    """Partida real del 4-dic (inc2): un checkpoint sale ~0,95 s tarde y su pagina 0 tarda 200 ms; la pagina 0 del
+    siguiente tarda 20 ms. Contando el hueco minimo desde la emision, las dos fotos quedaban a 3,87 s."""
+
+    LATE_CP_IDX = 5
+    LATE_S = 0.95
+
+    def issue_one(self, ctx, peer, verb, payload=None, **kwargs):
+        self.POLL_MS = 200.0
+        page_n = int((_norm_args(payload).get("num") or {}).get("page_n", 0) or 0)
+        if self.cps:
+            left = self.cps[self.LATE_CP_IDX] - self.clock.t
+            if 0.0 < left <= 1.1:
+                self.POLL_MS = (left + self.LATE_S) * 1000.0
+            if verb == "perf_snap":
+                self.SNAP_MS = 20.0 if page_n == 0 and left < -4.0 else 200.0
+        return super().issue_one(ctx, peer, verb, payload, **kwargs)
+
+    def _window_start(self):
+        out, job = super()._window_start()
+        for j in self._pending_emotes:
+            self.jobs[j]["terminal"] = float("inf")
+        return out, job
+
+
 class WindowPollGapTests(unittest.TestCase):
     """R8: ninguna op de mantenimiento puede empujar el sondeo de ventana por
     encima del limite PRF-03 (2,5 s entre emisiones), aunque el pase entre con
     WINDOW_POLL_GUARD_S cumplida al inicio."""
+
+    def test_min_snapshot_gap_counts_from_the_photo_not_from_the_issue(self):
+        bridge, result = self._run_bridge(_LateThenFastSnapBridge)
+        self.assertFalse(result.get("fatal"))
+        p0s = [op for op in bridge.ops if op["verb"] == "perf_snap" and op["page_n"] == 0]
+        self.assertEqual(len(p0s), r.CP_COUNT)
+        k = _LateThenFastSnapBridge.LATE_CP_IDX
+        # El escenario se da de verdad: checkpoint tarde y lento, y el siguiente rapido.
+        self.assertGreater(p0s[k]["issued"] - bridge.cps[k], 0.85)
+        self.assertAlmostEqual(p0s[k]["result"] - p0s[k]["issued"], 0.200, delta=1e-6)
+        self.assertAlmostEqual(p0s[k + 1]["result"] - p0s[k + 1]["issued"], 0.020, delta=1e-6)
+        # La sonda hace la foto al responder (tick_ms == done_ms): el oraculo exige 4000..6000 ms entre fotos.
+        gaps = [(b["result"] - a["result"]) * 1000.0 for a, b in zip(p0s, p0s[1:])]
+        self.assertEqual([g for g in gaps if not 4000.0 <= g <= 6000.0], [], gaps)
 
     def _run(self):
         return self._run_bridge(_PollGapBridge)

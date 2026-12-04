@@ -19,7 +19,7 @@ PATS = [
     ("steamID64", re.compile(r"(?<!\d)7656119\d{10}(?!\d)")),
     ("ruta de usuario", re.compile(r"[A-Za-z]:[\\/]+Users[\\/]", re.I)),
     ("OneDrive", re.compile(r"OneDrive", re.I)),
-    (".claude", re.compile(r"(^|[\\/\s\"'])\.claude([\\/]|$)")),
+    (".claude", re.compile(r"(^|[\\/\s\"'])\.claude([\\/]|$)", re.M)),
     ("correo", re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")),
 ]
 PERMITIDOS = {"noreply@anthropic.com"}
@@ -42,9 +42,13 @@ def correo_permitido(correo):
 
 def hallazgos(texto):
     out = []
+    # Un CR suelto parte la línea igual que un LF (#38): `$` con re.M lo ve como fin de línea.
+    texto = texto.replace("\r", "\n")
     for nombre, pat in PATS:
         for m in pat.finditer(texto):
-            if nombre == "correo" and correo_permitido(m.group(0)):
+            # El patrón de correo es ASCII: si el dominio sigue con letras Unicode, .local deja de ser el final (#38).
+            if nombre == "correo" and not re.match(r"[\w.-]", texto[m.end():m.end() + 1]) \
+                    and correo_permitido(m.group(0)):
                 continue
             out.append(nombre)
     return out
@@ -60,12 +64,15 @@ def git(repo, *a):
 
 
 def main():
+    # La consola de Windows no sabe escribir toda ruta (U+2028): sin esto el filtro para, pero muere sin decir por que.
+    sys.stdout.reconfigure(errors="backslashreplace")
     repo, base, head = sys.argv[1:4]
     total = 0
     fichero = "?"
     linea = 0
     en_hunk = False
-    diff = git(repo, "diff", "--text", "--unified=0", f"{base}..{head}")
+    # Prefijos fijos: con diff.noprefix=true la ruta b/x pasaba por x (#38).
+    diff = git(repo, "diff", "--text", "--unified=0", "--src-prefix=a/", "--dst-prefix=b/", f"{base}..{head}")
     for raw in diff.split("\n"):
         if raw.endswith("\r"):
             raw = raw[:-1]
@@ -87,10 +94,11 @@ def main():
                 total += 1
                 print(f"PARA: {fichero}:{linea}: {h}")
             linea += 1
-    for i, msg in enumerate(git(repo, "log", "--format=%H%x00%B%x01", f"{base}..{head}").split("\x01")):
-        if "\x00" not in msg:
+    # -z separa los commits con NUL, que no cabe en un mensaje; un \x01 del cuerpo ya no corta el log (#38).
+    for msg in git(repo, "log", "-z", "--format=%H%n%B", f"{base}..{head}").split("\x00"):
+        if "\n" not in msg:
             continue
-        sha, body = msg.strip().split("\x00", 1)
+        sha, body = msg.split("\n", 1)
         for h in hallazgos(body):
             total += 1
             print(f"PARA: mensaje del commit {sha[:9]}: {h}")

@@ -87,6 +87,11 @@ def ensure_process_dpi_aware():
     Orden: SetProcessDpiAwarenessContext(-4) PER_MONITOR_AWARE_V2, luego
     SetProcessDpiAwareness(2), luego SetProcessDPIAware. Idempotente; no
     falla si el host no tiene la API (offline/Linux).
+
+    Cada llamada cuenta solo si la API dice que si. El contexto es un HANDLE:
+    pasado como int, ctypes lo manda en 32 bits, la API devuelve 0 y el proceso
+    sigue viendo pixeles logicos; con escalado 150 % la captura sale desplazada
+    (partida S-cam del 02-dic en Willy).
     """
     global _DPI_AWARE_DONE, _DPI_AWARE_RESULT
     if _DPI_AWARE_DONE:
@@ -101,25 +106,25 @@ def ensure_process_dpi_aware():
     fn_ctx = getattr(user32, "SetProcessDpiAwarenessContext", None) if user32 else None
     if fn_ctx is not None:
         try:
-            fn_ctx(DPI_PER_MONITOR_AWARE_V2)
-            _DPI_AWARE_RESULT = "per_monitor_v2"
-            return _DPI_AWARE_RESULT
+            if fn_ctx(ctypes.c_void_p(DPI_PER_MONITOR_AWARE_V2)):
+                _DPI_AWARE_RESULT = "per_monitor_v2"
+                return _DPI_AWARE_RESULT
         except (OSError, AttributeError, TypeError, ValueError):
             pass
     fn_aware = getattr(shcore, "SetProcessDpiAwareness", None) if shcore else None
     if fn_aware is not None:
         try:
-            fn_aware(DPI_PROCESS_PER_MONITOR_AWARE)
-            _DPI_AWARE_RESULT = "per_monitor"
-            return _DPI_AWARE_RESULT
+            if fn_aware(DPI_PROCESS_PER_MONITOR_AWARE) == 0:  # S_OK
+                _DPI_AWARE_RESULT = "per_monitor"
+                return _DPI_AWARE_RESULT
         except (OSError, AttributeError, TypeError, ValueError):
             pass
     fn_legacy = getattr(user32, "SetProcessDPIAware", None) if user32 else None
     if fn_legacy is not None:
         try:
-            fn_legacy()
-            _DPI_AWARE_RESULT = "dpi_aware"
-            return _DPI_AWARE_RESULT
+            if fn_legacy():
+                _DPI_AWARE_RESULT = "dpi_aware"
+                return _DPI_AWARE_RESULT
         except (OSError, AttributeError, TypeError, ValueError):
             pass
     _DPI_AWARE_RESULT = "unavailable"
@@ -244,37 +249,20 @@ def write_bmp24(path, width: int, height: int, bgr_bytes: bytes) -> Path:
 
 
 def find_dayz_window(title_substring: str = "DayZ"):
-    """Localiza el HWND de la ventana visible del cliente DayZ en Windows."""
+    """Localiza el HWND de la ventana visible del cliente DayZ en Windows.
+
+    Solo valen ventanas del PROCESO del juego (_dayz_process_windows). Por titulo no basta: en la partida del 02-dic
+    gano una ventana del Explorador en la carpeta "DayZ Projects" (mas grande que el juego), y las capturas, el foco
+    y las teclas fueron a ella.
+    """
     ensure_process_dpi_aware()
-    if not hasattr(ctypes, "windll"):
-        return None
-    user32 = ctypes.windll.user32
-    found = []
-
-    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-    def _enum_cb(hwnd, _lparam):
-        if not user32.IsWindowVisible(hwnd):
-            return True
-        length = user32.GetWindowTextLengthW(hwnd)
-        if length <= 0:
-            return True
-        buf = ctypes.create_unicode_buffer(length + 1)
-        user32.GetWindowTextW(hwnd, buf, length + 1)
-        title = buf.value
-        if title_substring.lower() in title.lower() and "server" not in title.lower():
-            rect = wintypes.RECT()
-            if user32.GetClientRect(hwnd, ctypes.byref(rect)):
-                w = rect.right - rect.left
-                h = rect.bottom - rect.top
-                if w >= 640 and h >= 360:
-                    found.append((w * h, int(hwnd)))
-        return True
-
-    user32.EnumWindows(_enum_cb, 0)
-    if not found:
-        return None
-    found.sort(reverse=True)
-    return found[0][1]
+    found = [
+        (c["w"] * c["h"], c["hwnd"])
+        for c in _dayz_process_windows()
+        if c["visible"] and not c["iconic"] and c["w"] >= 640 and c["h"] >= 360
+        and title_substring.lower() in c["title"].lower()
+    ]
+    return max(found)[1] if found else None
 
 
 def _is_window_foreground(hwnd) -> bool:
@@ -470,8 +458,11 @@ def _unblank_window(hwnd, out_path, attempt):
         pass
 
 
+_DAYZ_CLIENT_EXES = (r"\dayzdiag_x64.exe", r"\dayz_x64.exe")
+
+
 def _dayz_process_windows():
-    """Ventanas de nivel superior de procesos DayZDiag_x64.exe, sin filtrar titulo ni visibilidad.
+    """Ventanas de nivel superior de procesos del cliente (_DAYZ_CLIENT_EXES), sin filtrar titulo ni visibilidad.
 
     Devuelve dicts con hwnd, titulo, visible, iconic, rect (w, h). El servidor
     tambien es DayZDiag_x64.exe: su consola ('Console version') se descarta.
@@ -503,7 +494,7 @@ def _dayz_process_windows():
             return True
         pid = wintypes.DWORD(0)
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        if not pid.value or not _image(int(pid.value)).lower().endswith("dayzdiag_x64.exe"):
+        if not pid.value or not _image(int(pid.value)).lower().endswith(_DAYZ_CLIENT_EXES):
             return True
         n = user32.GetWindowTextLengthW(hwnd)
         buf = ctypes.create_unicode_buffer(max(n, 0) + 1)
@@ -604,12 +595,15 @@ def _ensure_window_on_top(hwnd, out_path):
     Premortem Neon+Opus: una ventana ajena (consola, overlay, fantasma blanco 'DayZ') encima
     del cliente hace que BitBlt de pantalla capture esa ventana (S-cam #7: 21 BMP identicos,
     blancos). Si WindowFromPoint no devuelve el raiz hwnd, se restaura/pone TOPMOST y se
-    reintenta; cada intento queda en capture_diag.jsonl junto al BMP.
+    reintenta; cada intento queda en capture_diag.jsonl junto al BMP. Si tras los reintentos
+    sigue tapada se lanza RuntimeError: esa imagen no es del juego y daria un FALLA falso
+    (02-dic: un aviso del Firewall de Windows encima del cliente en 20 capturas).
     """
     if not hasattr(ctypes, "windll") or not hwnd:
         return hwnd
     user32 = ctypes.windll.user32
     diag_path = os.path.join(os.path.dirname(str(out_path)) or ".", "capture_diag.jsonl")
+    covered_by = None
     for attempt in range(6):
         try:
             rect = wintypes.RECT()
@@ -639,6 +633,7 @@ def _ensure_window_on_top(hwnd, out_path):
                 pass
             if ok:
                 return hwnd
+            covered_by = top
             user32.ShowWindow(hwnd, 9)  # SW_RESTORE
             user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040)  # TOPMOST, NOMOVE|NOSIZE|SHOWWINDOW
             focus_window(hwnd)
@@ -647,7 +642,14 @@ def _ensure_window_on_top(hwnd, out_path):
             if better and attempt >= 2:
                 hwnd = better
         except OSError:
+            covered_by = None
             break
+    if covered_by is not None:
+        info = _window_info(covered_by) if covered_by else {}
+        raise RuntimeError(
+            "ventana del juego tapada por "
+            + repr({k: info.get(k) for k in ("title", "class", "pid")})
+        )
     return hwnd
 
 
@@ -929,45 +931,6 @@ class _InputDriver:
             inp_vk.union.ki.dwExtraInfo = 0
             ctypes.windll.user32.SendInput(1, ctypes.byref(inp_vk), ctypes.sizeof(_INPUT))
 
-    def _send_win32_mouse_move(self, dx_px: float) -> None:
-        if not hasattr(ctypes, "windll"):
-            return
-
-        class _MOUSEINPUT(ctypes.Structure):
-            _fields_ = [
-                ("dx", wintypes.LONG),
-                ("dy", wintypes.LONG),
-                ("mouseData", wintypes.DWORD),
-                ("dwFlags", wintypes.DWORD),
-                ("time", wintypes.DWORD),
-                ("dwExtraInfo", ctypes.c_size_t),
-            ]
-
-        class _KEYBDINPUT(ctypes.Structure):
-            _fields_ = [
-                ("wVk", wintypes.WORD),
-                ("wScan", wintypes.WORD),
-                ("dwFlags", wintypes.DWORD),
-                ("time", wintypes.DWORD),
-                ("dwExtraInfo", ctypes.c_size_t),
-            ]
-
-        class _INPUTUNION(ctypes.Union):
-            _fields_ = [("mi", _MOUSEINPUT), ("ki", _KEYBDINPUT)]
-
-        class _INPUT(ctypes.Structure):
-            _fields_ = [("type", wintypes.DWORD), ("union", _INPUTUNION)]
-
-        inp = _INPUT()
-        inp.type = 0  # INPUT_MOUSE
-        inp.union.mi.dx = int(round(dx_px))
-        inp.union.mi.dy = 0
-        inp.union.mi.mouseData = 0
-        inp.union.mi.dwFlags = 0x0001  # MOUSEEVENTF_MOVE
-        inp.union.mi.time = 0
-        inp.union.mi.dwExtraInfo = 0
-        ctypes.windll.user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_INPUT))
-
     def key_tap(self, keys: list[str]) -> tuple[int, float]:
         seq = self._next_seq()
         issued = self.ctx.now_h_ms()
@@ -1013,26 +976,6 @@ class _InputDriver:
             for k in reversed(keys):
                 self._send_win32_key(k, True)
         return seq, issued
-
-    def mouse_move(self, dx_px: float) -> tuple[int, float]:
-        seq = self._next_seq()
-        issued = self.ctx.now_h_ms()
-        if self.build == "offline":
-            self._append_offline(
-                {
-                    "duration_ms": 0.0,
-                    "dx_px": float(dx_px),
-                    "issued_h_ms": issued,
-                    "keys": [],
-                    "kind": "mouse_move",
-                    "seq_n": seq,
-                }
-            )
-        else:
-            self._ensure_focus()
-            self._send_win32_mouse_move(dx_px)
-        return seq, issued
-
 
 def _client_inst(ctx: f03_common.PartContext) -> str:
     return str(ctx.bridge.registered("client") or "")
@@ -1817,11 +1760,15 @@ def _run_scam_s1(
     )
 
 
-def _poll_until_dtsum(ctx: f03_common.PartContext, job_id: str, target_ms: float, timeout_s: float = 12.0):
+def _poll_until_dtsum(ctx: f03_common.PartContext, job_id: str, target_ms: float, timeout_s: float = 12.0,
+                      hold: bool = False):
+    """Espera a que el camino llegue a target_ms. Con hold, la sonda lo detiene ella misma en ese punto: el puente tarda
+    100-250 ms por orden y una parada pedida al leer el estado llega tarde."""
     deadline = time.monotonic() + timeout_s
     last_out = None
+    payload = wire.pack_payload(scalars_num={"path_hold_at_ms": float(target_ms)}) if hold else wire.empty_payload()
     while time.monotonic() < deadline:
-        out = f03_common.issue_one(ctx, "client", "scam_state_read", wire.empty_payload())
+        out = f03_common.issue_one(ctx, "client", "scam_state_read", payload)
         last_out = out
         sk = out.payload["str"]
         nk = out.payload["num"]
@@ -1832,60 +1779,6 @@ def _poll_until_dtsum(ctx: f03_common.PartContext, job_id: str, target_ms: float
             return out
         time.sleep(0.02)
     return last_out
-
-
-def _poll_capture_bracket(
-    ctx: f03_common.PartContext,
-    job_id: str,
-    mid_lo_ms: float = 1852.0,
-    mid_hi_ms: float = 2148.0,
-    span_max_ms: float = 249.5,
-    timeout_s: float = 12.0,
-    reader=None,
-):
-    """Pareja de state-reads consecutivos para la captura de CAM-09.
-
-    El evaluador exige que el punto medio de la horquilla caiga en
-    [1850, 2150] ms de dtsum y que su ancho no pase de 250 ms. Cada
-    state-read cuesta ~245 ms de reloj (ciclo del puente), asi que un
-    umbral fijo sobre el primer read cae fuera segun la fase del ciclo
-    (S3 #6: pre 2194, medio 2318). Se leen estados seguidos y se toma la
-    primera pareja consecutiva con medio y ancho validos (con margen
-    sobre los limites). Si el trabajo termina o se acaba el tiempo, se
-    devuelve la ultima pareja leida: el evaluador decidira como hasta ahora.
-    """
-    if reader is None:
-        def reader():
-            return f03_common.issue_one(ctx, "client", "scam_state_read", wire.empty_payload())
-
-    def running_dtsum(out):
-        sk = out.payload["str"]
-        if sk.get("cam_job_id") != job_id or sk.get("cam_job_state") != "running":
-            return None
-        return float(out.payload["num"].get("cam_dtsum_ms", 0.0))
-
-    deadline = time.monotonic() + timeout_s
-    prev = None
-    prev_dt = None
-    last_pair = None
-    while time.monotonic() < deadline:
-        cur = reader()
-        cur_dt = running_dtsum(cur)
-        if prev is not None:
-            last_pair = (prev, cur)
-            if prev_dt is not None and cur_dt is not None:
-                mid = 0.5 * (prev_dt + cur_dt)
-                if cur_dt >= prev_dt and cur_dt - prev_dt <= span_max_ms and mid_lo_ms <= mid <= mid_hi_ms:
-                    return prev, cur
-                if cur_dt > mid_hi_ms:
-                    return last_pair
-            elif prev_dt is not None and cur_dt is None:
-                return last_pair
-        prev, prev_dt = cur, cur_dt
-    if last_pair is None:
-        out = reader()
-        return out, out
-    return last_pair
 
 
 def _run_scam_s2(
@@ -2035,11 +1928,11 @@ def _run_scam_s3(
     )
     hud_job_id = str(start_hud.payload["str"].get("job", ""))
 
-    pre_cap_out, post_cap_out = _poll_capture_bracket(ctx, hud_job_id)
-    _record_state_outcome(ctx, phase, "pre_cap", pre_cap_out)
-    _record_state_outcome(ctx, phase, "post_cap", post_cap_out)
+    # Con el camino en marcha la foto salia a varios centimetros de la pose de
+    # referencia: la sonda lo para sola a los 2000 ms mientras se captura.
+    _poll_until_dtsum(ctx, hud_job_id, 2000.0, hold=True)
+    pre_cap_out = _read_state(ctx, phase, "pre_cap", path_hold=1.0)
     pre_nk = pre_cap_out.payload["num"]
-    post_nk = post_cap_out.payload["num"]
     cap_h = ctx.now_h_ms()
     if ctx.build == "offline":
         win_w, win_h = _render_offline_bmp(
@@ -2048,6 +1941,9 @@ def _run_scam_s3(
     else:
         hwnd = find_dayz_window()
         win_w, win_h = capture_window(hwnd, ctx.part_dir / "samples" / "hud_during.bmp")
+    post_cap_out = _read_state(ctx, phase, "post_cap", path_hold=1.0)
+    post_nk = post_cap_out.payload["num"]
+    _read_state(ctx, phase, "cap_resume", record=False, path_hold=0.0)
 
     pre_f = int(round(float(pre_nk.get("frame", 0.0))))
     post_f = int(round(float(post_nk.get("frame", pre_f))))
@@ -2071,22 +1967,7 @@ def _run_scam_s3(
     )
 
     _wait_job_terminal(ctx, hud_job_id, timeout_s=20.0)
-    hud_rows = _dump_job_jsonl(ctx, hud_job_id, s_cam_eval.PATH_COLS_36, "path_linear_hud.jsonl")
     post_hud_out = _read_state(ctx, phase, "post_path_hud")
-    if mutant in s3_fault_map:
-        qb_leak_n = sum(1 for r in hud_rows if float(r.get("qb_vis_b", 0.0)) >= 0.5)
-        ctx.write_injection(
-            mutant=mutant,
-            kind="qa_fault",
-            target="client:scam_path_start:linear_hud_6s",
-            observable_effect={
-                "job_id": hud_job_id,
-                "post_flags_mask": float(post_hud_out.payload["num"].get("flags_mask", -1.0)),
-                "qa_fault": s3_fault,
-                "qb_leak_rows_n": qb_leak_n,
-            },
-        )
-
     _issue_op(
         ctx,
         phase,
@@ -2096,16 +1977,9 @@ def _run_scam_s3(
         record=False,
     )
 
-    # Pose efectiva exacta de la fila capturada para las referencias emparejadas.
-    eff_row = None
-    for r in hud_rows:
-        if int(round(float(r["frame"]))) == cap_frame:
-            eff_row = r
-            break
-    if eff_row is None and hud_rows:
-        eff_row = min(hud_rows, key=lambda r: abs(float(r["tick_ms"]) - cap_tick))
-    if eff_row is None:
-        eff_row = pre_nk
+    # Referencia limpia en la pose de la foto. Va antes de descargar las filas: con 30 s entre las dos fotos las nubes
+    # se habian movido y la comparacion fallaba sin que hubiera HUD (partida del 2026-12-03).
+    eff_row = pre_nk
 
     _issue_op(
         ctx,
@@ -2212,6 +2086,22 @@ def _run_scam_s3(
         record=False,
     )
 
+    # Filas del recorrido, sin prisa.
+    hud_rows = _dump_job_jsonl(ctx, hud_job_id, s_cam_eval.PATH_COLS_36, "path_linear_hud.jsonl")
+    if mutant in s3_fault_map:
+        qb_leak_n = sum(1 for r in hud_rows if float(r.get("qb_vis_b", 0.0)) >= 0.5)
+        ctx.write_injection(
+            mutant=mutant,
+            kind="qa_fault",
+            target="client:scam_path_start:linear_hud_6s",
+            observable_effect={
+                "job_id": hud_job_id,
+                "post_flags_mask": float(post_hud_out.payload["num"].get("flags_mask", -1.0)),
+                "qa_fault": s3_fault,
+                "qb_leak_rows_n": qb_leak_n,
+            },
+        )
+
 
 def _run_dof_path_with_phases(
     ctx: f03_common.PartContext,
@@ -2234,9 +2124,9 @@ def _run_dof_path_with_phases(
         qa_fault=qa_fault,
     )
     jid = str(start_out.payload["str"].get("job", ""))
-    targets = [(1, 0.0), (2, 1460.0), (3, 2960.0), (4, 5700.0)]
+    targets = [(1, 1.0), (2, 1500.0), (3, 3000.0), (4, 5750.0)]
     for k, target_ms in targets:
-        _poll_until_dtsum(ctx, jid, target_ms)
+        _poll_until_dtsum(ctx, jid, target_ms, hold=True)
         pre_step = f"{path_name}_t{k}_pre"
         post_k_step = f"{path_name}_t{k}_post"
         pre_out = _read_state(ctx, phase, pre_step, path_hold=1.0)
@@ -2288,6 +2178,28 @@ def _run_dof_path_with_phases(
     rows = _dump_job_jsonl(ctx, jid, s_cam_eval.PATH_COLS_36, dump_file)
     post_done_out = _read_state(ctx, phase, post_step)
     return jid, rows, post_done_out
+
+
+def _dof_sweep(ctx: f03_common.PartContext, phase: str) -> None:
+    """Barrido de parametros de OverrideDOF con fotos aparte (samples/sweep). No entra en el veredicto."""
+    out = ctx.part_dir / "samples" / "sweep"
+    out.mkdir(parents=True, exist_ok=True)
+    combos = [(2.0, ln, near, mul, off) for ln, near, mul, off in (
+        (750.0, 100.0, 4.0, 10.0), (750.0, 500.0, 4.0, 10.0), (750.0, 50.0, 4.0, 10.0), (750.0, 10.0, 4.0, 10.0),
+        (450.0, 100.0, 4.0, 10.0), (300.0, 100.0, 4.0, 10.0), (200.0, 50.0, 4.0, 10.0), (750.0, 100.0, 2.0, 10.0),
+        (750.0, 100.0, 1.0, 10.0), (450.0, 50.0, 2.0, 10.0), (750.0, 100.0, 4.0, 5.0), (750.0, 100.0, 4.0, 2.0),
+        (750.0, 100.0, 4.0, 20.0))]
+    combos += [(d, 750.0, 100.0, 4.0, 10.0) for d in (1.8, 2.2, 2.5, 3.0)]
+    rows = []
+    for n, (dist, ln, near, mul, off) in enumerate(combos):
+        _issue_op(ctx, phase, f"sweep_{n}", "scam_dof_set", wire.pack_payload(scalars_num={
+            "enable_b": 1.0, "focus_blur": 1.0, "focus_dist_m": dist, "tune_blur_mul": mul,
+            "tune_depth_offset": off, "tune_len": ln, "tune_len_near": near}), record=False)
+        time.sleep(0.25)
+        name = f"sweep_{n:02d}.bmp"
+        capture_window(find_dayz_window(), out / name)
+        rows.append({"file": name, "dist": dist, "len": ln, "near": near, "blur_mul": mul, "offset": off})
+    (out / "sweep.json").write_text(json.dumps(rows, indent=1), encoding="utf-8")
 
 
 def _run_scam_s4(
@@ -2459,6 +2371,8 @@ def _run_scam_s4(
         "ctrl_far50m_post",
     )
     _read_state(ctx, phase, "ctrl_far50m_post")
+    if os.environ.get("DSBX_QA_DOF_SWEEP") == "1" and ctx.build != "offline" and mutant is None:
+        _dof_sweep(ctx, phase)
 
     if mutant == "dof_off":
         ctx.write_injection(
@@ -2543,7 +2457,6 @@ def _run_scam_s4(
 
 def _run_scam_s5(
     ctx: f03_common.PartContext,
-    drv: _InputDriver,
     paths_fx: dict,
     anchor_y: float,
 ) -> None:
@@ -2614,52 +2527,8 @@ def _run_scam_s5(
         }
     )
 
-    # Ventana quieta post-handoff (> 100 ms).
-    time.sleep(0.12)
-
-    # Rafaga A: 5 pulsos +40 px cada 40 ms.
-    for i in range(5):
-        seq, issued_h = drv.mouse_move(40.0)
-        ctx.record_scenario(
-            {
-                "burst": "A",
-                "dx_px": 40.0,
-                "ev": "pulse",
-                "h_ms": issued_h,
-                "issued_h_ms": issued_h,
-                "kind": "mouse_move",
-                "phase": phase,
-                "seq_n": seq,
-                "step": f"a{i}",
-            }
-        )
-        if i < 4:
-            time.sleep(0.04)
-
-    # Separacion limpia antes de la rafaga inversa B.
-    time.sleep(0.10)
-
-    # Rafaga B: 5 pulsos -40 px cada 40 ms.
-    for i in range(5):
-        seq, issued_h = drv.mouse_move(-40.0)
-        ctx.record_scenario(
-            {
-                "burst": "B",
-                "dx_px": -40.0,
-                "ev": "pulse",
-                "h_ms": issued_h,
-                "issued_h_ms": issued_h,
-                "kind": "mouse_move",
-                "phase": phase,
-                "seq_n": seq,
-                "step": f"b{i}",
-            }
-        )
-        if i < 4:
-            time.sleep(0.04)
-
     _wait_job_terminal(ctx, sample_job_id, timeout_s=15.0)
-    _dump_job_jsonl(ctx, sample_job_id, s_cam_eval.SAMPLE_COLS_18, "control_recovery.jsonl")
+    _dump_job_jsonl(ctx, sample_job_id, s_cam_eval.SAMPLE_COLS_19, "control_recovery.jsonl")
     f03_common.issue_one(
         ctx,
         "client",
@@ -2713,7 +2582,7 @@ def _run_standard_part(ctx: f03_common.PartContext, part_name: str) -> None:
     if "S4" in fases:
         _run_scam_s4(ctx, paths_fx, rois, anchor_y, mutant)
     if "S5" in fases:
-        _run_scam_s5(ctx, drv, paths_fx, anchor_y)
+        _run_scam_s5(ctx, paths_fx, anchor_y)
 
 
 def _planned_parts(part_arg: str) -> list[str]:
