@@ -1220,6 +1220,22 @@ def _run_window(ctx, fixture, step_id, *, fault=None, expected_sig=None,
                                       deadline=_timed_deadline(snap_pages_remaining),
                                       cp_deadline=None)
 
+        def _mark_photo(inner):
+            # El oraculo mide 4000..6000 ms entre fotos, y la sonda hace la foto al responder la pagina 0, hasta una
+            # latencia despues de emitirla. SNAP_MIN_GAP_S cuenta por eso desde que llega la pagina 0 (primera llamada
+            # de poll_cb): contando desde la emision, un checkpoint lento seguido de uno rapido quedo a 3,9 s en la
+            # partida real del 4-dic (PRF-02 missing).
+            first = True
+
+            def _cb(snap_pages_remaining=0):
+                nonlocal first, last_snap_start
+                if first:
+                    first = False
+                    last_snap_start = time.monotonic()
+                return inner(snap_pages_remaining)
+
+            return _cb
+
         def _poll_and_maintain(snap_pages_remaining=0):
             _poll_if_due(force=not _maintain_ok())
             if fatal:
@@ -1315,6 +1331,7 @@ def _run_window(ctx, fixture, step_id, *, fault=None, expected_sig=None,
                                           cp_deadline=_next_cp())
                     now = time.monotonic()  # el arranque por tiempo pudo esperar: el espaciado cuenta desde la pagina
                     last_snap_start = now
+                    _snap_cb = _mark_photo(_snap_cb)
                     _snap_all(ctx, step_id, poll_cb=_snap_cb)
                     if fatal:
                         break
