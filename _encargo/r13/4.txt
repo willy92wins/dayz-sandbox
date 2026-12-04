@@ -1,0 +1,5 @@
+== M13a_acepta_cualquier_marea: MUERE rc=1 ['Ran 8 tests in 18.306s', 'FAILED (failures=1)']
+== M13b_sin_tope_salto: MUERE rc=1 ['Ran 8 tests in 19.785s', 'FAILED (failures=2)']
+== M13c_marea_fija_0: MUERE rc=1 ['Ran 8 tests in 14.454s', 'FAILED (failures=2)']
+restaurado True
+RESULTADO: PASS

@@ -335,7 +335,8 @@ class Peer:
 
 
 _ZERO_CAM = {"active": 0, "playing": 0, "cam_id": "", "t_ms": 0,
-             "dur_ms": 0, "pose": [0, 0, 0, 0, 0, 0]}
+             "dur_ms": 0, "pose": [0, 0, 0, 0, 0, 0],
+             "mode": "", "ground_mm": 0, "mark_seq": 0, "marks": []}
 
 
 # ---------------------------------------------------------------------------
@@ -409,7 +410,8 @@ class FakePeer(Peer):
         if self._cam_id == "cam-01" and self.faults.get("cam01_pose_offset_mm"):
             pose[0] += int(self.faults["cam01_pose_offset_mm"])
         return {"active": 1, "playing": playing, "cam_id": self._cam_id,
-                "t_ms": int(cam_t), "dur_ms": int(dur), "pose": pose}
+                "t_ms": int(cam_t), "dur_ms": int(dur), "pose": pose,
+                "mode": "path", "ground_mm": 0, "mark_seq": 0, "marks": []}
 
     _control_disabled = False
 

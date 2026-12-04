@@ -1,0 +1,11 @@
+RESULTADO: TODOS_MUEREN
+M16a MUERE; M16b MUERE; M16c MUERE; M16d MUERE; M16e MUERE; M16f MUERE; M16g MUERE; M16h MUERE; M16i MUERE
+M17a MUERE; M17b MUERE
+M18a MUERE; M18b MUERE; M18c MUERE; M18d MUERE; M18e MUERE; M18f MUERE; M18g MUERE; M18h MUERE
+M20a MUERE; M20b MUERE
+M21a MUERE; M21b MUERE (test_r23_m21b_cotejo_inconcluso_con_procedencia_fallos)
+M22a MUERE (test_r23_m22a_fake_partida_umbral_080_no_pasa)
+M22b MUERE (test_r23_m22b_runner_png_luma_range_observed)
+M22c MUERE
+M23a MUERE; M23b MUERE; M23c MUERE
+restaurado True

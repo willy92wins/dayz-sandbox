@@ -177,7 +177,9 @@ SURFACE_Y_MAX_M = 10000.0
 SURFACE_COORD_TOL_M = 1e-3
 CLOCK_JITTER_MS = 50.0
 
-# Estado inactivo canónico de cámara (brief §3.3:62, app/backend/camera_live.py:44-45).
+# Estado inactivo canónico de cámara (brief §3.3:62, `valid_cam_read`). Los cuatro últimos campos los añadió la parte 2
+# de F4 (PR #44). Las marcas de la cámara libre (`mark_seq`, `marks`) se conservan con la cámara parada, así que no
+# cuentan para decidir si está inactiva: `_cam_idle`.
 ZERO_CAM: dict[str, Any] = {
     "active": 0,
     "playing": 0,
@@ -185,7 +187,12 @@ ZERO_CAM: dict[str, Any] = {
     "t_ms": 0,
     "dur_ms": 0,
     "pose": [0, 0, 0, 0, 0, 0],
+    "mode": "",
+    "ground_mm": 0,
+    "mark_seq": 0,
+    "marks": [],
 }
+_IDLE_KEYS = ("active", "playing", "cam_id", "t_ms", "dur_ms", "pose", "mode", "ground_mm")
 
 VALID_SAMPLE_SOURCES = frozenset({"client_frame_log", "client_hud_log", "camera_read"})
 _PLAY_ARRAYS = (
@@ -455,6 +462,10 @@ def check_play_args(args: Any) -> str:
 # ---------------------------------------------------------------------------
 # Utilidades de lectura y validación
 # ---------------------------------------------------------------------------
+
+
+def _cam_idle(cam: dict[str, Any]) -> bool:
+    return all(cam.get(k) == ZERO_CAM[k] for k in _IDLE_KEYS)
 
 
 def _is_int(val: Any) -> bool:
@@ -1106,7 +1117,7 @@ def _eval_cam02_end(run_dir: Path) -> dict[str, Any]:
 
     end_rec = samples[end_idx]
     end_cam = end_rec["read"]["cam"]
-    if end_cam != ZERO_CAM:
+    if not _cam_idle(end_cam):
         return _criterion(
             "FALLA",
             "estado_fin_cam02_invalido",
@@ -1614,7 +1625,7 @@ def _eval_stop_restore(run_dir: Path) -> dict[str, Any]:
         )
     if not valid_cam_read(stop_op.get("read")):
         return _criterion("INCONCLUSO", "stop_op_lectura_invalida")
-    if stop_op["read"]["cam"] != ZERO_CAM:
+    if not _cam_idle(stop_op["read"]["cam"]):
         return _criterion(
             "FALLA",
             "camara_no_desactivada_tras_stop",
@@ -2432,7 +2443,7 @@ def _eval_one_bad_args(rec: dict[str, Any]) -> dict[str, Any]:
     after_cam = after["read"]["cam"]
 
     if before_cam["active"] == 0:
-        if after_cam != ZERO_CAM:
+        if not _cam_idle(after_cam):
             return _criterion(
                 "FALLA",
                 "estado_cambiado_tras_bad_args",

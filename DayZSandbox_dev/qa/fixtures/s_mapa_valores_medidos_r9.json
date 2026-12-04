@@ -1,0 +1,91 @@
+{
+ "fuente": {
+  "log": "server-script_2026-11-25_02-28-09.log",
+  "sha256": "7a56dc7b5bb6e8da6b9b0ba7b2f5da7ba8531d0b8d7f74de9b594e34de172dc7"
+ },
+ "puente": [
+  {
+   "linea": 9605,
+   "etiqueta": "PUENTE_V10_CHECK",
+   "num": {
+    "x": 11586.369140625,
+    "z": 14255.5771484375,
+    "y": 27.600452423095703,
+    "road": 27.8024959564209,
+    "rayo_y": 33.14181137084961
+   },
+   "texto": {
+    "forma": "dz\\structures\\roads\\bridges\\bridge_stone_25.p3d",
+    "rayo": "",
+    "rayo_forma": "dz\\structures\\roads\\bridges\\bridge_stone_25.p3d"
+   }
+  },
+  {
+   "linea": 9606,
+   "etiqueta": "MAPA1",
+   "num": {
+    "sup": [
+     11586.369140625,
+     14255.5771484375,
+     27.600452423095703,
+     27.8024959564209
+    ]
+   },
+   "texto": {
+    "pid": "P_PUENTE_V10_OK"
+   }
+  },
+  {
+   "linea": 9607,
+   "etiqueta": "MAPA1_RVP",
+   "num": {
+    "y": 33.14181137084961
+   },
+   "texto": {
+    "pid": "P_PUENTE_V10_OK",
+    "ok": "1",
+    "n": "1",
+    "obj": "1",
+    "clase": ""
+   }
+  },
+  {
+   "linea": 9608,
+   "etiqueta": "MAPA1_BUL",
+   "num": {
+    "y": [
+     33.15678405761719,
+     0.946803629398346
+    ]
+   },
+   "texto": {
+    "pid": "P_PUENTE_V10_OK",
+    "ok": "1",
+    "obj": "1",
+    "clase": ""
+   }
+  }
+ ],
+ "marea": {
+  "MAREA_INI": {
+   "linea": 5857,
+   "etiqueta": "MAREA_INI",
+   "num": {
+    "nivel": 0.870762050151825
+   },
+   "texto": {
+    "n": "480"
+   }
+  },
+  "MAREA_FIN": {
+   "linea": 6338,
+   "etiqueta": "MAREA_FIN",
+   "num": {
+    "nivel": 0.870762050151825
+   },
+   "texto": {
+    "n": "480"
+   }
+  }
+ }
+}

@@ -1,0 +1,193 @@
+﻿22:34:27.125  SCRIPT       : [::LoadNameTable] :: [INFO] :: Display name:expansion debug goat | Types count: 1
+22:34:27.129  SCRIPT       :  [EXPANSION DEBUG]: [ExpansionCoreSettings] No existing setting file:$profile:ExpansionMod\Settings\CoreSettings.json. Creating defaults!
+22:34:27.130  SCRIPT       :  [EXPANSION DEBUG]: [ExpansionLogSettings] No existing setting file:$profile:ExpansionMod\Settings\LogsSettings.json. Creating defaults!
+22:34:27.132  SCRIPT       :  [EXPANSION DEBUG]: [ExpansionNotificationSettings] No existing setting file:$profile:ExpansionMod\Settings\NotificationSettings.json. Creating defaults!
+22:34:27.132  SCRIPT       :  [EXPANSION DEBUG]: [ExpansionMonitoringSettings] No existing setting file:$profile:ExpansionMod\Settings\MonitoringSettings.json. Creating defaults!
+22:34:27.133  SCRIPT       :  [EXPANSION DEBUG]: [ExpansionDamageSystemSettings] No existing setting file:$profile:ExpansionMod\Settings\DamageSystemSettings.json. Creating defaults!
+22:34:27.134  SCRIPT       :  [EXPANSION DEBUG]: ExpansionAILocationSettings<0x000002DD48BD8C10> Load existing setting file:$mission:expansion\settings\AILocationSettings.json
+22:34:27.165  SCRIPT       :  [EXPANSION DEBUG]: [ExpansionAISettings] No existing setting file:$profile:ExpansionMod\Settings\AISettings.json. Creating defaults!
+22:34:27.166  SCRIPT       :  [EXPANSION DEBUG]: [ExpansionAIPatrolSettings] Load existing setting file:$mission:expansion\settings\AIPatrolSettings.json
+22:37:07.994 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:0 TickScheduler players +1 count=1
+22:37:08.027 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorF_Eva<0x000002DF638E5010> eAI_SurvivorF_Eva:0 TickScheduler players +1 count=2
+22:37:08.137 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:0 TickScheduler players -1 count=1
+22:37:08.138 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorF_Eva<0x000002DF638E5010> eAI_SurvivorF_Eva:0 TickScheduler players -1 count=0
+22:37:08.346 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:0 TickScheduler players +1 count=1
+22:37:08.366 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorF_Eva<0x000002DF638E5010> eAI_SurvivorF_Eva:0 TickScheduler players +1 count=2
+22:37:08.737 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:0 TickScheduler players -1 count=1
+22:37:08.738 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorF_Eva<0x000002DF638E5010> eAI_SurvivorF_Eva:0 TickScheduler players -1 count=0
+22:37:08.945 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:0 TickScheduler players +1 count=1
+22:37:08.961 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorF_Eva<0x000002DF7B639010> eAI_SurvivorF_Eva:0 TickScheduler players +1 count=2
+22:37:09.469 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorF_Eva<0x000002DF7B639010> eAI_SurvivorF_Eva:1020 -> dormant ALTERNATE
+22:37:09.494 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 -> dormant ALTERNATE
+22:37:09.534 SCRIPT       : [DSBX_QA_DIAG] setemote_before actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=58 is_dormant=1 wp_beh=ALTERNATE can_play=1
+22:37:09.534 SCRIPT       : [DSBX_QA_DIAG] wake why=setemote actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10
+22:37:09.534 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 -> wake up ALTERNATE
+22:37:09.534 SCRIPT       : [DSBX_QA_DIAG] setemote_after actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=58 is_dormant=1 wp_beh=ALTERNATE can_play=1
+22:37:09.744 SCRIPT       : [DSBX_QA_DIAG] onbound key=nod case=normal cb_inst_id=1 cmd_mod=1 sticky_end_sent=0
+22:37:10.244 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 -> dormant ALTERNATE
+22:37:12.213  SCRIPT       :  [EXPANSION DEBUG]: SurvivorBase<0x000002DF7B137010> SurvivorM_Jose:1027 TickScheduler players +1 count=3
+22:37:24.764 SCRIPT       : [DSBX_QA_DIAG] setemote_before actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=1 wp_beh=ALTERNATE can_play=0
+22:37:24.764 SCRIPT       : [DSBX_QA_DIAG] wake why=setemote actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10
+22:37:24.764 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 -> wake up ALTERNATE
+22:37:24.764 SCRIPT       : [DSBX_QA_DIAG] setemote_after actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=1 wp_beh=ALTERNATE can_play=0
+22:37:24.764 SCRIPT       : [DSBX_QA_DIAG] onfinish key=nod case=normal cb_inst_id=1 pCanceled=1 cmd_mod=0 sticky_end_sent=1
+22:37:24.785 SCRIPT       : [DSBX_QA_DIAG] setemote_before actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=0 wp_beh=ALTERNATE can_play=0
+22:37:24.785 SCRIPT       : [DSBX_QA_DIAG] setemote_after actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=0 wp_beh=ALTERNATE can_play=0
+22:37:25.003 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 -> dormant HALT
+22:37:28.935 SCRIPT       : [DSBX_QA_DIAG] setemote_before actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=59 is_dormant=1 wp_beh=HALT can_play=1
+22:37:28.935 SCRIPT       : [DSBX_QA_DIAG] wake why=setemote actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10
+22:37:28.935 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 -> wake up HALT
+22:37:28.935 SCRIPT       : [DSBX_QA_DIAG] setemote_after actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=59 is_dormant=1 wp_beh=HALT can_play=1
+22:37:29.003 SCRIPT       : [DSBX_QA_DIAG] onbound key=shake case=normal cb_inst_id=2 cmd_mod=1 sticky_end_sent=0
+22:37:29.151  SCRIPT       : [DSBX_QA_DIAG] onfinish key=shake case=normal cb_inst_id=2 pCanceled=0 cmd_mod=1 sticky_end_sent=0
+22:37:29.151  SCRIPT       : [DSBX_QA_DIAG] setemote_before actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=0 wp_beh=HALT can_play=0
+22:37:29.151  SCRIPT       : [DSBX_QA_DIAG] setemote_after actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=0 wp_beh=HALT can_play=0
+22:37:29.151 SCRIPT       : [DSBX_QA_DIAG] setemote_before actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=0 wp_beh=HALT can_play=0
+22:37:29.151 SCRIPT       : [DSBX_QA_DIAG] setemote_after actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=0 wp_beh=HALT can_play=0
+22:37:29.503 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 -> dormant HALT
+22:37:29.935 SCRIPT       : [DSBX_QA_DIAG] setemote_before actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=60 is_dormant=1 wp_beh=HALT can_play=1
+22:37:29.935 SCRIPT       : [DSBX_QA_DIAG] wake why=setemote actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10
+22:37:29.935 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 -> wake up HALT
+22:37:29.935 SCRIPT       : [DSBX_QA_DIAG] setemote_after actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=60 is_dormant=1 wp_beh=HALT can_play=1
+22:37:30.003 SCRIPT       : [DSBX_QA_DIAG] onbound key=shrug case=normal cb_inst_id=3 cmd_mod=1 sticky_end_sent=0
+22:37:30.503 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 -> dormant HALT
+22:37:45.015 SCRIPT       : [DSBX_QA_DIAG] setemote_before actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=1 wp_beh=HALT can_play=0
+22:37:45.015 SCRIPT       : [DSBX_QA_DIAG] wake why=setemote actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10
+22:37:45.015 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 -> wake up HALT
+22:37:45.015 SCRIPT       : [DSBX_QA_DIAG] setemote_after actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=1 wp_beh=HALT can_play=0
+22:37:45.015 SCRIPT       : [DSBX_QA_DIAG] onfinish key=shrug case=normal cb_inst_id=3 pCanceled=1 cmd_mod=0 sticky_end_sent=1
+22:37:45.028 SCRIPT       : [DSBX_QA_DIAG] setemote_before actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=0 wp_beh=HALT can_play=0
+22:37:45.028 SCRIPT       : [DSBX_QA_DIAG] setemote_after actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=0 wp_beh=HALT can_play=0
+22:37:45.259 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 -> dormant HALT
+22:37:49.140 SCRIPT       : [DSBX_QA_DIAG] setemote_before actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=39 is_dormant=1 wp_beh=HALT can_play=1
+22:37:49.140 SCRIPT       : [DSBX_QA_DIAG] wake why=setemote actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10
+22:37:49.140 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 -> wake up HALT
+22:37:49.140 SCRIPT       : [DSBX_QA_DIAG] setemote_after actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=39 is_dormant=1 wp_beh=HALT can_play=1
+22:37:49.259 SCRIPT       : [DSBX_QA_DIAG] onbound key=clap case=normal cb_inst_id=4 cmd_mod=1 sticky_end_sent=0
+22:37:49.341  SCRIPT       : [DSBX_QA_DIAG] onfinish key=clap case=normal cb_inst_id=4 pCanceled=0 cmd_mod=1 sticky_end_sent=0
+22:37:49.341  SCRIPT       : [DSBX_QA_DIAG] setemote_before actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=0 wp_beh=HALT can_play=0
+22:37:49.341  SCRIPT       : [DSBX_QA_DIAG] setemote_after actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=0 wp_beh=HALT can_play=0
+22:37:49.341 SCRIPT       : [DSBX_QA_DIAG] setemote_before actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=0 wp_beh=HALT can_play=0
+22:37:49.341 SCRIPT       : [DSBX_QA_DIAG] setemote_after actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=0 wp_beh=HALT can_play=0
+22:37:49.759 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 -> dormant HALT
+22:37:50.139 SCRIPT       : [DSBX_QA_DIAG] setemote_before actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=52 is_dormant=1 wp_beh=HALT can_play=1
+22:37:50.139 SCRIPT       : [DSBX_QA_DIAG] wake why=setemote actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10
+22:37:50.139 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 -> wake up HALT
+22:37:50.139 SCRIPT       : [DSBX_QA_DIAG] setemote_after actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=52 is_dormant=1 wp_beh=HALT can_play=1
+22:37:50.259 SCRIPT       : [DSBX_QA_DIAG] onbound key=move case=normal cb_inst_id=5 cmd_mod=1 sticky_end_sent=0
+22:37:50.759 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 -> dormant HALT
+22:38:05.287 SCRIPT       : [DSBX_QA_DIAG] setemote_before actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=1 wp_beh=HALT can_play=0
+22:38:05.287 SCRIPT       : [DSBX_QA_DIAG] wake why=setemote actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10
+22:38:05.287 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 -> wake up HALT
+22:38:05.287 SCRIPT       : [DSBX_QA_DIAG] setemote_after actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=1 wp_beh=HALT can_play=0
+22:38:05.287 SCRIPT       : [DSBX_QA_DIAG] onfinish key=move case=normal cb_inst_id=5 pCanceled=1 cmd_mod=0 sticky_end_sent=1
+22:38:05.316 SCRIPT       : [DSBX_QA_DIAG] setemote_before actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=0 wp_beh=HALT can_play=0
+22:38:05.316 SCRIPT       : [DSBX_QA_DIAG] setemote_after actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=0 wp_beh=HALT can_play=0
+22:38:05.512 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 -> dormant HALT
+22:38:09.344 SCRIPT       : [DSBX_QA_DIAG] setemote_before actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=53 is_dormant=1 wp_beh=HALT can_play=1
+22:38:09.344 SCRIPT       : [DSBX_QA_DIAG] wake why=setemote actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10
+22:38:09.344 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 -> wake up HALT
+22:38:09.344 SCRIPT       : [DSBX_QA_DIAG] setemote_after actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=53 is_dormant=1 wp_beh=HALT can_play=1
+22:38:09.513 SCRIPT       : [DSBX_QA_DIAG] onbound key=down case=normal cb_inst_id=6 cmd_mod=1 sticky_end_sent=0
+22:38:09.581  SCRIPT       : [DSBX_QA_DIAG] onfinish key=down case=normal cb_inst_id=6 pCanceled=0 cmd_mod=1 sticky_end_sent=0
+22:38:09.581  SCRIPT       : [DSBX_QA_DIAG] setemote_before actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=0 wp_beh=HALT can_play=0
+22:38:09.581  SCRIPT       : [DSBX_QA_DIAG] setemote_after actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=0 wp_beh=HALT can_play=0
+22:38:09.581 SCRIPT       : [DSBX_QA_DIAG] setemote_before actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=0 wp_beh=HALT can_play=0
+22:38:09.581 SCRIPT       : [DSBX_QA_DIAG] setemote_after actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=0 wp_beh=HALT can_play=0
+22:38:10.013 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 -> dormant HALT
+22:38:10.344 SCRIPT       : [DSBX_QA_DIAG] setemote_before actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=54 is_dormant=1 wp_beh=HALT can_play=1
+22:38:10.344 SCRIPT       : [DSBX_QA_DIAG] wake why=setemote actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10
+22:38:10.344 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 -> wake up HALT
+22:38:10.344 SCRIPT       : [DSBX_QA_DIAG] setemote_after actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=54 is_dormant=1 wp_beh=HALT can_play=1
+22:38:10.512 SCRIPT       : [DSBX_QA_DIAG] onbound key=come case=normal cb_inst_id=7 cmd_mod=1 sticky_end_sent=0
+22:38:11.013 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 -> dormant HALT
+22:38:25.546 SCRIPT       : [DSBX_QA_DIAG] setemote_before actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=1 wp_beh=HALT can_play=0
+22:38:25.546 SCRIPT       : [DSBX_QA_DIAG] wake why=setemote actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10
+22:38:25.546 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 -> wake up HALT
+22:38:25.546 SCRIPT       : [DSBX_QA_DIAG] setemote_after actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=1 wp_beh=HALT can_play=0
+22:38:25.546 SCRIPT       : [DSBX_QA_DIAG] onfinish key=come case=normal cb_inst_id=7 pCanceled=1 cmd_mod=0 sticky_end_sent=1
+22:38:25.580 SCRIPT       : [DSBX_QA_DIAG] setemote_before actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=0 wp_beh=HALT can_play=0
+22:38:25.580 SCRIPT       : [DSBX_QA_DIAG] setemote_after actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=0 wp_beh=HALT can_play=0
+22:38:25.763 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 -> dormant HALT
+22:38:29.744 SCRIPT       : [DSBX_QA_DIAG] setemote_before actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=51 is_dormant=1 wp_beh=HALT can_play=1
+22:38:29.744 SCRIPT       : [DSBX_QA_DIAG] wake why=setemote actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10
+22:38:29.744 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 -> wake up HALT
+22:38:29.744 SCRIPT       : [DSBX_QA_DIAG] setemote_after actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=51 is_dormant=1 wp_beh=HALT can_play=1
+22:38:29.776 SCRIPT       : [DSBX_QA_DIAG] onbound key=tauntthink case=normal cb_inst_id=8 cmd_mod=1 sticky_end_sent=0
+22:38:29.993  SCRIPT       : [DSBX_QA_DIAG] onfinish key=tauntthink case=normal cb_inst_id=8 pCanceled=0 cmd_mod=1 sticky_end_sent=0
+22:38:29.993  SCRIPT       : [DSBX_QA_DIAG] setemote_before actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=0 wp_beh=HALT can_play=0
+22:38:29.993  SCRIPT       : [DSBX_QA_DIAG] setemote_after actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=0 wp_beh=HALT can_play=0
+22:38:29.994 SCRIPT       : [DSBX_QA_DIAG] setemote_before actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=0 wp_beh=HALT can_play=0
+22:38:29.994 SCRIPT       : [DSBX_QA_DIAG] setemote_after actor=eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=0 wp_beh=HALT can_play=0
+22:38:30.276 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:10 -> dormant HALT
+22:38:31.149 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF638E5010> eAI_SurvivorM_Mirek:0 TickScheduler players -1 count=2
+22:38:31.151 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorF_Eva<0x000002DF7B639010> eAI_SurvivorF_Eva:0 TickScheduler players -1 count=1
+22:38:31.355 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:0 TickScheduler players +1 count=2
+22:38:31.370 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorF_Eva<0x000002DF638E5010> eAI_SurvivorF_Eva:0 TickScheduler players +1 count=3
+22:38:31.746 SCRIPT       : [DSBX_QA_DIAG] setemote_before actor=eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10 emote_id=58 is_dormant=0 wp_beh=ALTERNATE can_play=0
+22:38:31.746 SCRIPT       : [DSBX_QA_DIAG] setemote_after actor=eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10 emote_id=58 is_dormant=0 wp_beh=ALTERNATE can_play=0
+22:38:31.892 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorF_Eva<0x000002DF638E5010> eAI_SurvivorF_Eva:1043 -> dormant ALTERNATE
+22:38:36.745 SCRIPT       : [DSBX_QA_DIAG] setemote_before actor=eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=0 wp_beh=ALTERNATE can_play=0
+22:38:36.745 SCRIPT       : [DSBX_QA_DIAG] setemote_after actor=eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=0 wp_beh=ALTERNATE can_play=0
+22:38:36.917 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10 -> dormant ALTERNATE
+22:38:39.745 SCRIPT       : [DSBX_QA_DIAG] setemote_before actor=eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=1 wp_beh=ALTERNATE can_play=0
+22:38:39.745 SCRIPT       : [DSBX_QA_DIAG] wake why=setemote actor=eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10
+22:38:39.745 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10 -> wake up ALTERNATE
+22:38:39.745 SCRIPT       : [DSBX_QA_DIAG] setemote_after actor=eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=1 wp_beh=ALTERNATE can_play=0
+22:38:39.917 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10 -> dormant HALT
+22:38:42.146 SCRIPT       : [DSBX_QA_DIAG] setemote_before actor=eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10 emote_id=58 is_dormant=1 wp_beh=HALT can_play=0
+22:38:42.146 SCRIPT       : [DSBX_QA_DIAG] wake why=setemote actor=eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10
+22:38:42.146 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10 -> wake up HALT
+22:38:42.146 SCRIPT       : [DSBX_QA_DIAG] setemote_after actor=eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10 emote_id=58 is_dormant=1 wp_beh=HALT can_play=0
+22:38:42.545 SCRIPT       : [DSBX_QA_DIAG] setemote_before actor=eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=0 wp_beh=HALT can_play=0
+22:38:42.545 SCRIPT       : [DSBX_QA_DIAG] setemote_after actor=eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=0 wp_beh=HALT can_play=0
+22:38:42.668 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10 -> dormant HALT
+22:38:45.544 SCRIPT       : [DSBX_QA_DIAG] setemote_before actor=eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=1 wp_beh=HALT can_play=0
+22:38:45.544 SCRIPT       : [DSBX_QA_DIAG] wake why=setemote actor=eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10
+22:38:45.544 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10 -> wake up HALT
+22:38:45.544 SCRIPT       : [DSBX_QA_DIAG] setemote_after actor=eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=1 wp_beh=HALT can_play=0
+22:38:45.668 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10 -> dormant HALT
+22:38:46.946 SCRIPT       : [DSBX_QA_DIAG] setemote_before actor=eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10 emote_id=39 is_dormant=1 wp_beh=HALT can_play=1
+22:38:46.946 SCRIPT       : [DSBX_QA_DIAG] wake why=setemote actor=eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10
+22:38:46.946 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10 -> wake up HALT
+22:38:46.946 SCRIPT       : [DSBX_QA_DIAG] setemote_after actor=eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10 emote_id=39 is_dormant=1 wp_beh=HALT can_play=1
+22:38:47.168 SCRIPT       : [DSBX_QA_DIAG] onbound key=clap case=cancel_after_start cb_inst_id=9 cmd_mod=1 sticky_end_sent=0
+22:38:47.545 SCRIPT       : [DSBX_QA_DIAG] setemote_before actor=eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=0 wp_beh=HALT can_play=0
+22:38:47.545 SCRIPT       : [DSBX_QA_DIAG] setemote_after actor=eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=0 wp_beh=HALT can_play=0
+22:38:47.546 SCRIPT       : [DSBX_QA_DIAG] onfinish key=clap case=cancel_after_start cb_inst_id=9 pCanceled=1 cmd_mod=0 sticky_end_sent=1
+22:38:47.668 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10 -> dormant HALT
+22:38:50.557 SCRIPT       : [DSBX_QA_DIAG] setemote_before actor=eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=1 wp_beh=HALT can_play=0
+22:38:50.557 SCRIPT       : [DSBX_QA_DIAG] wake why=setemote actor=eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10
+22:38:50.557 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10 -> wake up HALT
+22:38:50.557 SCRIPT       : [DSBX_QA_DIAG] setemote_after actor=eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=1 wp_beh=HALT can_play=0
+22:38:50.669 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10 -> dormant HALT
+22:38:51.948 SCRIPT       : [DSBX_QA_DIAG] setemote_before actor=eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10 emote_id=58 is_dormant=1 wp_beh=HALT can_play=0
+22:38:51.948 SCRIPT       : [DSBX_QA_DIAG] wake why=setemote actor=eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10
+22:38:51.948 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10 -> wake up HALT
+22:38:51.948 SCRIPT       : [DSBX_QA_DIAG] setemote_after actor=eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10 emote_id=58 is_dormant=1 wp_beh=HALT can_play=0
+22:38:52.669 SCRIPT       : [DSBX_QA_DIAG] onbound key=nod case=interrupt_between_samples cb_inst_id=10 cmd_mod=1 sticky_end_sent=0
+22:38:52.865 SCRIPT       : [DSBX_QA_DIAG] setemote_before actor=eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=0 wp_beh=HALT can_play=0
+22:38:52.865 SCRIPT       : [DSBX_QA_DIAG] setemote_after actor=eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=0 wp_beh=HALT can_play=0
+22:38:52.865 SCRIPT       : [DSBX_QA_DIAG] onfinish key=nod case=interrupt_between_samples cb_inst_id=10 pCanceled=1 cmd_mod=0 sticky_end_sent=1
+22:38:53.169 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10 -> dormant HALT
+22:38:55.889 SCRIPT       : [DSBX_QA_DIAG] setemote_before actor=eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=1 wp_beh=HALT can_play=0
+22:38:55.889 SCRIPT       : [DSBX_QA_DIAG] wake why=setemote actor=eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10
+22:38:55.889 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10 -> wake up HALT
+22:38:55.889 SCRIPT       : [DSBX_QA_DIAG] setemote_after actor=eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=1 wp_beh=HALT can_play=0
+22:38:55.919 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10 -> dormant HALT
+22:39:02.345 SCRIPT       : [DSBX_QA_DIAG] setemote_before actor=eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=1 wp_beh=HALT can_play=0
+22:39:02.345 SCRIPT       : [DSBX_QA_DIAG] wake why=setemote actor=eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10
+22:39:02.345 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10 -> wake up HALT
+22:39:02.345 SCRIPT       : [DSBX_QA_DIAG] setemote_after actor=eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=1 wp_beh=HALT can_play=0
+22:39:02.419 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10 -> dormant HALT
+22:39:03.345 SCRIPT       : [DSBX_QA_DIAG] onfinish key=nod case=stale_callback_isolation cb_inst_id=11 pCanceled=1 cmd_mod=0 sticky_end_sent=1
+22:39:09.345 SCRIPT       : [DSBX_QA_DIAG] setemote_before actor=eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=1 wp_beh=HALT can_play=0
+22:39:09.345 SCRIPT       : [DSBX_QA_DIAG] wake why=setemote actor=eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10
+22:39:09.345 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10 -> wake up HALT
+22:39:09.345 SCRIPT       : [DSBX_QA_DIAG] setemote_after actor=eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10 emote_id=0 is_dormant=1 wp_beh=HALT can_play=0
+22:39:09.419 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorM_Mirek<0x000002DF7B639010> eAI_SurvivorM_Mirek:10 -> dormant HALT
+22:39:13.394 SCRIPT       :  [EXPANSION DEBUG]: eAI_SurvivorF_Eva<0x000002DF638E5010> eAI_SurvivorF_Eva:1043 -> wake up ALTERNATE
+22:39:13.446 SCRIPT       : [DSBX_QA_DIAG] setemote_before actor=eAI_SurvivorF_Eva<0x000002DF638E5010> eAI_SurvivorF_Eva:1043 emote_id=0 is_dormant=0 wp_beh=ALTERNATE can_play=0
+22:39:13.446 SCRIPT       : [DSBX_QA_DIAG] setemote_after actor=eAI_SurvivorF_Eva<0x000002DF638E5010> eAI_SurvivorF_Eva:1043 emote_id=0 is_dormant=0 wp_beh=ALTERNATE can_play=0
+22:39:13.447 SCRIPT       : [DSBX_QA_DIAG] setemote_before actor=eAI_SurvivorF_Eva<0x000002DF638E5010> eAI_SurvivorF_Eva:1043 emote_id=0 is_dormant=0 wp_beh=ALTERNATE can_play=0
+22:39:13.447 SCRIPT       : [DSBX_QA_DIAG] setemote_after actor=eAI_SurvivorF_Eva<0x000002DF638E5010> eAI_SurvivorF_Eva:1043 emote_id=0 is_dormant=0 wp_beh=ALTERNATE can_play=0

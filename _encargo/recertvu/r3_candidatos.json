@@ -1,0 +1,107 @@
+{
+  "candidates": [
+    {
+      "center_x_m": 2400.0,
+      "center_z_m": 1567.5,
+      "coarse_land_y_m": 1.28,
+      "coarse_prominence_m": 0.28,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A03",
+      "roi_px": [
+        632,
+        3670,
+        647,
+        3685
+      ],
+      "source_detail": "scan from R1A01 off -112.50 m",
+      "world_roi_m": [
+        2370.0,
+        1541.25,
+        2426.25,
+        1597.5
+      ]
+    },
+    {
+      "center_x_m": 12975.0,
+      "center_z_m": 8640.0,
+      "coarse_land_y_m": 2.32,
+      "coarse_prominence_m": 1.32,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ew",
+      "point_id": "R2A17",
+      "roi_px": [
+        3452,
+        1784,
+        3467,
+        1799
+      ],
+      "source_detail": "scan from R1A03 off -225.00 m",
+      "world_roi_m": [
+        12945.0,
+        8613.75,
+        13001.25,
+        8670.0
+      ]
+    },
+    {
+      "center_x_m": 12480.0,
+      "center_z_m": 3288.75,
+      "coarse_land_y_m": 2.62,
+      "coarse_prominence_m": 1.62,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A31",
+      "roi_px": [
+        3320,
+        3211,
+        3335,
+        3226
+      ],
+      "source_detail": "scan from R1A04 off +168.75 m",
+      "world_roi_m": [
+        12450.0,
+        3262.5,
+        12506.25,
+        3318.75
+      ]
+    },
+    {
+      "center_x_m": 11520.0,
+      "center_z_m": 3120.0,
+      "coarse_land_y_m": 5.12,
+      "coarse_prominence_m": 4.12,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R1A11",
+      "roi_px": [
+        3064,
+        3256,
+        3079,
+        3271
+      ],
+      "source_detail": "grid_row col=24 r_cross=26",
+      "world_roi_m": [
+        11490.0,
+        3093.75,
+        11546.25,
+        3150.0
+      ]
+    }
+  ],
+  "criterion": {
+    "coast_k": [
+      3,
+      13
+    ],
+    "max_land_y_m": 8.0,
+    "min_sep_from_certified_m": 500.0,
+    "prominence_min_m": 0.2,
+    "sea_class_m": 1.0
+  },
+  "grid_ops_n": 128,
+  "grid_step_m": 480.0,
+  "note": "Ronda 2: finalistas certificables (R2A03, R2A17, R2A31, R1A11), sesiones 2 y 3",
+  "ok": true,
+  "source_bridge": "C:\\tmp\\dsbx-sp-smapa-fix2\\_encargo\\r13\\ref\\evidence_smapa_20261128\\run\\samples\\bridge.jsonl (fallback: rejilla real, no b473de4)"
+}

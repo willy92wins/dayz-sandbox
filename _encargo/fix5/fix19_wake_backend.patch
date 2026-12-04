@@ -1,0 +1,74 @@
+﻿diff --git a/DayZSandbox_dev/qa/probe/DayZSandbox_QA_Expansion/scripts/4_World/DSBX_QA_Exp_Backend.c b/DayZSandbox_dev/qa/probe/DayZSandbox_QA_Expansion/scripts/4_World/DSBX_QA_Exp_Backend.c
+index 607d5ef..f7b2925 100644
+--- a/DayZSandbox_dev/qa/probe/DayZSandbox_QA_Expansion/scripts/4_World/DSBX_QA_Exp_Backend.c
++++ b/DayZSandbox_dev/qa/probe/DayZSandbox_QA_Expansion/scripts/4_World/DSBX_QA_Exp_Backend.c
+@@ -18,6 +18,23 @@ modded class eAIBase
+ 	{
+ 		return m_eAI_TargetPositionIsFinal;
+ 	}
++
++	// Despierta la FSM si está en Dormant. eAIState_Dormant.OnEntry hace unit.DisableSimulation(true)
++	// (eaistate_dormant.c:8) y la transición a PlayEmote solo existe desde
++	// Idle/TraversingWaypoints/FollowFormation/Flank (fsm/master.xml:423-433), así que con la FSM dormida
++	// Expansion_SetEmote deja m_Expansion_EmoteID sin consumidor. 1.9.84 no expone un wake dedicado: la
++	// vía pública que usa el propio LoadFSM es eAIFSM.StartDefault() (eAIBase.c:662-669), que pasa por
++	// eAIState_Dormant.OnExit -> unit.DisableSimulation(false) (eaistate_dormant.c:11-17). Solo actúa si
++	// el estado actual es Dormant: nunca reinicia una FSM que ya está en Idle/Fighting/PlayEmote.
++	void DsbxWakeActor(string why)
++	{
++		if (!m_FSM || !m_FSM.IsInState("Dormant"))
++		{
++			return;
++		}
++		Print("[DSBX_QA_DIAG] wake why=" + why + " actor=" + ToString());
++		m_FSM.StartDefault();
++	}
+ }
+ 
+ class DSBX_QA_ExpansionBackend : DSBX_QA_ActorBackend
+@@ -57,6 +74,9 @@ class DSBX_QA_ExpansionBackend : DSBX_QA_ActorBackend
+ 		eAIFaction passive = new eAIFactionPassive();
+ 		eAIGroup group = eAIGroup.CreateGroup(passive);
+ 		ai.SetGroup(group);
++		// El actor puede nacer ya en Dormant; despertarlo deja la FSM en Idle (master.xml:8) y lista
++		// para evaluar la transición a PlayEmote (master.xml:423-433) en cuanto haya gesto pendiente.
++		ai.DsbxWakeActor("create");
+ 		return ai;
+ 	}
+ 
+@@ -196,8 +216,35 @@ class DSBX_QA_ExpansionBackend : DSBX_QA_ActorBackend
+ 		{
+ 			return;
+ 		}
++		int dorm = 0;
++		if (ai.GetIsSimulationDisabled())
++		{
++			dorm = 1;
++		}
++		string beh = "none";
++		eAIGroup g = ai.GetGroup();
++		if (g)
++		{
++			beh = typename.EnumToString(eAIWaypointBehavior, g.GetWaypointBehaviour());
++		}
++		EmoteManager em = actor.GetEmoteManager();
++		int canPlay = 0;
++		if (em && emoteId != 0 && em.CanPlayEmote(emoteId))
++		{
++			canPlay = 1;
++		}
++		Print("[DSBX_QA_DIAG] setemote_before actor=" + actor.ToString() + " emote_id=" + emoteId.ToString() + " is_dormant=" + dorm.ToString() + " wp_beh=" + beh + " can_play=" + canPlay.ToString());
++		// Re-despierta en cada petición: el actor vuelve a Dormant ~550 ms después de despertar si no
++		// hay jugadores/cCombate, y StartDefault solo rearma el FSM (no cancela el gesto pendiente).
++		ai.DsbxWakeActor("setemote");
+ 		// Sin autoCancel: la petición queda pendiente hasta que el FSM pueda ejecutarla o la retiremos con id 0.
+ 		ai.Expansion_SetEmote(emoteId, false, 0);
++		dorm = 0;
++		if (ai.GetIsSimulationDisabled())
++		{
++			dorm = 1;
++		}
++		Print("[DSBX_QA_DIAG] setemote_after actor=" + actor.ToString() + " emote_id=" + emoteId.ToString() + " is_dormant=" + dorm.ToString() + " wp_beh=" + beh + " can_play=" + canPlay.ToString());
+ 	}
+ 
+ 	override int PendingEmote(PlayerBase actor)

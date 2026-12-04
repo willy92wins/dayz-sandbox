@@ -1,0 +1,88 @@
+{
+  "argv": [
+    "spike",
+    "S-perf",
+    "--both",
+    "--build",
+    "diag",
+    "--part",
+    "run",
+    "--pbo",
+    "C:\\dsbx-m1\\sperf_a0a9f6a\\paquete\\mods\\@DayZSandbox_QA\\Addons\\DayZSandbox_QA.pbo",
+    "--evidence",
+    "C:\\dsbx-m1\\resultados\\sperf_partida_a0a9f6a_20261129T200123Z\\evidence_sperf",
+    "--server-profile",
+    "C:\\dsbx-m1\\sperf_a0a9f6a\\paquete\\run_20261129T200123Z\\profiles\\server_sperf",
+    "--client-profile",
+    "C:\\dsbx-m1\\sperf_a0a9f6a\\paquete\\run_20261129T200123Z\\profiles\\client_sperf",
+    "--peer-timeout",
+    "600",
+    "--oracle-commit",
+    "03e224b90f1a7623be5aa9e1e53c6b2912ebc616"
+  ],
+  "both": true,
+  "build": "diag",
+  "ended_utc": "2026-11-29T20:15:59Z",
+  "execution_identity": {
+    "fake_peer_pids": {
+      "client": null,
+      "server": null
+    },
+    "key_sha256": {
+      "client": "01e8f2e251b646c1",
+      "server": "8122096ee3b1e26d"
+    },
+    "peer_insts": {
+      "client": [
+        "0e3210ca9bce427d8b9d8defa3810646"
+      ],
+      "server": [
+        "2f51c3f3815b4021b57605e4ea344e8c"
+      ]
+    },
+    "port": 65207
+  },
+  "faults": [],
+  "harness": {
+    "git_dirty": false,
+    "git_head": "a0a9f6a8aa7dcf44d788c64cad7a220f9a0e81c0",
+    "platform": "Windows-10-10.0.19045-SP0",
+    "python": "3.14.7"
+  },
+  "id": "S-perf",
+  "identity": {
+    "build": "diag",
+    "git_dirty": false,
+    "git_head": "a0a9f6a8aa7dcf44d788c64cad7a220f9a0e81c0",
+    "oracle_commit": "03e224b90f1a7623be5aa9e1e53c6b2912ebc616",
+    "params": {
+      "hold_ms": 2000,
+      "lease_ms": 3000,
+      "probe_budget_log_poll_ms": 10,
+      "probe_budget_retry_ms": 1000,
+      "retry_ms": 2000,
+      "seed": 20261026,
+      "ttl_ms": 5000,
+      "wire_cap": 3500
+    },
+    "pbo_sha256": "9ae4d013e7304f88a94d7969abe68f6740eebc2f1b66b9fe4874643fa69826f9",
+    "peer_builds": {
+      "client": "diag",
+      "server": "diag"
+    },
+    "probe_stamp": "0436230b21063c09",
+    "product_pbo_sha256": null
+  },
+  "kind": "spike",
+  "params": {
+    "hold_ms": 2000,
+    "lease_ms": 3000,
+    "port": 65207,
+    "retry_ms": 2000,
+    "run_id": "8ba2af6c",
+    "seed": 20261026,
+    "ttl_ms": 5000
+  },
+  "schema": "dsbx-qa-manifest/1",
+  "started_utc": "2026-11-29T20:01:29Z"
+}

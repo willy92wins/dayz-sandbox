@@ -1,0 +1,289 @@
+{
+  "script": "_encargo/r14/recert_C2V3_r15.py",
+  "script_sha256": "bc4734aefcf430bb89ebfa29cd987cde401f26a4d73e32e33c78e2fd68284f0b",
+  "regla_path": "C:/tmp/dsbx-f03b-work/spikes/s-mapa-sonda/REGLA_COSTAS_r7.md",
+  "sea_level_m": 1.0,
+  "land_min_req_m": 1.2,
+  "d1_req_m": 0.2,
+  "rasgos": {
+    "C2": {
+      "point_id": "C2",
+      "par": "nsR04C31",
+      "transicion": 40,
+      "feature_kind": "coast_ns",
+      "roi_px": [
+        3960,
+        545,
+        3975,
+        560
+      ],
+      "certificadas_xz": [
+        14880.0,
+        13288.125
+      ],
+      "n_muestras_parche": 256,
+      "n_faltan": 0,
+      "k_star": 8,
+      "k_star_info": {
+        "k_star": 8,
+        "y_kstar_minus_1": 1.339996337890625,
+        "d1_m": 0.339996337890625,
+        "d1_ok": true,
+        "tierra_min_linea_m": 1.339996337890625,
+        "sea_line": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "tierra_min_m": 1.339996337890625,
+      "tierra_min_parche_m": 1.0099573135375977,
+      "n_celdas_tierra_parche_bajo_1_20": 11,
+      "tierra_min_ok": true,
+      "d1_m": 0.339996337890625,
+      "d1_ok": true,
+      "veredicto": "OK",
+      "motivo": "256/256, k* unico, tierra>=1.20, D1>=0.20"
+    },
+    "V3": {
+      "point_id": "V3",
+      "par": "ewR10C27",
+      "transicion": 84,
+      "feature_kind": "coast_ew",
+      "roi_px": [
+        3533,
+        1272,
+        3548,
+        1287
+      ],
+      "certificadas_xz": [
+        13276.875,
+        10560.0
+      ],
+      "n_muestras_parche": 256,
+      "n_faltan": 0,
+      "k_star": 8,
+      "k_star_info": {
+        "k_star": 8,
+        "y_kstar_minus_1": 1.3798913955688477,
+        "d1_m": 0.37989139556884766,
+        "d1_ok": true,
+        "tierra_min_linea_m": 1.3798913955688477,
+        "sea_line": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "tierra_min_m": 1.3798913955688477,
+      "tierra_min_parche_m": 1.020021915435791,
+      "n_celdas_tierra_parche_bajo_1_20": 7,
+      "tierra_min_ok": true,
+      "d1_m": 0.37989139556884766,
+      "d1_ok": true,
+      "veredicto": "OK",
+      "motivo": "256/256, k* unico, tierra>=1.20, D1>=0.20"
+    }
+  },
+  "entradas": [
+    {
+      "run": "run_20261122T133622Z",
+      "path": "C:/tmp/dsbx-f03b-work/spikes/s-mapa-sonda/run_20261122T133622Z/datos/samples.json",
+      "cited_sha256": "6f3bf69e9da1e587346529dea5cb0b14c34cfc578ed85fef7546151d01952953",
+      "cited_muestras": 3612,
+      "exists": true,
+      "sha256": "6f3bf69e9da1e587346529dea5cb0b14c34cfc578ed85fef7546151d01952953",
+      "sha256_ok": true,
+      "loaded": 3612
+    },
+    {
+      "run": "run_20261122T142423Z",
+      "path": "C:/tmp/dsbx-f03b-work/spikes/s-mapa-sonda/run_20261122T142423Z/datos/samples.json",
+      "cited_sha256": "6c4f74997a6a32c395bc79687946c625bf4c2459f7467670e9a6d07f478b0390",
+      "cited_muestras": 7351,
+      "exists": true,
+      "sha256": "6c4f74997a6a32c395bc79687946c625bf4c2459f7467670e9a6d07f478b0390",
+      "sha256_ok": true,
+      "loaded": 7351
+    },
+    {
+      "run": "run_20261122T151203Z",
+      "path": "C:/tmp/dsbx-f03b-work/spikes/s-mapa-sonda/run_20261122T151203Z/datos/samples.json",
+      "cited_sha256": "4cb3257e0bc7f96b41924796284f0c72b10101a7db58c86b722733909defb11e",
+      "cited_muestras": 3582,
+      "exists": true,
+      "sha256": "4cb3257e0bc7f96b41924796284f0c72b10101a7db58c86b722733909defb11e",
+      "sha256_ok": true,
+      "loaded": 3582
+    },
+    {
+      "run": "run_20261122T195836Z",
+      "path": "C:/tmp/dsbx-f03b-work/spikes/s-mapa-sonda/run_20261122T195836Z/datos/samples.json",
+      "cited_sha256": "677bd1f6aaebc6e7c60b7dcf2b5d57d2a13501942338deabc01e47a5e8ff27db",
+      "cited_muestras": 328,
+      "exists": true,
+      "sha256": "677bd1f6aaebc6e7c60b7dcf2b5d57d2a13501942338deabc01e47a5e8ff27db",
+      "sha256_ok": true,
+      "loaded": 328
+    },
+    {
+      "run": "run_20261122T204606Z",
+      "path": "C:/tmp/dsbx-f03b-work/spikes/s-mapa-sonda/run_20261122T204606Z/datos/samples.json",
+      "cited_sha256": "1aa81538da555a9710584806d7fbb1f9eed10926071e183b86d0fab6c9107289",
+      "cited_muestras": 0,
+      "exists": true,
+      "sha256": "1aa81538da555a9710584806d7fbb1f9eed10926071e183b86d0fab6c9107289",
+      "sha256_ok": true,
+      "loaded": 0
+    },
+    {
+      "run": "run_20261122T204844Z",
+      "path": "C:/tmp/dsbx-f03b-work/spikes/s-mapa-sonda/run_20261122T204844Z/datos/samples.json",
+      "cited_sha256": "7263cb1905f7ae6088be285ad361e0355faefda0ca9268136bc1ab32fbb67606",
+      "cited_muestras": 30,
+      "exists": true,
+      "sha256": "7263cb1905f7ae6088be285ad361e0355faefda0ca9268136bc1ab32fbb67606",
+      "sha256_ok": true,
+      "loaded": 30
+    },
+    {
+      "run": "run_20261122T205758Z",
+      "path": "C:/tmp/dsbx-f03b-work/spikes/s-mapa-sonda/run_20261122T205758Z/datos/samples.json",
+      "cited_sha256": "d7b4664a8d5dc9de8bbcde6ac23955e0d70584111def9a58b9abf43cad8b9373",
+      "cited_muestras": 30,
+      "exists": true,
+      "sha256": "d7b4664a8d5dc9de8bbcde6ac23955e0d70584111def9a58b9abf43cad8b9373",
+      "sha256_ok": true,
+      "loaded": 30
+    },
+    {
+      "run": "run_20261122T211226Z",
+      "path": "C:/tmp/dsbx-f03b-work/spikes/s-mapa-sonda/run_20261122T211226Z/datos/samples.json",
+      "cited_sha256": "4a6e0462fa08d0cb33ba610d04089a0892a5ef8bc06a66b61b40685c8d804b25",
+      "cited_muestras": 5494,
+      "exists": true,
+      "sha256": "4a6e0462fa08d0cb33ba610d04089a0892a5ef8bc06a66b61b40685c8d804b25",
+      "sha256_ok": true,
+      "loaded": 5494
+    },
+    {
+      "run": "run_20261122T213158Z",
+      "path": "C:/tmp/dsbx-f03b-work/spikes/s-mapa-sonda/run_20261122T213158Z/datos/samples.json",
+      "cited_sha256": "623a8b5128ad465ab9cebee9a80200aff84838644c536bafce719d78659dc444",
+      "cited_muestras": 5494,
+      "exists": true,
+      "sha256": "623a8b5128ad465ab9cebee9a80200aff84838644c536bafce719d78659dc444",
+      "sha256_ok": true,
+      "loaded": 5494
+    },
+    {
+      "run": "run_20261122T215925Z",
+      "path": "C:/tmp/dsbx-f03b-work/spikes/s-mapa-sonda/run_20261122T215925Z/datos/samples.json",
+      "cited_sha256": "8ed6162e0de25b096ad722199620f187e93b49e4bf1b690e3e166336529d904e",
+      "cited_muestras": 5773,
+      "exists": true,
+      "sha256": "8ed6162e0de25b096ad722199620f187e93b49e4bf1b690e3e166336529d904e",
+      "sha256_ok": true,
+      "loaded": 5773
+    },
+    {
+      "run": "run_20261123T134845Z",
+      "path": "C:/tmp/dsbx-f03b-work/spikes/s-mapa-sonda/run_20261123T134845Z/datos/samples.json",
+      "cited_sha256": "6a212d476a9e4bf83653c9255f2fa0a4da4727b9ab07e82f6e2ae5f126b469fe",
+      "cited_muestras": 5131,
+      "exists": true,
+      "sha256": "6a212d476a9e4bf83653c9255f2fa0a4da4727b9ab07e82f6e2ae5f126b469fe",
+      "sha256_ok": true,
+      "loaded": 5131
+    },
+    {
+      "run": "run_20261123T140807Z",
+      "path": "C:/tmp/dsbx-f03b-work/spikes/s-mapa-sonda/run_20261123T140807Z/datos/samples.json",
+      "cited_sha256": "31fefb5bf55d42e80a7d6ff31449577bae06b392c16b63fb39ef40414d659905",
+      "cited_muestras": 4720,
+      "exists": true,
+      "sha256": "31fefb5bf55d42e80a7d6ff31449577bae06b392c16b63fb39ef40414d659905",
+      "sha256_ok": true,
+      "loaded": 4720
+    },
+    {
+      "run": "run_20261123T142622Z",
+      "path": "C:/tmp/dsbx-f03b-work/spikes/s-mapa-sonda/run_20261123T142622Z/datos/samples.json",
+      "cited_sha256": "222b65d0732dde2374dfadfbf366f759a2edf330b802142107e8718d1d33fd6b",
+      "cited_muestras": 2590,
+      "exists": true,
+      "sha256": "222b65d0732dde2374dfadfbf366f759a2edf330b802142107e8718d1d33fd6b",
+      "sha256_ok": true,
+      "loaded": 2590
+    },
+    {
+      "run": "run_20261129T012637Z",
+      "path": "C:/tmp/dsbx-f03b-work/spikes/s-mapa-sonda/run_20261129T012637Z/datos/samples.json",
+      "cited_sha256": "ebfd0d1ce90a53181f7360150d6b761d42d1e0ec978a7716a8d97568dfcdb4b9",
+      "cited_muestras": 512,
+      "exists": true,
+      "sha256": "ebfd0d1ce90a53181f7360150d6b761d42d1e0ec978a7716a8d97568dfcdb4b9",
+      "sha256_ok": true,
+      "loaded": 512
+    }
+  ],
+  "regla_sha256": "2036b16d61e35c6bcb70e5bfb523908ac52ac033ea3c67fcb23996bd08725a9b",
+  "regla_sha256_ok": true,
+  "procedencia": {
+    "path": "_encargo/r15/procedencia_r15.json",
+    "sha256": "36888a2f429bc986a8d0787636e2d8e8534bd2e911d012ed62ea792558a947b3",
+    "n_sesiones": 14
+  },
+  "n_done_r7": 44647,
+  "n_xz_unicos_en_malla_3_75": 19399,
+  "veredicto": "OK",
+  "producido_por": {
+    "script": "_encargo/r14/recert_C2V3_r15.py",
+    "productor": "Grok r14/r15 + RP",
+    "script_sha256": "bc4734aefcf430bb89ebfa29cd987cde401f26a4d73e32e33c78e2fd68284f0b"
+  },
+  "verificado_por": {
+    "script": "_encargo/r14/verif/verif_recert.py",
+    "salida": "_encargo/r14/verif/recert_verif_r15_salida.json",
+    "script_sha256": "16c9545192b4ab31d98c34c303e1c5651212c08b8310fdeaa03ab816b6db04ba",
+    "salida_sha256": "25907671b3a349c7ddad642a9f8e6303defa5379c59d929d8e24763e45efe6bd",
+    "escritor": "otro modelo (verificador independiente)"
+  },
+  "c2v3_capture_kind": "derived_from_ground_query",
+  "c2v3_derived_from": {
+    "run": "run_20261129T012637Z",
+    "samples_sha256": "ebfd0d1ce90a53181f7360150d6b761d42d1e0ec978a7716a8d97568dfcdb4b9",
+    "marea_constante_m": 1.0,
+    "stamp_head_hello": "copiados del commit base 4297059"
+  },
+  "regla_tierra_cita_literal": "C2 y V3, con `REGLA_COSTAS_r7` (sha256 `2036b16d61e35c6bcb70e5bfb523908ac52ac033ea3c67fcb23996bd08725a9b`) y la tierra a 1,20 m o mas: se juzgan con los datos de la r7 (15 sesiones, 47 249 puntos). El detector de costa solo mira la linea central del parche, que es la del transecto y ya esta medida.",
+  "regla_tierra_interpretacion": "linea_central",
+  "n_sesiones_r7_citadas": 13,
+  "n_sesiones_procedencia_r15": 14
+}

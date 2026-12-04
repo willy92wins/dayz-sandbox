@@ -1,0 +1,1 @@
+Lee y ejecuta _encargo/fix12/ENCARGO_fix12_grok.md (raiz C:/tmp/dsbx-sp-s3-impl24). Entregable: _encargo/fix12/RECIBO.md. No commits.

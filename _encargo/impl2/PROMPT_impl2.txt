@@ -1,0 +1,1 @@
+Ronda 2 de la implementacion de S-mapa. Lee y ejecuta el encargo de C:/tmp/dsbx-sp-s-mapa-impl24/_encargo/impl2/ENCARGO_impl2_grok.md. Es tu unica instruccion. Rutas desde la raiz de este directorio, nunca ../ en bash. Sin git que escriba, no borres, no uses python -c ni heredoc.

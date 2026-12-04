@@ -1,0 +1,1 @@
+Ronda 15 de S-mapa opcion A (integracion oraculo + implementacion). Lee y ejecuta el encargo de C:/tmp/dsbx-sp-s-mapa-int/_encargo/r15/ENCARGO_r15_grok.md. Es tu unica instruccion. Rutas desde la raiz de este directorio, nunca ../ en bash. No hagas commits, no borres, no uses python -c ni heredoc.
