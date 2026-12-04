@@ -1,0 +1,21 @@
+{
+ "sesion": "r3a",
+ "utc_run": "20261129T223749Z",
+ "zip": "smapa_scam_partida_e5af606_20261129T223749Z.zip",
+ "zip_sha256": "9c7a40ee42fb0962ec71a82b41f30f0a8d9a1a113977bb78164475daf207a689",
+ "paquete_commit": "e5af606dc6322a02662d09d626f804f5339c647e",
+ "probe_stamp": "88d63c963d68af46",
+ "pbo_sha256": "adfc1435d71ee52a9dced524ad8f6020f0f4b635085458e376f4a036eab297da",
+ "maquina": "portatil (DESKTOP-L49Q27C)",
+ "build": "diag",
+ "solo_servidor_logica": true,
+ "lista_candidatos": "r3_candidatos.json",
+ "sha256_ficheros": {
+  "diag_r1.jsonl": "ca25875e5d013bdf8d2f4d4c61f8d46b89a84508dfc51470f206150c22e00aac",
+  "part.json": "ce807c3e66a86ecd0d39e5ebf90d348c84c1f306285e828ea030785039430d4d",
+  "manifest.json": "0372c1650307e28b3ddf35af6cce96423a5f6215bd2cca86a0c8e7444cc98b2b",
+  "verdict.json": "e8f291b5c3cdf44fe4c3912b02145a4b6354c5a6e93ea270969cb777f241450b"
+ },
+ "rpt_servidor": "server-DayZDiag_x64_2026-11-29_23-37-55.RPT",
+ "rpt_servidor_sha256": "ae07ca7194bf37809412c52fe185df7926817afa396d91bf8529414bf9131283"
+}

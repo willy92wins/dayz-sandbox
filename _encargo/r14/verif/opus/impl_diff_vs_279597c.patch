@@ -1,0 +1,122 @@
+﻿diff --git a/DayZSandbox_dev/qa/fake_ext_map.py b/DayZSandbox_dev/qa/fake_ext_map.py
+index d99a4f3..129b852 100644
+--- a/DayZSandbox_dev/qa/fake_ext_map.py
++++ b/DayZSandbox_dev/qa/fake_ext_map.py
+@@ -16,6 +16,10 @@ RPC_BASE = 26102870
+ FIXTURE_PATH = Path(__file__).resolve().parent / "fixtures" / "s_mapa_puntos.json"
+ WORLD_SIZE = 15360.0
+ SEA_LEVEL = 0.0
++SEA_CLASS_M = 1.0
++TIDE_MEAN_M = 0.75
++TIDE_AMP_M = 0.25
++TIDE_PERIOD_S = 12.5
+ BARREL_BBOX_MIN_Y = -0.0838766098022461
+ BARREL_BBOX_MAX_Y = 0.9212318658828735
+ _VERBS = frozenset({"map_world_read", "map_feature_locate", "map_place_ground"})
+@@ -94,11 +98,18 @@ class MapFakeExt(FakeExt):
+     def _frame(self):
+         return float(self.peer.frame) if self.peer else 0.0
+ 
++    def _tide_m(self):
++        t_s = self._tick_ms() / 1000.0
++        return TIDE_MEAN_M + TIDE_AMP_M * math.sin(2.0 * math.pi * t_s / TIDE_PERIOD_S)
++
++    def _sea_b(self, y):
++        return 1.0 if float(y) <= SEA_CLASS_M else 0.0
++
+     def _sample(self, x, z):
+         for sid, s in self._surfaces.items():
+             if abs(float(s["req_x_m"]) - x) <= 0.05 and abs(float(s["req_z_m"]) - z) <= 0.05:
+                 y = float(s["terrain_y_m"])
+-                sb = 1.0 if y <= SEA_LEVEL else 0.0
++                sb = self._sea_b(y)
+                 return y, sb, s
+         for roi, samples in self._patches:
+             xmin, zmin, xmax, zmax = roi
+@@ -127,16 +138,16 @@ class MapFakeExt(FakeExt):
+                         y = a + (b - a) * fx + (d - b) * fy
+                     else:
+                         y = a + (c - a) * fy + (d - c) * fx
+-                    sb = 1.0 if y <= SEA_LEVEL else 0.0
++                    sb = self._sea_b(y)
+                     if abs(cu - round(cu)) < 1e-9 and abs(cv - round(cv)) < 1e-9:
+                         rr = int(round(cv))
+                         cc = int(round(cu))
+                         y = cell_y(rr, cc)
+-                        sb = cell_s(rr, cc)
++                        sb = self._sea_b(y)
+                     return y, sb, None
+         if z < 2800.0:
+-            return -2.0, 1.0, None
+-        return 2.0, 0.0, None
++            return -2.0, self._sea_b(-2.0), None
++        return 2.0, self._sea_b(2.0), None
+ 
+     def _road_ray(self, x, z, terrain_y):
+         y, _sb, surf = self._sample(x, z)
+@@ -187,7 +198,7 @@ class MapFakeExt(FakeExt):
+             scalars_str={"world_name": "chernarusplus", "mode_id": mode},
+             scalars_num={
+                 "world_size_m": WORLD_SIZE,
+-                "sea_level_m": SEA_LEVEL,
++                "sea_level_m": self._tide_m(),
+                 "x0_m": x0,
+                 "z0_m": z0,
+                 "step_m": step,
+@@ -295,7 +306,7 @@ class MapFakeExt(FakeExt):
+             if len(cands) == 1:
+                 kstar = cands[0]
+                 yland = line_y[kstar - 1]
+-                prom = yland - SEA_LEVEL
++                prom = yland - self._tide_m()
+                 if prom >= 0.20:
+                     found = 1.0
+                     srv_y = yland
+diff --git a/DayZSandbox_dev/qa/probe/DayZSandbox_QA/scripts/5_Mission/DSBX_QA_X_Map.c b/DayZSandbox_dev/qa/probe/DayZSandbox_QA/scripts/5_Mission/DSBX_QA_X_Map.c
+index 73e05ca..cf19377 100644
+--- a/DayZSandbox_dev/qa/probe/DayZSandbox_QA/scripts/5_Mission/DSBX_QA_X_Map.c
++++ b/DayZSandbox_dev/qa/probe/DayZSandbox_QA/scripts/5_Mission/DSBX_QA_X_Map.c
+@@ -3,6 +3,8 @@ class DSBX_QA_X_Map : DSBX_QA_Ext
+ 	int m_SpawnSeqN;
+ 	int m_NextRefN;
+ 	int m_CensusIdsB;
++	// Adenda 24-nov: sea_b clasifica con umbral fijo 1,0 m; la marea solo se publica.
++	static const float DSBX_QA_SEA_CLASS_M = 1.0;
+ 	ref array<Object> m_LiveObjs;
+ 	ref array<int> m_LiveRefs;
+ 	ref array<Object> m_SeenObjs;
+@@ -133,9 +135,14 @@ class DSBX_QA_X_Map : DSBX_QA_Ext
+ 		read.has.Insert("payload");
+ 	}
+ 
+-	float SeaB(float x, float z, float y, float seaLevel)
++	string SeaApiName()
+ 	{
+-		if (g_Game.SurfaceIsSea(x, z) || y <= seaLevel)
++		return "SurfaceIsSea";
++	}
++
++	float SeaB(float y)
++	{
++		if (y <= DSBX_QA_SEA_CLASS_M)
+ 		{
+ 			return 1.0;
+ 		}
+@@ -303,7 +310,7 @@ class DSBX_QA_X_Map : DSBX_QA_Ext
+ 		{
+ 			float x = x0 + ((float)c) * stepM;
+ 			float y = g_Game.SurfaceY(x, z0);
+-			float sb = SeaB(x, z0, y, seaLevel);
++			float sb = SeaB(y);
+ 			res.read.ncell.Insert(y);
+ 			res.read.ncell.Insert(sb);
+ 			res.read.rows = res.read.rows + 1;
+@@ -318,7 +325,7 @@ class DSBX_QA_X_Map : DSBX_QA_Ext
+ 		sx = xmin + 3.75 * ((float)c);
+ 		sz = zmax - 3.75 * ((float)r);
+ 		y = g_Game.SurfaceY(sx, sz);
+-		sb = SeaB(sx, sz, y, seaLevel);
++		sb = SeaB(y);
+ 	}
+ 
+ 	void DoFeatureLocate(DSBX_QA_Args args, DSBX_QA_Result res)

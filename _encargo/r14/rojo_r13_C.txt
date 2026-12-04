@@ -1,0 +1,38 @@
+
+F.FE
+======================================================================
+ERROR: test_r14_08_tope_unitario (tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r14_08_tope_unitario)
+Tope normalizado: 0,08 m / 0,6 s pasa; 0,5 m no; sin ticks el piso es 0,05 m.
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "C:\tmp\dsbx-sp-s-mapa-oraculo\DayZSandbox_dev\qa\tests\test_s_mapa_offline.py", line 6071, in test_r14_08_tope_unitario
+    cap = s_mapa_eval._tide_step_cap_m
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AttributeError: module 's_mapa_eval' has no attribute '_tide_step_cap_m'
+
+======================================================================
+FAIL: test_r14_01_hueco_06s_salto_008_pasa (tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r14_01_hueco_06s_salto_008_pasa)
+C5: marea honesta con huecos de 0,6 s y salto 0,08 m PASA (tope = 0,12 m).
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "C:\tmp\dsbx-sp-s-mapa-oraculo\DayZSandbox_dev\qa\tests\test_s_mapa_offline.py", line 5912, in test_r14_01_hueco_06s_salto_008_pasa
+    self.assertEqual(v["exit_code"], 0, v)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 2 != 0 : {'checks': [{'id': 'MAP-01', 'status': 'missing', 'detail': 'world_geometry_mismatch'}, {'id': 'MAP-02', 'status': 'missing', 'detail': 'world_geometry_mismatch'}, {'id': 'MAP-03', 'status': 'missing', 'detail': 'world_geometry_mismatch'}, {'id': 'MAP-04', 'status': 'missing', 'detail': 'world_geometry_mismatch'}, {'id': 'MAP-05', 'status': 'missing', 'detail': 'world_geometry_mismatch'}, {'id': 'MAP-06', 'status': 'missing', 'detail': 'world_geometry_mismatch'}, {'id': 'MAP-07', 'status': 'missing', 'detail': 'world_geometry_mismatch'}], 'error': None, 'exit_code': 2, 'id': 'S-mapa', 'metrics': {}, 'reasons': ['world_geometry_mismatch'], 'schema': 'dsbx-qa-verdict/1', 'verdict': 'INCONCLUSO'}
+
+======================================================================
+FAIL: test_r14_03_hueco_gt_04s_salto_bajo_no_falso_inconcluso (tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r14_03_hueco_gt_04s_salto_bajo_no_falso_inconcluso)
+C5: hueco > 0,4 s con salto bajo el tope normalizado no da INCONCLUSO falso.
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "C:\tmp\dsbx-sp-s-mapa-oraculo\DayZSandbox_dev\qa\tests\test_s_mapa_offline.py", line 5965, in test_r14_03_hueco_gt_04s_salto_bajo_no_falso_inconcluso
+    self.assertEqual(v["exit_code"], 0, v)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 2 != 0 : {'checks': [{'id': 'MAP-01', 'status': 'missing', 'detail': 'world_geometry_mismatch'}, {'id': 'MAP-02', 'status': 'missing', 'detail': 'world_geometry_mismatch'}, {'id': 'MAP-03', 'status': 'missing', 'detail': 'world_geometry_mismatch'}, {'id': 'MAP-04', 'status': 'missing', 'detail': 'world_geometry_mismatch'}, {'id': 'MAP-05', 'status': 'missing', 'detail': 'world_geometry_mismatch'}, {'id': 'MAP-06', 'status': 'missing', 'detail': 'world_geometry_mismatch'}, {'id': 'MAP-07', 'status': 'missing', 'detail': 'world_geometry_mismatch'}], 'error': None, 'exit_code': 2, 'id': 'S-mapa', 'metrics': {}, 'reasons': ['world_geometry_mismatch'], 'schema': 'dsbx-qa-verdict/1', 'verdict': 'INCONCLUSO'}
+
+----------------------------------------------------------------------
+Ran 4 tests in 6.692s
+
+FAILED (failures=2, errors=1)
+
+rc=1

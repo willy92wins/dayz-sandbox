@@ -1,0 +1,506 @@
+"""Genera qa/fixtures/s_mapa_puntos.json (r15) con mar a 1,0 m y C2/V3 nuevos.
+
+Adaptado de _encargo/r7/gen_fixture.py. Uso:
+python _encargo/r15/gen_fixture_r15.py
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+QA = ROOT / "DayZSandbox_dev" / "qa"
+sys.path.insert(0, str(QA))
+
+import s_mapa_eval as EV  # noqa: E402
+import wire  # noqa: E402
+
+REF = ROOT / "_encargo" / "r7" / "ref"
+OUT = ROOT / "DayZSandbox_dev" / "qa" / "fixtures" / "s_mapa_puntos.json"
+SONDA = Path(r"C:/tmp/dsbx-f03b-work/spikes/s-mapa-sonda")
+NEW_RUN = "run_20261129T012637Z"
+NEW_SHA = "ebfd0d1ce90a53181f7360150d6b761d42d1e0ec978a7716a8d97568dfcdb4b9"
+SEA_CLASS_M = 1.0
+STEP_M = 3.75
+WORLD = 15360.0
+XY_TOL = 1e-4
+
+BASE_FIXTURE_COMMIT = "4297059"
+CERT_WIRE_CAP = 3500
+C2V3_CAPTURE_KIND = "derived_from_ground_query"
+
+CFG_NAMES = {
+    "C1": "Settle_Kamenka",
+    "C2": "Settle_Svetlojarsk",
+    "C3": "Settle_Vybor",
+    "V1": "Settle_Chernogorsk",
+    "V2": "Settle_Berezino",
+    "V3": "Settle_Severograd",
+}
+
+C2V3 = {
+    "C2": {
+        "par": "nsR04C31",
+        "transicion": 40,
+        "feature_kind": "coast_ns",
+        "roi_px": [3960, 545, 3975, 560],
+        "certificadas_xz": [14880.0, 13288.125],
+    },
+    "V3": {
+        "par": "ewR10C27",
+        "transicion": 84,
+        "feature_kind": "coast_ew",
+        "roi_px": [3533, 1272, 3548, 1287],
+        "certificadas_xz": [13276.875, 10560.0],
+    },
+}
+
+
+def load(path: Path) -> dict:
+    with open(path, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def xz_key(x: float, z: float) -> tuple[int, int]:
+    return (round(x / STEP_M), round((WORLD - z) / STEP_M))
+
+
+def reclass(samples):
+    out = []
+    for cell in samples:
+        y = float(cell[0])
+        sb = 1.0 if y <= SEA_CLASS_M else 0.0
+        out.append([y, sb])
+    return out
+
+
+def luma_256(samples_256, y_min, y_max):
+    return [EV.quantize_luma(float(y), float(sea), y_min, y_max) for y, sea in samples_256]
+
+
+def world_roi_from_px(roi_px):
+    u0, v0, u1, v1 = roi_px
+    return [
+        STEP_M * float(u0),
+        WORLD - STEP_M * float(v1),
+        STEP_M * float(u1),
+        WORLD - STEP_M * float(v0),
+    ]
+
+
+def patch_row_ops(pid: str, p_idx: int, roi_px, samples_256) -> list[dict]:
+    ops: list[dict] = []
+    for r_local in range(16):
+        for c_base in (0, 8):
+            row_n = p_idx * 16 + r_local
+            x0 = STEP_M * float(roi_px[0] + c_base)
+            z0 = WORLD - STEP_M * float(roi_px[1] + r_local)
+            rows = []
+            for k in range(8):
+                cell = samples_256[r_local * 16 + c_base + k]
+                rows.append({"y_m": float(cell[0]), "sea_b": float(cell[1])})
+            op_id = f"cert-{pid}-r{r_local}-h{c_base}"
+            order = {
+                "op_id": op_id,
+                "verb": "map_world_read",
+                "args": wire.pack_payload(
+                    scalars_str={"mode_id": "patch_row"},
+                    scalars_num={
+                        "x0_m": x0,
+                        "z0_m": z0,
+                        "step_m": STEP_M,
+                        "row_n": float(row_n),
+                        "chunk_n": 8.0,
+                    },
+                ),
+            }
+            result = {
+                "op_id": op_id,
+                "status": "done",
+                "reason": "",
+                "read": wire.pack_payload(
+                    scalars_str={"world_name": "chernarusplus", "mode_id": "patch_row"},
+                    scalars_num={
+                        "world_size_m": WORLD,
+                        "sea_level_m": SEA_CLASS_M,
+                        "x0_m": x0,
+                        "z0_m": z0,
+                        "step_m": STEP_M,
+                        "row_n": float(row_n),
+                        "tick_ms": 1000.0 + float(row_n),
+                        "frame": float(row_n + 1),
+                    },
+                    num_cols=["y_m", "sea_b"],
+                    row_dicts=rows,
+                ),
+            }
+            ops.append({"order": order, "result": result})
+    return ops
+
+
+def feature_locate_op(pid: str, p_idx: int, roi_px, world_roi, feature_kind, certified, w_det) -> dict:
+    mode = "calibrate" if pid in EV.CAL_IDS else "verify"
+    x_min, z_min, x_max, z_max = world_roi
+    cx, cz, cu, cv = certified
+    if mode == "calibrate":
+        args = wire.pack_payload(
+            scalars_str={"point_id": pid, "feature_kind": feature_kind, "mode_id": mode},
+            scalars_num={"x_min_m": x_min, "z_min_m": z_min, "x_max_m": x_max, "z_max_m": z_max},
+        )
+        req_x, req_z = 0.0, 0.0
+    else:
+        args = wire.pack_payload(
+            scalars_str={"point_id": pid, "feature_kind": feature_kind, "mode_id": mode},
+            scalars_num={
+                "req_x_m": cx,
+                "req_z_m": cz,
+                "x_min_m": x_min,
+                "z_min_m": z_min,
+                "x_max_m": x_max,
+                "z_max_m": z_max,
+            },
+        )
+        req_x, req_z = cx, cz
+    decision = "located" if mode == "calibrate" else "verified"
+    if feature_kind == "relief_peak":
+        audit_rows = [
+            {"sx_m": x_min, "sz_m": z_max, "y_m": float(w_det["y_border_m"]), "sea_b": 0.0},
+            {"sx_m": float(w_det["srv_x_m"]), "sz_m": float(w_det["srv_z_m"]), "y_m": float(w_det["srv_y_m"]), "sea_b": 0.0},
+        ]
+    else:
+        ap0, ap1 = w_det["audit_pair"]
+        audit_rows = [
+            {"sx_m": ap0[0], "sz_m": ap0[1], "y_m": ap0[2], "sea_b": ap0[3]},
+            {"sx_m": ap1[0], "sz_m": ap1[1], "y_m": ap1[2], "sea_b": ap1[3]},
+        ]
+    read = wire.pack_payload(
+        scalars_str={"point_id": pid, "mode_id": mode, "decision_id": decision, "reject_reason_id": ""},
+        scalars_num={
+            "req_x_m": req_x,
+            "req_z_m": req_z,
+            "srv_feature_found_b": 1.0,
+            "srv_x_m": float(w_det["srv_x_m"]),
+            "srv_y_m": float(w_det["srv_y_m"]),
+            "srv_z_m": float(w_det["srv_z_m"]),
+            "prominence_m": float(w_det["prominence_m"]),
+            "err_xz_m": 0.0,
+            "err_reflected_z_m": 0.0,
+            "tick_ms": 2000.0 + float(p_idx),
+            "frame": 100.0 + float(p_idx),
+        },
+        num_cols=["sx_m", "sz_m", "y_m", "sea_b"],
+        row_dicts=audit_rows,
+    )
+    return {
+        "order": {"op_id": f"cert-loc-{pid}", "verb": "map_feature_locate", "args": args},
+        "result": {"op_id": f"cert-loc-{pid}", "status": "done", "reason": "", "read": read},
+    }
+
+
+def place_ground_op(sid: str, req_x, req_z, terrain_y, road_y, ray_hit_b, hit_y, hit_class, obs, bbox) -> dict:
+    op_id = f"cert-pl-{sid}"
+    args = wire.pack_payload(
+        scalars_str={"point_id": sid, "class_id": "Barrel_Green"},
+        scalars_num={"req_x_m": float(req_x), "req_z_m": float(req_z)},
+    )
+    obs_x, obs_y, obs_z, obs_surf = obs
+    bbox_min, bbox_max = bbox
+    read = wire.pack_payload(
+        scalars_str={
+            "point_id": sid,
+            "decision_id": "placed" if sid == "P_GROUND" else "rejected",
+            "reject_reason_id": "" if sid == "P_GROUND" else ("out_of_map" if sid == "P_OUT" else "elevated_surface"),
+            "hit_class_id": hit_class,
+            "obs_class_id": "Barrel_Green" if sid == "P_GROUND" else "",
+        },
+        scalars_num={
+            "req_x_m": float(req_x),
+            "req_z_m": float(req_z),
+            "terrain_y_m": float(terrain_y),
+            "road_y_m": float(road_y),
+            "ray_hit_b": float(ray_hit_b),
+            "hit_y_m": float(hit_y),
+            "seq_pre_n": 0.0,
+            "seq_post_n": 1.0 if sid == "P_GROUND" else 0.0,
+            "ent_id_n": 0.0,
+            "obs_x_m": float(obs_x),
+            "obs_y_m": float(obs_y),
+            "obs_z_m": float(obs_z),
+            "bbox_min_y_m": float(bbox_min),
+            "bbox_max_y_m": float(bbox_max),
+            "obs_surf_y_m": float(obs_surf),
+            "pre_count_n": 0.0,
+            "post_count_n": 0.0,
+            "tick_ms": 3000.0,
+            "frame": 200.0,
+        },
+    )
+    return {
+        "order": {"op_id": op_id, "verb": "map_place_ground", "args": args},
+        "result": {"op_id": op_id, "status": "done", "reason": "", "read": read},
+    }
+
+
+def load_y_index(proc: dict) -> dict[tuple[int, int], float]:
+    index: dict[tuple[int, int], float] = {}
+    for ses in proc["sesiones"]:
+        path = SONDA / ses["samples_json"]
+        if not path.is_file():
+            continue
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        for s in data.get("samples") or []:
+            if s.get("status") != "done":
+                continue
+            x = float(s["x"])
+            z = float(s["z"])
+            y = float(s["y"])
+            key = xz_key(x, z)
+            xu = STEP_M * float(key[0])
+            zv = WORLD - STEP_M * float(key[1])
+            if abs(xu - x) > XY_TOL or abs(zv - z) > XY_TOL:
+                continue
+            if key not in index:
+                index[key] = y
+    return index
+
+
+def samples_from_index(roi_px, index):
+    u0, v0, u1, v1 = roi_px
+    samples = []
+    missing = []
+    for r in range(16):
+        for c in range(16):
+            u = u0 + c
+            v = v0 + r
+            x = STEP_M * float(u)
+            z = WORLD - STEP_M * float(v)
+            key = xz_key(x, z)
+            if key not in index:
+                missing.append([x, z])
+                continue
+            y = float(index[key])
+            samples.append([y, 1.0 if y <= SEA_CLASS_M else 0.0])
+    if missing:
+        raise SystemExit(f"parche incompleto {roi_px}: faltan {len(missing)}")
+    if len(samples) != 256:
+        raise SystemExit(f"parche {roi_px} no tiene 256: {len(samples)}")
+    return samples
+
+
+def load_head_fixture() -> dict:
+    raw = subprocess.check_output(
+        [
+            "git",
+            "-c",
+            "core.autocrlf=false",
+            "show",
+            f"{BASE_FIXTURE_COMMIT}:DayZSandbox_dev/qa/fixtures/s_mapa_puntos.json",
+        ],
+        cwd=str(ROOT),
+    )
+    return json.loads(raw.decode("utf-8"))
+
+
+def main() -> None:
+    sel = load(REF / "seleccion_final.json")
+    head_fx = load_head_fixture()
+    proc = load(REF / "procedencia.json")
+    nuevo = SONDA / NEW_RUN / "datos" / "samples.json"
+    if not nuevo.is_file():
+        raise SystemExit(f"falta la sesion nueva {nuevo}")
+    got = sha256_file(nuevo)
+    if got != NEW_SHA:
+        raise SystemExit(f"sha256 de {NEW_RUN} no cuadra: {got}")
+    proc["sesiones"].append(
+        {
+            "run": NEW_RUN,
+            "samples_json": f"{NEW_RUN}/datos/samples.json",
+            "sha256": NEW_SHA,
+            "muestras": 512,
+            "done": 512,
+            "build": "diag",
+            "probe_ver": "recogida r15 (ground_query, servidor)",
+            "done_utc": "20261129T012923Z",
+            "git_head": None,
+            "probe_stamp": None,
+            "sin_stamp_ni_git": True,
+            "nota": (
+                "Sesion nueva: ground_query, no world_read in-game. "
+                "No tiene stamp ni git de sonda. capture_kind="
+                + C2V3_CAPTURE_KIND
+            ),
+        }
+    )
+    proc["c2v3_capture_kind"] = C2V3_CAPTURE_KIND
+    proc["c2v3_derived_from"] = {
+        "run": NEW_RUN,
+        "samples_sha256": NEW_SHA,
+        "marea_constante_m": SEA_CLASS_M,
+        "stamp_head_hello": "copiados del commit base " + BASE_FIXTURE_COMMIT,
+    }
+    proc_out = ROOT / "_encargo" / "r15" / "procedencia_r15.json"
+    proc_out.write_text(json.dumps(proc, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    y_index = load_y_index(proc)
+
+    y_min = float(sel["rango_global"]["y_min_m"])
+    y_max = float(sel["rango_global"]["y_max_m"])
+
+    patches_out: dict[str, dict] = {}
+    points_out: dict[str, dict] = {}
+    notes: list[str] = []
+    for p_idx, pid in enumerate(EV.PATCH_IDS):
+        if pid in C2V3:
+            spec = C2V3[pid]
+            roi = [int(v) for v in spec["roi_px"]]
+            wroi = world_roi_from_px(roi)
+            kind = str(spec["feature_kind"])
+            samples = samples_from_index(roi, y_index)
+            cx, cz = spec["certificadas_xz"]
+        else:
+            src = sel["parches"][pid]
+            roi = [int(v) for v in src["roi_px"]]
+            wroi = [float(v) for v in src["world_roi_m"]]
+            kind = str(src["feature_kind"])
+            samples = reclass(src["samples_256"])
+            cx, cz = src["certificadas_xzuv"][0], src["certificadas_xzuv"][1]
+        det = EV.locate_world_feature_from_patch(samples, wroi, kind, SEA_CLASS_M)
+        if det is None:
+            raise SystemExit(f"detector de mundo falla en {pid}")
+        if pid in ("C1", "C3", "V1", "V2"):
+            expected_k = {"C1": 8, "C3": 8, "V1": 7, "V2": 8}[pid]
+            if int(det.get("k_star", -1)) != expected_k:
+                raise SystemExit(f"{pid} k* {det.get('k_star')} != {expected_k}")
+        lumas = luma_256(samples, y_min, y_max)
+        img = EV.detect_image_feature(lumas, roi, kind)
+        if img is None:
+            notes.append(
+                f"detector de imagen (parche 16x16 luma) falla en {pid}; "
+                "no hay satelite independiente regenerable aqui"
+            )
+            raise SystemExit(f"detector de imagen falla en {pid}")
+        cu, cv = float(img[0]), float(img[1])
+        if pid not in C2V3:
+            src_uv = sel["parches"][pid]["certificadas_xzuv"]
+            if abs(img[0] - float(src_uv[2])) > 1e-4 or abs(img[1] - float(src_uv[3])) > 1e-4:
+                raise SystemExit(f"imagen {pid} no casa: {img} vs {src_uv[2]},{src_uv[3]}")
+        if abs(float(det["srv_x_m"]) - float(cx)) > 0.02 or abs(float(det["srv_z_m"]) - float(cz)) > 0.02:
+            raise SystemExit(f"mundo {pid} no casa: {det} vs {cx},{cz}")
+        if pid in C2V3:
+            cotejo_path = ROOT / "_encargo" / "r16" / "cotejo_independiente_C2V3.py"
+            import importlib.util
+
+            spec = importlib.util.spec_from_file_location("cotejo_independiente_C2V3", cotejo_path)
+            cotejo = importlib.util.module_from_spec(spec)
+            assert spec.loader is not None
+            spec.loader.exec_module(cotejo)
+            ind = cotejo.derive_c2_v3()["rasgos"][pid]
+            if int(det.get("k_star", -1)) != int(ind["k_star"]):
+                raise SystemExit(f"cotejo k* {pid}: {det.get('k_star')} vs {ind['k_star']}")
+            if abs(float(det["srv_x_m"]) - float(ind["x_m"])) > 0.02 or abs(float(det["srv_z_m"]) - float(ind["z_m"])) > 0.02:
+                raise SystemExit(f"cotejo mundo {pid}: {det} vs {ind['x_m']},{ind['z_m']}")
+            if abs(cu - float(ind["u_px"])) > 1e-4 or abs(cv - float(ind["v_px"])) > 1e-4:
+                raise SystemExit(f"cotejo imagen {pid}: {cu},{cv} vs {ind['u_px']},{ind['v_px']}")
+        point = {
+            "point_id": pid,
+            "feature_kind": kind,
+            "cfg_name": CFG_NAMES[pid],
+            "roi_px": roi,
+            "world_roi_m": wroi,
+            "certified_u_px": cu,
+            "certified_v_px": cv,
+            "certified_x_m": float(det["srv_x_m"]),
+            "certified_y_m": float(det["srv_y_m"]),
+            "certified_z_m": float(det["srv_z_m"]),
+        }
+        points_out[pid] = point
+        patches_out[pid] = {
+            "roi_px": roi,
+            "world_roi_m": wroi,
+            "feature_kind": kind,
+            "diagonal": "a-d",
+            "samples_256": samples,
+            "patch_luma_256": lumas,
+            "patch_luma_sha256": hashlib.sha256(bytes(lumas)).hexdigest(),
+            "patch_row_ops": patch_row_ops(pid, p_idx, roi, samples),
+            "feature_locate_op": feature_locate_op(pid, p_idx, roi, wroi, kind, (cx, cz, cu, cv), det),
+        }
+
+    head_cert = head_fx["certifying_capture"]
+    surfaces = json.loads(json.dumps(head_cert["surfaces"]))
+    pg_patch = surfaces["P_GROUND"].get("patch")
+    if isinstance(pg_patch, dict) and isinstance(pg_patch.get("samples_256"), list):
+        pg_patch["samples_256"] = reclass(pg_patch["samples_256"])
+
+    cert = {
+        "schema": "dsbx.map.certifying_capture.v4",
+        "world_name": "chernarusplus",
+        "world_size_m": WORLD,
+        "sea_level_m": SEA_CLASS_M,
+        "width_px": 4096,
+        "height_px": 4096,
+        "step_px_m": STEP_M,
+        "certifying_build": head_cert.get("certifying_build", "diag"),
+        "certifying_git_head": head_cert["certifying_git_head"],
+        "certifying_probe_stamp": head_cert["certifying_probe_stamp"],
+        "certifying_wire_cap": head_cert.get("certifying_wire_cap", CERT_WIRE_CAP),
+        "certifying_hello": json.loads(json.dumps(head_cert["certifying_hello"])),
+        "global_luma_range": {"y_min_m": y_min, "y_max_m": y_max},
+        "patches": patches_out,
+        "surfaces": surfaces,
+    }
+
+    cert_bytes = json.dumps(cert, indent=2, sort_keys=True).encode("utf-8")
+    cert_sha = hashlib.sha256(cert_bytes).hexdigest()
+
+    fixture = {
+        "schema": "dsbx.map.fixture.v4",
+        "world_name": "chernarusplus",
+        "world_size_m": WORLD,
+        "sea_level_m": SEA_CLASS_M,
+        "width_px": 4096,
+        "height_px": 4096,
+        "step_px_m": STEP_M,
+        "calibration_points": [points_out[pid] for pid in EV.CAL_IDS],
+        "verification_points": [points_out[pid] for pid in EV.VER_IDS],
+        "placement_points": json.loads(json.dumps(head_fx["placement_points"])),
+        "accreditation": {
+            "world_name": "chernarusplus",
+            "world_size_m": WORLD,
+            "sea_level_m": SEA_CLASS_M,
+            "width_px": 4096,
+            "height_px": 4096,
+            "step_px_m": STEP_M,
+            "accredited_offline": True,
+            "accredited_ingame": True,
+            "certifying_evidence_relpath": "samples/s_mapa_certifying_capture.json",
+            "certifying_capture_sha256": cert_sha,
+            "certifying_probe_stamp": head_cert["certifying_probe_stamp"],
+        },
+        "certifying_capture": cert,
+    }
+
+    text = json.dumps(fixture, indent=2, sort_keys=True) + "\n"
+    with open(OUT, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+    print(f"escrito {OUT}")
+    print(f"cert_sha={cert_sha}")
+    print("P_GROUND copiado de HEAD")
+    print(f"procedencia {proc_out} n_sesiones={len(proc['sesiones'])}")
+    for n in notes:
+        print("NOTA", n)
+
+
+if __name__ == "__main__":
+    main()

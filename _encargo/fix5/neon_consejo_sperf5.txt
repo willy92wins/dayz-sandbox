@@ -1,0 +1,49 @@
+### 1) Diagnóstico: `dormant` vs fallos independientes
+
+**Sí explicados por `dormant ALTERNATE` (con matiz):**
+- **`emote 1101 inactive` y `roam_min_step_m=0.0`:** Confirmado en [server_script_excerpt.txt](file:///C:/tmp/dsbx-m1-noche/neon/sperf5/snap/server_script_excerpt.txt#L11-L31): tanto `Eva` (emotes) como `Mirek` (ROAM) pasan a `dormant ALTERNATE`/`HALT` con hitches de 48–94 s en `ExpansionPathHandler`. Como documenta [fix19_wake_backend.patch](file:///C:/tmp/dsbx-m1-noche/neon/sperf5/snap/fix19_wake_backend.patch#L10-L16), `Dormant` desactiva simulación (`DisableSimulation(true)`) y frena la FSM. **Matiz crítico:** ese parche solo despierta en `CreateActor` y `SetEmote`; como el actor vuelve a `Dormant` en ~550 ms sin combate/jugadores ([fix19_wake_backend.patch](file:///C:/tmp/dsbx-m1-noche/neon/sperf5/snap/fix19_wake_backend.patch#L61-L62)), **ROAM también necesita wake** (al iniciar y mantener waypoints), o seguirá en `0.0`.
+
+**Independientes de `dormant` (hay que arreglarlos aparte):**
+1. **`foreign` en censo (`2 / 4 / 7`) y `census_dynamic_n` (`37/57/77` vs `35/53/70`):** En [s_perf_run.py](file:///C:/tmp/dsbx-m1-noche/neon/sperf5/snap/s_perf_run.py#L440-L452) y [scenario.jsonl](file:///C:/tmp/dsbx-m1-noche/neon/sperf5/snap/scenario.jsonl#L7-L8), `perf_step_apply` crea los `actors_n` del banco y luego `_ActorDriver.start()` llama `act_scene_apply` creando **otro** juego de `actors_n` actores S3. En `fixture`, `foreign=2.0` (`37=35+2`) coincide exacto con `actors_n=2`; en `inc1` (`4=3+1`) e `inc2` (`7=4+3`) además se acumulan residuos (al cierre en [final_snap.json](file:///C:/tmp/dsbx-m1-noche/neon/sperf5/snap/final_snap.json#L6-L8) quedan `6` foreign, y N4 falla con `area_not_clear:eAI_SurvivorM_Mirek` en [scenario.jsonl](file:///C:/tmp/dsbx-m1-noche/neon/sperf5/snap/scenario.jsonl#L101)).
+2. **`geometry object 4/49/117` fuera de `(7477.5, 7525.0)`:** Es siempre el `SeaChest` índice 4 ([verdict.json](file:///C:/tmp/dsbx-m1-noche/neon/sperf5/snap/verdict.json#L78-L88); el 0 está en `(7470.0, 7525.0)` en [final_snap.json](file:///C:/tmp/dsbx-m1-noche/neon/sperf5/snap/final_snap.json#L40-L42)). Un cofre estático no depende de eAI: hay obstáculo/colisión de terreno o alineación de spawn en esa coordenada.
+3. **`alive_roots_n` off-by-one (`52!=53`, `69!=70`, y `67` en N6 `op 980`):** Los `cp=0` arrancan completos (`53`, `70`) y caen durante la ventana manteniendo `children_alive_n=20` ([verdict.json](file:///C:/tmp/dsbx-m1-noche/neon/sperf5/snap/verdict.json#L80-L90)). Muere un infectado o animal (probable combate zombi↔cabra), y su cadáver sigue contando en `census_dynamic_n` (`67 vivos + 3 muertos + 3 foreign = 73`).
+4. **`PRF-06` pre-operador:** [s_perf_run.py](file:///C:/tmp/dsbx-m1-noche/neon/sperf5/snap/s_perf_run.py#L890-L899) **sí** toma `_snap_all` antes de N1 y tras N4, pero llegan incoherentes por (1)+(3). Además, antes del `operator_timeout`, `op 985` ya falla con `skipped_foreign_containers_n=3` (esperado 2) y `preserved_ancestors_n=0` (esperado 1), y [s_perf_run.py](file:///C:/tmp/dsbx-m1-noche/neon/sperf5/snap/s_perf_run.py#L325) reenvía `inject=1` en cada página de `_snap_all`.
+
+---
+
+### 2) Camino más corto (sin quemar otra partida de 15 min)
+
+Portar solo `fix19_wake_backend.patch` y relanzar **volverá a dar `FALLA`**. Meter todo en **un solo cambio (`fix5`)**:
+1. **10 min de inspección previa (sin DayZ):** revisar en el wire de `a0a9f6a` las filas de `cp=0` (pos real del objeto 4 y clase de los `foreign`), qué `kind_code_n` murió en `inc1`/`inc2`, y en `s_perf_eval.py` (solo lectura) el criterio exacto de snapshots N1–N5.
+2. **Parche único `fix5`:** (a) portar `DsbxWakeActor()` a `DSBX_QA_Exp_Backend.c` + wake en ROAM/tick; (b) eliminar la duplicación/fuga entre `perf_step_apply` y `_ActorDriver`/censo; (c) fijar spawn exacto de `SeaChest` en `(7477.5, 7525.0)` sin desplazamiento; (d) evitar muertes entre zombis/animales (`SetAllowDamage(false)` o separación) en la sonda; (e) corregir `preserved_ancestors_n`/`skipped_foreign_containers_n` en `cleanup` y `inject=0` para páginas `>=1` en `_snap_all`.
+3. **Validar barato antes de los 15 min:** usar `DSBX_QA_FASES=S0,S2` ([s_perf_run.py](file:///C:/tmp/dsbx-m1-noche/neon/sperf5/snap/s_perf_run.py#L1007-L1017)) (~2 min) hasta ver `fixture` limpio (`cb1101`, `roam>0.05`, `foreign=0`, objeto 4 clavado, `roots=35`); solo entonces correr la partida completa con operador en N6.
+
+---
+
+### 3) Regla de parada para Sol y brief para DeepSeek
+
+**Regla de parada para Sol (lista cerrada — APTO offline si pasan los 6 puntos sin regresión):**
+1. `DsbxWakeActor()` cubre `CreateActor`, `SetEmote` y `ROAM` (sin reiniciar FSM ya activa fuera de `Dormant`).
+2. Cero actores duplicados ni fugas entre `perf_step_apply` y `_ActorDriver`; `cp=0` da `foreign=0` y `census_dynamic_n == roots_alive_n`.
+3. Colocación de `SeaChest` preserva `(x, z)` exacto de spawn (sin `PlaceOnSurface` lateral que mueva el objeto 4).
+4. Entidades del banco protegidas contra daño/muerte cruzada durante la ventana.
+5. `cleanup` reporta `skipped_foreign_containers_n=2` y `preserved_ancestors_n=1`; `_snap_all` solo inyecta en `page_n=0`.
+6. Suite offline de S-perf y S3 en verde al 100%. **Parada:** no abrir rondas estéticas ni parser sobre fakes; cualquier duda de física/motor se cierra con `DSBX_QA_FASES=S0,S2` en real.
+
+**Brief para DeepSeek (`fix5` en `ds/sperf-fix4-rebased`):**
+- **Ficheros a tocar:** `DSBX_QA_Exp_Backend.c`, el/los `.c` de la sonda S-perf (`perf_step_apply`/`perf_snap`/`cleanup`), `s_perf_run.py` y tests de implementación/fake si aplica.
+- **Pasos:** (1) Inspeccionar wire de `a0a9f6a` + `s_perf_eval.py` (solo lectura) para confirmar los 4 puntos independientes. (2) Aplicar `fix19_wake_backend.patch` y añadir wake en ROAM. (3) Corregir duplicación S3/S-perf en censo, posicionamiento de `SeaChest`, daño entre IA/animales, contadores N6 en `cleanup` e `inject` solo en página 0. (4) Verificar fugas de `DSBX_QA_Callback` al `shutdown`.
+- **Qué NO tocar:** oráculo sellado (`s_perf_eval.py`, `test_s_perf_offline.py`, `s_perf_mutants.py`, `fixtures/*`), ni hacer push/tag.
+- **Aceptación:** `pytest` offline de S-perf y S3 (`test_s3_impl_safety.py`, `test_s3_offline.py`) en verde; compilación PBO limpia; listo para sonda corta `DSBX_QA_FASES=S0,S2`.
+
+---
+
+### 4) Riesgos y qué pedir al Auditor
+
+- **Riesgos:**
+  1. **Desajuste de `oracle_commit`:** [manifest.json](file:///C:/tmp/dsbx-m1-noche/neon/sperf5/snap/manifest.json#L20-L21) lleva `03e224b...` en vez del sellado `bc5b31a` — invalidaría una partida buena.
+  2. **Re-dormancy en ROAM** si Expansion vuelve a dormir `Mirek` entre waypoints, y posible colisión dura de motor en `(7477.5, 7525.0)` solo verificable en real.
+  3. **Regresión cruzada en S3** al tocar el compartido `DSBX_QA_Exp_Backend.c`, y leak `DSBX_QA_Callback (4x)` / `error 7` al cierre ([server_script_excerpt.txt](file:///C:/tmp/dsbx-m1-noche/neon/sperf5/snap/server_script_excerpt.txt#L32-L34)).
+- **Pedir al Auditor:**
+  1. Confirmar el hash exacto de `--oracle-commit` (`bc5b31a` vs `03e224b`) y si acepta `SetAllowDamage(false)` en infectados/animales del banco sin violar la especificación de S-perf.
+  2. Aclarar si para cerrar `PRF-05` (`missing`) basta correr los `mut-*` tras cerrar `run` con operador en N6.

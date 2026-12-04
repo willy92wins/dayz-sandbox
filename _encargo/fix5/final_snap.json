@@ -1,0 +1,72 @@
+{
+  "num": {
+    "actors_alive_n": 1.0,
+    "animals_alive_n": 0.0,
+    "avg_fps_now": 14.285714149475098,
+    "census_dynamic_n": 8.0,
+    "census_foreign_id_n": 1099.0,
+    "census_foreign_n": 6.0,
+    "children_alive_n": 1.0,
+    "director_allow_damage_b": 1.0,
+    "director_orig_allow_damage_b": 1.0,
+    "entities_alive_n": 3.0,
+    "foreign_chest_container_n": 114.0,
+    "foreign_chest_id_n": 1301.0,
+    "foreign_garment_container_n": 198.0,
+    "foreign_garment_id_n": 1302.0,
+    "foreign_injected_b": 0.0,
+    "frame": 2277312.0,
+    "infected_alive_n": 0.0,
+    "objects_alive_n": 1.0,
+    "page_n": 0.0,
+    "pages_n": 1.0,
+    "roots_alive_n": 2.0,
+    "tick_ms": 868220.0625
+  },
+  "rows": [
+    {
+      "ai_agent_b": 0.0,
+      "alive_b": 1.0,
+      "cum_disp_m": 0.0,
+      "emote_active_ticks_n": 0.0,
+      "emote_cb_id_n": 0.0,
+      "emote_cb_state_n": 0.0,
+      "emote_completions_n": 0.0,
+      "emote_pending_b": 0.0,
+      "emote_playing_b": 0.0,
+      "entity_idx_n": 114.0,
+      "foreign_content_b": 1.0,
+      "kind_code_n": 1.0,
+      "pos_x_m": 7470.0,
+      "pos_y_m": 310.6734313964844,
+      "pos_z_m": 7525.0,
+      "role_code_n": 0.0,
+      "wardrobe_n": 0.0,
+      "wp_legs_n": 0.0
+    },
+    {
+      "ai_agent_b": 1.0,
+      "alive_b": 1.0,
+      "cum_disp_m": 49.11709213256836,
+      "emote_active_ticks_n": 0.0,
+      "emote_cb_id_n": 0.0,
+      "emote_cb_state_n": 0.0,
+      "emote_completions_n": 0.0,
+      "emote_pending_b": 0.0,
+      "emote_playing_b": 0.0,
+      "entity_idx_n": 198.0,
+      "foreign_content_b": 1.0,
+      "kind_code_n": 4.0,
+      "pos_x_m": 7517.62060546875,
+      "pos_y_m": 311.6039733886719,
+      "pos_z_m": 7462.337890625,
+      "role_code_n": 2.0,
+      "wardrobe_n": 1.0,
+      "wp_legs_n": 0.0
+    }
+  ],
+  "str": {
+    "modset_sig": "world=chernarusplus;addons_n=52;patches_n=319",
+    "step_id": "cleanup"
+  }
+}

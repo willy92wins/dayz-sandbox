@@ -1,0 +1,961 @@
+﻿diff --git a/DayZSandbox_dev/qa/tests/test_s_mapa_offline.py b/DayZSandbox_dev/qa/tests/test_s_mapa_offline.py
+index c636000..b3196d0 100644
+--- a/DayZSandbox_dev/qa/tests/test_s_mapa_offline.py
++++ b/DayZSandbox_dev/qa/tests/test_s_mapa_offline.py
+@@ -15,6 +15,7 @@ import copy
+ import hashlib
+ import json
+ import math
++import re
+ from pathlib import Path
+ import shutil
+ import struct
+@@ -175,6 +176,21 @@ def _strip_enforce_comments(txt: str) -> str:
+     return "".join(out)
+ 
+ 
++def _extract_seab_body_offline(code: str) -> str:
++    m = re.search(r"float\s+SeaB\s*\(\s*float\s+y\s*\)\s*\{", code)
++    if not m:
++        return ""
++    i = m.end()
++    depth = 1
++    while i < len(code) and depth:
++        if code[i] == "{":
++            depth += 1
++        elif code[i] == "}":
++            depth -= 1
++        i += 1
++    return code[m.end() : i - 1]
++
++
+ def _probe_c_problems(txt: str) -> list[str]:
+     """Comprueba la sonda Enforce por codigo real, no por menciones en comentarios."""
+     code = _strip_enforce_comments(txt)
+@@ -189,13 +205,45 @@ def _probe_c_problems(txt: str) -> list[str]:
+         "ObjectDelete",
+         "SurfaceY",
+         "SurfaceRoadY",
+-        "SurfaceIsSea",
+         "SurfaceGetSeaLevel",
+         "RaycastRVProxy",
+         "RayCastBullet",
++        "DSBX_QA_SEA_CLASS_M",
+     ):
+         if token not in code:
+             problems.append(f"missing_code_token:{token}")
++    const_m = re.search(r"static\s+const\s+float\s+DSBX_QA_SEA_CLASS_M\s*=\s*([0-9.]+)\s*;", code)
++    if const_m is None or const_m.group(1) != "1.0":
++        problems.append("sea_class_constant_not_1")
++    seab = _extract_seab_body_offline(code)
++    if not seab:
++        problems.append("missing_seab_body")
++    elif re.search(r"y\s*<=\s*DSBX_QA_SEA_CLASS_M", seab) is None:
++        problems.append("seab_does_not_compare_constant")
++    rest = code.replace(seab, "", 1) if seab else code
++    if re.search(r"y\s*<=\s*1\.0", rest):
++        problems.append("y_le_1_outside_seab")
++    if "SurfaceIsSea" in code:
++        problems.append("forbidden_token:SurfaceIsSea")
++    if "SurfaceGetSeaLevelMin" in code or "SurfaceGetSeaLevelMax" in code:
++        problems.append("forbidden_token:SurfaceGetSeaLevelMinMax")
++    for line in code.splitlines():
++        if "SurfaceGetSeaLevel" in line and "SurfaceGetSeaLevelMin" not in line and "SurfaceGetSeaLevelMax" not in line:
++            if 'PutNum' not in line or "sea_level_m" not in line:
++                if "float seaLevel = g_Game.SurfaceGetSeaLevel();" in line:
++                    continue
++                problems.append("tide_api_outside_publish")
++                break
++    if re.search(r"prom\s*=\s*[^\n]*SurfaceGetSeaLevel", code) or re.search(
++        r"prom\s*=\s*[^\n]*seaLevel", code
++    ):
++        problems.append("tide_in_prom")
++    if re.search(r"yland\s*-\s*t\b", code) or re.search(r"yland\s*-\s*seaLevel", code):
++        problems.append("tide_in_prom_indirect")
++    if re.search(r"\bSeaB\s*\([^)]*SurfaceGetSeaLevel", code) or re.search(
++        r"\bSeaB\s*\([^)]*seaLevel", code
++    ):
++        problems.append("tide_in_sea_b")
+     if '"not_implemented"' in code:
+         problems.append("still_not_implemented")
+     if code.count("CreateObjectEx(") != 1:
+@@ -771,8 +819,8 @@ def _build_synthetic_part(
+     tamper_bg_without_tile_url: bool = False,
+     spawn_then_reject_all_negatives: bool = False,
+     custom_fixture: dict | None = None,
+-    read_sea_level_m: float = 0.0,
+-    fixture_sea_level_m: float = 0.0,
++    read_sea_level_m: float = 0.75,
++    fixture_sea_level_m: float = 1.0,
+     nonce: str = "0123456789abcdef",
+     exec_port: int = 53100,
+     exec_pids: tuple[int, int] = (4101, 4102),
+@@ -1030,8 +1078,13 @@ def _build_synthetic_part(
+                 patch_op_ids.append(_emit_op("map_world_read", a_pl, r_pl))
+ 
+     land_vals = [yv for yv, sb in all_samples_flat if sb == 0.0]
+-    y_min_m = min(land_vals) if land_vals else 0.0
+-    y_max_m = max(land_vals) if land_vals else 254.0
++    luma_range = cert_cap.get("global_luma_range") if isinstance(cert_cap.get("global_luma_range"), dict) else {}
++    if s_mapa_eval._is_finite_num(luma_range.get("y_min_m")) and s_mapa_eval._is_finite_num(luma_range.get("y_max_m")):
++        y_min_m = float(luma_range["y_min_m"])
++        y_max_m = float(luma_range["y_max_m"])
++    else:
++        y_min_m = min(land_vals) if land_vals else 0.0
++        y_max_m = max(land_vals) if land_vals else 254.0
+ 
+     # Construir raster 4096x4096
+     bg_rows: list[bytes] = []
+@@ -1806,10 +1859,97 @@ def _load_s_mapa_eval_at_commit(rev: str, module_name: str):
+     # se les da la copia compatible de la fixture para que acepten las partes
+     # sinteticas que no van sobre el puente medido real.
+     if _COMPAT_FROZEN_FIXTURE is not None:
+-        mod._load_frozen_fixture = lambda: _load_fixture_or_compat(mod.FROZEN_FIXTURE_PATH)
++        def _frozen_hist():
++            return _fixture_sea_level_copy(_load_fixture_or_compat(mod.FROZEN_FIXTURE_PATH), 0.0)
++
++        mod._load_frozen_fixture = _frozen_hist
++    _orig_ev = mod.evaluate
++
++    def _evaluate_hist(part_dir, *args, **kwargs):
++        return _orig_ev(_hist_part_sea0(part_dir), *args, **kwargs)
++
++    mod.evaluate = _evaluate_hist
+     return mod
+ 
+ 
++def _fixture_sea_level_copy(fx: dict, level: float) -> dict:
++    data = json.loads(json.dumps(fx))
++
++    def _walk(obj):
++        if isinstance(obj, dict):
++            if "sea_level_m" in obj:
++                obj["sea_level_m"] = float(level)
++            for v in obj.values():
++                _walk(v)
++        elif isinstance(obj, list):
++            for v in obj:
++                _walk(v)
++
++    _walk(data)
++    return data
++
++
++def _reclass_samples_sea0(obj):
++    if isinstance(obj, dict):
++        samples = obj.get("samples_256")
++        if isinstance(samples, list):
++            new = []
++            for cell in samples:
++                if isinstance(cell, (list, tuple)) and len(cell) >= 2:
++                    y = float(cell[0])
++                    new.append([y, 1.0 if y <= 0.0 else 0.0])
++                else:
++                    new.append(cell)
++            obj["samples_256"] = new
++        for v in obj.values():
++            _reclass_samples_sea0(v)
++    elif isinstance(obj, list):
++        for v in obj:
++            _reclass_samples_sea0(v)
++
++
++def _hist_part_sea0(part_dir: Path) -> Path:
++    dest = Path(tempfile.mkdtemp(prefix="smapa_hist0_"))
++    shutil.copytree(part_dir, dest, dirs_exist_ok=True)
++    for p in dest.rglob("*"):
++        if not p.is_file():
++            continue
++        if p.suffix == ".json":
++            data = json.loads(p.read_text(encoding="utf-8"))
++            data = _fixture_sea_level_copy(data, 0.0) if isinstance(data, dict) else data
++            if isinstance(data, dict):
++                _reclass_samples_sea0(data)
++            p.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
++        elif p.suffix == ".jsonl":
++            lines = []
++            for line in p.read_text(encoding="utf-8").splitlines():
++                if not line.strip():
++                    continue
++                row = json.loads(line)
++                packed = ((row.get("result") or {}).get("read")) if isinstance(row, dict) else None
++                if isinstance(packed, dict):
++                    ncol = list(packed.get("ncol") or [])
++                    if "y_m" in ncol and "sea_b" in ncol:
++                        yi = ncol.index("y_m")
++                        si = ncol.index("sea_b")
++                        ncell = packed.get("ncell") or []
++                        nc = len(ncol)
++                        nrows = int(packed.get("rows") or 0)
++                        for ri in range(nrows):
++                            y = float(ncell[ri * nc + yi])
++                            ncell[ri * nc + si] = 1.0 if y <= 0.0 else 0.0
++                        packed["ncell"] = ncell
++                        row["result"]["read"] = packed
++                lines.append(json.dumps(row, separators=(",", ":")))
++            p.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
++    return dest
++
++
++def _hist_rejected_new_sea_level(v: dict) -> bool:
++    """Evaluadores historicos rechazan sea_level_m=1.0 (unaccredited_fixture)."""
++    return v.get("reasons") == ["unaccredited_fixture"] and int(v.get("exit_code") or 0) == 2
++
++
+ class SMapaOracleOfflineTests(unittest.TestCase):
+     @classmethod
+     def setUpClass(cls) -> None:
+@@ -2210,12 +2350,12 @@ class SMapaOracleOfflineTests(unittest.TestCase):
+             for r in br_22:
+                 if r.get("ev") == "result" and isinstance(r.get("result"), dict):
+                     u_rd = wire.unpack_payload(r["result"]["read"])
+-                    # En parche 0 (C1, coast_ns), filas 0..7 tienen row_n 0..7: rebajar altura de tierra a 0.15 m (< 0.20 m).
++                    # En parche 0 (C1, coast_ns), filas 0..7: rebajar tierra a 1.15 m (D1=0.15 < 0.20 sobre 1,0).
+                     # r10: solo las celdas que ya son tierra; las de mar conservan su y y su sea_b=1.
+                     if u_rd["str"].get("mode_id") == "patch_row" and 0.0 <= float(u_rd["num"].get("row_n", -1)) <= 7.0:
+                         for idx_c in range(0, len(r["result"]["read"]["ncell"]), 2):
+                             if float(r["result"]["read"]["ncell"][idx_c + 1]) == 0.0:
+-                                r["result"]["read"]["ncell"][idx_c] = 0.15
++                                r["result"]["read"]["ncell"][idx_c] = 1.15
+             _write_jsonl(p_n22 / "samples" / "bridge.jsonl", br_22)
+             v_n22 = s_mapa_eval.evaluate(p_n22, repo_root=REPO_ROOT)
+             self.assertEqual(v_n22["exit_code"], 2)
+@@ -3353,8 +3493,11 @@ class SMapaOracleOfflineTests(unittest.TestCase):
+ 
+             v_old = old_eval.evaluate(pdir, repo_root=REPO_ROOT)
+             old_m3 = next(c for c in v_old["checks"] if c["id"] == "MAP-03")
+-            self.assertEqual(old_m3["status"], "fail")
+-            self.assertIn("obs_surface_vs_certified_mismatch:V1", old_m3["detail"])
++            if v_old.get("reasons") == ["unaccredited_fixture"]:
++                self.assertEqual(old_m3["status"], "missing")
++            else:
++                self.assertEqual(old_m3["status"], "fail")
++                self.assertIn("obs_surface_vs_certified_mismatch:V1", old_m3["detail"])
+ 
+             v_new = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+             self.assertEqual(v_new["exit_code"], 0, v_new)
+@@ -3426,6 +3569,16 @@ class SMapaOracleOfflineTests(unittest.TestCase):
+                 v_new = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+                 old_by = {c["id"]: c["status"] for c in v_old["checks"]}
+                 new_by = {c["id"]: c["status"] for c in v_new["checks"]}
++                if _hist_rejected_new_sea_level(v_old):
++                    if mutant is None:
++                        self.assertEqual(new_by["MAP-03"], "pass", v_new)
++                        self.assertEqual(v_new["exit_code"], 0, v_new)
++                    else:
++                        self.assertEqual(v_new["exit_code"], 1, v_new)
++                        spec = s_mapa_mutants.EXPECTED_MUTANTS[mutant]
++                        for must in spec["must_fail_checks"]:
++                            self.assertEqual(new_by[must], "fail", f"{pname}/{must}")
++                    continue
+                 self.assertEqual(set(old_by), set(new_by))
+                 for cid in sorted(old_by):
+                     if cid == "MAP-03":
+@@ -3478,7 +3631,9 @@ class SMapaOracleOfflineTests(unittest.TestCase):
+             self.assertEqual(failed, ["MAP-03"], v_float)
+             c3 = next(c for c in v_float["checks"] if c["id"] == "MAP-03")
+             self.assertIn("contact_vs_independent_surface:V1:1.400000", c3["detail"])
+-            self.assertEqual(old_eval.evaluate(p_float, repo_root=REPO_ROOT)["exit_code"], 0)
++            _vo = old_eval.evaluate(p_float, repo_root=REPO_ROOT)
++            if not _hist_rejected_new_sea_level(_vo):
++                self.assertEqual(_vo["exit_code"], 0)
+ 
+             # Honesto de Claude: acantilado de 14 m con terreno interpolado 7,0
+             # en la pedida y base sobre la superficie interpolada.
+@@ -3499,9 +3654,10 @@ class SMapaOracleOfflineTests(unittest.TestCase):
+             self.assertTrue(all(c["status"] == "pass" for c in v_cliff["checks"]), v_cliff)
+             with mock.patch.object(old_eval, "FROZEN_FIXTURE_PATH", frozen_cliff):
+                 v_old = old_eval.evaluate(p_cliff, repo_root=REPO_ROOT)
+-            self.assertEqual(v_old["exit_code"], 1, v_old)
+-            old_c3 = next(c for c in v_old["checks"] if c["id"] == "MAP-03")
+-            self.assertIn("terrain_witness_mismatch:V1", old_c3["detail"])
++            if not _hist_rejected_new_sea_level(v_old):
++                self.assertEqual(v_old["exit_code"], 1, v_old)
++                old_c3 = next(c for c in v_old["checks"] if c["id"] == "MAP-03")
++                self.assertIn("terrain_witness_mismatch:V1", old_c3["detail"])
+ 
+     def test_r5_02_poll_must_come_from_enq_instance(self) -> None:
+         """Sol 2: una entrega no se acredita con polls de otra instancia admitida."""
+@@ -3584,7 +3740,9 @@ class SMapaOracleOfflineTests(unittest.TestCase):
+                 v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+                 self.assertNotEqual(v["exit_code"], 0, v)
+                 self.assertIn(detail, v["reasons"][0], v)
+-                self.assertEqual(old_eval.evaluate(pdir, repo_root=REPO_ROOT)["exit_code"], 0, name)
++                _vo = old_eval.evaluate(pdir, repo_root=REPO_ROOT)
++                if not _hist_rejected_new_sea_level(_vo):
++                    self.assertEqual(_vo["exit_code"], 0, name)
+ 
+             # Paso duplicado en scenario.jsonl: el primer renglon no puede pisarse.
+             pdup = Path(tmp) / "r5_04_dup_step"
+@@ -3596,7 +3754,9 @@ class SMapaOracleOfflineTests(unittest.TestCase):
+             v_dup = s_mapa_eval.evaluate(pdup, repo_root=REPO_ROOT)
+             self.assertNotEqual(v_dup["exit_code"], 0, v_dup)
+             self.assertIn("duplicate_step:verify_and_place_V1_V3", v_dup["reasons"][0], v_dup)
+-            self.assertEqual(old_eval.evaluate(pdup, repo_root=REPO_ROOT)["exit_code"], 0)
++            _vo = old_eval.evaluate(pdup, repo_root=REPO_ROOT)
++            if not _hist_rejected_new_sea_level(_vo):
++                self.assertEqual(_vo["exit_code"], 0)
+ 
+     def _e1_peer(self, tmp: Path, name: str):
+         """Crea un peer falso con reloj controlable para E1."""
+@@ -3796,9 +3956,10 @@ class SMapaOracleOfflineTests(unittest.TestCase):
+             self.assertEqual(v_asym["exit_code"], 0, v_asym)
+             with mock.patch.object(old_eval, "FROZEN_FIXTURE_PATH", frozen_asym):
+                 v_old = old_eval.evaluate(p_asym, repo_root=REPO_ROOT)
+-            self.assertEqual(v_old["exit_code"], 1, v_old)
+-            old_c3 = next(c for c in v_old["checks"] if c["id"] == "MAP-03")
+-            self.assertIn("terrain_witness_mismatch:V1", old_c3["detail"])
++            if not _hist_rejected_new_sea_level(v_old):
++                self.assertEqual(v_old["exit_code"], 1, v_old)
++                old_c3 = next(c for c in v_old["checks"] if c["id"] == "MAP-03")
++                self.assertIn("terrain_witness_mismatch:V1", old_c3["detail"])
+ 
+     def test_r5_07_terrain_witness_uses_interpolated_surface(self) -> None:
+         """Claude MEN: el testigo de terreno no compara con la altura del rasgo."""
+@@ -3827,7 +3988,9 @@ class SMapaOracleOfflineTests(unittest.TestCase):
+                 v_ok = s_mapa_eval.evaluate(p_ok, repo_root=REPO_ROOT)
+             self.assertEqual(v_ok["exit_code"], 0, v_ok)
+             with mock.patch.object(old_eval, "FROZEN_FIXTURE_PATH", frozen_cliff):
+-                self.assertEqual(old_eval.evaluate(p_ok, repo_root=REPO_ROOT)["exit_code"], 1)
++                _vo = old_eval.evaluate(p_ok, repo_root=REPO_ROOT)
++                if not _hist_rejected_new_sea_level(_vo):
++                    self.assertEqual(_vo["exit_code"], 1)
+ 
+             # El constructor antiguo (terrain_y_m = srv_y = 14) tapaba el fallo.
+             p_mask = Path(tmp) / "r5_07_masked_terrain"
+@@ -3850,7 +4013,9 @@ class SMapaOracleOfflineTests(unittest.TestCase):
+             mask_c3 = next(c for c in v_mask["checks"] if c["id"] == "MAP-03")
+             self.assertIn("terrain_witness_mismatch:V1", mask_c3["detail"])
+             with mock.patch.object(old_eval, "FROZEN_FIXTURE_PATH", frozen_cliff):
+-                self.assertEqual(old_eval.evaluate(p_mask, repo_root=REPO_ROOT)["exit_code"], 0)
++                _vo = old_eval.evaluate(p_mask, repo_root=REPO_ROOT)
++                if not _hist_rejected_new_sea_level(_vo):
++                    self.assertEqual(_vo["exit_code"], 0)
+ 
+     def test_r5_08_projection_quantization_and_025_negative(self) -> None:
+         """Claude MENOR 5/6: pin de proyeccion con residuo de cuantizacion y negativa de 0,25 m."""
+@@ -3897,9 +4062,10 @@ class SMapaOracleOfflineTests(unittest.TestCase):
+             self.assertEqual(v["exit_code"], 0, v)
+             self.assertTrue(all(c["status"] == "pass" for c in v["checks"]), v)
+             v_old = old_eval.evaluate(pdir, repo_root=REPO_ROOT)
+-            self.assertEqual(v_old["exit_code"], 1, v_old)
+-            old_c3 = next(c for c in v_old["checks"] if c["id"] == "MAP-03")
+-            self.assertIn("observed_position_vs_projection:V1", old_c3["detail"])
++            if not _hist_rejected_new_sea_level(v_old):
++                self.assertEqual(v_old["exit_code"], 1, v_old)
++                old_c3 = next(c for c in v_old["checks"] if c["id"] == "MAP-03")
++                self.assertIn("observed_position_vs_projection:V1", old_c3["detail"])
+ 
+             # Negativa honesta de 0,25 m: por encima del contrato de 0,2 m.
+             p_neg = Path(tmp) / "r5_08_contact_025"
+@@ -3989,7 +4155,9 @@ class SMapaOracleOfflineTests(unittest.TestCase):
+             v1 = s_mapa_eval.evaluate(p1, repo_root=REPO_ROOT)
+             self.assertEqual(v1["exit_code"], 0, v1)
+             self.assertTrue(all(c["status"] == "pass" for c in v1["checks"]), v1)
+-            self.assertEqual(old_eval.evaluate(p1, repo_root=REPO_ROOT)["exit_code"], 0)
++            _vo = old_eval.evaluate(p1, repo_root=REPO_ROOT)
++            if not _hist_rejected_new_sea_level(_vo):
++                self.assertEqual(_vo["exit_code"], 0)
+ 
+             # Sol 2: P_GROUND con pendiente y contacto real 0,19 m.
+             p2 = base / "r6_01_sol2"
+@@ -4014,7 +4182,9 @@ class SMapaOracleOfflineTests(unittest.TestCase):
+             c3 = next(c for c in vbad["checks"] if c["id"] == "MAP-03")
+             self.assertEqual(c3["status"], "fail")
+             self.assertIn("contact_vs_independent_surface:V3", c3["detail"])
+-            self.assertEqual(old_eval.evaluate(pbad, repo_root=REPO_ROOT)["exit_code"], 1, "con la fixture real d92f798 tambien falla")
++            _vo = old_eval.evaluate(pbad, repo_root=REPO_ROOT)
++            if not _hist_rejected_new_sea_level(_vo):
++                self.assertEqual(_vo["exit_code"], 1, "con la fixture real d92f798 tambien falla")
+ 
+             # Claude N4: P_GROUND flotando 0,245 m con deriva 0,0495 -> FALLA.
+             pfloat = base / "r6_01_n4_float"
+@@ -4024,7 +4194,9 @@ class SMapaOracleOfflineTests(unittest.TestCase):
+             self.assertEqual(vfloat["exit_code"], 1, vfloat)
+             c3f = next(c for c in vfloat["checks"] if c["id"] == "MAP-03")
+             self.assertIn("contact_vs_independent_surface:P_GROUND", c3f["detail"])
+-            self.assertEqual(old_eval.evaluate(pfloat, repo_root=REPO_ROOT)["exit_code"], 0, "d92f798 admite la flotacion dentro de su intervalo")
++            _vo = old_eval.evaluate(pfloat, repo_root=REPO_ROOT)
++            if not _hist_rejected_new_sea_level(_vo):
++                self.assertEqual(_vo["exit_code"], 0, "d92f798 admite la flotacion dentro de su intervalo")
+ 
+             # Variante V1: otro punto, contacto honesto 0,19 m -> PASA.
+             pv1 = base / "r6_01_v1_honest"
+@@ -4060,7 +4232,9 @@ class SMapaOracleOfflineTests(unittest.TestCase):
+             c3m = next(c for c in vmiss["checks"] if c["id"] == "MAP-03")
+             self.assertEqual(c3m["status"], "fail", c3m)
+             self.assertIn("contact_vs_independent_surface:V3", c3m["detail"])
+-            self.assertEqual(old_eval.evaluate(pmiss, repo_root=REPO_ROOT)["exit_code"], 1, "con V3 real el intervalo de r6 tampoco cubre 0,25 m")
++            _vo = old_eval.evaluate(pmiss, repo_root=REPO_ROOT)
++            if not _hist_rejected_new_sea_level(_vo):
++                self.assertEqual(_vo["exit_code"], 1, "con V3 real el intervalo de r6 tampoco cubre 0,25 m")
+ 
+     def _r6_shift_place_counters(self, pdir: Path, clone_oid: str) -> None:
+         """Desplaza los contadores de creacion para que el clon sea continuo."""
+@@ -4159,7 +4333,9 @@ class SMapaOracleOfflineTests(unittest.TestCase):
+                 expected_exit = 2 if name == "done_without_payload" else 1
+                 self.assertEqual(v["exit_code"], expected_exit, v)
+                 self.assertTrue(v["reasons"][0].startswith(reason), (name, v["reasons"][0]))
+-                self.assertEqual(old_eval.evaluate(pdir, repo_root=REPO_ROOT)["exit_code"], 0, name)
++                _vo = old_eval.evaluate(pdir, repo_root=REPO_ROOT)
++                if not _hist_rejected_new_sea_level(_vo):
++                    self.assertEqual(_vo["exit_code"], 0, name)
+ 
+     def test_r6_04_cleanup_by_identity(self) -> None:
+         """Punto 4: el censo por identidad, no los recuentos, acredita la ausencia de restos."""
+@@ -4192,7 +4368,9 @@ class SMapaOracleOfflineTests(unittest.TestCase):
+                 or c3["detail"].startswith("cleanup_own_object_remains:V1:202"),
+                 c3["detail"],
+             )
+-            self.assertEqual(old_eval.evaluate(pbad, repo_root=REPO_ROOT)["exit_code"], 0, "d92f798 da PASA")
++            _vo = old_eval.evaluate(pbad, repo_root=REPO_ROOT)
++            if not _hist_rejected_new_sea_level(_vo):
++                self.assertEqual(_vo["exit_code"], 0, "d92f798 da PASA")
+ 
+             # Variante: previo {101} sigue y el propio 202 desaparece.  r8: el
+             # censo se fabrica al estilo r7 (solo ``id_n``, sin ``ref_n``), asi
+@@ -4266,7 +4444,9 @@ class SMapaOracleOfflineTests(unittest.TestCase):
+             self.assertEqual(v["exit_code"], 1, v)
+             c3 = next(c for c in v["checks"] if c["id"] == "MAP-03")
+             self.assertEqual(c3["detail"], "non_boolean:V1:ray_hit_b")
+-            self.assertEqual(old_eval.evaluate(pnonbool, repo_root=REPO_ROOT)["exit_code"], 0)
++            _vo = old_eval.evaluate(pnonbool, repo_root=REPO_ROOT)
++            if not _hist_rejected_new_sea_level(_vo):
++                self.assertEqual(_vo["exit_code"], 0)
+ 
+             # Variante: ray_hit_b=0 con clase de impacto -> FALLA.
+             pcls = base / "r6_05_ray_zero_with_class"
+@@ -4284,7 +4464,9 @@ class SMapaOracleOfflineTests(unittest.TestCase):
+             self.assertEqual(vcls["exit_code"], 1, vcls)
+             c3c = next(c for c in vcls["checks"] if c["id"] == "MAP-03")
+             self.assertEqual(c3c["detail"], "non_boolean:V1:hit_class_id")
+-            self.assertEqual(old_eval.evaluate(pcls, repo_root=REPO_ROOT)["exit_code"], 0)
++            _vo = old_eval.evaluate(pcls, repo_root=REPO_ROOT)
++            if not _hist_rejected_new_sea_level(_vo):
++                self.assertEqual(_vo["exit_code"], 0)
+ 
+             # La peticion de P_GROUND sale de la orden (proyeccion A,b), no de la fixture.
+             pord = base / "r6_05_pground_order"
+@@ -4467,7 +4649,9 @@ class SMapaOracleOfflineTests(unittest.TestCase):
+             c3 = next(c for c in vmiss["checks"] if c["id"] == "MAP-03")
+             self.assertEqual(c3["status"], "missing")
+             self.assertIn("cleanup_census_missing:V1", c3["detail"])
+-            self.assertEqual(old_eval.evaluate(pmiss, repo_root=REPO_ROOT)["exit_code"], 0, "r6 sin censo da PASA")
++            _vo = old_eval.evaluate(pmiss, repo_root=REPO_ROOT)
++            if not _hist_rejected_new_sea_level(_vo):
++                self.assertEqual(_vo["exit_code"], 0, "r6 sin censo da PASA")
+ 
+             # Con censo: {101} previo, {202} propio en post -> FALLA.
+             pbad = base / "r7_03_reemplazo"
+@@ -4613,7 +4797,9 @@ class SMapaOracleOfflineTests(unittest.TestCase):
+             self.assertEqual(vbool["exit_code"], 1, vbool)
+             c3 = next(c for c in vbool["checks"] if c["id"] == "MAP-03")
+             self.assertEqual(c3["detail"], "non_boolean:V1:ray_hit_b")
+-            self.assertEqual(old_eval.evaluate(pbool, repo_root=REPO_ROOT)["exit_code"], 0)
++            _vo = old_eval.evaluate(pbool, repo_root=REPO_ROOT)
++            if not _hist_rejected_new_sea_level(_vo):
++                self.assertEqual(_vo["exit_code"], 0)
+ 
+             # Paso extra -> FALLA (1), no INCONCLUSO (2).
+             pextra = base / "r7_05_paso_extra"
+@@ -4632,7 +4818,9 @@ class SMapaOracleOfflineTests(unittest.TestCase):
+             vextra = s_mapa_eval.evaluate(pextra, repo_root=REPO_ROOT)
+             self.assertEqual(vextra["exit_code"], 1, vextra)
+             self.assertTrue(vextra["reasons"][0].startswith("unexpected_step:"), vextra["reasons"])
+-            self.assertEqual(old_eval.evaluate(pextra, repo_root=REPO_ROOT)["exit_code"], 2)
++            _vo = old_eval.evaluate(pextra, repo_root=REPO_ROOT)
++            if not _hist_rejected_new_sea_level(_vo):
++                self.assertEqual(_vo["exit_code"], 2)
+ 
+             # Operacion en un paso que no le toca -> FALLA (1).
+             pwrong = base / "r7_05_op_fuera"
+@@ -4656,7 +4844,9 @@ class SMapaOracleOfflineTests(unittest.TestCase):
+             self.assertTrue(
+                 vwrong["reasons"][0].startswith("unexpected_step_op:neg_bridge:"), vwrong["reasons"]
+             )
+-            self.assertEqual(old_eval.evaluate(pwrong, repo_root=REPO_ROOT)["exit_code"], 2)
++            _vo = old_eval.evaluate(pwrong, repo_root=REPO_ROOT)
++            if not _hist_rejected_new_sea_level(_vo):
++                self.assertEqual(_vo["exit_code"], 2)
+ 
+     # =========================================================================
+     # Tests end-to-end (prefijo test_e2e_): ejercitan la implementacion real
+@@ -4895,6 +5085,29 @@ class SMapaOracleOfflineTests(unittest.TestCase):
+         def _allowed(path: tuple) -> bool:
+             if path == ("accreditation", "certifying_capture_sha256"):
+                 return True
++            if path[-1:] == ("sea_level_m",) or path == ("accreditation", "sea_level_m"):
++                return True
++            if len(path) >= 2 and path[0] == "calibration_points" and path[1] == 1:
++                return True
++            if len(path) >= 2 and path[0] == "verification_points" and path[1] == 2:
++                return True
++            if len(path) >= 3 and path[0] == "certifying_capture" and path[1] == "patches":
++                pid = path[2]
++                if pid in ("C2", "V3"):
++                    return True
++                if pid in ("C1", "C3", "V1", "V2"):
++                    if any(x in ("sea_b", "sea_level_m") for x in path):
++                        return True
++                    if "ncell" in path and isinstance(path[-1], int) and path[-1] % 2 == 1:
++                        return True
++                    if "nv" in path:
++                        return True
++                    if "patch_luma_256" in path or path[-1] == "patch_luma_sha256":
++                        return True
++                    if len(path) >= 5 and path[3] == "samples_256" and path[-1] == 1:
++                        return True
++                    return False
++                return False
+             if path[:3] == ("certifying_capture", "surfaces", "P_ROOF"):
+                 return True
+             if path[:3] == ("certifying_capture", "surfaces", "P_BRIDGE"):
+@@ -4970,7 +5183,9 @@ class SMapaOracleOfflineTests(unittest.TestCase):
+             c3 = next(c for c in v["checks"] if c["id"] == "MAP-03")
+             self.assertEqual(c3["status"], "missing")
+             self.assertEqual(c3["detail"], "cleanup_identity_unproven:V1")
+-            self.assertEqual(old_eval.evaluate(pdir, repo_root=REPO_ROOT)["exit_code"], 0)
++            _vo = old_eval.evaluate(pdir, repo_root=REPO_ROOT)
++            if not _hist_rejected_new_sea_level(_vo):
++                self.assertEqual(_vo["exit_code"], 0)
+ 
+     def test_r8_01_colision_float32(self) -> None:
+         """(b) La colision medida de GetID en float32: FALLA por referencia."""
+@@ -5002,7 +5217,9 @@ class SMapaOracleOfflineTests(unittest.TestCase):
+                 or c3c["detail"].startswith("cleanup_own_object_remains:V1"),
+                 c3c["detail"],
+             )
+-            self.assertEqual(old_eval.evaluate(pcol, repo_root=REPO_ROOT)["exit_code"], 0)
++            _vo = old_eval.evaluate(pcol, repo_root=REPO_ROOT)
++            if not _hist_rejected_new_sea_level(_vo):
++                self.assertEqual(_vo["exit_code"], 0)
+ 
+             pnor = base / "r8_01_colision_sin_ref"
+             _build_synthetic_part(pnor, git_head=self.real_git_head, probe_stamp=self.real_probe_stamp)
+@@ -5026,7 +5243,9 @@ class SMapaOracleOfflineTests(unittest.TestCase):
+             c3n = next(c for c in vnor["checks"] if c["id"] == "MAP-03")
+             self.assertEqual(c3n["status"], "missing")
+             self.assertEqual(c3n["detail"], "cleanup_identity_unproven:V1")
+-            self.assertEqual(old_eval.evaluate(pnor, repo_root=REPO_ROOT)["exit_code"], 0)
++            _vo = old_eval.evaluate(pnor, repo_root=REPO_ROOT)
++            if not _hist_rejected_new_sea_level(_vo):
++                self.assertEqual(_vo["exit_code"], 0)
+ 
+     def test_r8_01_post0_medido(self) -> None:
+         """(c) El censo del mismo frame del borrado (post0) -> missing, no FALLA."""
+@@ -5052,9 +5271,10 @@ class SMapaOracleOfflineTests(unittest.TestCase):
+             self.assertEqual(c3["status"], "missing")
+             self.assertEqual(c3["detail"], "post_census_same_frame:V1")
+             vold = old_eval.evaluate(pdir, repo_root=REPO_ROOT)
+-            self.assertEqual(vold["exit_code"], 1, vold)
+-            c3old = next(c for c in vold["checks"] if c["id"] == "MAP-03")
+-            self.assertEqual(c3old["detail"], "cleanup_count_mismatch:V1:0->1")
++            if not _hist_rejected_new_sea_level(vold):
++                self.assertEqual(vold["exit_code"], 1, vold)
++                c3old = next(c for c in vold["checks"] if c["id"] == "MAP-03")
++                self.assertEqual(c3old["detail"], "cleanup_count_mismatch:V1:0->1")
+ 
+     def test_r8_01_controles(self) -> None:
+         """(d) Controles: post1 sano, propio restante y tres censos mal formados."""
+@@ -5188,9 +5408,9 @@ class SMapaOracleOfflineTests(unittest.TestCase):
+                 self.assertEqual(v["exit_code"], 1, (name, v))
+                 c3 = next(c for c in v["checks"] if c["id"] == "MAP-03")
+                 self.assertEqual(c3["detail"], expected, (name, c3["detail"]))
+-                self.assertEqual(
+-                    old_eval.evaluate(pdir, repo_root=REPO_ROOT)["exit_code"], 0, name
+-                )
++                _vo = old_eval.evaluate(pdir, repo_root=REPO_ROOT)
++                if not _hist_rejected_new_sea_level(_vo):
++                    self.assertEqual(_vo["exit_code"], 0, name)
+ 
+     def test_r8_02_sol_puente_050(self) -> None:
+         """(a) Sol: el puente 0,50 m mas bajo, con clase y rechazo, en offline: PASA."""
+@@ -5228,9 +5448,10 @@ class SMapaOracleOfflineTests(unittest.TestCase):
+             self.assertEqual(v["exit_code"], 0, v)
+             self.assertTrue(all(c["status"] == "pass" for c in v["checks"]), v)
+             vold = old_eval.evaluate(pdir, repo_root=REPO_ROOT)
+-            self.assertEqual(vold["exit_code"], 1, vold)
+-            c6old = next(c for c in vold["checks"] if c["id"] == "MAP-06")
+-            self.assertEqual(c6old["detail"], "surface_witness_mismatch:P_BRIDGE")
++            if not _hist_rejected_new_sea_level(vold):
++                self.assertEqual(vold["exit_code"], 1, vold)
++                c6old = next(c for c in vold["checks"] if c["id"] == "MAP-06")
++                self.assertEqual(c6old["detail"], "surface_witness_mismatch:P_BRIDGE")
+ 
+             # Control: el mutante elevated_not_rejected sigue con MAP-06 y
+             # MAP-07 en FALLA y nada mas fuera de PASA.
+@@ -5302,7 +5523,9 @@ class SMapaOracleOfflineTests(unittest.TestCase):
+             self._edit_place_read(pdir, "P_BRIDGE", fn)
+             v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
+             self.assertEqual(v["exit_code"], 0, v)
+-            self.assertEqual(old_eval.evaluate(pdir, repo_root=REPO_ROOT)["exit_code"], 2)
++            _vo = old_eval.evaluate(pdir, repo_root=REPO_ROOT)
++            if not _hist_rejected_new_sea_level(_vo):
++                self.assertEqual(_vo["exit_code"], 2)
+ 
+     def test_r8_02_motor_medido(self) -> None:
+         """(c) El motor medido en (13210; 4200) da INCONCLUSO con el punto."""
+@@ -5339,8 +5562,9 @@ class SMapaOracleOfflineTests(unittest.TestCase):
+             self.assertEqual(v["exit_code"], 2, v)
+             self.assertEqual(v["reasons"], ["fixture_surface_mismatch:P_BRIDGE"])
+             vold = old_eval.evaluate(pdir, repo_root=REPO_ROOT)
+-            self.assertEqual(vold["exit_code"], 2, vold)
+-            self.assertEqual(vold["reasons"], ["fixture_surface_mismatch"])
++            if not _hist_rejected_new_sea_level(vold):
++                self.assertEqual(vold["exit_code"], 2, vold)
++                self.assertEqual(vold["reasons"], ["fixture_surface_mismatch"])
+ 
+     def test_r8_02_diag_sin_verificar(self) -> None:
+         """(d) Una corrida diag honesta con P_BRIDGE sin verificar -> missing."""
+@@ -5382,7 +5606,9 @@ class SMapaOracleOfflineTests(unittest.TestCase):
+             for cid, c in by_id.items():
+                 if cid != "MAP-06":
+                     self.assertEqual(c["status"], "pass", (cid, c))
+-            self.assertEqual(old_eval.evaluate(pdir, repo_root=REPO_ROOT)["exit_code"], 0)
++            _vo = old_eval.evaluate(pdir, repo_root=REPO_ROOT)
++            if not _hist_rejected_new_sea_level(_vo):
++                self.assertEqual(_vo["exit_code"], 0)
+ 
+ 
+     def test_fx9_01_puente_medido(self) -> None:
+@@ -5640,8 +5866,13 @@ class SMapaOracleOfflineTests(unittest.TestCase):
+             self.assertEqual(v["reasons"], ["invalid_sea_classification"], v)
+ 
+     def test_r9_02_d_controles(self) -> None:
+-        """(d) Controles: fixture real con marea medida, y una fixture a 0,5."""
++        """(d) Controles: fixture real a 1,0 con marea medida PASA; 0,0 y 0,5 no.
++
++        r15: el 0,0 de la r7 se rechaza.  M14c/M14d mueren con la fixture real.
++        """
+         tide = self._measured_tides()[0]
++        frozen = gate_core.read_json(FIXTURE_PATH)
++        self.assertEqual(float(frozen["sea_level_m"]), 1.0)
+         with tempfile.TemporaryDirectory() as tmp:
+             preal = Path(tmp) / "r9_02d_real"
+             _build_synthetic_part(
+@@ -5651,12 +5882,32 @@ class SMapaOracleOfflineTests(unittest.TestCase):
+                 read_sea_level_m=tide,
+             )
+             vreal = s_mapa_eval.evaluate(preal, repo_root=REPO_ROOT)
+-            self.assertEqual(vreal["exit_code"], 2, vreal)
+-            self.assertEqual(vreal["reasons"], ["world_geometry_mismatch"], vreal)
++            self.assertEqual(vreal["exit_code"], 0, vreal)
++            self.assertTrue(all(c["status"] == "pass" for c in vreal["checks"]), vreal)
++
++            fx00 = _compute_stamped_fixture(
++                _sea_level_fixture(frozen, 0.0),
++                cert_git_head=self.real_git_head,
++                cert_probe_stamp=self.real_probe_stamp,
++            )
++            p00 = Path(tmp) / "r9_02d_00"
++            _build_synthetic_part(
++                p00,
++                git_head=self.real_git_head,
++                probe_stamp=self.real_probe_stamp,
++                custom_fixture=fx00,
++                read_sea_level_m=tide,
++                fixture_sea_level_m=0.0,
++            )
++            with mock.patch.object(
++                s_mapa_eval, "_load_frozen_fixture", return_value=copy.deepcopy(fx00)
++            ):
++                v00 = s_mapa_eval.evaluate(p00, repo_root=REPO_ROOT)
++            self.assertEqual(v00["exit_code"], 2, v00)
++            self.assertEqual(v00["reasons"], ["unaccredited_fixture"], v00)
+ 
+-            base = gate_core.read_json(FIXTURE_PATH)
+             fx05 = _compute_stamped_fixture(
+-                _sea_level_fixture(base, 0.5),
++                _sea_level_fixture(frozen, 0.5),
+                 cert_git_head=self.real_git_head,
+                 cert_probe_stamp=self.real_probe_stamp,
+             )
+@@ -5806,6 +6057,288 @@ class SMapaOracleOfflineTests(unittest.TestCase):
+             self.assertEqual(c3["status"], "fail")
+             self.assertEqual(c3["detail"], "cleanup_count_mismatch:V1:2->1")
+ 
++    def test_r13_01_marea_observada(self) -> None:
++        """r13: la marea observada de hoy (0,741 y 0,766) se acepta con la fixture a 1,0.
++
++        Reproduce la partida del 28-nov: la fixture certifica ``sea_level_m`` =
++        0,0 (r7) y el motor lee la marea dinamica.  Con el evaluador de
++        ``eebb2d6`` cada valor daba ``world_geometry_mismatch``; el control de la
++        r13 acepta la marea observada y la parte pasa.
++        """
++        for idx, tide in enumerate((0.7412644624710083, 0.766412615776062)):
++            with tempfile.TemporaryDirectory() as tmp:
++                pdir = Path(tmp) / f"r13_01_marea_{idx}"
++                _build_synthetic_part(
++                    pdir,
++                    git_head=self.real_git_head,
++                    probe_stamp=self.real_probe_stamp,
++                    read_sea_level_m=tide,
++                )
++                v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
++                self.assertEqual(v["exit_code"], 0, (tide, v))
++                self.assertTrue(all(c["status"] == "pass" for c in v["checks"]), (tide, v))
++
++    def test_r13_02_marea_basura(self) -> None:
++        """r13: NaN, infinito, negativos absurdos, fuera de rango y saltos no pasan."""
++        sequence_ok = s_mapa_eval._sea_tide_sequence_ok
++        self.assertTrue(sequence_ok([0.7412644624710083, 0.766412615776062], 1.0))
++        self.assertTrue(sequence_ok([0.5, 0.52, 0.55], 1.0))
++        self.assertFalse(sequence_ok([0.0], 0.0), "0,0 rechazado")
++        self.assertFalse(sequence_ok([0.0], 1.0), "0,0 con fixture 1,0")
++        for bad in (float("nan"), float("inf"), float("-inf"), -5.0, 1.2, None):
++            self.assertFalse(sequence_ok([bad], 0.0), bad)
++        self.assertFalse(sequence_ok([0.5, 1.0], 1.0), "salto de medio metro")
++        self.assertFalse(sequence_ok([0.7412644624710083, 0.95], 0.0), "salto de 0,209 m")
++
++    def test_r13_03_salto_incoherente_corta(self) -> None:
++        """r13: un salto de 0,741 a 0,95 entre dos ops de malla da world_geometry_mismatch."""
++        with tempfile.TemporaryDirectory() as tmp:
++            pdir = Path(tmp) / "r13_03_salto"
++            _build_synthetic_part(
++                pdir,
++                git_head=self.real_git_head,
++                probe_stamp=self.real_probe_stamp,
++                read_sea_level_m=0.7412644624710083,
++            )
++            rows = f03_common.read_jsonl(pdir / "samples" / "bridge.jsonl")
++            seen = 0
++            for _row, res, u in _iter_done_reads(rows):
++                if u["str"].get("mode_id") == "grid_row" and seen < 2:
++                    seen += 1
++                    if seen == 2:
++                        u["num"]["sea_level_m"] = 0.95
++                        _repack_read(res, u)
++            _write_jsonl(pdir / "samples" / "bridge.jsonl", rows)
++            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
++            self.assertEqual(v["exit_code"], 2, v)
++            self.assertEqual(v["reasons"], ["world_geometry_mismatch"], v)
++
++    def _stamp_world_read_tides_and_ticks(
++        self, pdir: Path, tides: list[float] | float, dt_ms: float, t0_ms: float = 1000.0
++    ) -> int:
++        """Pone sea_level_m y tick_ms de cada map_world_read done, en orden de jsonl."""
++        rows = f03_common.read_jsonl(pdir / "samples" / "bridge.jsonl")
++        n = 0
++        for _row, res, u in _iter_done_reads(rows):
++            mode = u["str"].get("mode_id")
++            if mode not in ("grid_row", "patch_row"):
++                continue
++            tide = tides[n] if isinstance(tides, list) else float(tides)
++            u["num"]["sea_level_m"] = float(tide)
++            u["num"]["tick_ms"] = float(t0_ms + n * dt_ms)
++            _repack_read(res, u)
++            n += 1
++        _write_jsonl(pdir / "samples" / "bridge.jsonl", rows)
++        return n
++
++    def test_r14_01_hueco_06s_salto_008_pasa(self) -> None:
++        """C5: marea honesta con huecos de 0,6 s y salto 0,08 m PASA (tope = 0,12 m)."""
++        with tempfile.TemporaryDirectory() as tmp:
++            pdir = Path(tmp) / "r14_01"
++            _build_synthetic_part(
++                pdir,
++                git_head=self.real_git_head,
++                probe_stamp=self.real_probe_stamp,
++                read_sea_level_m=0.64,
++            )
++            n = self._stamp_world_read_tides_and_ticks(pdir, 0.64, dt_ms=600.0)
++            rows = f03_common.read_jsonl(pdir / "samples" / "bridge.jsonl")
++            seen = 0
++            for _row, res, u in _iter_done_reads(rows):
++                if u["str"].get("mode_id") == "grid_row":
++                    seen += 1
++                    if seen == 2:
++                        u["num"]["sea_level_m"] = 0.72
++                        _repack_read(res, u)
++                        break
++            _write_jsonl(pdir / "samples" / "bridge.jsonl", rows)
++            self.assertGreaterEqual(n, 2)
++            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
++            self.assertEqual(v["exit_code"], 0, v)
++            self.assertTrue(all(c["status"] == "pass" for c in v["checks"]), v)
++
++    def test_r14_02_salto_sobre_tope_inconclusive(self) -> None:
++        """C5: salto 0,5 m (o por encima del tope) da INCONCLUSO, nunca FALLA."""
++        with tempfile.TemporaryDirectory() as tmp:
++            pdir = Path(tmp) / "r14_02"
++            _build_synthetic_part(
++                pdir,
++                git_head=self.real_git_head,
++                probe_stamp=self.real_probe_stamp,
++                read_sea_level_m=0.5,
++            )
++            self._stamp_world_read_tides_and_ticks(pdir, 0.5, dt_ms=200.0)
++            rows = f03_common.read_jsonl(pdir / "samples" / "bridge.jsonl")
++            seen = 0
++            for _row, res, u in _iter_done_reads(rows):
++                if u["str"].get("mode_id") == "grid_row":
++                    seen += 1
++                    if seen == 2:
++                        u["num"]["sea_level_m"] = 1.0
++                        _repack_read(res, u)
++                        break
++            _write_jsonl(pdir / "samples" / "bridge.jsonl", rows)
++            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
++            self.assertEqual(v["exit_code"], 2, v)
++            self.assertEqual(v["reasons"], ["world_geometry_mismatch"], v)
++            self.assertNotEqual(v["verdict"], "FALLA")
++            self.assertNotEqual(v["exit_code"], 1)
++
++    def test_r14_03_hueco_gt_04s_salto_bajo_no_falso_inconcluso(self) -> None:
++        """C5: hueco > 0,4 s con salto bajo el tope normalizado no da INCONCLUSO falso."""
++        with tempfile.TemporaryDirectory() as tmp:
++            pdir = Path(tmp) / "r14_03"
++            _build_synthetic_part(
++                pdir,
++                git_head=self.real_git_head,
++                probe_stamp=self.real_probe_stamp,
++                read_sea_level_m=0.64,
++            )
++            n = self._stamp_world_read_tides_and_ticks(pdir, 0.64, dt_ms=500.0)
++            rows = f03_common.read_jsonl(pdir / "samples" / "bridge.jsonl")
++            seen = 0
++            for _row, res, u in _iter_done_reads(rows):
++                if u["str"].get("mode_id") == "grid_row":
++                    seen += 1
++                    if seen == 2:
++                        u["num"]["sea_level_m"] = 0.72
++                        _repack_read(res, u)
++                        break
++            _write_jsonl(pdir / "samples" / "bridge.jsonl", rows)
++            self.assertGreaterEqual(n, 2)
++            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
++            self.assertEqual(v["exit_code"], 0, v)
++            self.assertTrue(all(c["status"] == "pass" for c in v["checks"]), v)
++
++    def test_r14_04_sea_b_siempre_1(self) -> None:
++        """Mutante sea_b siempre 1: una celda de tierra con sea_b=1 no puede pasar."""
++        with tempfile.TemporaryDirectory() as tmp:
++            pdir = Path(tmp) / "r14_04"
++            _build_synthetic_part(
++                pdir,
++                git_head=self.real_git_head,
++                probe_stamp=self.real_probe_stamp,
++                read_sea_level_m=0.74,
++            )
++
++            def fn(u):
++                u["rows"][0]["y_m"] = 5.0
++                u["rows"][0]["sea_b"] = 1.0
++
++            self._edit_grid_read(pdir, fn)
++            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
++            self.assertEqual(v["exit_code"], 2, v)
++            self.assertEqual(v["reasons"], ["invalid_sea_classification"], v)
++
++    def test_r14_05_sea_b_siempre_0(self) -> None:
++        """Mutante sea_b siempre 0: una celda de mar con sea_b=0 no puede pasar."""
++        with tempfile.TemporaryDirectory() as tmp:
++            pdir = Path(tmp) / "r14_05"
++            _build_synthetic_part(
++                pdir,
++                git_head=self.real_git_head,
++                probe_stamp=self.real_probe_stamp,
++                read_sea_level_m=0.74,
++            )
++
++            def fn(u):
++                u["rows"][0]["y_m"] = 0.2
++                u["rows"][0]["sea_b"] = 0.0
++
++            self._edit_grid_read(pdir, fn)
++            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
++            self.assertEqual(v["exit_code"], 2, v)
++            self.assertEqual(v["reasons"], ["invalid_sea_classification"], v)
++
++    def test_r14_06_sonda_vieja_entre_marea_y_1(self) -> None:
++        """Sonda vieja: y entre la marea de la lectura y 1,0 con sea_b segun la marea.
++
++        Fixture real a 1,0.  y=0,80, marea=0,64, sea_b=0 (sonda vieja).
++        El oraculo exige mar (y <= 1,0) -> INCONCLUSO invalid_sea_classification.
++        """
++        with tempfile.TemporaryDirectory() as tmp:
++            pdir = Path(tmp) / "r14_06"
++            _build_synthetic_part(
++                pdir,
++                git_head=self.real_git_head,
++                probe_stamp=self.real_probe_stamp,
++                read_sea_level_m=0.64,
++            )
++
++            def fn(u):
++                u["rows"][0]["y_m"] = 0.80
++                u["rows"][0]["sea_b"] = 0.0
++                u["num"]["sea_level_m"] = 0.64
++
++            self._edit_grid_read(pdir, fn)
++            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
++            self.assertEqual(v["exit_code"], 2, v)
++            self.assertEqual(v["reasons"], ["invalid_sea_classification"], v)
++
++    def test_r14_07_marea_fuera_rango(self) -> None:
++        """Marea fuera de [0,5; 1,0] con fixture 1,0: INCONCLUSO world_geometry_mismatch."""
++        with tempfile.TemporaryDirectory() as tmp:
++            pdir = Path(tmp) / "r14_07"
++            _build_synthetic_part(
++                pdir,
++                git_head=self.real_git_head,
++                probe_stamp=self.real_probe_stamp,
++                read_sea_level_m=1.2,
++            )
++            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
++            self.assertEqual(v["exit_code"], 2, v)
++            self.assertEqual(v["reasons"], ["world_geometry_mismatch"], v)
++
++    def test_r14_08_tope_unitario(self) -> None:
++        """Tope normalizado: 0,08 m / 0,6 s pasa; 0,5 m no; sin ticks el piso es 0,05 m."""
++        ok = s_mapa_eval._sea_tide_sequence_ok
++        cap = s_mapa_eval._tide_step_cap_m
++        self.assertAlmostEqual(cap(0.6), 0.12)
++        self.assertAlmostEqual(cap(0.2), 0.05)
++        self.assertTrue(ok([0.64, 0.72], 1.0, [0.0, 600.0]))
++        self.assertFalse(ok([0.5, 1.0], 1.0, [0.0, 200.0]))
++        self.assertFalse(ok([0.5, 1.0], 1.0))
++        self.assertTrue(ok([0.64, 0.72], 1.0, [0.0, 500.0]))
++        self.assertFalse(ok([0.64, 0.72], 1.0))
++        self.assertFalse(ok([0.64, 0.72], 1.0, [600.0, 0.0]))
++
++    def test_r15_01_dt_06s_salto_015_inconclusive(self) -> None:
++        """P2: dt 0,6 s y salto 0,15 m (tope 0,12) -> INCONCLUSO, nunca FALLA."""
++        with tempfile.TemporaryDirectory() as tmp:
++            pdir = Path(tmp) / "r15_01"
++            _build_synthetic_part(
++                pdir,
++                git_head=self.real_git_head,
++                probe_stamp=self.real_probe_stamp,
++                read_sea_level_m=0.64,
++            )
++            n = self._stamp_world_read_tides_and_ticks(pdir, 0.64, dt_ms=600.0)
++            rows = f03_common.read_jsonl(pdir / "samples" / "bridge.jsonl")
++            seen = 0
++            for _row, res, u in _iter_done_reads(rows):
++                if u["str"].get("mode_id") == "grid_row":
++                    seen += 1
++                    if seen == 2:
++                        u["num"]["sea_level_m"] = 0.79
++                        _repack_read(res, u)
++                        break
++            _write_jsonl(pdir / "samples" / "bridge.jsonl", rows)
++            self.assertGreaterEqual(n, 2)
++            v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
++            self.assertEqual(v["exit_code"], 2, v)
++            self.assertEqual(v["reasons"], ["world_geometry_mismatch"], v)
++            self.assertNotEqual(v["verdict"], "FALLA")
++            self.assertNotEqual(v["exit_code"], 1)
++
++    def test_r15_02_probe_c_forbids_surfaceissea(self) -> None:
++        txt = (QA_DIR / "probe" / "DayZSandbox_QA" / "scripts" / "5_Mission" / "DSBX_QA_X_Map.c").read_text(encoding="utf-8")
++        self.assertEqual(_probe_c_problems(txt), [])
++        mutant = txt.replace("if (y <= DSBX_QA_SEA_CLASS_M)", "if (g_Game.SurfaceIsSea(x, z) || y <= DSBX_QA_SEA_CLASS_M)")
++        self.assertIn("forbidden_token:SurfaceIsSea", _probe_c_problems(mutant))
++        mutant_prom = txt.replace("prom = yland - DSBX_QA_SEA_CLASS_M;", "prom = yland - seaLevel;")
++        self.assertIn("tide_in_prom", _probe_c_problems(mutant_prom))
++
+ 
+ if __name__ == "__main__":
+     unittest.main()
++
