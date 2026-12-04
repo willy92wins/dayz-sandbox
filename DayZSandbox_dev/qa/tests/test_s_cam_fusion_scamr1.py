@@ -35,8 +35,8 @@ class TestScamFusionCamr1(unittest.TestCase):
         self.assertIn("def focus_dayz_window(", self.run_src)
         self.assertIn("SetForegroundWindow", self.run_src)
         self.assertIn("AttachThreadInput", self.run_src)
-        # Los tres emisores enfocan antes de inyectar.
-        self.assertGreaterEqual(self.run_src.count("self._ensure_focus()"), 3)
+        # Los dos emisores (key_tap y key_hold) enfocan antes de inyectar.
+        self.assertGreaterEqual(self.run_src.count("self._ensure_focus()"), 2)
 
     def test_cam06_capture_focus_and_printwindow(self):
         self.assertIn("PrintWindow(hwnd, mem_dc, 0x00000002)", self.run_src)
