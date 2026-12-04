@@ -6,6 +6,7 @@ encargo. Toda la evidencia sale del bridge comun (``PartContext``/``issue_one``)
 """
 
 import json
+import math
 import os
 import time
 from pathlib import Path
@@ -378,6 +379,34 @@ def _snap_page(ctx, step_id, page_n, inject=0, *, fault=None):
     )
 
 
+def _pages_n(payload):
+    """Paginas totales declaradas por la sonda (``payload["num"]["pages_n"]``), normalizadas.
+
+    Devuelve SIEMPRE un entero >= 1 y nunca lanza: el valor gobierna cuantas paginas se
+    piden (``_snap_all``) y cuantas lecturas se reservan/pagan (mantenimiento), asi que un
+    ``pages_n`` malo no puede tumbar la ventana. Ausente, None, 0, negativo, no numerico,
+    no finito (NaN/inf), booleano o fraccionario valen 1 pagina, como ya valian ausente,
+    None, 0 y negativos; un entero expresado como float (4.0) vale 4.
+    """
+    try:
+        num = payload.get("num") if isinstance(payload, dict) else None
+        if not isinstance(num, dict):
+            return 1
+        value = num.get("pages_n", 1)
+    except Exception:  # noqa: BLE001 - un payload raro nunca rompe al lector
+        return 1
+    if value is None or isinstance(value, bool):
+        return 1
+    try:
+        number = float(value)
+        if not math.isfinite(number) or not number.is_integer():
+            return 1
+        pages = int(number)
+    except Exception:  # noqa: BLE001 - un valor raro nunca rompe al lector
+        return 1
+    return pages if pages >= 1 else 1
+
+
 def _snap_all(ctx, step_id, *, inject=0, fault=None, poll_cb=None):
     outcomes = []
     rows = []
@@ -386,9 +415,7 @@ def _snap_all(ctx, step_id, *, inject=0, fault=None, poll_cb=None):
     if first.status != "done":
         return {"outcomes": outcomes, "rows": rows, "last": first, "pages_n": 0}
     rows.extend(first.payload.get("rows") or [])
-    pages_n = int(first.payload.get("num", {}).get("pages_n", 1) or 1)
-    if pages_n < 1:
-        pages_n = 1
+    pages_n = _pages_n(first.payload)
     if poll_cb is not None:
         # pages_n solo se conoce tras emitir p0 (viene en su payload): desde
         # aqui las paginas restantes son conocidas y poll_cb las recibe para
@@ -475,7 +502,7 @@ def _record_emote_cycle(ctx, job, out, actor_id):
     try:
         payload = out.payload if out is not None and out.status == "done" else {}
         nums = payload.get("num", {}) or {}
-        pages = int(nums.get("pages_n", 1) or 1)
+        pages = _pages_n(payload)
         rows = payload.get("rows") or []
         last_status = "page0"
         if pages > 1:
@@ -817,7 +844,7 @@ class _ActorDriver:
             if state in TERMINAL_STATES:
                 pages = 1
                 if out.status == "done":
-                    pages = int((out.payload.get("num", {}) or {}).get("pages_n", 1) or 1)
+                    pages = _pages_n(out.payload)
                 if pages > 1 and not self._fits(deadline):
                     # El record leera la ultima pagina: si no cabe, el trabajo
                     # entero espera al siguiente pase (no se pierde ni se libera).
@@ -918,7 +945,7 @@ class _ActorDriver:
                 out = st["pending_out"]
                 pages = 1
                 if out.status == "done":
-                    pages = int((out.payload.get("num", {}) or {}).get("pages_n", 1) or 1)
+                    pages = _pages_n(out.payload)
                 if pages > 1 and not self._fits(deadline):
                     break
                 seen_at = st.get("pending_seen") or now
@@ -943,7 +970,7 @@ class _ActorDriver:
                         # _record_emote_cycle solo emite op de puente si hay mas de una pagina (lee la ultima).
                         pages = 1
                         if out.status == "done":
-                            pages = int((out.payload.get("num", {}) or {}).get("pages_n", 1) or 1)
+                            pages = _pages_n(out.payload)
                         if pages > 1 and not self._fits(deadline):
                             # No tirar el read p0: se reanuda en el record en el siguiente pase.
                             # Se conserva tambien el instante en que se vio el terminal.
