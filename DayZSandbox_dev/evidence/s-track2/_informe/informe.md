@@ -1,5 +1,7 @@
 # Informe S-track·2 — cámara que sigue objetos (DayZ 1.30, banco DayZDiag)
 
+**Actualización del 28-nov (§9):** T-suave PASA a 30, 60 y 144 fps. La negativa quatlerp, con el mod r6c, da FALLA a 30 y a 144, como se espera. Los 9 mutantes del evaluador mueren. follow_Hb no se repitió.
+
 **Actualización del 27-nov (§8):** con el evaluador r6c, T-suave 30 y 60 PASAN y 144 queda INCONCLUSO. La negativa quatlerp no inyectaba nada; se corrige en el mod r6c, pendiente de partida. Sale τ = 1,0 s por el criterio de temblor angular, a decidir. T-lect de Hb con giros lentos: lookat PASA en giro2 y giro3, y follow FALLA con 2,1–2,2 px.
 
 **Estado global: INCONCLUSO.** Calibración PASA en Ha y Hb. T-suave PASA a 30 fps. Las negativas `smooth03` y `longarc` FALLAN, como se espera. T-hook de `mount` sobre el arma en manos (medida directa, §34): **aceptado por decisión, con el temblor medido**. Guillermo, 26-nov 15:23Z: «Vale, con suavizado»; plan v0.6, e977533. La medida no da ningún hook rígido con el arma (Hb es el único medible y el más cercano, con 5,1–5,7 px y 0,6–0,9°; Ha y Hc se mueven y giran mucho más en la imagen), y eso se acepta como temblor del arma en manos, con suavizado por defecto y aviso en la web. No es un FALLA del producto. mount03 INCONCLUSO. Negativas de mount: roll y Hb_delay1 FALLA; Ha_delay1 y Hc_delay1 INCONCLUSO. T-lect de lookat/follow por medida directa (§4b): Ha FALLA (la boca se separa de px a decenas de px); Hb INCONCLUSO (mediana 0,15–0,4 px, pero cobertura < 95 % y una cola espuria sensible a la máscara); la negativa lookat_Hb_delay1 FALLA. T-lect de mount y T-ropa quedan INCONCLUSO, cada uno con su causa en §5.
@@ -180,6 +182,25 @@ Por este criterio sale **τ = 1,0 s**, el único que lo cumple, a costa de casi 
 | `test_stdlib_only` | 3 | OK |
 
 `test_check_runs` no se repitió, porque no carga código parcheado: vale su 29/29 del 27-nov a las 05:26. Los mutantes se relanzan aparte, con tope de 2 h.
+
+## 9. Tanda r6c en partida (28-nov) y mutantes
+
+Corrió el 28-nov entre las 03:31 y las 04:03 (hora de Madrid), con el mod r6c (PBO sha256 `90bdccd6…`) y `VSync=0` en el perfil del banco. Salieron 3 de las 4 corridas ([tanda_r6c/tanda.csv](tanda_r6c/tanda.csv)). Se evaluaron el 4-dic con el evaluador de 34e5099, junto con suave30 y suave60 de r6b ([tanda_r6c/informe.md](tanda_r6c/informe.md), exit 0).
+
+| Corrida | fps reales | Giro recorrido a t = 1/6 s (giro +170 / −170) | Esperado | Obtenido |
+|---|---|---|---|---|
+| suave30_Hb_ns (r6b) | 30,0 | 72,46° / 72,46° | PASA | **PASA** |
+| suave60_Hb_ns (r6b) | 60,0 | 72,46° / 72,46° | PASA | **PASA** |
+| suave144_Hb_ns6c | 143,9 | 72,46° / 72,46° | PASA | **PASA** |
+| suave30_Hb_quatlerp_ns6c | 30,0 | 64,5° / 64,5° | FALLA | **FALLA** |
+| suave144_Hb_quatlerp_ns6c | 144,0 | 62,4° / 62,4° | FALLA | **FALLA** |
+| follow_Hb_lento6c | — | — | — | no salió |
+
+- **quatlerp:** con el nlerp explícito de r6c la inyección actúa. Los dos regímenes se separan del filtro correcto (72,46°) y difieren entre sí unos 2,1°, por encima de los 0,5° del acuerdo. Con r6b el giro era el mismo que sin inyección (72,46°).
+- **follow_Hb con giros lentos:** se cortó a los 41 s por actividad de teclado o ratón (exit 4) y no hubo otros 15 min libres antes del corte de las 07:00. Sigue valiendo el FALLA de r6b (§8).
+- **suave144 a 59 fps en r6b:** la causa sigue sin probarse. El `VSync=1` que §8 daba como hipótesis no basta: el perfil del banco de r5 también lo tiene, y aquella corrida llegó a 116 fps. Lo medido es que con `VSync=0` y el mod r6c va a 143,9 fps. Las próximas tandas dejan `VSync=0` en el perfil del banco.
+
+**Mutantes del evaluador** (27 y 28-nov, `s_track_eval.py` de 34e5099, [tanda_r6c/mutantes.jsonl](tanda_r6c/mutantes.jsonl)): baseline y control en verde, con 139 tests cada uno, y **9 de 9 muertos**. Cada mutante corrió los módulos de test que importan el evaluador hasta el primero que lo mató. `mascara_ignorada` solo moría por `assertTrue(mod.USE_MASK)`, que comprueba la constante y no el comportamiento. Se cerró con `qa/strack/tests/test_mascara_comportamiento.py`: con la fixture de fondo cambiante, el detector acierta con máscara y deja de acertar sin ella. Además, `test_detector_passes_on_textured_motifs` falla ahora por aserción y no por error. Con los dos cambios, el mutante muere en ambos módulos, y sin mutar pasan. La suite completa no se ha repetido con estos dos ficheros.
 
 ---
 

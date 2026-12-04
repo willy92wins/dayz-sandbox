@@ -105,8 +105,18 @@ class DetectorAndWindowsTests(unittest.TestCase):
         disc = ((xx - 23.5) ** 2 + (yy - 23.5) ** 2) <= (16.0 ** 2)
         masks = {"usti hlavne": disc, "konec hlavne": disc}
         bgs = [self.fx._slice_background(300.0), self.fx._slice_background(700.0)]
-        res = self.ev.calibrate_detector([_fake_run(d, np.clip(img, 0, 255).astype(np.uint8))], {"Ha": 0}, {"Ha": 684.0}, template_mask=masks, background_images=bgs)
+        try:
+            res = self.ev.calibrate_detector(
+                [_fake_run(d, np.clip(img, 0, 255).astype(np.uint8))],
+                {"Ha": 0},
+                {"Ha": 684.0},
+                template_mask=masks,
+                background_images=bgs,
+            )
+        except Exception as exc:
+            self.fail(f"calibrate_detector lanzo {type(exc).__name__}: {exc}")
         self.assertEqual(res["verdict"], "PASA", res)
+        self.assertIn("p95_bg_px", res, res)
         self.assertLessEqual(res["p95_bg_px"], self.ev.DETECTOR_MAX_PX, res)
 
     def test_windows_three_real_turns_with_noise(self):
