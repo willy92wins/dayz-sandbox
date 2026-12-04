@@ -1,0 +1,38 @@
+== M16a_sea_b_siempre_1: MUERE rc=1 n=1
+   motivo: clasificacion sea_b=1 siempre verdadera
+   tests: ['test_r14_04_sea_b_siempre_1']
+   ['Ran 6 tests in 20.134s', 'FAILED (failures=1)']
+== M16b_sea_b_siempre_0: MUERE rc=1 n=1
+   motivo: clasificacion sea_b=0 siempre verdadera
+   tests: ['test_r14_05_sea_b_siempre_0', 'test_r14_06_sonda_vieja_entre_marea_y_1']
+   ['Ran 6 tests in 18.956s', 'FAILED (failures=2)']
+== M16c_nivel_fijo_0: MUERE rc=1 n=1
+   motivo: acepta fixture a 0,0
+   tests: ['test_r9_02_d_controles']
+   ['Ran 6 tests in 13.559s', 'FAILED (failures=1)']
+== M16d_sonda_vieja_clasifica_con_marea: MUERE rc=1 n=2
+   motivo: clasifica con marea viva
+   tests: ['test_r14_06_sonda_vieja_entre_marea_y_1']
+   ['Ran 6 tests in 15.148s', 'FAILED (failures=1)']
+== M16e_marea_fuera_rango: MUERE rc=1 n=1
+   motivo: acepta marea fuera de [0,5;1,0]
+   tests: ['test_r14_07_marea_fuera_rango']
+   ['Ran 6 tests in 15.096s', 'FAILED (failures=1)']
+== M16f_salto_marea_sin_tope: MUERE rc=1 n=1
+   motivo: no aplica tope de salto
+   tests: ['test_r15_01_dt_06s_salto_015_inconclusive']
+   ['Ran 6 tests in 15.188s', 'FAILED (failures=1)']
+== M16g_tope_fijo_005: MUERE rc=1 n=1
+   motivo: tope fijo 0,05 sin normalizar por dt
+   tests: ['test_r14_08_tope_unitario']
+   ['Ran 2 tests in 2.666s', 'FAILED (failures=1)']
+== M16h_constante_sonda_0: MUERE rc=1 n=1
+   motivo: constante de la sonda a 0,0
+   tests: ['test_a_parse_seab_and_call_sites', 'test_b_parity_edges', 'test_c_e9_legacy_fake_fails_oracle']
+   ['Ran 3 tests in 0.264s', 'FAILED (failures=3)']
+== M16i_prom_con_marea_locate: MUERE rc=1 n=1
+   motivo: prom con marea en locate del fake
+   tests: ['test_b_parity_edges']
+   ['Ran 3 tests in 2.907s', 'FAILED (failures=1)']
+restaurado True
+RESULTADO: TODOS_MUEREN

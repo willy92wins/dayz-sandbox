@@ -1,0 +1,1955 @@
+{
+  "candidates": [
+    {
+      "center_x_m": 2400.0,
+      "center_z_m": 1455.0,
+      "coarse_land_y_m": 1.28,
+      "coarse_prominence_m": 0.28,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A01",
+      "roi_px": [
+        632,
+        3700,
+        647,
+        3715
+      ],
+      "source_detail": "scan from R1A01 off -225.00 m",
+      "world_roi_m": [
+        2370.0,
+        1428.75,
+        2426.25,
+        1485.0
+      ]
+    },
+    {
+      "center_x_m": 2400.0,
+      "center_z_m": 1511.25,
+      "coarse_land_y_m": 1.28,
+      "coarse_prominence_m": 0.28,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A02",
+      "roi_px": [
+        632,
+        3685,
+        647,
+        3700
+      ],
+      "source_detail": "scan from R1A01 off -168.75 m",
+      "world_roi_m": [
+        2370.0,
+        1485.0,
+        2426.25,
+        1541.25
+      ]
+    },
+    {
+      "center_x_m": 2400.0,
+      "center_z_m": 1567.5,
+      "coarse_land_y_m": 1.28,
+      "coarse_prominence_m": 0.28,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A03",
+      "roi_px": [
+        632,
+        3670,
+        647,
+        3685
+      ],
+      "source_detail": "scan from R1A01 off -112.50 m",
+      "world_roi_m": [
+        2370.0,
+        1541.25,
+        2426.25,
+        1597.5
+      ]
+    },
+    {
+      "center_x_m": 2400.0,
+      "center_z_m": 1623.75,
+      "coarse_land_y_m": 1.28,
+      "coarse_prominence_m": 0.28,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A04",
+      "roi_px": [
+        632,
+        3655,
+        647,
+        3670
+      ],
+      "source_detail": "scan from R1A01 off -56.25 m",
+      "world_roi_m": [
+        2370.0,
+        1597.5,
+        2426.25,
+        1653.75
+      ]
+    },
+    {
+      "center_x_m": 2400.0,
+      "center_z_m": 1736.25,
+      "coarse_land_y_m": 1.28,
+      "coarse_prominence_m": 0.28,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A05",
+      "roi_px": [
+        632,
+        3625,
+        647,
+        3640
+      ],
+      "source_detail": "scan from R1A01 off +56.25 m",
+      "world_roi_m": [
+        2370.0,
+        1710.0,
+        2426.25,
+        1766.25
+      ]
+    },
+    {
+      "center_x_m": 2400.0,
+      "center_z_m": 1792.5,
+      "coarse_land_y_m": 1.28,
+      "coarse_prominence_m": 0.28,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A06",
+      "roi_px": [
+        632,
+        3610,
+        647,
+        3625
+      ],
+      "source_detail": "scan from R1A01 off +112.50 m",
+      "world_roi_m": [
+        2370.0,
+        1766.25,
+        2426.25,
+        1822.5
+      ]
+    },
+    {
+      "center_x_m": 2400.0,
+      "center_z_m": 1848.75,
+      "coarse_land_y_m": 1.28,
+      "coarse_prominence_m": 0.28,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A07",
+      "roi_px": [
+        632,
+        3595,
+        647,
+        3610
+      ],
+      "source_detail": "scan from R1A01 off +168.75 m",
+      "world_roi_m": [
+        2370.0,
+        1822.5,
+        2426.25,
+        1878.75
+      ]
+    },
+    {
+      "center_x_m": 2400.0,
+      "center_z_m": 1905.0,
+      "coarse_land_y_m": 1.28,
+      "coarse_prominence_m": 0.28,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A08",
+      "roi_px": [
+        632,
+        3580,
+        647,
+        3595
+      ],
+      "source_detail": "scan from R1A01 off +225.00 m",
+      "world_roi_m": [
+        2370.0,
+        1878.75,
+        2426.25,
+        1935.0
+      ]
+    },
+    {
+      "center_x_m": 9120.0,
+      "center_z_m": 1455.0,
+      "coarse_land_y_m": 2.28,
+      "coarse_prominence_m": 1.28,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A09",
+      "roi_px": [
+        2424,
+        3700,
+        2439,
+        3715
+      ],
+      "source_detail": "scan from R1A02 off -225.00 m",
+      "world_roi_m": [
+        9090.0,
+        1428.75,
+        9146.25,
+        1485.0
+      ]
+    },
+    {
+      "center_x_m": 9120.0,
+      "center_z_m": 1511.25,
+      "coarse_land_y_m": 2.28,
+      "coarse_prominence_m": 1.28,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A10",
+      "roi_px": [
+        2424,
+        3685,
+        2439,
+        3700
+      ],
+      "source_detail": "scan from R1A02 off -168.75 m",
+      "world_roi_m": [
+        9090.0,
+        1485.0,
+        9146.25,
+        1541.25
+      ]
+    },
+    {
+      "center_x_m": 9120.0,
+      "center_z_m": 1567.5,
+      "coarse_land_y_m": 2.28,
+      "coarse_prominence_m": 1.28,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A11",
+      "roi_px": [
+        2424,
+        3670,
+        2439,
+        3685
+      ],
+      "source_detail": "scan from R1A02 off -112.50 m",
+      "world_roi_m": [
+        9090.0,
+        1541.25,
+        9146.25,
+        1597.5
+      ]
+    },
+    {
+      "center_x_m": 9120.0,
+      "center_z_m": 1623.75,
+      "coarse_land_y_m": 2.28,
+      "coarse_prominence_m": 1.28,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A12",
+      "roi_px": [
+        2424,
+        3655,
+        2439,
+        3670
+      ],
+      "source_detail": "scan from R1A02 off -56.25 m",
+      "world_roi_m": [
+        9090.0,
+        1597.5,
+        9146.25,
+        1653.75
+      ]
+    },
+    {
+      "center_x_m": 9120.0,
+      "center_z_m": 1736.25,
+      "coarse_land_y_m": 2.28,
+      "coarse_prominence_m": 1.28,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A13",
+      "roi_px": [
+        2424,
+        3625,
+        2439,
+        3640
+      ],
+      "source_detail": "scan from R1A02 off +56.25 m",
+      "world_roi_m": [
+        9090.0,
+        1710.0,
+        9146.25,
+        1766.25
+      ]
+    },
+    {
+      "center_x_m": 9120.0,
+      "center_z_m": 1792.5,
+      "coarse_land_y_m": 2.28,
+      "coarse_prominence_m": 1.28,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A14",
+      "roi_px": [
+        2424,
+        3610,
+        2439,
+        3625
+      ],
+      "source_detail": "scan from R1A02 off +112.50 m",
+      "world_roi_m": [
+        9090.0,
+        1766.25,
+        9146.25,
+        1822.5
+      ]
+    },
+    {
+      "center_x_m": 9120.0,
+      "center_z_m": 1848.75,
+      "coarse_land_y_m": 2.28,
+      "coarse_prominence_m": 1.28,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A15",
+      "roi_px": [
+        2424,
+        3595,
+        2439,
+        3610
+      ],
+      "source_detail": "scan from R1A02 off +168.75 m",
+      "world_roi_m": [
+        9090.0,
+        1822.5,
+        9146.25,
+        1878.75
+      ]
+    },
+    {
+      "center_x_m": 9120.0,
+      "center_z_m": 1905.0,
+      "coarse_land_y_m": 2.28,
+      "coarse_prominence_m": 1.28,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A16",
+      "roi_px": [
+        2424,
+        3580,
+        2439,
+        3595
+      ],
+      "source_detail": "scan from R1A02 off +225.00 m",
+      "world_roi_m": [
+        9090.0,
+        1878.75,
+        9146.25,
+        1935.0
+      ]
+    },
+    {
+      "center_x_m": 12975.0,
+      "center_z_m": 8640.0,
+      "coarse_land_y_m": 2.32,
+      "coarse_prominence_m": 1.32,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ew",
+      "point_id": "R2A17",
+      "roi_px": [
+        3452,
+        1784,
+        3467,
+        1799
+      ],
+      "source_detail": "scan from R1A03 off -225.00 m",
+      "world_roi_m": [
+        12945.0,
+        8613.75,
+        13001.25,
+        8670.0
+      ]
+    },
+    {
+      "center_x_m": 13031.25,
+      "center_z_m": 8640.0,
+      "coarse_land_y_m": 2.32,
+      "coarse_prominence_m": 1.32,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ew",
+      "point_id": "R2A18",
+      "roi_px": [
+        3467,
+        1784,
+        3482,
+        1799
+      ],
+      "source_detail": "scan from R1A03 off -168.75 m",
+      "world_roi_m": [
+        13001.25,
+        8613.75,
+        13057.5,
+        8670.0
+      ]
+    },
+    {
+      "center_x_m": 13087.5,
+      "center_z_m": 8640.0,
+      "coarse_land_y_m": 2.32,
+      "coarse_prominence_m": 1.32,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ew",
+      "point_id": "R2A19",
+      "roi_px": [
+        3482,
+        1784,
+        3497,
+        1799
+      ],
+      "source_detail": "scan from R1A03 off -112.50 m",
+      "world_roi_m": [
+        13057.5,
+        8613.75,
+        13113.75,
+        8670.0
+      ]
+    },
+    {
+      "center_x_m": 13143.75,
+      "center_z_m": 8640.0,
+      "coarse_land_y_m": 2.32,
+      "coarse_prominence_m": 1.32,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ew",
+      "point_id": "R2A20",
+      "roi_px": [
+        3497,
+        1784,
+        3512,
+        1799
+      ],
+      "source_detail": "scan from R1A03 off -56.25 m",
+      "world_roi_m": [
+        13113.75,
+        8613.75,
+        13170.0,
+        8670.0
+      ]
+    },
+    {
+      "center_x_m": 13256.25,
+      "center_z_m": 8640.0,
+      "coarse_land_y_m": 2.32,
+      "coarse_prominence_m": 1.32,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ew",
+      "point_id": "R2A21",
+      "roi_px": [
+        3527,
+        1784,
+        3542,
+        1799
+      ],
+      "source_detail": "scan from R1A03 off +56.25 m",
+      "world_roi_m": [
+        13226.25,
+        8613.75,
+        13282.5,
+        8670.0
+      ]
+    },
+    {
+      "center_x_m": 13312.5,
+      "center_z_m": 8640.0,
+      "coarse_land_y_m": 2.32,
+      "coarse_prominence_m": 1.32,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ew",
+      "point_id": "R2A22",
+      "roi_px": [
+        3542,
+        1784,
+        3557,
+        1799
+      ],
+      "source_detail": "scan from R1A03 off +112.50 m",
+      "world_roi_m": [
+        13282.5,
+        8613.75,
+        13338.75,
+        8670.0
+      ]
+    },
+    {
+      "center_x_m": 13368.75,
+      "center_z_m": 8640.0,
+      "coarse_land_y_m": 2.32,
+      "coarse_prominence_m": 1.32,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ew",
+      "point_id": "R2A23",
+      "roi_px": [
+        3557,
+        1784,
+        3572,
+        1799
+      ],
+      "source_detail": "scan from R1A03 off +168.75 m",
+      "world_roi_m": [
+        13338.75,
+        8613.75,
+        13395.0,
+        8670.0
+      ]
+    },
+    {
+      "center_x_m": 13425.0,
+      "center_z_m": 8640.0,
+      "coarse_land_y_m": 2.32,
+      "coarse_prominence_m": 1.32,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ew",
+      "point_id": "R2A24",
+      "roi_px": [
+        3572,
+        1784,
+        3587,
+        1799
+      ],
+      "source_detail": "scan from R1A03 off +225.00 m",
+      "world_roi_m": [
+        13395.0,
+        8613.75,
+        13451.25,
+        8670.0
+      ]
+    },
+    {
+      "center_x_m": 12480.0,
+      "center_z_m": 2895.0,
+      "coarse_land_y_m": 2.62,
+      "coarse_prominence_m": 1.62,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A25",
+      "roi_px": [
+        3320,
+        3316,
+        3335,
+        3331
+      ],
+      "source_detail": "scan from R1A04 off -225.00 m",
+      "world_roi_m": [
+        12450.0,
+        2868.75,
+        12506.25,
+        2925.0
+      ]
+    },
+    {
+      "center_x_m": 12480.0,
+      "center_z_m": 2951.25,
+      "coarse_land_y_m": 2.62,
+      "coarse_prominence_m": 1.62,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A26",
+      "roi_px": [
+        3320,
+        3301,
+        3335,
+        3316
+      ],
+      "source_detail": "scan from R1A04 off -168.75 m",
+      "world_roi_m": [
+        12450.0,
+        2925.0,
+        12506.25,
+        2981.25
+      ]
+    },
+    {
+      "center_x_m": 12480.0,
+      "center_z_m": 3007.5,
+      "coarse_land_y_m": 2.62,
+      "coarse_prominence_m": 1.62,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A27",
+      "roi_px": [
+        3320,
+        3286,
+        3335,
+        3301
+      ],
+      "source_detail": "scan from R1A04 off -112.50 m",
+      "world_roi_m": [
+        12450.0,
+        2981.25,
+        12506.25,
+        3037.5
+      ]
+    },
+    {
+      "center_x_m": 12480.0,
+      "center_z_m": 3063.75,
+      "coarse_land_y_m": 2.62,
+      "coarse_prominence_m": 1.62,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A28",
+      "roi_px": [
+        3320,
+        3271,
+        3335,
+        3286
+      ],
+      "source_detail": "scan from R1A04 off -56.25 m",
+      "world_roi_m": [
+        12450.0,
+        3037.5,
+        12506.25,
+        3093.75
+      ]
+    },
+    {
+      "center_x_m": 12480.0,
+      "center_z_m": 3176.25,
+      "coarse_land_y_m": 2.62,
+      "coarse_prominence_m": 1.62,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A29",
+      "roi_px": [
+        3320,
+        3241,
+        3335,
+        3256
+      ],
+      "source_detail": "scan from R1A04 off +56.25 m",
+      "world_roi_m": [
+        12450.0,
+        3150.0,
+        12506.25,
+        3206.25
+      ]
+    },
+    {
+      "center_x_m": 12480.0,
+      "center_z_m": 3232.5,
+      "coarse_land_y_m": 2.62,
+      "coarse_prominence_m": 1.62,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A30",
+      "roi_px": [
+        3320,
+        3226,
+        3335,
+        3241
+      ],
+      "source_detail": "scan from R1A04 off +112.50 m",
+      "world_roi_m": [
+        12450.0,
+        3206.25,
+        12506.25,
+        3262.5
+      ]
+    },
+    {
+      "center_x_m": 12480.0,
+      "center_z_m": 3288.75,
+      "coarse_land_y_m": 2.62,
+      "coarse_prominence_m": 1.62,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A31",
+      "roi_px": [
+        3320,
+        3211,
+        3335,
+        3226
+      ],
+      "source_detail": "scan from R1A04 off +168.75 m",
+      "world_roi_m": [
+        12450.0,
+        3262.5,
+        12506.25,
+        3318.75
+      ]
+    },
+    {
+      "center_x_m": 12480.0,
+      "center_z_m": 3345.0,
+      "coarse_land_y_m": 2.62,
+      "coarse_prominence_m": 1.62,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A32",
+      "roi_px": [
+        3320,
+        3196,
+        3335,
+        3211
+      ],
+      "source_detail": "scan from R1A04 off +225.00 m",
+      "world_roi_m": [
+        12450.0,
+        3318.75,
+        12506.25,
+        3375.0
+      ]
+    },
+    {
+      "center_x_m": 3840.0,
+      "center_z_m": 1935.0,
+      "coarse_land_y_m": 2.67,
+      "coarse_prominence_m": 1.67,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A33",
+      "roi_px": [
+        1016,
+        3572,
+        1031,
+        3587
+      ],
+      "source_detail": "scan from R1A05 off -225.00 m",
+      "world_roi_m": [
+        3810.0,
+        1908.75,
+        3866.25,
+        1965.0
+      ]
+    },
+    {
+      "center_x_m": 3840.0,
+      "center_z_m": 1991.25,
+      "coarse_land_y_m": 2.67,
+      "coarse_prominence_m": 1.67,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A34",
+      "roi_px": [
+        1016,
+        3557,
+        1031,
+        3572
+      ],
+      "source_detail": "scan from R1A05 off -168.75 m",
+      "world_roi_m": [
+        3810.0,
+        1965.0,
+        3866.25,
+        2021.25
+      ]
+    },
+    {
+      "center_x_m": 3840.0,
+      "center_z_m": 2047.5,
+      "coarse_land_y_m": 2.67,
+      "coarse_prominence_m": 1.67,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A35",
+      "roi_px": [
+        1016,
+        3542,
+        1031,
+        3557
+      ],
+      "source_detail": "scan from R1A05 off -112.50 m",
+      "world_roi_m": [
+        3810.0,
+        2021.25,
+        3866.25,
+        2077.5
+      ]
+    },
+    {
+      "center_x_m": 3840.0,
+      "center_z_m": 2103.75,
+      "coarse_land_y_m": 2.67,
+      "coarse_prominence_m": 1.67,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A36",
+      "roi_px": [
+        1016,
+        3527,
+        1031,
+        3542
+      ],
+      "source_detail": "scan from R1A05 off -56.25 m",
+      "world_roi_m": [
+        3810.0,
+        2077.5,
+        3866.25,
+        2133.75
+      ]
+    },
+    {
+      "center_x_m": 3840.0,
+      "center_z_m": 2216.25,
+      "coarse_land_y_m": 2.67,
+      "coarse_prominence_m": 1.67,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A37",
+      "roi_px": [
+        1016,
+        3497,
+        1031,
+        3512
+      ],
+      "source_detail": "scan from R1A05 off +56.25 m",
+      "world_roi_m": [
+        3810.0,
+        2190.0,
+        3866.25,
+        2246.25
+      ]
+    },
+    {
+      "center_x_m": 3840.0,
+      "center_z_m": 2272.5,
+      "coarse_land_y_m": 2.67,
+      "coarse_prominence_m": 1.67,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A38",
+      "roi_px": [
+        1016,
+        3482,
+        1031,
+        3497
+      ],
+      "source_detail": "scan from R1A05 off +112.50 m",
+      "world_roi_m": [
+        3810.0,
+        2246.25,
+        3866.25,
+        2302.5
+      ]
+    },
+    {
+      "center_x_m": 3840.0,
+      "center_z_m": 2328.75,
+      "coarse_land_y_m": 2.67,
+      "coarse_prominence_m": 1.67,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A39",
+      "roi_px": [
+        1016,
+        3467,
+        1031,
+        3482
+      ],
+      "source_detail": "scan from R1A05 off +168.75 m",
+      "world_roi_m": [
+        3810.0,
+        2302.5,
+        3866.25,
+        2358.75
+      ]
+    },
+    {
+      "center_x_m": 3840.0,
+      "center_z_m": 2385.0,
+      "coarse_land_y_m": 2.67,
+      "coarse_prominence_m": 1.67,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A40",
+      "roi_px": [
+        1016,
+        3452,
+        1031,
+        3467
+      ],
+      "source_detail": "scan from R1A05 off +225.00 m",
+      "world_roi_m": [
+        3810.0,
+        2358.75,
+        3866.25,
+        2415.0
+      ]
+    },
+    {
+      "center_x_m": 5280.0,
+      "center_z_m": 1455.0,
+      "coarse_land_y_m": 2.93,
+      "coarse_prominence_m": 1.93,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A41",
+      "roi_px": [
+        1400,
+        3700,
+        1415,
+        3715
+      ],
+      "source_detail": "scan from R1A06 off -225.00 m",
+      "world_roi_m": [
+        5250.0,
+        1428.75,
+        5306.25,
+        1485.0
+      ]
+    },
+    {
+      "center_x_m": 5280.0,
+      "center_z_m": 1511.25,
+      "coarse_land_y_m": 2.93,
+      "coarse_prominence_m": 1.93,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A42",
+      "roi_px": [
+        1400,
+        3685,
+        1415,
+        3700
+      ],
+      "source_detail": "scan from R1A06 off -168.75 m",
+      "world_roi_m": [
+        5250.0,
+        1485.0,
+        5306.25,
+        1541.25
+      ]
+    },
+    {
+      "center_x_m": 5280.0,
+      "center_z_m": 1567.5,
+      "coarse_land_y_m": 2.93,
+      "coarse_prominence_m": 1.93,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A43",
+      "roi_px": [
+        1400,
+        3670,
+        1415,
+        3685
+      ],
+      "source_detail": "scan from R1A06 off -112.50 m",
+      "world_roi_m": [
+        5250.0,
+        1541.25,
+        5306.25,
+        1597.5
+      ]
+    },
+    {
+      "center_x_m": 5280.0,
+      "center_z_m": 1623.75,
+      "coarse_land_y_m": 2.93,
+      "coarse_prominence_m": 1.93,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A44",
+      "roi_px": [
+        1400,
+        3655,
+        1415,
+        3670
+      ],
+      "source_detail": "scan from R1A06 off -56.25 m",
+      "world_roi_m": [
+        5250.0,
+        1597.5,
+        5306.25,
+        1653.75
+      ]
+    },
+    {
+      "center_x_m": 5280.0,
+      "center_z_m": 1736.25,
+      "coarse_land_y_m": 2.93,
+      "coarse_prominence_m": 1.93,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A45",
+      "roi_px": [
+        1400,
+        3625,
+        1415,
+        3640
+      ],
+      "source_detail": "scan from R1A06 off +56.25 m",
+      "world_roi_m": [
+        5250.0,
+        1710.0,
+        5306.25,
+        1766.25
+      ]
+    },
+    {
+      "center_x_m": 5280.0,
+      "center_z_m": 1792.5,
+      "coarse_land_y_m": 2.93,
+      "coarse_prominence_m": 1.93,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A46",
+      "roi_px": [
+        1400,
+        3610,
+        1415,
+        3625
+      ],
+      "source_detail": "scan from R1A06 off +112.50 m",
+      "world_roi_m": [
+        5250.0,
+        1766.25,
+        5306.25,
+        1822.5
+      ]
+    },
+    {
+      "center_x_m": 5280.0,
+      "center_z_m": 1848.75,
+      "coarse_land_y_m": 2.93,
+      "coarse_prominence_m": 1.93,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A47",
+      "roi_px": [
+        1400,
+        3595,
+        1415,
+        3610
+      ],
+      "source_detail": "scan from R1A06 off +168.75 m",
+      "world_roi_m": [
+        5250.0,
+        1822.5,
+        5306.25,
+        1878.75
+      ]
+    },
+    {
+      "center_x_m": 5280.0,
+      "center_z_m": 1905.0,
+      "coarse_land_y_m": 2.93,
+      "coarse_prominence_m": 1.93,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A48",
+      "roi_px": [
+        1400,
+        3580,
+        1415,
+        3595
+      ],
+      "source_detail": "scan from R1A06 off +225.00 m",
+      "world_roi_m": [
+        5250.0,
+        1878.75,
+        5306.25,
+        1935.0
+      ]
+    },
+    {
+      "center_x_m": 8160.0,
+      "center_z_m": 2415.0,
+      "coarse_land_y_m": 3.71,
+      "coarse_prominence_m": 2.71,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A49",
+      "roi_px": [
+        2168,
+        3444,
+        2183,
+        3459
+      ],
+      "source_detail": "scan from R1A07 off -225.00 m",
+      "world_roi_m": [
+        8130.0,
+        2388.75,
+        8186.25,
+        2445.0
+      ]
+    },
+    {
+      "center_x_m": 8160.0,
+      "center_z_m": 2471.25,
+      "coarse_land_y_m": 3.71,
+      "coarse_prominence_m": 2.71,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A50",
+      "roi_px": [
+        2168,
+        3429,
+        2183,
+        3444
+      ],
+      "source_detail": "scan from R1A07 off -168.75 m",
+      "world_roi_m": [
+        8130.0,
+        2445.0,
+        8186.25,
+        2501.25
+      ]
+    },
+    {
+      "center_x_m": 8160.0,
+      "center_z_m": 2527.5,
+      "coarse_land_y_m": 3.71,
+      "coarse_prominence_m": 2.71,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A51",
+      "roi_px": [
+        2168,
+        3414,
+        2183,
+        3429
+      ],
+      "source_detail": "scan from R1A07 off -112.50 m",
+      "world_roi_m": [
+        8130.0,
+        2501.25,
+        8186.25,
+        2557.5
+      ]
+    },
+    {
+      "center_x_m": 8160.0,
+      "center_z_m": 2583.75,
+      "coarse_land_y_m": 3.71,
+      "coarse_prominence_m": 2.71,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A52",
+      "roi_px": [
+        2168,
+        3399,
+        2183,
+        3414
+      ],
+      "source_detail": "scan from R1A07 off -56.25 m",
+      "world_roi_m": [
+        8130.0,
+        2557.5,
+        8186.25,
+        2613.75
+      ]
+    },
+    {
+      "center_x_m": 8160.0,
+      "center_z_m": 2696.25,
+      "coarse_land_y_m": 3.71,
+      "coarse_prominence_m": 2.71,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A53",
+      "roi_px": [
+        2168,
+        3369,
+        2183,
+        3384
+      ],
+      "source_detail": "scan from R1A07 off +56.25 m",
+      "world_roi_m": [
+        8130.0,
+        2670.0,
+        8186.25,
+        2726.25
+      ]
+    },
+    {
+      "center_x_m": 8160.0,
+      "center_z_m": 2752.5,
+      "coarse_land_y_m": 3.71,
+      "coarse_prominence_m": 2.71,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A54",
+      "roi_px": [
+        2168,
+        3354,
+        2183,
+        3369
+      ],
+      "source_detail": "scan from R1A07 off +112.50 m",
+      "world_roi_m": [
+        8130.0,
+        2726.25,
+        8186.25,
+        2782.5
+      ]
+    },
+    {
+      "center_x_m": 8160.0,
+      "center_z_m": 2808.75,
+      "coarse_land_y_m": 3.71,
+      "coarse_prominence_m": 2.71,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A55",
+      "roi_px": [
+        2168,
+        3339,
+        2183,
+        3354
+      ],
+      "source_detail": "scan from R1A07 off +168.75 m",
+      "world_roi_m": [
+        8130.0,
+        2782.5,
+        8186.25,
+        2838.75
+      ]
+    },
+    {
+      "center_x_m": 8160.0,
+      "center_z_m": 2865.0,
+      "coarse_land_y_m": 3.71,
+      "coarse_prominence_m": 2.71,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A56",
+      "roi_px": [
+        2168,
+        3324,
+        2183,
+        3339
+      ],
+      "source_detail": "scan from R1A07 off +225.00 m",
+      "world_roi_m": [
+        8130.0,
+        2838.75,
+        8186.25,
+        2895.0
+      ]
+    },
+    {
+      "center_x_m": 11040.0,
+      "center_z_m": 2415.0,
+      "coarse_land_y_m": 4.53,
+      "coarse_prominence_m": 3.53,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A57",
+      "roi_px": [
+        2936,
+        3444,
+        2951,
+        3459
+      ],
+      "source_detail": "scan from R1A08 off -225.00 m",
+      "world_roi_m": [
+        11010.0,
+        2388.75,
+        11066.25,
+        2445.0
+      ]
+    },
+    {
+      "center_x_m": 11040.0,
+      "center_z_m": 2471.25,
+      "coarse_land_y_m": 4.53,
+      "coarse_prominence_m": 3.53,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A58",
+      "roi_px": [
+        2936,
+        3429,
+        2951,
+        3444
+      ],
+      "source_detail": "scan from R1A08 off -168.75 m",
+      "world_roi_m": [
+        11010.0,
+        2445.0,
+        11066.25,
+        2501.25
+      ]
+    },
+    {
+      "center_x_m": 11040.0,
+      "center_z_m": 2527.5,
+      "coarse_land_y_m": 4.53,
+      "coarse_prominence_m": 3.53,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A59",
+      "roi_px": [
+        2936,
+        3414,
+        2951,
+        3429
+      ],
+      "source_detail": "scan from R1A08 off -112.50 m",
+      "world_roi_m": [
+        11010.0,
+        2501.25,
+        11066.25,
+        2557.5
+      ]
+    },
+    {
+      "center_x_m": 11040.0,
+      "center_z_m": 2583.75,
+      "coarse_land_y_m": 4.53,
+      "coarse_prominence_m": 3.53,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A60",
+      "roi_px": [
+        2936,
+        3399,
+        2951,
+        3414
+      ],
+      "source_detail": "scan from R1A08 off -56.25 m",
+      "world_roi_m": [
+        11010.0,
+        2557.5,
+        11066.25,
+        2613.75
+      ]
+    },
+    {
+      "center_x_m": 11040.0,
+      "center_z_m": 2696.25,
+      "coarse_land_y_m": 4.53,
+      "coarse_prominence_m": 3.53,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A61",
+      "roi_px": [
+        2936,
+        3369,
+        2951,
+        3384
+      ],
+      "source_detail": "scan from R1A08 off +56.25 m",
+      "world_roi_m": [
+        11010.0,
+        2670.0,
+        11066.25,
+        2726.25
+      ]
+    },
+    {
+      "center_x_m": 11040.0,
+      "center_z_m": 2752.5,
+      "coarse_land_y_m": 4.53,
+      "coarse_prominence_m": 3.53,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A62",
+      "roi_px": [
+        2936,
+        3354,
+        2951,
+        3369
+      ],
+      "source_detail": "scan from R1A08 off +112.50 m",
+      "world_roi_m": [
+        11010.0,
+        2726.25,
+        11066.25,
+        2782.5
+      ]
+    },
+    {
+      "center_x_m": 11040.0,
+      "center_z_m": 2808.75,
+      "coarse_land_y_m": 4.53,
+      "coarse_prominence_m": 3.53,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A63",
+      "roi_px": [
+        2936,
+        3339,
+        2951,
+        3354
+      ],
+      "source_detail": "scan from R1A08 off +168.75 m",
+      "world_roi_m": [
+        11010.0,
+        2782.5,
+        11066.25,
+        2838.75
+      ]
+    },
+    {
+      "center_x_m": 11040.0,
+      "center_z_m": 2865.0,
+      "coarse_land_y_m": 4.53,
+      "coarse_prominence_m": 3.53,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ns",
+      "point_id": "R2A64",
+      "roi_px": [
+        2936,
+        3324,
+        2951,
+        3339
+      ],
+      "source_detail": "scan from R1A08 off +225.00 m",
+      "world_roi_m": [
+        11010.0,
+        2838.75,
+        11066.25,
+        2895.0
+      ]
+    },
+    {
+      "center_x_m": 13455.0,
+      "center_z_m": 5280.0,
+      "coarse_land_y_m": 4.71,
+      "coarse_prominence_m": 3.71,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ew",
+      "point_id": "R2A65",
+      "roi_px": [
+        3580,
+        2680,
+        3595,
+        2695
+      ],
+      "source_detail": "scan from R1A09 off -225.00 m",
+      "world_roi_m": [
+        13425.0,
+        5253.75,
+        13481.25,
+        5310.0
+      ]
+    },
+    {
+      "center_x_m": 13511.25,
+      "center_z_m": 5280.0,
+      "coarse_land_y_m": 4.71,
+      "coarse_prominence_m": 3.71,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ew",
+      "point_id": "R2A66",
+      "roi_px": [
+        3595,
+        2680,
+        3610,
+        2695
+      ],
+      "source_detail": "scan from R1A09 off -168.75 m",
+      "world_roi_m": [
+        13481.25,
+        5253.75,
+        13537.5,
+        5310.0
+      ]
+    },
+    {
+      "center_x_m": 13567.5,
+      "center_z_m": 5280.0,
+      "coarse_land_y_m": 4.71,
+      "coarse_prominence_m": 3.71,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ew",
+      "point_id": "R2A67",
+      "roi_px": [
+        3610,
+        2680,
+        3625,
+        2695
+      ],
+      "source_detail": "scan from R1A09 off -112.50 m",
+      "world_roi_m": [
+        13537.5,
+        5253.75,
+        13593.75,
+        5310.0
+      ]
+    },
+    {
+      "center_x_m": 13623.75,
+      "center_z_m": 5280.0,
+      "coarse_land_y_m": 4.71,
+      "coarse_prominence_m": 3.71,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ew",
+      "point_id": "R2A68",
+      "roi_px": [
+        3625,
+        2680,
+        3640,
+        2695
+      ],
+      "source_detail": "scan from R1A09 off -56.25 m",
+      "world_roi_m": [
+        13593.75,
+        5253.75,
+        13650.0,
+        5310.0
+      ]
+    },
+    {
+      "center_x_m": 13736.25,
+      "center_z_m": 5280.0,
+      "coarse_land_y_m": 4.71,
+      "coarse_prominence_m": 3.71,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ew",
+      "point_id": "R2A69",
+      "roi_px": [
+        3655,
+        2680,
+        3670,
+        2695
+      ],
+      "source_detail": "scan from R1A09 off +56.25 m",
+      "world_roi_m": [
+        13706.25,
+        5253.75,
+        13762.5,
+        5310.0
+      ]
+    },
+    {
+      "center_x_m": 13792.5,
+      "center_z_m": 5280.0,
+      "coarse_land_y_m": 4.71,
+      "coarse_prominence_m": 3.71,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ew",
+      "point_id": "R2A70",
+      "roi_px": [
+        3670,
+        2680,
+        3685,
+        2695
+      ],
+      "source_detail": "scan from R1A09 off +112.50 m",
+      "world_roi_m": [
+        13762.5,
+        5253.75,
+        13818.75,
+        5310.0
+      ]
+    },
+    {
+      "center_x_m": 13848.75,
+      "center_z_m": 5280.0,
+      "coarse_land_y_m": 4.71,
+      "coarse_prominence_m": 3.71,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ew",
+      "point_id": "R2A71",
+      "roi_px": [
+        3685,
+        2680,
+        3700,
+        2695
+      ],
+      "source_detail": "scan from R1A09 off +168.75 m",
+      "world_roi_m": [
+        13818.75,
+        5253.75,
+        13875.0,
+        5310.0
+      ]
+    },
+    {
+      "center_x_m": 13905.0,
+      "center_z_m": 5280.0,
+      "coarse_land_y_m": 4.71,
+      "coarse_prominence_m": 3.71,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ew",
+      "point_id": "R2A72",
+      "roi_px": [
+        3700,
+        2680,
+        3715,
+        2695
+      ],
+      "source_detail": "scan from R1A09 off +225.00 m",
+      "world_roi_m": [
+        13875.0,
+        5253.75,
+        13931.25,
+        5310.0
+      ]
+    },
+    {
+      "center_x_m": 13455.0,
+      "center_z_m": 11040.0,
+      "coarse_land_y_m": 4.97,
+      "coarse_prominence_m": 3.97,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ew",
+      "point_id": "R2A73",
+      "roi_px": [
+        3580,
+        1144,
+        3595,
+        1159
+      ],
+      "source_detail": "scan from R1A10 off -225.00 m",
+      "world_roi_m": [
+        13425.0,
+        11013.75,
+        13481.25,
+        11070.0
+      ]
+    },
+    {
+      "center_x_m": 13511.25,
+      "center_z_m": 11040.0,
+      "coarse_land_y_m": 4.97,
+      "coarse_prominence_m": 3.97,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ew",
+      "point_id": "R2A74",
+      "roi_px": [
+        3595,
+        1144,
+        3610,
+        1159
+      ],
+      "source_detail": "scan from R1A10 off -168.75 m",
+      "world_roi_m": [
+        13481.25,
+        11013.75,
+        13537.5,
+        11070.0
+      ]
+    },
+    {
+      "center_x_m": 13567.5,
+      "center_z_m": 11040.0,
+      "coarse_land_y_m": 4.97,
+      "coarse_prominence_m": 3.97,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ew",
+      "point_id": "R2A75",
+      "roi_px": [
+        3610,
+        1144,
+        3625,
+        1159
+      ],
+      "source_detail": "scan from R1A10 off -112.50 m",
+      "world_roi_m": [
+        13537.5,
+        11013.75,
+        13593.75,
+        11070.0
+      ]
+    },
+    {
+      "center_x_m": 13623.75,
+      "center_z_m": 11040.0,
+      "coarse_land_y_m": 4.97,
+      "coarse_prominence_m": 3.97,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ew",
+      "point_id": "R2A76",
+      "roi_px": [
+        3625,
+        1144,
+        3640,
+        1159
+      ],
+      "source_detail": "scan from R1A10 off -56.25 m",
+      "world_roi_m": [
+        13593.75,
+        11013.75,
+        13650.0,
+        11070.0
+      ]
+    },
+    {
+      "center_x_m": 13736.25,
+      "center_z_m": 11040.0,
+      "coarse_land_y_m": 4.97,
+      "coarse_prominence_m": 3.97,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ew",
+      "point_id": "R2A77",
+      "roi_px": [
+        3655,
+        1144,
+        3670,
+        1159
+      ],
+      "source_detail": "scan from R1A10 off +56.25 m",
+      "world_roi_m": [
+        13706.25,
+        11013.75,
+        13762.5,
+        11070.0
+      ]
+    },
+    {
+      "center_x_m": 13792.5,
+      "center_z_m": 11040.0,
+      "coarse_land_y_m": 4.97,
+      "coarse_prominence_m": 3.97,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ew",
+      "point_id": "R2A78",
+      "roi_px": [
+        3670,
+        1144,
+        3685,
+        1159
+      ],
+      "source_detail": "scan from R1A10 off +112.50 m",
+      "world_roi_m": [
+        13762.5,
+        11013.75,
+        13818.75,
+        11070.0
+      ]
+    },
+    {
+      "center_x_m": 13848.75,
+      "center_z_m": 11040.0,
+      "coarse_land_y_m": 4.97,
+      "coarse_prominence_m": 3.97,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ew",
+      "point_id": "R2A79",
+      "roi_px": [
+        3685,
+        1144,
+        3700,
+        1159
+      ],
+      "source_detail": "scan from R1A10 off +168.75 m",
+      "world_roi_m": [
+        13818.75,
+        11013.75,
+        13875.0,
+        11070.0
+      ]
+    },
+    {
+      "center_x_m": 13905.0,
+      "center_z_m": 11040.0,
+      "coarse_land_y_m": 4.97,
+      "coarse_prominence_m": 3.97,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ew",
+      "point_id": "R2A80",
+      "roi_px": [
+        3700,
+        1144,
+        3715,
+        1159
+      ],
+      "source_detail": "scan from R1A10 off +225.00 m",
+      "world_roi_m": [
+        13875.0,
+        11013.75,
+        13931.25,
+        11070.0
+      ]
+    },
+    {
+      "center_x_m": 13455.0,
+      "center_z_m": 4320.0,
+      "coarse_land_y_m": 5.51,
+      "coarse_prominence_m": 4.51,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ew",
+      "point_id": "R2A81",
+      "roi_px": [
+        3580,
+        2936,
+        3595,
+        2951
+      ],
+      "source_detail": "scan from R1A12 off -225.00 m",
+      "world_roi_m": [
+        13425.0,
+        4293.75,
+        13481.25,
+        4350.0
+      ]
+    },
+    {
+      "center_x_m": 13511.25,
+      "center_z_m": 4320.0,
+      "coarse_land_y_m": 5.51,
+      "coarse_prominence_m": 4.51,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ew",
+      "point_id": "R2A82",
+      "roi_px": [
+        3595,
+        2936,
+        3610,
+        2951
+      ],
+      "source_detail": "scan from R1A12 off -168.75 m",
+      "world_roi_m": [
+        13481.25,
+        4293.75,
+        13537.5,
+        4350.0
+      ]
+    },
+    {
+      "center_x_m": 13567.5,
+      "center_z_m": 4320.0,
+      "coarse_land_y_m": 5.51,
+      "coarse_prominence_m": 4.51,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ew",
+      "point_id": "R2A83",
+      "roi_px": [
+        3610,
+        2936,
+        3625,
+        2951
+      ],
+      "source_detail": "scan from R1A12 off -112.50 m",
+      "world_roi_m": [
+        13537.5,
+        4293.75,
+        13593.75,
+        4350.0
+      ]
+    },
+    {
+      "center_x_m": 13623.75,
+      "center_z_m": 4320.0,
+      "coarse_land_y_m": 5.51,
+      "coarse_prominence_m": 4.51,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ew",
+      "point_id": "R2A84",
+      "roi_px": [
+        3625,
+        2936,
+        3640,
+        2951
+      ],
+      "source_detail": "scan from R1A12 off -56.25 m",
+      "world_roi_m": [
+        13593.75,
+        4293.75,
+        13650.0,
+        4350.0
+      ]
+    },
+    {
+      "center_x_m": 13736.25,
+      "center_z_m": 4320.0,
+      "coarse_land_y_m": 5.51,
+      "coarse_prominence_m": 4.51,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ew",
+      "point_id": "R2A85",
+      "roi_px": [
+        3655,
+        2936,
+        3670,
+        2951
+      ],
+      "source_detail": "scan from R1A12 off +56.25 m",
+      "world_roi_m": [
+        13706.25,
+        4293.75,
+        13762.5,
+        4350.0
+      ]
+    },
+    {
+      "center_x_m": 13792.5,
+      "center_z_m": 4320.0,
+      "coarse_land_y_m": 5.51,
+      "coarse_prominence_m": 4.51,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ew",
+      "point_id": "R2A86",
+      "roi_px": [
+        3670,
+        2936,
+        3685,
+        2951
+      ],
+      "source_detail": "scan from R1A12 off +112.50 m",
+      "world_roi_m": [
+        13762.5,
+        4293.75,
+        13818.75,
+        4350.0
+      ]
+    },
+    {
+      "center_x_m": 13848.75,
+      "center_z_m": 4320.0,
+      "coarse_land_y_m": 5.51,
+      "coarse_prominence_m": 4.51,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ew",
+      "point_id": "R2A87",
+      "roi_px": [
+        3685,
+        2936,
+        3700,
+        2951
+      ],
+      "source_detail": "scan from R1A12 off +168.75 m",
+      "world_roi_m": [
+        13818.75,
+        4293.75,
+        13875.0,
+        4350.0
+      ]
+    },
+    {
+      "center_x_m": 13905.0,
+      "center_z_m": 4320.0,
+      "coarse_land_y_m": 5.51,
+      "coarse_prominence_m": 4.51,
+      "expected_k_star": 8,
+      "feature_kind": "coast_ew",
+      "point_id": "R2A88",
+      "roi_px": [
+        3700,
+        2936,
+        3715,
+        2951
+      ],
+      "source_detail": "scan from R1A12 off +225.00 m",
+      "world_roi_m": [
+        13875.0,
+        4293.75,
+        13931.25,
+        4350.0
+      ]
+    }
+  ],
+  "criterion": {
+    "coast_k": [
+      3,
+      13
+    ],
+    "max_land_y_m": 8.0,
+    "min_sep_from_certified_m": 500.0,
+    "prominence_min_m": 0.2,
+    "sea_class_m": 1.0
+  },
+  "grid_ops_n": 128,
+  "grid_step_m": 480.0,
+  "note": "Ronda 1b: barrido +-4 parches de 56.25 m a lo largo de la normal desde cada candidato R1A (menos R1A11)",
+  "ok": true,
+  "source_bridge": "C:\\tmp\\dsbx-sp-smapa-fix2\\_encargo\\r13\\ref\\evidence_smapa_20261128\\run\\samples\\bridge.jsonl (fallback: rejilla real, no b473de4)"
+}

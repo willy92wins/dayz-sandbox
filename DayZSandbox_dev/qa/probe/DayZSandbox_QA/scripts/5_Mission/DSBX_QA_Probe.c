@@ -153,6 +153,11 @@ class DSBX_QA_Probe : Managed
 	Camera m_Camera;
 	bool m_FogFrozen;
 	bool m_JobActive;
+	bool m_JobExtOwned;
+	// La extension puede pedir que la continuacion siga viva en el siguiente
+	// frame (censo diferido hasta K).  Sin esta peticion explicita, si la
+	// extension no cierra en su OnTick el estado es invalido y se aborta.
+	bool m_JobExtWait;
 	DSBX_QA_Op m_JobOp;
 	DSBX_QA_Args m_JobArgs;
 	float m_JobRecvMs;
@@ -220,6 +225,7 @@ class DSBX_QA_Probe : Managed
 		m_Camera = null;
 		m_FogFrozen = false;
 		m_JobActive = false;
+		m_JobExtOwned = false;
 		m_JobOp = null;
 		m_JobArgs = null;
 		m_JobRecvMs = 0.0;
@@ -987,6 +993,7 @@ class DSBX_QA_Probe : Managed
 		m_BatchRecvMs = now;
 		m_OpIndex = 0;
 		m_JobActive = false;
+		m_JobExtOwned = false;
 		m_JobOp = null;
 		m_Bucket = new array<ref DSBX_QA_Result>();
 		m_State = ST_PROCESS;
@@ -1083,7 +1090,25 @@ class DSBX_QA_Probe : Managed
 		}
 		if (m_JobActive)
 		{
-			AdvanceJob(now);
+			if (m_JobExtOwned)
+			{
+				// La extension ya tuvo su OnTick.  Si pidio esperar (censo
+				// diferido acotado) se mantiene viva este frame; si no cerro
+				// ni pidio espera, el estado es invalido y se emite una salida
+				// terminal unica.
+				if (m_JobExtWait)
+				{
+					m_JobExtWait = false;
+				}
+				else
+				{
+					AbortExtJob("pending_result_lost");
+				}
+			}
+			else
+			{
+				AdvanceJob(now);
+			}
 			if (m_JobActive)
 			{
 				if (m_Bucket.Count() == 0 && !m_ActiveCb && now >= m_KeepaliveNextMs)
@@ -1300,9 +1325,75 @@ class DSBX_QA_Probe : Managed
 		CachePut(res);
 		m_Bucket.Insert(res);
 		m_JobActive = false;
+		m_JobExtOwned = false;
+		m_JobExtWait = false;
 		m_JobOp = null;
 		m_JobArgs = null;
 		m_OpIndex = m_OpIndex + 1;
+	}
+
+	// Continuacion propiedad de una extension: la op y sus datos quedan
+	// guardados en la sonda, no solo el flag.  La extension la cierra una sola
+	// vez con FinishExtJob o AbortExtJob; Tick nunca la pasa por AdvanceJob.
+	void BeginExtJob(DSBX_QA_Op op, DSBX_QA_Args args, float recvMs, int frameRecv)
+	{
+		m_JobActive = true;
+		m_JobExtOwned = true;
+		m_JobExtWait = false;
+		m_JobOp = op;
+		m_JobArgs = args;
+		m_JobRecvMs = recvMs;
+		m_JobFrameRecv = frameRecv;
+		m_JobStartMs = NowMs();
+		m_KeepaliveNextMs = m_JobStartMs + 500.0;
+	}
+
+	bool FinishExtJob(DSBX_QA_Result res)
+	{
+		if (!m_JobActive || !m_JobExtOwned || !res)
+		{
+			return false;
+		}
+		m_JobExtWait = false;
+		FinishJob(res);
+		return true;
+	}
+
+	// La extension no puede cerrar en este frame (p.ej. ObjectDelete aun no se
+	// ha aplicado): pide seguir viva hasta su proximo OnTick.  Caduca cada
+	// frame; si no se vuelve a pedir, Tick aborta la continuacion.
+	void KeepExtJob()
+	{
+		if (m_JobActive && m_JobExtOwned)
+		{
+			m_JobExtWait = true;
+		}
+	}
+
+	void AbortExtJob(string reason)
+	{
+		if (!m_JobActive || !m_JobExtOwned)
+		{
+			return;
+		}
+		DSBX_QA_Op op = m_JobOp;
+		if (!op)
+		{
+			// Sin op no hay orden a la que responder: solo se libera el slot.
+			// Consumir el indice como FinishJob evita re-ejecutar StartOp.
+			if (m_Ops && m_OpIndex < m_Ops.Count())
+			{
+				m_OpIndex = m_OpIndex + 1;
+			}
+			m_JobActive = false;
+			m_JobExtOwned = false;
+			m_JobExtWait = false;
+			m_JobOp = null;
+			m_JobArgs = null;
+			return;
+		}
+		m_JobExtWait = false;
+		FinishJob(MakeResult(op, "error", reason, m_JobRecvMs, m_JobFrameRecv));
 	}
 
 	void ProcessStep(float now)
@@ -1755,6 +1846,10 @@ class DSBX_QA_Probe : Managed
 				{
 					DSBX_QA_Result resExt = MakeResult(op, "done", "", recvMs, frameRecv);
 					ext.OnStartOp(op, args, resExt);
+					if (m_JobActive)
+					{
+						return;
+					}
 					resExt.done_ms = NowMs();
 					resExt.frame_done = m_Frame;
 					FinishInstant(resExt);
@@ -1863,6 +1958,8 @@ class DSBX_QA_Probe : Managed
 			}
 			weatherSet.GetFog().Set(args.fog, 0, 0);
 			m_JobActive = true;
+			m_JobExtOwned = false;
+			m_JobExtWait = false;
 			m_JobOp = op;
 			m_JobArgs = args;
 			m_JobRecvMs = recvMs;
@@ -1895,6 +1992,8 @@ class DSBX_QA_Probe : Managed
 			m_Camera.SetPosition(wantPos);
 			m_Camera.SetOrientation(wantYpr);
 			m_JobActive = true;
+			m_JobExtOwned = false;
+			m_JobExtWait = false;
 			m_JobOp = op;
 			m_JobArgs = args;
 			m_JobRecvMs = recvMs;
@@ -1911,6 +2010,8 @@ class DSBX_QA_Probe : Managed
 				return;
 			}
 			m_JobActive = true;
+			m_JobExtOwned = false;
+			m_JobExtWait = false;
 			m_JobOp = op;
 			m_JobArgs = args;
 			m_JobRecvMs = recvMs;

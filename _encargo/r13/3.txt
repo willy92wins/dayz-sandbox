@@ -1,0 +1,15 @@
+F
+======================================================================
+FAIL: test_r13_01_marea_observada (tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r13_01_marea_observada)
+r13: la marea observada de hoy (0,741 y 0,766) se acepta con la fixture en 0,0.
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "C:\tmp\dsbx-sp-s-mapa-oraculo\DayZSandbox_dev\qa\tests\test_s_mapa_offline.py", line 5832, in test_r13_01_marea_observada
+    self.assertEqual(v["exit_code"], 0, (tide, v))
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 2 != 0 : (0.7412644624710083, {'checks': [{'id': 'MAP-01', 'status': 'missing', 'detail': 'world_geometry_mismatch'}, {'id': 'MAP-02', 'status': 'missing', 'detail': 'world_geometry_mismatch'}, {'id': 'MAP-03', 'status': 'missing', 'detail': 'world_geometry_mismatch'}, {'id': 'MAP-04', 'status': 'missing', 'detail': 'world_geometry_mismatch'}, {'id': 'MAP-05', 'status': 'missing', 'detail': 'world_geometry_mismatch'}, {'id': 'MAP-06', 'status': 'missing', 'detail': 'world_geometry_mismatch'}, {'id': 'MAP-07', 'status': 'missing', 'detail': 'world_geometry_mismatch'}], 'error': None, 'exit_code': 2, 'id': 'S-mapa', 'metrics': {}, 'reasons': ['world_geometry_mismatch'], 'schema': 'dsbx-qa-verdict/1', 'verdict': 'INCONCLUSO'})
+
+----------------------------------------------------------------------
+Ran 1 test in 1.880s
+
+FAILED (failures=1)

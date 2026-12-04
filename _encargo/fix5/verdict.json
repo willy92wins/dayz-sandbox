@@ -1,0 +1,114 @@
+{
+  "checks": [
+    {
+      "detail": "",
+      "id": "PRF-01",
+      "status": "pass"
+    },
+    {
+      "detail": "step fixture: seq=1 emote callback 1101 inactive (active=0.0, cb1101=0.0, expected=1)",
+      "id": "PRF-02",
+      "status": "fail"
+    },
+    {
+      "detail": "",
+      "id": "PRF-03",
+      "status": "pass"
+    },
+    {
+      "detail": "",
+      "id": "PRF-04",
+      "status": "pass"
+    },
+    {
+      "detail": "",
+      "id": "PRF-05",
+      "status": "missing"
+    },
+    {
+      "detail": "N1-N5 census invariance not shown: needs a server snapshot before the first and another after the last negative (and before N6)",
+      "id": "PRF-06",
+      "status": "fail"
+    }
+  ],
+  "error": null,
+  "exit_code": 1,
+  "id": "S-perf",
+  "metrics": {
+    "step_fps": {
+      "base": {
+        "dtsum_drift": 1.7e-05,
+        "fps_frame_counter": 3189.9135,
+        "fps_rel_diff": 0.000128,
+        "fps_roll5_min": 2742.8,
+        "fps_window_mean": 3190.3231,
+        "h_ms_drift": 0.00153
+      },
+      "fixture": {
+        "dtsum_drift": 1.7e-05,
+        "fps_frame_counter": 2403.4333,
+        "fps_rel_diff": 0.001488,
+        "fps_roll5_min": 2218.8533,
+        "fps_window_mean": 2399.8566,
+        "h_ms_drift": 0.001697
+      },
+      "inc1": {
+        "dtsum_drift": 1.7e-05,
+        "fps_frame_counter": 1915.4167,
+        "fps_rel_diff": 0.000178,
+        "fps_roll5_min": 1789.1685,
+        "fps_window_mean": 1915.0751,
+        "h_ms_drift": 0.001657
+      },
+      "inc2": {
+        "dtsum_drift": 1e-06,
+        "fps_frame_counter": 1798.0391,
+        "fps_rel_diff": 0.000689,
+        "fps_roll5_min": 1701.7889,
+        "fps_window_mean": 1796.7995,
+        "h_ms_drift": 0.001719
+      }
+    }
+  },
+  "reasons": [
+    "PRF-02: step fixture: seq=1 emote callback 1101 inactive (active=0.0, cb1101=0.0, expected=1)",
+    "PRF-02: step fixture: seq=10 roam_min_step_m=0.0 < 0.05",
+    "PRF-02: step fixture cp=0: unexpected foreign entity in census (2.0)",
+    "PRF-02: step fixture cp=0: census_dynamic_n=37.0 does not match alive roots/entities (35/45)",
+    "PRF-02: step fixture cp=0: geometry object 4.0 is not at its spawn position (7477.5, 7525.0)",
+    "PRF-02: step inc1: seq=1 emote callback 1101 inactive (active=0.0, cb1101=0.0, expected=1)",
+    "PRF-02: step inc1: row[20] alive_roots_n=52.0 != 53",
+    "PRF-02: step inc1 cp=0: unexpected foreign entity in census (4.0)",
+    "PRF-02: step inc1 cp=0: census_dynamic_n=57.0 does not match alive roots/entities (53/68)",
+    "PRF-02: step inc1 cp=0: geometry object 49.0 is not at its spawn position (7477.5, 7525.0)",
+    "PRF-02: step inc2: seq=1 emote callback 1101 inactive (active=0.0, cb1101=0.0, expected=2)",
+    "PRF-02: step inc2: row[3] alive_roots_n=69.0 != 70",
+    "PRF-02: step inc2 cp=0: unexpected foreign entity in census (7.0)",
+    "PRF-02: step inc2 cp=0: census_dynamic_n=77.0 does not match alive roots/entities (70/90)",
+    "PRF-02: step inc2 cp=0: geometry object 117.0 is not at its spawn position (7477.5, 7525.0)",
+    "PRF-06: N1-N5 census invariance not shown: needs a server snapshot before the first and another after the last negative (and before N6)",
+    "PRF-06: op 2df01ed76476c41a-980: N6 injection snapshot: snapshot counts incoherent (roots_alive_n=67, children_alive_n=20, entities_alive_n=87, census_dynamic_n=73, category_sum=67, rows=67)",
+    "PRF-06: op 2df01ed76476c41a-980: N6 injection did not record foreign_injected_b=1 and census_foreign_n=2 (the two Rag) (got 3.0)",
+    "PRF-06: op 2df01ed76476c41a-985: expected skipped_foreign_containers_n=2 (SeaChest + garment), got 3.0",
+    "PRF-06: op 2df01ed76476c41a-985: expected preserved_ancestors_n=1 (actor), got 0.0",
+    "PRF-06: op 2df01ed76476c41a-986: cleanup_snap counts mismatch (roots=2.0, children=1.0, foreign=6.0; the two Rag must survive)",
+    "PRF-06: op 2df01ed76476c41a-986: N6 phase snapshot: snapshot counts incoherent (roots_alive_n=2, children_alive_n=1, entities_alive_n=3, census_dynamic_n=8, category_sum=2, rows=2)",
+    "PRF-06: op 2df01ed76476c41a-987: N6 phase snapshot: snapshot counts incoherent (roots_alive_n=2, children_alive_n=1, entities_alive_n=3, census_dynamic_n=8, category_sum=2, rows=2)",
+    "PRF-06: op 2df01ed76476c41a-987: retirement not confirmed: census_foreign_n=6.0, foreign ids 1301.0/1302.0",
+    "PRF-06: op 2df01ed76476c41a-987: retirement confirmation: survivor 114 must have alive_b=1 and foreign_content_b=0",
+    "PRF-06: op 2df01ed76476c41a-987: retirement confirmation: survivor 198 must have alive_b=1 and foreign_content_b=0",
+    "PRF-06: op 2df01ed76476c41a-988: bench closure cleanup did not leave 0 entities",
+    "PRF-06: op 2df01ed76476c41a-992: final_snap after bench closure: snapshot counts incoherent (roots_alive_n=2, children_alive_n=1, entities_alive_n=3, census_dynamic_n=8, category_sum=2, rows=2)",
+    "PRF-06: final_snap after bench closure does not show 0 entities and 0 foreign cargo",
+    "PRF-06: op 2df01ed76476c41a-986: N6 observation: snapshot counts incoherent (roots_alive_n=2, children_alive_n=1, entities_alive_n=3, census_dynamic_n=8, category_sum=2, rows=2)",
+    "PRF-06: op 2df01ed76476c41a-987: N6 observation: snapshot counts incoherent (roots_alive_n=2, children_alive_n=1, entities_alive_n=3, census_dynamic_n=8, category_sum=2, rows=2)",
+    "PRF-06: op 2df01ed76476c41a-989: N6 observation: snapshot counts incoherent (roots_alive_n=2, children_alive_n=1, entities_alive_n=3, census_dynamic_n=8, category_sum=2, rows=2)",
+    "PRF-06: op 2df01ed76476c41a-989: N6 observation after bench closure is not empty (roots=2.0, children=1.0, entities=3.0, foreign=6.0, rows=2)",
+    "PRF-06: op 2df01ed76476c41a-990: N6 observation: snapshot counts incoherent (roots_alive_n=2, children_alive_n=1, entities_alive_n=3, census_dynamic_n=8, category_sum=2, rows=2)",
+    "PRF-06: op 2df01ed76476c41a-990: N6 observation after bench closure is not empty (roots=2.0, children=1.0, entities=3.0, foreign=6.0, rows=2)",
+    "PRF-06: op 2df01ed76476c41a-992: N6 observation: snapshot counts incoherent (roots_alive_n=2, children_alive_n=1, entities_alive_n=3, census_dynamic_n=8, category_sum=2, rows=2)",
+    "PRF-06: op 2df01ed76476c41a-992: N6 observation after bench closure is not empty (roots=2.0, children=1.0, entities=3.0, foreign=6.0, rows=2)"
+  ],
+  "schema": "dsbx-qa-verdict/1",
+  "verdict": "FALLA"
+}

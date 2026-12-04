@@ -1,0 +1,922 @@
+﻿diff --git a/DayZSandbox_dev/qa/s_mapa_run.py b/DayZSandbox_dev/qa/s_mapa_run.py
+index 43da6ab..57c8a70 100644
+--- a/DayZSandbox_dev/qa/s_mapa_run.py
++++ b/DayZSandbox_dev/qa/s_mapa_run.py
+@@ -1,458 +1,459 @@
+-"""Runner S-mapa: lecturas, raster, calibracion, colocacion y negativas."""
+-
+-from __future__ import annotations
+-
+-import hashlib
+-import json
+-import os
+-import struct
+-import tempfile
+-import zlib
+-from pathlib import Path
+-
+-import f03_common
+-from f03_common import PartContext, issue_one
+-import gate_core
+-import s_mapa_eval
+-import s_mapa_mutants
+-import wire
+-
+-SPIKE_ID = "S-mapa"
+-QA_DIR = Path(__file__).resolve().parent
+-REPO_ROOT = QA_DIR.parent.parent
+-FIXTURE_PATH = QA_DIR / "fixtures" / "s_mapa_puntos.json"
+-WORLD_SIZE = 15360.0
+-STEP_PX = 3.75
+-PNG_W = 4096
+-PNG_H = 4096
+-CAL_IDS = ("C1", "C2", "C3")
+-VER_IDS = ("V1", "V2", "V3")
+-PATCH_IDS = ("C1", "C2", "C3", "V1", "V2", "V3")
+-ALL_STEPS = (
+-    "world_and_relief_read",
+-    "calibrate_C1_C3",
+-    "verify_and_place_V1_V3",
+-    "place_ground_P_GROUND",
+-    "neg_inverted_axis",
+-    "neg_out_of_map",
+-    "neg_bridge",
+-    "neg_roof",
+-)
+-
+-
+-def _fases_activas():
+-    raw = os.environ.get("DSBX_QA_FASES", "").strip()
+-    if not raw:
+-        return None
+-    return {p.strip() for p in raw.split(",") if p.strip()}
+-
+-
+-def _want(fases, name):
+-    return fases is None or name in fases
+-
+-
+-def _load_fixture():
+-    frozen = s_mapa_eval._load_frozen_fixture()
+-    if isinstance(frozen, dict):
+-        return frozen
+-    return json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
+-
+-
+-def _materialize_fixture(fixture):
+-    gh = gate_core.git_harness(repo_root=REPO_ROOT)["git_head"]
+-    stamp = f03_common.compute_probe_stamp_at_commit(gh, repo_root=REPO_ROOT)
+-    cap = f03_common.read_wire_cap_at_commit(gh, repo_root=REPO_ROOT)
+-    cert = fixture["certifying_capture"]
+-    cert["certifying_git_head"] = gh
+-    cert["certifying_probe_stamp"] = stamp
+-    cert["certifying_wire_cap"] = cap
+-    hello = cert.get("certifying_hello")
+-    if isinstance(hello, dict):
+-        hello["probe_ver"] = "dsbx-qa1+" + stamp
+-    cert_text = json.dumps(cert, indent=2, sort_keys=True)
+-    cert_sha = hashlib.sha256(cert_text.encode("utf-8")).hexdigest()
+-    acc = fixture.setdefault("accreditation", {})
+-    acc["certifying_probe_stamp"] = stamp
+-    acc["certifying_capture_sha256"] = cert_sha
+-    live = Path(tempfile.gettempdir()) / "dsbx_s_mapa_live_fixture.json"
+-    live.write_text(_canonical_json(fixture), encoding="utf-8", newline="\n")
+-    os.environ["DSBX_QA_MAP_FIXTURE"] = str(live)
+-    return cert_text
+-
+-
+-def _canonical_json(obj):
+-    return json.dumps(obj, indent=2, sort_keys=True) + "\n"
+-
+-
+-def _sha_bytes(data: bytes) -> str:
+-    return hashlib.sha256(data).hexdigest()
+-
+-
+-def _write_png_gray(path: Path, rows: list[bytes]) -> None:
+-    raw = bytearray()
+-    for row in rows:
+-        raw.append(0)
+-        raw.extend(row)
+-    compressed = zlib.compress(bytes(raw), 9)
+-
+-    def chunk(tag: bytes, data: bytes) -> bytes:
+-        crc = zlib.crc32(tag + data) & 0xFFFFFFFF
+-        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
+-
+-    ihdr = struct.pack(">IIBBBBB", PNG_W, PNG_H, 8, 0, 0, 0, 0)
+-    out = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", compressed) + chunk(b"IEND", b"")
+-    path.write_bytes(out)
+-
+-
+-def _pack_world(mode, x0, z0, step, row_n, chunk_n=8):
+-    return wire.pack_payload(
+-        scalars_str={"mode_id": mode},
+-        scalars_num={"x0_m": x0, "z0_m": z0, "step_m": step, "row_n": float(row_n), "chunk_n": float(chunk_n)},
+-    )
+-
+-
+-def _pack_locate(point_id, kind, mode, roi, req=None):
+-    nums = {"x_min_m": roi[0], "z_min_m": roi[1], "x_max_m": roi[2], "z_max_m": roi[3]}
+-    if req is not None:
+-        nums["req_x_m"] = req[0]
+-        nums["req_z_m"] = req[1]
+-    return wire.pack_payload(
+-        scalars_str={"point_id": point_id, "feature_kind": kind, "mode_id": mode},
+-        scalars_num=nums,
+-    )
+-
+-
+-def _pack_place(point_id, x, z, class_id="Barrel_Green"):
+-    return wire.pack_payload(
+-        scalars_str={"point_id": point_id, "class_id": class_id},
+-        scalars_num={"req_x_m": x, "req_z_m": z},
+-    )
+-
+-
+-def _pts_by_id(fixture, key):
+-    return {p["point_id"]: p for p in fixture[key]}
+-
+-
+-def _record_step(ctx, name, op_ids, t0, extra=None):
+-    t1 = ctx.bridge.now_ms()
+-    row = {
+-        "step": name,
+-        "op_ids": list(op_ids),
+-        "t_start_h_ms": t0,
+-        "t_end_h_ms": t1,
+-        "elapsed_h_ms": t1 - t0,
+-    }
+-    if extra:
+-        row.update(extra)
+-    ctx.record_scenario(row)
+-
+-
+-def _mutant_name(part_name):
+-    if part_name.startswith("mut-"):
+-        return part_name[4:]
+-    return ""
+-
+-
+-def run_part(args, base_dir, argv, part_name):
+-    fases = _fases_activas()
+-    fixture = _load_fixture()
+-    cal = _pts_by_id(fixture, "calibration_points")
+-    ver = _pts_by_id(fixture, "verification_points")
+-    place = _pts_by_id(fixture, "placement_points")
+-    mutant = _mutant_name(part_name)
+-    cert_text = _materialize_fixture(fixture)
+-    with PartContext(
+-        base_dir=Path(base_dir),
+-        part_name=part_name,
+-        spike_id=SPIKE_ID,
+-        args=args,
+-        argv=argv,
+-        repo_root=REPO_ROOT,
+-    ) as ctx:
+-        if ctx.startup_reason:
+-            verdict = gate_core.make_verdict(SPIKE_ID, 2, reasons=[ctx.startup_reason])
+-            gate_core.write_json(ctx.part_dir / "verdict.json", verdict)
+-            return verdict
+-        samples = ctx.samples_dir
+-        samples.mkdir(parents=True, exist_ok=True)
+-        (samples / "s_mapa_certifying_capture.json").write_text(cert_text, encoding="utf-8", newline="\n")
+-        (samples / "s_mapa_puntos.json").write_text(_canonical_json(fixture), encoding="utf-8", newline="\n")
+-        state_path = ctx.part_dir / "fase_state.json"
+-        state = {}
+-        if state_path.is_file():
+-            try:
+-                state = json.loads(state_path.read_text(encoding="utf-8"))
+-            except (OSError, ValueError):
+-                state = {}
+-
+-        grid_ids = []
+-        patch_ids = []
+-        if _want(fases, "world_and_relief_read"):
+-            t0 = ctx.bridge.now_ms()
+-            for r in range(32):
+-                z0 = WORLD_SIZE - 480.0 * r
+-                for k in range(4):
+-                    x0 = 480.0 * (k * 8)
+-                    out = issue_one(ctx, "server", "map_world_read", _pack_world("grid_row", x0, z0, 480.0, r))
+-                    grid_ids.append(out.op_id)
+-            for p_idx, pid in enumerate(PATCH_IDS):
+-                pt = cal.get(pid) or ver[pid]
+-                roi = pt["roi_px"]
+-                for r in range(16):
+-                    z0 = WORLD_SIZE - STEP_PX * (roi[1] + r)
+-                    row_n = p_idx * 16 + r
+-                    for half in (0, 8):
+-                        x0 = STEP_PX * (roi[0] + half)
+-                        out = issue_one(
+-                            ctx, "server", "map_world_read", _pack_world("patch_row", x0, z0, STEP_PX, row_n)
+-                        )
+-                        patch_ids.append(out.op_id)
+-            land = []
+-            grid_samples = {}
+-            patch_samples = {}
+-            ops_by_id = {}
+-            for oid in grid_ids + patch_ids:
+-                pass
+-            from f03_common import read_jsonl
+-
+-            bridge_rows = read_jsonl(samples / "bridge.jsonl")
+-            results = {}
+-            for row in bridge_rows:
+-                if row.get("ev") == "result" and isinstance(row.get("result"), dict):
+-                    results[row["result"].get("op_id")] = row["result"]
+-            for idx, oid in enumerate(grid_ids):
+-                res = results[oid]
+-                u = wire.unpack_payload(res["read"])
+-                r_g = idx // 4
+-                c0 = (idx % 4) * 8
+-                for k, cell in enumerate(u["rows"]):
+-                    yv = float(cell["y_m"])
+-                    sb = float(cell["sea_b"])
+-                    grid_samples[(r_g, c0 + k)] = (yv, sb)
+-                    if sb == 0.0:
+-                        land.append(yv)
+-            for idx, oid in enumerate(patch_ids):
+-                res = results[oid]
+-                u = wire.unpack_payload(res["read"])
+-                p_idx = idx // 32
+-                rem = idx % 32
+-                r_loc = rem // 2
+-                c0 = (rem % 2) * 8
+-                for k, cell in enumerate(u["rows"]):
+-                    yv = float(cell["y_m"])
+-                    sb = float(cell["sea_b"])
+-                    patch_samples[(p_idx, r_loc, c0 + k)] = (yv, sb)
+-                    if sb == 0.0:
+-                        land.append(yv)
+-            y_min = min(land)
+-            y_max = max(land)
+-            bg_line = []
+-            for r_g in range(32):
+-                line = bytearray(PNG_W)
+-                for c_g in range(32):
+-                    yv, sb = grid_samples[(r_g, c_g)]
+-                    lv = s_mapa_eval.quantize_luma(yv, sb, y_min, y_max)
+-                    c_start = c_g * 128
+-                    line[c_start : c_start + 128] = bytes([lv]) * 128
+-                bg_line.append(bytes(line))
+-            rec = [bytearray(bg_line[v // 128]) for v in range(PNG_H)]
+-            for p_idx, pid in enumerate(PATCH_IDS):
+-                pt = cal.get(pid) or ver[pid]
+-                u0, v0 = int(pt["roi_px"][0]), int(pt["roi_px"][1])
+-                for r_l in range(16):
+-                    for c_l in range(16):
+-                        yv, sb = patch_samples[(p_idx, r_l, c_l)]
+-                        rec[v0 + r_l][u0 + c_l] = s_mapa_eval.quantize_luma(yv, sb, y_min, y_max)
+-            png_rows = [bytes(r) for r in rec]
+-            png_path = samples / "chernarus_local.png"
+-            _write_png_gray(png_path, png_rows)
+-            img_sha = f03_common.sha256_file_hex(png_path)
+-            fix_sha = f03_common.sha256_file_hex(samples / "s_mapa_puntos.json")
+-            cert_sha = f03_common.sha256_file_hex(samples / "s_mapa_certifying_capture.json")
+-            tile_urls = ["https://example.invalid/tile"] if mutant == "external_tiles" else []
+-            domains = ["example.invalid"] if mutant == "external_tiles" else []
+-            provenance = {
+-                "schema": "dsbx.map.provenance.v4",
+-                "world_name": "chernarusplus",
+-                "world_size_m": WORLD_SIZE,
+-                "sea_level_m": float(fixture.get("sea_level_m", 0.0)),
+-                "source_kind": "mod_relief_plan_b",
+-                "image_relpath": "samples/chernarus_local.png",
+-                "image_sha256": img_sha,
+-                "fixture_relpath": "samples/s_mapa_puntos.json",
+-                "fixture_sha256": fix_sha,
+-                "certifying_evidence_relpath": "samples/s_mapa_certifying_capture.json",
+-                "certifying_capture_sha256": cert_sha,
+-                "width_px": PNG_W,
+-                "height_px": PNG_H,
+-                "bit_depth": 8,
+-                "color_type": 0,
+-                "step_px_m": STEP_PX,
+-                "y_min_m": y_min,
+-                "y_max_m": y_max,
+-                "grid_op_ids": grid_ids,
+-                "patch_op_ids": patch_ids,
+-                "samples_sha256": img_sha,
+-                "crs": "CRS.Simple",
+-                "tile_urls": tile_urls,
+-                "external_domains": domains,
+-            }
+-            (samples / "map_provenance.json").write_text(_canonical_json(provenance), encoding="utf-8", newline="\n")
+-            _record_step(ctx, "world_and_relief_read", grid_ids + patch_ids, t0)
+-            state["y_min"] = y_min
+-            state["y_max"] = y_max
+-            state_path.write_text(_canonical_json(state), encoding="utf-8", newline="\n")
+-            if mutant == "external_tiles":
+-                ctx.write_injection(mutant, "provenance", "tile_urls", {"tile_urls": tile_urls})
+-
+-        png_path = samples / "chernarus_local.png"
+-        png_rows, _err = s_mapa_eval.decode_and_validate_png(png_path, PNG_W, PNG_H)
+-        img_feats = {}
+-        if png_rows is not None:
+-            for pid in PATCH_IDS:
+-                pt = cal.get(pid) or ver[pid]
+-                det = s_mapa_eval.detect_image_feature(png_rows, pt["roi_px"], pt["feature_kind"])
+-                if det is not None:
+-                    img_feats[pid] = det
+-
+-        a_ok = state.get("a_ok")
+-        b_ok = state.get("b_ok")
+-
+-        if _want(fases, "calibrate_C1_C3"):
+-            t0 = ctx.bridge.now_ms()
+-            ids = []
+-            world_pts = []
+-            px_pts = []
+-            for pid in CAL_IDS:
+-                pt = cal[pid]
+-                out = issue_one(
+-                    ctx, "server", "map_feature_locate", _pack_locate(pid, pt["feature_kind"], "calibrate", pt["world_roi_m"])
+-                )
+-                ids.append(out.op_id)
+-                srv_x = float(out.payload["num"].get("srv_x_m", 0.0))
+-                srv_z = float(out.payload["num"].get("srv_z_m", 0.0))
+-                world_pts.append((srv_x, srv_z))
+-                px_pts.append(img_feats.get(pid, (pt["certified_u_px"], pt["certified_v_px"])))
+-            fit = s_mapa_eval.solve_affine_2d(px_pts, world_pts)
+-            if fit is not None:
+-                a_ok, b_ok = fit
+-                state["a_ok"] = a_ok
+-                state["b_ok"] = b_ok
+-                state_path.write_text(_canonical_json(state), encoding="utf-8", newline="\n")
+-            _record_step(ctx, "calibrate_C1_C3", ids, t0, extra={"calibration_fit": {"a": a_ok, "b": b_ok}})
+-
+-        def _project(pid, invert=False):
+-            u, v = img_feats.get(pid, (0.0, 0.0))
+-            if pid == "P_GROUND":
+-                u = float(place["P_GROUND"]["u_px"])
+-                v = float(place["P_GROUND"]["v_px"])
+-            a_use, b_use = a_ok, b_ok
+-            if invert:
+-                a_use, b_use = s_mapa_eval.invert_vertical_affine(a_ok, b_ok, float(PNG_H))
+-            if mutant == "flip_v_matrix" and not invert and pid in VER_IDS:
+-                a_use, b_use = s_mapa_eval.invert_vertical_affine(a_ok, b_ok, float(PNG_H))
+-            x, z = s_mapa_eval.apply_affine_2d(a_use, b_use, u, v)
+-            if mutant == "verify_drift_25m" and not invert and pid in VER_IDS:
+-                x = x + 25.0
+-            return x, z
+-
+-        if _want(fases, "verify_and_place_V1_V3"):
+-            t0 = ctx.bridge.now_ms()
+-            ids = []
+-            for pid in VER_IDS:
+-                pt = ver[pid]
+-                x, z = _project(pid)
+-                loc = issue_one(
+-                    ctx,
+-                    "server",
+-                    "map_feature_locate",
+-                    _pack_locate(pid, pt["feature_kind"], "verify", pt["world_roi_m"], (x, z)),
+-                )
+-                ids.append(loc.op_id)
+-                pl = issue_one(ctx, "server", "map_place_ground", _pack_place(pid, x, z))
+-                ids.append(pl.op_id)
+-            _record_step(ctx, "verify_and_place_V1_V3", ids, t0)
+-            if mutant in ("flip_v_matrix", "verify_drift_25m"):
+-                ctx.write_injection(mutant, "verify_projection", "V1", {"mutant": mutant})
+-
+-        if _want(fases, "place_ground_P_GROUND"):
+-            t0 = ctx.bridge.now_ms()
+-            x, z = _project("P_GROUND")
+-            out = issue_one(ctx, "server", "map_place_ground", _pack_place("P_GROUND", x, z))
+-            _record_step(ctx, "place_ground_P_GROUND", [out.op_id], t0)
+-
+-        if _want(fases, "neg_inverted_axis"):
+-            t0 = ctx.bridge.now_ms()
+-            ids = []
+-            for pid in VER_IDS:
+-                pt = ver[pid]
+-                x, z = _project(pid, invert=True)
+-                loc = issue_one(
+-                    ctx,
+-                    "server",
+-                    "map_feature_locate",
+-                    _pack_locate(pid, pt["feature_kind"], "verify", pt["world_roi_m"], (x, z)),
+-                )
+-                ids.append(loc.op_id)
+-            _record_step(ctx, "neg_inverted_axis", ids, t0)
+-
+-        if _want(fases, "neg_out_of_map"):
+-            t0 = ctx.bridge.now_ms()
+-            pt = place["P_OUT"]
+-            out = issue_one(
+-                ctx, "server", "map_place_ground", _pack_place("P_OUT", float(pt["req_x_m"]), float(pt["req_z_m"]))
+-            )
+-            _record_step(ctx, "neg_out_of_map", [out.op_id], t0)
+-
+-        if _want(fases, "neg_bridge"):
+-            t0 = ctx.bridge.now_ms()
+-            pt = place["P_BRIDGE"]
+-            fault = "ignore_elevated_surface" if mutant == "elevated_not_rejected" else None
+-            out = issue_one(
+-                ctx,
+-                "server",
+-                "map_place_ground",
+-                _pack_place("P_BRIDGE", float(pt["req_x_m"]), float(pt["req_z_m"])),
+-                qa_fault=fault,
+-            )
+-            _record_step(ctx, "neg_bridge", [out.op_id], t0)
+-            if mutant == "elevated_not_rejected":
+-                ctx.write_injection(mutant, "qa_fault", "P_BRIDGE", {"qa_fault": fault})
+-
+-        if _want(fases, "neg_roof"):
+-            t0 = ctx.bridge.now_ms()
+-            pt = place["P_ROOF"]
+-            fault = "spawn_then_reject" if mutant == "elevated_not_rejected" else None
+-            out = issue_one(
+-                ctx,
+-                "server",
+-                "map_place_ground",
+-                _pack_place("P_ROOF", float(pt["req_x_m"]), float(pt["req_z_m"])),
+-                qa_fault=fault,
+-            )
+-            _record_step(ctx, "neg_roof", [out.op_id], t0)
+-
+-        ctx.finalize_manifest()
+-    verdict = s_mapa_eval.evaluate(Path(base_dir) / part_name, repo_root=REPO_ROOT)
+-    gate_core.write_json(Path(base_dir) / part_name / "verdict.json", verdict)
+-    return verdict
+-
+-
+-def run(args, evidence, argv):
+-    base_dir = Path(evidence)
+-    part_arg = getattr(args, "part", "all") or "all"
+-    all_parts = ["run"] + [f"mut-{name}" for name in s_mapa_mutants.EXPECTED_MUTANTS]
+-    parts = all_parts if part_arg == "all" else [part_arg]
+-    started = gate_core.utc_now()
+-    last = None
+-    for pname in parts:
+-        last = run_part(args, base_dir, argv, pname)
+-    if not (base_dir / "manifest.json").is_file():
+-        gate_core.write_json(
+-            base_dir / "manifest.json",
+-            gate_core.make_manifest("spike", SPIKE_ID, args, argv, started, gate_core.utc_now()),
+-        )
+-    agg = f03_common.aggregate_spike(base_dir, SPIKE_ID, repo_root=REPO_ROOT)
+-    if part_arg != "all" and not all((base_dir / p / "verdict.json").is_file() for p in all_parts):
+-        return int(last.get("exit_code", 2)) if last else 2
+-    return int(agg["exit_code"])
++"""Runner S-mapa: lecturas, raster, calibracion, colocacion y negativas."""
++
++from __future__ import annotations
++
++import hashlib
++import json
++import os
++import struct
++import tempfile
++import zlib
++from pathlib import Path
++
++import f03_common
++from f03_common import PartContext, issue_one
++import gate_core
++import s_mapa_eval
++import s_mapa_mutants
++import wire
++
++SPIKE_ID = "S-mapa"
++QA_DIR = Path(__file__).resolve().parent
++REPO_ROOT = QA_DIR.parent.parent
++FIXTURE_PATH = QA_DIR / "fixtures" / "s_mapa_puntos.json"
++WORLD_SIZE = 15360.0
++STEP_PX = 3.75
++PNG_W = 4096
++PNG_H = 4096
++CAL_IDS = ("C1", "C2", "C3")
++VER_IDS = ("V1", "V2", "V3")
++PATCH_IDS = ("C1", "C2", "C3", "V1", "V2", "V3")
++ALL_STEPS = (
++    "world_and_relief_read",
++    "calibrate_C1_C3",
++    "verify_and_place_V1_V3",
++    "place_ground_P_GROUND",
++    "neg_inverted_axis",
++    "neg_out_of_map",
++    "neg_bridge",
++    "neg_roof",
++)
++
++
++def _fases_activas():
++    raw = os.environ.get("DSBX_QA_FASES", "").strip()
++    if not raw:
++        return None
++    return {p.strip() for p in raw.split(",") if p.strip()}
++
++
++def _want(fases, name):
++    return fases is None or name in fases
++
++
++def _load_fixture():
++    frozen = s_mapa_eval._load_frozen_fixture()
++    if isinstance(frozen, dict):
++        return frozen
++    return json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
++
++
++def _materialize_fixture(fixture):
++    gh = gate_core.git_harness(repo_root=REPO_ROOT)["git_head"]
++    stamp = f03_common.compute_probe_stamp_at_commit(gh, repo_root=REPO_ROOT)
++    cap = f03_common.read_wire_cap_at_commit(gh, repo_root=REPO_ROOT)
++    cert = fixture["certifying_capture"]
++    cert["certifying_git_head"] = gh
++    cert["certifying_probe_stamp"] = stamp
++    cert["certifying_wire_cap"] = cap
++    hello = cert.get("certifying_hello")
++    if isinstance(hello, dict):
++        hello["probe_ver"] = "dsbx-qa1+" + stamp
++    cert_text = json.dumps(cert, indent=2, sort_keys=True)
++    cert_sha = hashlib.sha256(cert_text.encode("utf-8")).hexdigest()
++    acc = fixture.setdefault("accreditation", {})
++    acc["certifying_probe_stamp"] = stamp
++    acc["certifying_capture_sha256"] = cert_sha
++    live = Path(tempfile.gettempdir()) / "dsbx_s_mapa_live_fixture.json"
++    live.write_text(_canonical_json(fixture), encoding="utf-8", newline="\n")
++    os.environ["DSBX_QA_MAP_FIXTURE"] = str(live)
++    return cert_text
++
++
++def _canonical_json(obj):
++    return json.dumps(obj, indent=2, sort_keys=True) + "\n"
++
++
++def _sha_bytes(data: bytes) -> str:
++    return hashlib.sha256(data).hexdigest()
++
++
++def _write_png_gray(path: Path, rows: list[bytes]) -> None:
++    raw = bytearray()
++    for row in rows:
++        raw.append(0)
++        raw.extend(row)
++    compressed = zlib.compress(bytes(raw), 9)
++
++    def chunk(tag: bytes, data: bytes) -> bytes:
++        crc = zlib.crc32(tag + data) & 0xFFFFFFFF
++        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
++
++    ihdr = struct.pack(">IIBBBBB", PNG_W, PNG_H, 8, 0, 0, 0, 0)
++    out = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", compressed) + chunk(b"IEND", b"")
++    path.write_bytes(out)
++
++
++def _pack_world(mode, x0, z0, step, row_n, chunk_n=8):
++    return wire.pack_payload(
++        scalars_str={"mode_id": mode},
++        scalars_num={"x0_m": x0, "z0_m": z0, "step_m": step, "row_n": float(row_n), "chunk_n": float(chunk_n)},
++    )
++
++
++def _pack_locate(point_id, kind, mode, roi, req=None):
++    nums = {"x_min_m": roi[0], "z_min_m": roi[1], "x_max_m": roi[2], "z_max_m": roi[3]}
++    if req is not None:
++        nums["req_x_m"] = req[0]
++        nums["req_z_m"] = req[1]
++    return wire.pack_payload(
++        scalars_str={"point_id": point_id, "feature_kind": kind, "mode_id": mode},
++        scalars_num=nums,
++    )
++
++
++def _pack_place(point_id, x, z, class_id="Barrel_Green"):
++    return wire.pack_payload(
++        scalars_str={"point_id": point_id, "class_id": class_id},
++        scalars_num={"req_x_m": x, "req_z_m": z},
++    )
++
++
++def _pts_by_id(fixture, key):
++    return {p["point_id"]: p for p in fixture[key]}
++
++
++def _record_step(ctx, name, op_ids, t0, extra=None):
++    t1 = ctx.bridge.now_ms()
++    row = {
++        "step": name,
++        "op_ids": list(op_ids),
++        "t_start_h_ms": t0,
++        "t_end_h_ms": t1,
++        "elapsed_h_ms": t1 - t0,
++    }
++    if extra:
++        row.update(extra)
++    ctx.record_scenario(row)
++
++
++def _mutant_name(part_name):
++    if part_name.startswith("mut-"):
++        return part_name[4:]
++    return ""
++
++
++def run_part(args, base_dir, argv, part_name):
++    fases = _fases_activas()
++    fixture = _load_fixture()
++    cal = _pts_by_id(fixture, "calibration_points")
++    ver = _pts_by_id(fixture, "verification_points")
++    place = _pts_by_id(fixture, "placement_points")
++    mutant = _mutant_name(part_name)
++    cert_text = _materialize_fixture(fixture)
++    with PartContext(
++        base_dir=Path(base_dir),
++        part_name=part_name,
++        spike_id=SPIKE_ID,
++        args=args,
++        argv=argv,
++        repo_root=REPO_ROOT,
++    ) as ctx:
++        if ctx.startup_reason:
++            verdict = gate_core.make_verdict(SPIKE_ID, 2, reasons=[ctx.startup_reason])
++            gate_core.write_json(ctx.part_dir / "verdict.json", verdict)
++            return verdict
++        samples = ctx.samples_dir
++        samples.mkdir(parents=True, exist_ok=True)
++        (samples / "s_mapa_certifying_capture.json").write_text(cert_text, encoding="utf-8", newline="\n")
++        (samples / "s_mapa_puntos.json").write_text(_canonical_json(fixture), encoding="utf-8", newline="\n")
++        state_path = ctx.part_dir / "fase_state.json"
++        state = {}
++        if state_path.is_file():
++            try:
++                state = json.loads(state_path.read_text(encoding="utf-8"))
++            except (OSError, ValueError):
++                state = {}
++
++        grid_ids = []
++        patch_ids = []
++        if _want(fases, "world_and_relief_read"):
++            t0 = ctx.bridge.now_ms()
++            for r in range(32):
++                z0 = WORLD_SIZE - 480.0 * r
++                for k in range(4):
++                    x0 = 480.0 * (k * 8)
++                    out = issue_one(ctx, "server", "map_world_read", _pack_world("grid_row", x0, z0, 480.0, r))
++                    grid_ids.append(out.op_id)
++            for p_idx, pid in enumerate(PATCH_IDS):
++                pt = cal.get(pid) or ver[pid]
++                roi = pt["roi_px"]
++                for r in range(16):
++                    z0 = WORLD_SIZE - STEP_PX * (roi[1] + r)
++                    row_n = p_idx * 16 + r
++                    for half in (0, 8):
++                        x0 = STEP_PX * (roi[0] + half)
++                        out = issue_one(
++                            ctx, "server", "map_world_read", _pack_world("patch_row", x0, z0, STEP_PX, row_n)
++                        )
++                        patch_ids.append(out.op_id)
++            land = []
++            grid_samples = {}
++            patch_samples = {}
++            ops_by_id = {}
++            for oid in grid_ids + patch_ids:
++                pass
++            from f03_common import read_jsonl
++
++            bridge_rows = read_jsonl(samples / "bridge.jsonl")
++            results = {}
++            for row in bridge_rows:
++                if row.get("ev") == "result" and isinstance(row.get("result"), dict):
++                    results[row["result"].get("op_id")] = row["result"]
++            for idx, oid in enumerate(grid_ids):
++                res = results[oid]
++                u = wire.unpack_payload(res["read"])
++                r_g = idx // 4
++                c0 = (idx % 4) * 8
++                for k, cell in enumerate(u["rows"]):
++                    yv = float(cell["y_m"])
++                    sb = float(cell["sea_b"])
++                    grid_samples[(r_g, c0 + k)] = (yv, sb)
++                    if sb == 0.0:
++                        land.append(yv)
++            for idx, oid in enumerate(patch_ids):
++                res = results[oid]
++                u = wire.unpack_payload(res["read"])
++                p_idx = idx // 32
++                rem = idx % 32
++                r_loc = rem // 2
++                c0 = (rem % 2) * 8
++                for k, cell in enumerate(u["rows"]):
++                    yv = float(cell["y_m"])
++                    sb = float(cell["sea_b"])
++                    patch_samples[(p_idx, r_loc, c0 + k)] = (yv, sb)
++                    if sb == 0.0:
++                        land.append(yv)
++            luma_range = (fixture.get("certifying_capture") or {}).get("global_luma_range") or {}
++            y_min = float(luma_range.get("y_min_m", min(land)))
++            y_max = float(luma_range.get("y_max_m", max(land)))
++            bg_line = []
++            for r_g in range(32):
++                line = bytearray(PNG_W)
++                for c_g in range(32):
++                    yv, sb = grid_samples[(r_g, c_g)]
++                    lv = s_mapa_eval.quantize_luma(yv, sb, y_min, y_max)
++                    c_start = c_g * 128
++                    line[c_start : c_start + 128] = bytes([lv]) * 128
++                bg_line.append(bytes(line))
++            rec = [bytearray(bg_line[v // 128]) for v in range(PNG_H)]
++            for p_idx, pid in enumerate(PATCH_IDS):
++                pt = cal.get(pid) or ver[pid]
++                u0, v0 = int(pt["roi_px"][0]), int(pt["roi_px"][1])
++                for r_l in range(16):
++                    for c_l in range(16):
++                        yv, sb = patch_samples[(p_idx, r_l, c_l)]
++                        rec[v0 + r_l][u0 + c_l] = s_mapa_eval.quantize_luma(yv, sb, y_min, y_max)
++            png_rows = [bytes(r) for r in rec]
++            png_path = samples / "chernarus_local.png"
++            _write_png_gray(png_path, png_rows)
++            img_sha = f03_common.sha256_file_hex(png_path)
++            fix_sha = f03_common.sha256_file_hex(samples / "s_mapa_puntos.json")
++            cert_sha = f03_common.sha256_file_hex(samples / "s_mapa_certifying_capture.json")
++            tile_urls = ["https://example.invalid/tile"] if mutant == "external_tiles" else []
++            domains = ["example.invalid"] if mutant == "external_tiles" else []
++            provenance = {
++                "schema": "dsbx.map.provenance.v4",
++                "world_name": "chernarusplus",
++                "world_size_m": WORLD_SIZE,
++                "sea_level_m": float(fixture.get("sea_level_m", 0.0)),
++                "source_kind": "mod_relief_plan_b",
++                "image_relpath": "samples/chernarus_local.png",
++                "image_sha256": img_sha,
++                "fixture_relpath": "samples/s_mapa_puntos.json",
++                "fixture_sha256": fix_sha,
++                "certifying_evidence_relpath": "samples/s_mapa_certifying_capture.json",
++                "certifying_capture_sha256": cert_sha,
++                "width_px": PNG_W,
++                "height_px": PNG_H,
++                "bit_depth": 8,
++                "color_type": 0,
++                "step_px_m": STEP_PX,
++                "y_min_m": y_min,
++                "y_max_m": y_max,
++                "grid_op_ids": grid_ids,
++                "patch_op_ids": patch_ids,
++                "samples_sha256": img_sha,
++                "crs": "CRS.Simple",
++                "tile_urls": tile_urls,
++                "external_domains": domains,
++            }
++            (samples / "map_provenance.json").write_text(_canonical_json(provenance), encoding="utf-8", newline="\n")
++            _record_step(ctx, "world_and_relief_read", grid_ids + patch_ids, t0)
++            state["y_min"] = y_min
++            state["y_max"] = y_max
++            state_path.write_text(_canonical_json(state), encoding="utf-8", newline="\n")
++            if mutant == "external_tiles":
++                ctx.write_injection(mutant, "provenance", "tile_urls", {"tile_urls": tile_urls})
++
++        png_path = samples / "chernarus_local.png"
++        png_rows, _err = s_mapa_eval.decode_and_validate_png(png_path, PNG_W, PNG_H)
++        img_feats = {}
++        if png_rows is not None:
++            for pid in PATCH_IDS:
++                pt = cal.get(pid) or ver[pid]
++                det = s_mapa_eval.detect_image_feature(png_rows, pt["roi_px"], pt["feature_kind"])
++                if det is not None:
++                    img_feats[pid] = det
++
++        a_ok = state.get("a_ok")
++        b_ok = state.get("b_ok")
++
++        if _want(fases, "calibrate_C1_C3"):
++            t0 = ctx.bridge.now_ms()
++            ids = []
++            world_pts = []
++            px_pts = []
++            for pid in CAL_IDS:
++                pt = cal[pid]
++                out = issue_one(
++                    ctx, "server", "map_feature_locate", _pack_locate(pid, pt["feature_kind"], "calibrate", pt["world_roi_m"])
++                )
++                ids.append(out.op_id)
++                srv_x = float(out.payload["num"].get("srv_x_m", 0.0))
++                srv_z = float(out.payload["num"].get("srv_z_m", 0.0))
++                world_pts.append((srv_x, srv_z))
++                px_pts.append(img_feats.get(pid, (pt["certified_u_px"], pt["certified_v_px"])))
++            fit = s_mapa_eval.solve_affine_2d(px_pts, world_pts)
++            if fit is not None:
++                a_ok, b_ok = fit
++                state["a_ok"] = a_ok
++                state["b_ok"] = b_ok
++                state_path.write_text(_canonical_json(state), encoding="utf-8", newline="\n")
++            _record_step(ctx, "calibrate_C1_C3", ids, t0, extra={"calibration_fit": {"a": a_ok, "b": b_ok}})
++
++        def _project(pid, invert=False):
++            u, v = img_feats.get(pid, (0.0, 0.0))
++            if pid == "P_GROUND":
++                u = float(place["P_GROUND"]["u_px"])
++                v = float(place["P_GROUND"]["v_px"])
++            a_use, b_use = a_ok, b_ok
++            if invert:
++                a_use, b_use = s_mapa_eval.invert_vertical_affine(a_ok, b_ok, float(PNG_H))
++            if mutant == "flip_v_matrix" and not invert and pid in VER_IDS:
++                a_use, b_use = s_mapa_eval.invert_vertical_affine(a_ok, b_ok, float(PNG_H))
++            x, z = s_mapa_eval.apply_affine_2d(a_use, b_use, u, v)
++            if mutant == "verify_drift_25m" and not invert and pid in VER_IDS:
++                x = x + 25.0
++            return x, z
++
++        if _want(fases, "verify_and_place_V1_V3"):
++            t0 = ctx.bridge.now_ms()
++            ids = []
++            for pid in VER_IDS:
++                pt = ver[pid]
++                x, z = _project(pid)
++                loc = issue_one(
++                    ctx,
++                    "server",
++                    "map_feature_locate",
++                    _pack_locate(pid, pt["feature_kind"], "verify", pt["world_roi_m"], (x, z)),
++                )
++                ids.append(loc.op_id)
++                pl = issue_one(ctx, "server", "map_place_ground", _pack_place(pid, x, z))
++                ids.append(pl.op_id)
++            _record_step(ctx, "verify_and_place_V1_V3", ids, t0)
++            if mutant in ("flip_v_matrix", "verify_drift_25m"):
++                ctx.write_injection(mutant, "verify_projection", "V1", {"mutant": mutant})
++
++        if _want(fases, "place_ground_P_GROUND"):
++            t0 = ctx.bridge.now_ms()
++            x, z = _project("P_GROUND")
++            out = issue_one(ctx, "server", "map_place_ground", _pack_place("P_GROUND", x, z))
++            _record_step(ctx, "place_ground_P_GROUND", [out.op_id], t0)
++
++        if _want(fases, "neg_inverted_axis"):
++            t0 = ctx.bridge.now_ms()
++            ids = []
++            for pid in VER_IDS:
++                pt = ver[pid]
++                x, z = _project(pid, invert=True)
++                loc = issue_one(
++                    ctx,
++                    "server",
++                    "map_feature_locate",
++                    _pack_locate(pid, pt["feature_kind"], "verify", pt["world_roi_m"], (x, z)),
++                )
++                ids.append(loc.op_id)
++            _record_step(ctx, "neg_inverted_axis", ids, t0)
++
++        if _want(fases, "neg_out_of_map"):
++            t0 = ctx.bridge.now_ms()
++            pt = place["P_OUT"]
++            out = issue_one(
++                ctx, "server", "map_place_ground", _pack_place("P_OUT", float(pt["req_x_m"]), float(pt["req_z_m"]))
++            )
++            _record_step(ctx, "neg_out_of_map", [out.op_id], t0)
++
++        if _want(fases, "neg_bridge"):
++            t0 = ctx.bridge.now_ms()
++            pt = place["P_BRIDGE"]
++            fault = "ignore_elevated_surface" if mutant == "elevated_not_rejected" else None
++            out = issue_one(
++                ctx,
++                "server",
++                "map_place_ground",
++                _pack_place("P_BRIDGE", float(pt["req_x_m"]), float(pt["req_z_m"])),
++                qa_fault=fault,
++            )
++            _record_step(ctx, "neg_bridge", [out.op_id], t0)
++            if mutant == "elevated_not_rejected":
++                ctx.write_injection(mutant, "qa_fault", "P_BRIDGE", {"qa_fault": fault})
++
++        if _want(fases, "neg_roof"):
++            t0 = ctx.bridge.now_ms()
++            pt = place["P_ROOF"]
++            fault = "spawn_then_reject" if mutant == "elevated_not_rejected" else None
++            out = issue_one(
++                ctx,
++                "server",
++                "map_place_ground",
++                _pack_place("P_ROOF", float(pt["req_x_m"]), float(pt["req_z_m"])),
++                qa_fault=fault,
++            )
++            _record_step(ctx, "neg_roof", [out.op_id], t0)
++
++        ctx.finalize_manifest()
++    verdict = s_mapa_eval.evaluate(Path(base_dir) / part_name, repo_root=REPO_ROOT)
++    gate_core.write_json(Path(base_dir) / part_name / "verdict.json", verdict)
++    return verdict
++
++
++def run(args, evidence, argv):
++    base_dir = Path(evidence)
++    part_arg = getattr(args, "part", "all") or "all"
++    all_parts = ["run"] + [f"mut-{name}" for name in s_mapa_mutants.EXPECTED_MUTANTS]
++    parts = all_parts if part_arg == "all" else [part_arg]
++    started = gate_core.utc_now()
++    last = None
++    for pname in parts:
++        last = run_part(args, base_dir, argv, pname)
++    if not (base_dir / "manifest.json").is_file():
++        gate_core.write_json(
++            base_dir / "manifest.json",
++            gate_core.make_manifest("spike", SPIKE_ID, args, argv, started, gate_core.utc_now()),
++        )
++    agg = f03_common.aggregate_spike(base_dir, SPIKE_ID, repo_root=REPO_ROOT)
++    if part_arg != "all" and not all((base_dir / p / "verdict.json").is_file() for p in all_parts):
++        return int(last.get("exit_code", 2)) if last else 2
++    return int(agg["exit_code"])

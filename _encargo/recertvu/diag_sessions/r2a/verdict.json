@@ -1,0 +1,18 @@
+{
+  "checks": [],
+  "error": null,
+  "exit_code": 2,
+  "id": "S-mapa",
+  "metrics": {
+    "candidates_n": 88,
+    "diag_candidates": "C:\\dsbx-m1\\smapa_diag_e5af606\\r2a_candidatos.json",
+    "diag_relpath": "samples/diag_r1.jsonl",
+    "patch_reads_n": 2816,
+    "placements_n": 440
+  },
+  "reasons": [
+    "diag_mode_no_evidence"
+  ],
+  "schema": "dsbx-qa-verdict/1",
+  "verdict": "INCONCLUSO"
+}
