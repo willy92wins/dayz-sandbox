@@ -325,10 +325,11 @@ Commit `34e5099`. El informe está en `evidence/s-track2/_informe/informe.md` §
 - **`QuatLerp` en partida no es lineal.** Medido en el giro de 170° a 30 fps: el primer paso da 18,21° con `QuatLerp`, 18,22° con la slerp propia y ~12° con un nlerp. Esto contradice H13 (§1), que viene de leer `enmath3d.c` y no de medirlo. Así que la premisa de SOL-T22 («`QuatLerp` normalizado depende de los FPS») no se ha visto en el motor 1.30.
   - **El producto se queda con la slerp propia** de §3: es determinista, está documentada y no cuesta nada.
   - **La inyección negativa `quatlerp`** pasa a ser un nlerp explícito en el mod (r6c), porque con `QuatLerp` no inyectaba nada.
-- **T-suave ahora compara la rotación relativa** al inicio de cada giro, no la orientación absoluta. Con el evaluador r6c sobre las corridas r6b:
-  - 30 fps PASA;
-  - 60 fps PASA;
-  - 144 fps INCONCLUSO: el cliente se quedó en 59 fps. El perfil propio del banco tenía `VSync=1`, que el cliente había reescrito. Se repite con `VSync=0`, fijado por el script antes de cada lanzamiento.
+- **T-suave ahora compara la rotación relativa** al inicio de cada giro, no la orientación absoluta. Con el evaluador r6c:
+  - 30 y 60 fps PASA, sobre las corridas r6b;
+  - 144 fps PASA, sobre la corrida r6c del 28-nov, que fue a 143,9 fps con `VSync=0` en el perfil del banco.
+  - La r6b de 144 se había quedado en 59 fps con `VSync=1`, pero la r5 llegó a 116 fps con ese mismo ajuste, así que la causa sigue abierta. El banco deja `VSync=0` antes de cada lanzamiento.
+- **La negativa `quatlerp`** (nlerp explícito, mod r6c) sale FALLA a 30 y a 144 fps, como debe.
 - **El suavizado por defecto con el objeto en manos** (§11) queda pendiente de la decisión de Guillermo. Datos de `mount` sobre el arma, por `smooth_s`:
 
   | `smooth_s` | Temblor de cámara > 2 Hz, p95 | Retraso en los giros |
@@ -341,6 +342,6 @@ Commit `34e5099`. El informe está en `evidence/s-track2/_informe/informe.md` §
   | 1,0 | 0,089° | 488 ms |
 
   Solo 1,0 queda por debajo de 0,1°. La serie no es monótona: 0,2 sale peor que 0,1. La recomendación es un valor ajustable en la web, con 0,5 por defecto.
-- **Mutantes del evaluador:** mueren los 9 de 9. `mascara_ignorada` solo cae por una aserción sobre la constante `USE_MASK`, que no prueba el comportamiento. Falta un test de comportamiento (con máscara pasa y sin ella falla, sobre fondo cambiante), y está encargado.
-- **Lo que falta jugar de S-track·2**, en una sola tanda: `suave144` con `VSync=0`, `quatlerp` r6c a 30 y a 144 fps, y repetir `follow_Hb` con el giro lento. Va detrás de M1 y del tráiler en Willy y en el portátil.
+- **Mutantes del evaluador:** mueren los 9 de 9. `mascara_ignorada` solo cae por una aserción sobre la constante `USE_MASK`, que no prueba el comportamiento. Ya hay un test de comportamiento: sobre fondo cambiante, con máscara pasa y sin ella falla. Lo escribió Grok, y con él el mutante muere por aserción.
+- **Lo que falta jugar de S-track·2:** repetir `follow_Hb` con el giro lento. El 28-nov se cortó a los 41 s por actividad en el equipo, así que sigue valiendo el FALLA de r6b (2,1-2,2 px). Va detrás de M1 y del tráiler en Willy y en el portátil.
 
