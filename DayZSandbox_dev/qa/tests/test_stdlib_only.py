@@ -20,6 +20,8 @@ REPO = QA.parent
 # - Un paquete de app no se admite como tal: en `from app.backend import X`, X cuenta como el submodulo
 #   `app.backend.X` (M1 de la ronda 1 de Sol sobre el descongelado; antes, `app.backend` dejaba entrar cualquier
 #   submodulo). Por eso las pruebas de F2P listan `app.backend.scene_plan`, que ya importaban en 98c7a78.
+# - F3, F4, F5.2 y camara libre (PR #44): cada oraculo usa los validadores de lectura del backend, cerrados por modulo,
+#   igual que F2P. No arrancan el backend.
 # Un modulo de app que no este en el conjunto de su fichero hace fallar la prueba.
 APP_IMPORTERS = {
     "live/f1bp_live.py": None,
@@ -27,6 +29,12 @@ APP_IMPORTERS = {
     "f2p_eval.py": frozenset({"app.backend.scene_live"}),
     "tests/test_f2p_offline.py": frozenset({"app.backend.bridge", "app.backend.scene_live",
                                             "app.backend.scene_plan"}),
+    "f3_eval.py": frozenset({"app.backend.actor_judge", "app.backend.actor_wire"}),
+    "f4_eval.py": frozenset({"app.backend.camera_live"}),
+    "f52_eval.py": frozenset({"app.backend.actor_wire", "app.backend.camera_live", "app.backend.take_live",
+                              "app.backend.take_skew"}),
+    "fc_eval.py": frozenset({"app.backend.camera_live"}),
+    "tests/test_f52_eval.py": frozenset({"app.backend.take_skew"}),
 }
 
 
