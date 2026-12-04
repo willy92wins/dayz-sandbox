@@ -29,8 +29,15 @@ CP_COUNT = 13
 POLL_EVERY_MS = 1000.0
 # N12: warmup 30000 + duration 60000 + 30000 margen + 15000 harness = 135000.
 WINDOW_DEADLINE_MS = 135000.0
+# Trabajos de gesto sin archivar a partir de los cuales el archivo vuelve a ir antes que las paginas: la sonda solo
+# conserva 16 terminados.
+ARCHIVE_BACKLOG_MAX = 10
 SNAP_MIN_GAP_S = 4.05
+# Esperar a un gesto antes de la pagina 0 no puede llevar la foto mas alla de este hueco desde la anterior: con la op del
+# gesto y la pagina (0,2 s cada una) queda bajo los 6000 ms del oraculo. El gesto se pide entonces tras la pagina 0.
+SNAP_MAX_WAIT_GAP_S = 5.5
 FINAL_CP_LEAD_S = 1.2
+FINAL_CP_LATE_S = 2.4  # el oraculo acepta la ultima foto hasta 2,5 s despues del fin de la ventana
 SNAP_PAGE_SIZE = 15
 
 CENTER_X = 7500.0
@@ -701,6 +708,10 @@ class _ActorDriver:
             # (partida real 03:16: inc1 seq 0-1).
             time.sleep(EMOTE_SETTLE_S)
 
+    def backlog(self):
+        """Trabajos de gesto acabados que aun no se han liberado."""
+        return len(self._archive) + len(self._frees)
+
     @staticmethod
     def _fits(deadline):
         """True si una op de puente cabe completa antes del siguiente checkpoint."""
@@ -819,6 +830,12 @@ class _ActorDriver:
         que corra la primera pagina (0,5 s) para pedir el siguiente gesto."""
         self._timed_phase(allow_new, deadline, cp_deadline)
 
+    def timed_due(self):
+        """True si a algun gesto de la cadena por tiempo le toca arrancar ya (a menos de EMOTE_TIMED_EARLY_S)."""
+        now = time.monotonic()
+        return any(st.get("job") and st.get("started_at") and not st.get("timed_fallback")
+                   and now >= st["due_at"] - EMOTE_TIMED_EARLY_S for st in self.emotes)
+
     def _archive_pending(self, deadline):
         """Lee, archiva (emote_cycle) y libera los trabajos ya sustituidos, sin prisa.
 
@@ -891,7 +908,7 @@ class _ActorDriver:
                 self._queue_free(old)
         return cyc
 
-    def maintain(self, allow_new, deadline=None):
+    def maintain(self, allow_new, deadline=None, archive_deadline=None):
         """Un pase de mantenimiento de gestos con presupuesto POR OPERACION.
 
         ``deadline`` es el instante del siguiente checkpoint (None = sin guarda, p.ej. en pruebas; el
@@ -902,6 +919,8 @@ class _ActorDriver:
         por regla #12 vive en ``st["pending_free"]``. Los frees de la cola se emiten solo al final del
         pase (_flush_frees fuera del bucle por actor), para no robar presupuesto a read/record/start
         de otro actor.
+
+        ``archive_deadline`` es un limite mas corto solo para archivar y liberar trabajos viejos (None = el mismo).
         """
         # Fase A (por tiempo): los gestos vencidos a EMOTE_NATURAL_S+margen desde su
         # emision se piden ANTES de leer/archivar ningun trabajo viejo y antes de la
@@ -909,10 +928,12 @@ class _ActorDriver:
         # sondea en este pase (libera el hueco del peer para el arranque siguiente).
         timed_ids, stop_pass = self._timed_phase(allow_new, deadline)
         deadline = self._quiet_deadline(allow_new, deadline)
+        lazy = deadline if archive_deadline is None else (
+            archive_deadline if deadline is None else min(deadline, archive_deadline))
         # Fase B (sin prisa): archivar los trabajos ya sustituidos en la fase A o en
         # pases anteriores. Va tras los arranques por tiempo, nunca delante.
         if not stop_pass:
-            self._archive_pending(deadline)
+            self._archive_pending(lazy)
         ordered = [st for st in self.emotes if id(st) not in timed_ids]
         if stop_pass:
             ordered = []
@@ -994,7 +1015,7 @@ class _ActorDriver:
                     self._release_pending_free(st)
                 else:
                     st["next_start"] = time.monotonic() + 0.1
-        self._flush_frees(deadline)
+        self._flush_frees(lazy)
 
     def finish(self):
         """Cierre robusto: un fallo en una op no deja sin liberar los demas jobs.
@@ -1148,6 +1169,12 @@ def _run_window(ctx, fixture, step_id, *, fault=None, expected_sig=None,
             now = time.monotonic()
             if not force and now < next_poll:
                 return None
+            if (cp_times and terminal is None and len(cp_times) - 2 <= cp_idx < len(cp_times)
+                    and window_end_min <= now < window_end_min + FINAL_CP_LATE_S):
+                # Falta terminar el ultimo checkpoint y la ventana ya puede haber acabado: leer el terminal dejaria
+                # fuera las paginas que faltan (el oraculo las cuenta solo hasta esa lectura). Se sondea tras la foto,
+                # salvo que el checkpoint ya llegue demasiado tarde para contar.
+                return None
             last_poll_issue = now
             probe = _poll_job(ctx, job, step_id, poll_path)
             next_poll = time.monotonic() + poll_period_s
@@ -1214,10 +1241,20 @@ def _run_window(ctx, fixture, step_id, *, fault=None, expected_sig=None,
                     return cp
             return None
 
+        def _photo_limit():
+            # Hasta cuando puede esperar un gesto antes de la pagina 0: el siguiente checkpoint y el hueco maximo.
+            limits = [t for t in (_next_cp(), None if last_snap_start is None
+                                  else last_snap_start + SNAP_MAX_WAIT_GAP_S) if t is not None]
+            return min(limits) if limits else None
+
         def _actionable_cp():
             # Checkpoint que el bucle principal aun debe atender (aunque ya venza):
             # con el vencido, ningun arranque por tiempo retrasa su primera pagina.
-            return cp_times[cp_idx] if cp_idx < len(cp_times) else None
+            # El que aun espera el hueco minimo no se puede atender antes: hasta entonces caben gestos.
+            if cp_idx >= len(cp_times):
+                return None
+            return cp_times[cp_idx] if last_snap_start is None else max(cp_times[cp_idx],
+                                                                        last_snap_start + SNAP_MIN_GAP_S)
 
         def _allow_new():
             return terminal is None or str(terminal.payload.get("str", {}).get("state") or "") == "done"
@@ -1279,13 +1316,25 @@ def _run_window(ctx, fixture, step_id, *, fault=None, expected_sig=None,
                 # Ronda 9: si quedan paginas, una pagina corre antes del
                 # siguiente poll_cb (y su sondeo): se reserva una; si no
                 # quedan, el siguiente sondeo es el del bucle principal.
+                # El trabajo sin prisa deja sitio a las paginas que faltan antes del siguiente checkpoint: intercalado
+                # entre ellas, la foto duraba mas que el checkpoint y cada una empujaba a la siguiente.
+                _archive_limit = None
+                if cp_idx + 1 < len(cp_times) and driver.backlog() < ARCHIVE_BACKLOG_MAX:
+                    _archive_limit = cp_times[cp_idx + 1] - snap_pages_remaining * SNAP_PAGE_RESERVE_S
                 driver.maintain(allow_new=_allow_new(),
-                                deadline=_maintenance_deadline(
-                                    1 if snap_pages_remaining > 0 else 0))
+                                deadline=_maintenance_deadline(1 if snap_pages_remaining > 0 else 0),
+                                archive_deadline=_archive_limit)
                 driver.maintain_timed(allow_new=_allow_new(),
                                       deadline=_timed_deadline(
                                           1 if snap_pages_remaining > 0 else 0),
                                       cp_deadline=None)
+            if snap_pages_remaining > 0 and _allow_new() and driver.timed_due():
+                # El gesto que vence no cupo por el limite del sondeo: se sondea ahora y arranca antes de la pagina. Al
+                # reves esperaba la pagina y el sondeo, y el hueco entre gestos pasaba de 1 s.
+                _poll_if_due(force=True)
+                if fatal:
+                    return
+                driver.maintain_timed(allow_new=_allow_new(), deadline=_timed_deadline(1), cp_deadline=None)
 
         try:
             while True:
@@ -1318,8 +1367,12 @@ def _run_window(ctx, fixture, step_id, *, fault=None, expected_sig=None,
 
                 if cp_idx < len(cp_times) and now >= cp_times[cp_idx]:
                     if last_snap_start is not None and now < last_snap_start + SNAP_MIN_GAP_S:
+                        # Checkpoint ya vencido que solo espera el hueco minimo: el trabajo sin prisa acaba antes de ese
+                        # instante. Con el siguiente checkpoint como limite se metia 1 s de lecturas aqui y el retraso
+                        # no se recuperaba nunca (partida real del 4-dic 02:42: el ultimo checkpoint, fuera de ventana).
                         if _maintain_ok():
-                            driver.maintain(allow_new=_allow_new(), deadline=_maintenance_deadline())
+                            driver.maintain(allow_new=_allow_new(),
+                                            deadline=min(_maintenance_deadline(), last_snap_start + SNAP_MIN_GAP_S))
                         time.sleep(0.03)
                         continue
                     if cp_idx == len(cp_times) - 1:
@@ -1355,7 +1408,7 @@ def _run_window(ctx, fixture, step_id, *, fault=None, expected_sig=None,
                     # bloquea los intentos de dentro.
                     driver.maintain_timed(allow_new=_allow_new(),
                                           deadline=_timed_deadline(0),
-                                          cp_deadline=_next_cp())
+                                          cp_deadline=_photo_limit())
                     now = time.monotonic()  # el arranque por tiempo pudo esperar: el espaciado cuenta desde la pagina
                     last_snap_start = now
                     _snap_cb = _mark_photo(_snap_cb)
