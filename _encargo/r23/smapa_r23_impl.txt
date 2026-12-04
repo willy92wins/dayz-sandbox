@@ -1,0 +1,11 @@
+test_a_parse_seab_and_call_sites (qa.tests.test_s_mapa_impl_r3.SMapaImplR3Tests.test_a_parse_seab_and_call_sites) ... ok
+test_b_parity_edges (qa.tests.test_s_mapa_impl_r3.SMapaImplR3Tests.test_b_parity_edges) ... ok
+test_c2_e9_surface_is_sea_y_gt_1 (qa.tests.test_s_mapa_impl_r3.SMapaImplR3Tests.test_c2_e9_surface_is_sea_y_gt_1) ... ok
+test_c_e9_legacy_fake_fails_oracle (qa.tests.test_s_mapa_impl_r3.SMapaImplR3Tests.test_c_e9_legacy_fake_fails_oracle) ... ok
+test_d_d1_float32_edge (qa.tests.test_s_mapa_impl_r3.SMapaImplR3Tests.test_d_d1_float32_edge) ... ok
+test_e_old_probe_279597c_rejected_by_parser (qa.tests.test_s_mapa_impl_r3.SMapaImplR3Tests.test_e_old_probe_279597c_rejected_by_parser) ... ok
+
+----------------------------------------------------------------------
+Ran 6 tests in 3.832s
+
+OK

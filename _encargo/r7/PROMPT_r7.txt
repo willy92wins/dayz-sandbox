@@ -1,0 +1,1 @@
+Lee y ejecuta el encargo del fichero _encargo/r7/ENCARGO_r7_ds41.md de este directorio (oraculo de S-mapa, ronda 7). Usa siempre rutas desde la raiz del worktree, nunca ../. Escribe pronto _encargo/r7/RECIBO.md y amplialo tras cada punto; antes de terminar escribe _encargo/r7/RESPUESTA.md. Es tu unica instruccion.

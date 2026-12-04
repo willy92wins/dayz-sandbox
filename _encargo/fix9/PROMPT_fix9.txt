@@ -1,0 +1,1 @@
+Lee y ejecuta _encargo/fix9/ENCARGO_fix9_grok.md (raiz del worktree C:/tmp/dsbx-sp-s3-impl24). Entregable: _encargo/fix9/RECIBO.md. No toques DayZSandbox_dev/qa/probe/.

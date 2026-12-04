@@ -1,0 +1,77 @@
+test_r15_02_probe_c_forbids_surfaceissea (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r15_02_probe_c_forbids_surfaceissea) ... FAIL
+test_r17_01_invalid_global_luma_range_eval (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r17_01_invalid_global_luma_range_eval) ... ok
+test_r17_02_invalid_global_luma_range_runner (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r17_02_invalid_global_luma_range_runner) ... ok
+test_r17_03_derived_capture_kind (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r17_03_derived_capture_kind) ... ok
+test_r17_04_cotejo_samples256 (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r17_04_cotejo_samples256) ... ok
+test_r17_05_evaluate_stamp_is_part_head_not_frozen_probe (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r17_05_evaluate_stamp_is_part_head_not_frozen_probe)
+Limite conocido: evaluate ata el hello al stamp del git_head de la parte, ... ok
+test_fx8_01_fixture_medida (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_fx8_01_fixture_medida)
+Datos: la fixture r8 congela las lecturas medidas, no cotas sinteticas. ... FAIL
+test_a_parse_seab_and_call_sites (qa.tests.test_s_mapa_impl_r3.SMapaImplR3Tests.test_a_parse_seab_and_call_sites) ... ok
+test_b_parity_edges (qa.tests.test_s_mapa_impl_r3.SMapaImplR3Tests.test_b_parity_edges) ... ok
+test_c2_e9_surface_is_sea_y_gt_1 (qa.tests.test_s_mapa_impl_r3.SMapaImplR3Tests.test_c2_e9_surface_is_sea_y_gt_1) ... ok
+test_c_e9_legacy_fake_fails_oracle (qa.tests.test_s_mapa_impl_r3.SMapaImplR3Tests.test_c_e9_legacy_fake_fails_oracle) ... ok
+test_d_d1_float32_edge (qa.tests.test_s_mapa_impl_r3.SMapaImplR3Tests.test_d_d1_float32_edge) ... ok
+test_e_old_probe_279597c_rejected_by_parser (qa.tests.test_s_mapa_impl_r3.SMapaImplR3Tests.test_e_old_probe_279597c_rejected_by_parser) ... ok
+
+======================================================================
+FAIL: test_r15_02_probe_c_forbids_surfaceissea (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_r15_02_probe_c_forbids_surfaceissea)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "C:\tmp\dsbx-sp-s-mapa-int\DayZSandbox_dev\qa\tests\test_s_mapa_offline.py", line 6380, in test_r15_02_probe_c_forbids_surfaceissea
+    self.assertTrue(_probe_c_problems(mutant_inv))
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: [] is not true
+
+======================================================================
+FAIL: test_fx8_01_fixture_medida (qa.tests.test_s_mapa_offline.SMapaOracleOfflineTests.test_fx8_01_fixture_medida)
+Datos: la fixture r8 congela las lecturas medidas, no cotas sinteticas.
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "C:\tmp\dsbx-sp-s-mapa-int\DayZSandbox_dev\qa\tests\test_s_mapa_offline.py", line 5166, in test_fx8_01_fixture_medida
+    self.assertEqual(bad, [], f"cambios fuera de lo medido: {bad}")
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: Lists differ: [('certifying_capture', 'patches', 'C1', '[309 chars], 6)] != []
+
+First list contains 4 additional elements.
+First extra element 0:
+('certifying_capture', 'patches', 'C1', 'feature_locate_op', 'result', 'read', 'nv', 6)
+
++ []
+- [('certifying_capture',
+-   'patches',
+-   'C1',
+-   'feature_locate_op',
+-   'result',
+-   'read',
+-   'nv',
+-   6),
+-  ('certifying_capture',
+-   'patches',
+-   'C3',
+-   'feature_locate_op',
+-   'result',
+-   'read',
+-   'nv',
+-   6),
+-  ('certifying_capture',
+-   'patches',
+-   'V1',
+-   'feature_locate_op',
+-   'result',
+-   'read',
+-   'nv',
+-   6),
+-  ('certifying_capture',
+-   'patches',
+-   'V2',
+-   'feature_locate_op',
+-   'result',
+-   'read',
+-   'nv',
+-   6)] : cambios fuera de lo medido: [('certifying_capture', 'patches', 'C1', 'feature_locate_op', 'result', 'read', 'nv', 6), ('certifying_capture', 'patches', 'C3', 'feature_locate_op', 'result', 'read', 'nv', 6), ('certifying_capture', 'patches', 'V1', 'feature_locate_op', 'result', 'read', 'nv', 6), ('certifying_capture', 'patches', 'V2', 'feature_locate_op', 'result', 'read', 'nv', 6)]
+
+----------------------------------------------------------------------
+Ran 13 tests in 9.729s
+
+FAILED (failures=2)

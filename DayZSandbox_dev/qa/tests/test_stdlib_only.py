@@ -20,6 +20,8 @@ REPO = QA.parent
 # - Un paquete de app no se admite como tal: en `from app.backend import X`, X cuenta como el submodulo
 #   `app.backend.X` (M1 de la ronda 1 de Sol sobre el descongelado; antes, `app.backend` dejaba entrar cualquier
 #   submodulo). Por eso las pruebas de F2P listan `app.backend.scene_plan`, que ya importaban en 98c7a78.
+# - F3, F4, F5.2 y camara libre (PR #44): cada oraculo usa los validadores de lectura del backend, cerrados por modulo,
+#   igual que F2P. No arrancan el backend.
 # Un modulo de app que no este en el conjunto de su fichero hace fallar la prueba.
 APP_IMPORTERS = {
     "live/f1bp_live.py": None,
@@ -27,12 +29,30 @@ APP_IMPORTERS = {
     "f2p_eval.py": frozenset({"app.backend.scene_live"}),
     "tests/test_f2p_offline.py": frozenset({"app.backend.bridge", "app.backend.scene_live",
                                             "app.backend.scene_plan"}),
+    "f3_eval.py": frozenset({"app.backend.actor_judge", "app.backend.actor_wire"}),
+    "f4_eval.py": frozenset({"app.backend.camera_live"}),
+    "f52_eval.py": frozenset({"app.backend.actor_wire", "app.backend.camera_live", "app.backend.take_live",
+                              "app.backend.take_skew"}),
+    "fc_eval.py": frozenset({"app.backend.camera_live"}),
+    "tests/test_f52_eval.py": frozenset({"app.backend.take_skew"}),
 }
 
 
-def _local(name):
-    top = name.split(".", 1)[0]
-    return (QA / f"{top}.py").is_file() or (QA / top).is_dir()
+# Esta prueba de S-mapa se escribio para pytest (usa sus marcas y fixtures). Es la unica que puede importarlo.
+PYTEST_IMPORTERS = frozenset({"tests/test_s_mapa_recert_recertvu.py"})
+
+
+def _local(name, rel=""):
+    """`name` es un modulo de qa: con el prefijo `qa.`, sin el, o un vecino de tests/ si quien importa esta ahi."""
+    parts = name.split(".")
+    if parts[0] == QA.name:
+        parts = parts[1:]
+        if not parts:
+            return True
+    top = parts[0]
+    if (QA / f"{top}.py").is_file() or (QA / top).is_dir():
+        return True
+    return rel.startswith("tests/") and (QA / "tests" / f"{top}.py").is_file()
 
 
 def _app_package(module):
@@ -72,7 +92,8 @@ class StdlibOnlyTests(unittest.TestCase):
                     continue
                 for module in _imported_modules(node):
                     top = module.split(".", 1)[0]
-                    if top in sys.stdlib_module_names or _local(module):
+                    rel = path.relative_to(QA).as_posix()
+                    if top in sys.stdlib_module_names or _local(module, rel):
                         continue
                     # Excepcion brief S-track·1 §3 (2026-11-10-s-track-1-brief.md §3):
                     # en qa/strack/ estan permitidos numpy y Pillow (con su propio requirements.txt).
@@ -82,10 +103,21 @@ class StdlibOnlyTests(unittest.TestCase):
                         or (QA / "strack" / top).is_dir()
                     ):
                         continue
-                    if top == "app" and _app_import_allowed(path.relative_to(QA).as_posix(), module):
+                    if top == "pytest" and rel in PYTEST_IMPORTERS:
+                        continue
+                    if top == "app" and _app_import_allowed(rel, module):
                         continue
                     offenders.append(f"{path.relative_to(QA)}:{node.lineno} {module}")
         self.assertEqual(offenders, [])
+
+    def test_local_modules(self):
+        self.assertTrue(_local("qa"))
+        self.assertTrue(_local("qa.fake_peer"))
+        self.assertTrue(_local("fake_peer"))
+        self.assertTrue(_local("test_stdlib_only", "tests/test_s_perf_eval_b.py"))
+        self.assertFalse(_local("test_stdlib_only", "s_perf_run.py"))
+        self.assertFalse(_local("qa.no_existe"))
+        self.assertFalse(_local("numpy", "tests/test_s_perf_eval_b.py"))
 
     def test_app_exception_is_closed_by_module(self):
         # F2P: solo los modulos de su conjunto; cualquier otro de app falla.

@@ -1,0 +1,127 @@
+== M16a_sea_b_siempre_1: MUERE rc=1 n=1 syntax=False
+   motivo: clasificacion sea_b=1 siempre verdadera
+   tests: ['test_r14_04_sea_b_siempre_1']
+   esperado: None
+   ['Ran 6 tests in 9.960s', 'FAILED (failures=1)']
+== M16b_sea_b_siempre_0: MUERE rc=1 n=1 syntax=False
+   motivo: clasificacion sea_b=0 siempre verdadera
+   tests: ['test_r14_05_sea_b_siempre_0', 'test_r14_06_sonda_vieja_entre_marea_y_1']
+   esperado: None
+   ['Ran 6 tests in 10.727s', 'FAILED (failures=2)']
+== M16c_nivel_fijo_0: MUERE rc=1 n=1 syntax=False
+   motivo: acepta fixture a 0,0
+   tests: ['test_r9_02_d_controles']
+   esperado: None
+   ['Ran 6 tests in 9.085s', 'FAILED (failures=1)']
+== M16d_sonda_vieja_clasifica_con_marea: MUERE rc=1 n=2 syntax=False
+   motivo: clasifica con marea viva (parche y malla)
+   tests: ['test_r9_02_d_controles', 'test_r14_07_marea_fuera_rango', 'test_r15_01_dt_06s_salto_015_inconclusive', 'test_r14_06b_y080_marea064_clase_cambia_con_mar_fijo']
+   esperado: ['test_r14_06b_y080_marea064_clase_cambia_con_mar_fijo']
+   ['Ran 7 tests in 7.157s', 'FAILED (failures=4)']
+== M16e_marea_fuera_rango: MUERE rc=1 n=1 syntax=False
+   motivo: acepta marea fuera de [0,5;1,0]
+   tests: ['test_r14_07_marea_fuera_rango']
+   esperado: None
+   ['Ran 6 tests in 9.794s', 'FAILED (failures=1)']
+== M16f_salto_marea_sin_tope: MUERE rc=1 n=1 syntax=False
+   motivo: no aplica tope de salto
+   tests: ['test_r15_01_dt_06s_salto_015_inconclusive']
+   esperado: None
+   ['Ran 6 tests in 10.163s', 'FAILED (failures=1)']
+== M16g_tope_fijo_005: MUERE rc=1 n=1 syntax=False
+   motivo: tope fijo 0,05 sin normalizar por dt
+   tests: ['test_r14_08_tope_unitario']
+   esperado: None
+   ['Ran 2 tests in 1.717s', 'FAILED (failures=1)']
+== M16h_constante_sonda_0: MUERE rc=1 n=1 syntax=False
+   motivo: constante de la sonda a 0,0
+   tests: ['test_a_parse_seab_and_call_sites', 'test_b_parity_edges', 'test_c_e9_legacy_fake_fails_oracle']
+   esperado: None
+   ['Ran 6 tests in 1.894s', 'FAILED (failures=3)']
+== M16i_prom_con_marea_locate: MUERE rc=1 n=1 syntax=False
+   motivo: prom con marea en locate del fake
+   tests: ['test_b_parity_edges']
+   esperado: None
+   ['Ran 6 tests in 3.313s', 'FAILED (failures=1)']
+== M17a_seab_offset: MUERE rc=1 n=1 syntax=False
+   motivo: SeaB con constante menos 0,5
+   tests: ['test_a_parse_seab_and_call_sites', 'test_c_e9_legacy_fake_fails_oracle']
+   esperado: None
+   ['Ran 6 tests in 1.845s', 'FAILED (failures=2)']
+   variante test_a_parse_seab_and_call_sites: rc=1
+   variante test_c_e9_legacy_fake_fails_oracle: rc=1
+== M17b_prom_alias_seaLevel: MUERE rc=1 n=1 syntax=False
+   motivo: prom = yland - b con b=seaLevel
+   tests: ['test_a_parse_seab_and_call_sites', 'test_c_e9_legacy_fake_fails_oracle']
+   esperado: ['test_a_parse_seab_and_call_sites', 'test_c_e9_legacy_fake_fails_oracle']
+   ['Ran 1 test in 0.007s', 'FAILED (failures=1)', 'Ran 1 test in 0.231s', 'FAILED (failures=1)']
+   variante test_b_parity_edges: rc=1
+   variante test_d_d1_float32_edge: rc=1
+== M18a_fake_sea_class_0: MUERE rc=1 n=1 syntax=False
+   motivo: SEA_CLASS_M = 0 en el fake
+   tests: ['test_b_parity_edges', 'test_d_d1_float32_edge']
+   esperado: ['test_b_parity_edges', 'test_d_d1_float32_edge']
+   ['Ran 1 test in 0.012s', 'FAILED (failures=1)', 'Ran 1 test in 0.006s', 'FAILED (failures=1)']
+== M18b_marea_lt: MUERE rc=1 n=1 syntax=False
+   motivo: limites de marea estrictos <
+   tests: ['test_r19_01_marea_min_inclusive']
+   esperado: ['test_r19_01_marea_min_inclusive']
+   ['Ran 2 tests in 2.704s', 'FAILED (failures=1)']
+== M18c_marea_un_lado: MUERE rc=1 n=1 syntax=False
+   motivo: marea solo tope superior
+   tests: ['test_r19_02_marea_bajo_min']
+   esperado: ['test_r19_02_marea_bajo_min']
+   ['Ran 2 tests in 3.454s', 'FAILED (failures=1)']
+== M18d_salto_ge: MUERE rc=1 n=1 syntax=False
+   motivo: > vs >= en tope de salto
+   tests: ['test_r14_08_tope_unitario', 'test_r19_03_salto_igual_al_tope']
+   esperado: ['test_r14_08_tope_unitario', 'test_r19_03_salto_igual_al_tope']
+   ['Ran 2 tests in 1.639s', 'FAILED (failures=2)']
+== M18e_luma_sin_check: MUERE rc=1 n=1 syntax=False
+   motivo: quita las comprobaciones de luma
+   tests: ['test_r17_01_invalid_global_luma_range_eval']
+   esperado: ['test_r17_01_invalid_global_luma_range_eval']
+   ['Ran 1 test in 1.648s', 'FAILED (failures=1)']
+   variante test_a_parse_seab_and_call_sites: rc=1
+   variante test_b_parity_edges: rc=1
+   variante test_c_e9_legacy_fake_fails_oracle: rc=1
+== M18f_sonda_umbral_120: MUERE rc=1 n=1 syntax=False
+   motivo: umbral 1,20 en la sonda (3b)
+   tests: ['test_a_parse_seab_and_call_sites', 'test_b_parity_edges', 'test_c_e9_legacy_fake_fails_oracle']
+   esperado: ['test_a_parse_seab_and_call_sites', 'test_b_parity_edges', 'test_c_e9_legacy_fake_fails_oracle']
+   ['Ran 1 test in 0.007s', 'FAILED (failures=1)', 'Ran 1 test in 0.004s', 'FAILED (failures=1)', 'Ran 1 test in 0.196s', 'FAILED (failures=1)']
+   variante test_a_parse_seab_and_call_sites: rc=1
+   variante test_b_parity_edges: rc=1
+   variante test_c_e9_legacy_fake_fails_oracle: rc=1
+== M18g_sonda_marea: MUERE rc=1 n=1 syntax=False
+   motivo: sonda clasifica con marea (3b)
+   tests: ['test_a_parse_seab_and_call_sites', 'test_b_parity_edges', 'test_c_e9_legacy_fake_fails_oracle']
+   esperado: ['test_a_parse_seab_and_call_sites', 'test_b_parity_edges', 'test_c_e9_legacy_fake_fails_oracle']
+   ['Ran 1 test in 0.007s', 'FAILED (failures=1)', 'Ran 1 test in 0.004s', 'FAILED (failures=1)', 'Ran 1 test in 0.194s', 'FAILED (failures=1)']
+== M18h_quita_proteccion_clase: MUERE rc=1 n=2 syntax=False
+   motivo: quita la proteccion sea_b vs mar 1,0 (debe matar r19_04)
+   tests: ['test_r19_04_fake_umbral_120_o_marea_nunca_pasa']
+   esperado: ['test_r19_04_fake_umbral_120_o_marea_nunca_pasa']
+   ['Ran 1 test in 2.470s', 'FAILED (failures=1)']
+== M20a_runner_pisa_sello_certificadora: MUERE rc=1 n=1 syntax=False
+   motivo: runner pisa sello/HEAD/hello de la certificadora
+   tests: ['test_r20_01_runner_no_pisa_sello_certificadora']
+   esperado: ['test_r20_01_runner_no_pisa_sello_certificadora']
+   ['Ran 1 test in 1.295s', 'FAILED (failures=1)']
+== M20b_quita_rev_parse: MUERE rc=1 n=1 syntax=False
+   motivo: quita rev-parse; prefijo corto 279597 no filtra
+   tests: ['test_r20_02_part_head_279597_short_inconclusive']
+   esperado: ['test_r20_02_part_head_279597_short_inconclusive']
+   ['Ran 1 test in 2.958s', 'FAILED (failures=1)']
+== M21a_admite_2ea0556_por_sello_captura: MUERE rc=1 n=1 syntax=False
+   motivo: admite 2ea0556 porque el sello de captura esta en la lista
+   tests: ['test_r21_01_part_head_2ea0556_inconclusive']
+   esperado: ['test_r21_01_part_head_2ea0556_inconclusive']
+   ['Ran 1 test in 2.934s', 'FAILED (failures=1)']
+== M21b_cotejo_sin_veredicto_global: MUERE rc=1 n=1 syntax=False
+   motivo: cotejo no exige veredicto global ni procedencia_fallos
+   tests: ['test_r21_03_cotejo_rejects_inconcluso_or_missing_procedencia']
+   esperado: ['test_r21_03_cotejo_rejects_inconcluso_or_missing_procedencia']
+   ['Ran 1 test in 0.681s', 'FAILED (errors=1)']
+restaurado True
+RESULTADO: TODOS_MUEREN

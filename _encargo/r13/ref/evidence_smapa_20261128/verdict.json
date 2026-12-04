@@ -1,0 +1,22 @@
+{
+  "checks": [],
+  "error": null,
+  "exit_code": 2,
+  "id": "S-mapa",
+  "members": [
+    {
+      "exit_code": 2,
+      "id": "run",
+      "reasons": [
+        "world_geometry_mismatch"
+      ],
+      "verdict": "INCONCLUSO"
+    }
+  ],
+  "metrics": {},
+  "reasons": [
+    "missing_part:mut-external_tiles"
+  ],
+  "schema": "dsbx-qa-verdict/1",
+  "verdict": "INCONCLUSO"
+}

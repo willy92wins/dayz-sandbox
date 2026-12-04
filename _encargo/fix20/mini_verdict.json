@@ -1,0 +1,85 @@
+{
+  "c4_m1": "FALLA",
+  "c4_m2": "pendiente",
+  "c4_status": "m1=FALLA; m2=pendiente",
+  "checks": [
+    {
+      "detail": "ok",
+      "id": "S3-00",
+      "status": "pass"
+    },
+    {
+      "detail": "ok",
+      "id": "S3-01",
+      "status": "pass"
+    },
+    {
+      "detail": "no_scenario",
+      "id": "S3-02",
+      "status": "missing"
+    },
+    {
+      "detail": "no_scenario",
+      "id": "S3-03",
+      "status": "missing"
+    },
+    {
+      "detail": "nod:never_finished",
+      "id": "S3-04",
+      "status": "fail"
+    },
+    {
+      "detail": "no_scenario",
+      "id": "S3-05",
+      "status": "missing"
+    },
+    {
+      "detail": "no_scenario",
+      "id": "S3-06",
+      "status": "missing"
+    },
+    {
+      "detail": "ok",
+      "id": "S3-07",
+      "status": "pass"
+    },
+    {
+      "detail": "ok",
+      "id": "S3-08",
+      "status": "pass"
+    },
+    {
+      "detail": "ok",
+      "id": "S3-09",
+      "status": "pass"
+    },
+    {
+      "detail": "ok",
+      "id": "S3-10",
+      "status": "pass"
+    },
+    {
+      "detail": "no_scenario",
+      "id": "S3-11",
+      "status": "missing"
+    },
+    {
+      "detail": "no_scenario",
+      "id": "S3-12",
+      "status": "missing"
+    }
+  ],
+  "error": null,
+  "exit_code": 1,
+  "id": "S3",
+  "metrics": {
+    "core_stamp": "3a2041b85a1177c9",
+    "exp_stamp": "47e7315c9d0b2dcd",
+    "wire_cap": 3500
+  },
+  "reasons": [
+    "S3-04"
+  ],
+  "schema": "dsbx-qa-verdict/1",
+  "verdict": "FALLA"
+}

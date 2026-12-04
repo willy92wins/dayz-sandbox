@@ -1,0 +1,466 @@
+{
+  "counts_as_evidence": false,
+  "diag_r1_relpath": "samples/diag_r1.jsonl",
+  "mode": "diag",
+  "op_map": [
+    {
+      "n": 1,
+      "op_id": "d048593a1257a345-1",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 2,
+      "op_id": "d048593a1257a345-2",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 3,
+      "op_id": "d048593a1257a345-3",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 4,
+      "op_id": "d048593a1257a345-4",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 5,
+      "op_id": "d048593a1257a345-5",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 6,
+      "op_id": "d048593a1257a345-6",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 7,
+      "op_id": "d048593a1257a345-7",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 8,
+      "op_id": "d048593a1257a345-8",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 9,
+      "op_id": "d048593a1257a345-9",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 10,
+      "op_id": "d048593a1257a345-10",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 11,
+      "op_id": "d048593a1257a345-11",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 12,
+      "op_id": "d048593a1257a345-12",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 13,
+      "op_id": "d048593a1257a345-13",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 14,
+      "op_id": "d048593a1257a345-14",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 15,
+      "op_id": "d048593a1257a345-15",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 16,
+      "op_id": "d048593a1257a345-16",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 17,
+      "op_id": "d048593a1257a345-17",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 18,
+      "op_id": "d048593a1257a345-18",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 19,
+      "op_id": "d048593a1257a345-19",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 20,
+      "op_id": "d048593a1257a345-20",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 21,
+      "op_id": "d048593a1257a345-21",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 22,
+      "op_id": "d048593a1257a345-22",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 23,
+      "op_id": "d048593a1257a345-23",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 24,
+      "op_id": "d048593a1257a345-24",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 25,
+      "op_id": "d048593a1257a345-25",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 26,
+      "op_id": "d048593a1257a345-26",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 27,
+      "op_id": "d048593a1257a345-27",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 28,
+      "op_id": "d048593a1257a345-28",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 29,
+      "op_id": "d048593a1257a345-29",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 30,
+      "op_id": "d048593a1257a345-30",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 31,
+      "op_id": "d048593a1257a345-31",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 32,
+      "op_id": "d048593a1257a345-32",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 33,
+      "op_id": "d048593a1257a345-33",
+      "peer": "server",
+      "verb": "map_feature_locate"
+    },
+    {
+      "n": 34,
+      "op_id": "d048593a1257a345-34",
+      "peer": "server",
+      "verb": "map_place_ground"
+    },
+    {
+      "n": 35,
+      "op_id": "d048593a1257a345-35",
+      "peer": "server",
+      "verb": "map_place_ground"
+    },
+    {
+      "n": 36,
+      "op_id": "d048593a1257a345-36",
+      "peer": "server",
+      "verb": "map_place_ground"
+    },
+    {
+      "n": 37,
+      "op_id": "d048593a1257a345-37",
+      "peer": "server",
+      "verb": "map_place_ground"
+    },
+    {
+      "n": 38,
+      "op_id": "d048593a1257a345-38",
+      "peer": "server",
+      "verb": "map_place_ground"
+    },
+    {
+      "n": 39,
+      "op_id": "d048593a1257a345-39",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 40,
+      "op_id": "d048593a1257a345-40",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 41,
+      "op_id": "d048593a1257a345-41",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 42,
+      "op_id": "d048593a1257a345-42",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 43,
+      "op_id": "d048593a1257a345-43",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 44,
+      "op_id": "d048593a1257a345-44",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 45,
+      "op_id": "d048593a1257a345-45",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 46,
+      "op_id": "d048593a1257a345-46",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 47,
+      "op_id": "d048593a1257a345-47",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 48,
+      "op_id": "d048593a1257a345-48",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 49,
+      "op_id": "d048593a1257a345-49",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 50,
+      "op_id": "d048593a1257a345-50",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 51,
+      "op_id": "d048593a1257a345-51",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 52,
+      "op_id": "d048593a1257a345-52",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 53,
+      "op_id": "d048593a1257a345-53",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 54,
+      "op_id": "d048593a1257a345-54",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 55,
+      "op_id": "d048593a1257a345-55",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 56,
+      "op_id": "d048593a1257a345-56",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 57,
+      "op_id": "d048593a1257a345-57",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 58,
+      "op_id": "d048593a1257a345-58",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 59,
+      "op_id": "d048593a1257a345-59",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 60,
+      "op_id": "d048593a1257a345-60",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 61,
+      "op_id": "d048593a1257a345-61",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 62,
+      "op_id": "d048593a1257a345-62",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 63,
+      "op_id": "d048593a1257a345-63",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 64,
+      "op_id": "d048593a1257a345-64",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 65,
+      "op_id": "d048593a1257a345-65",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 66,
+      "op_id": "d048593a1257a345-66",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 67,
+      "op_id": "d048593a1257a345-67",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 68,
+      "op_id": "d048593a1257a345-68",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 69,
+      "op_id": "d048593a1257a345-69",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 70,
+      "op_id": "d048593a1257a345-70",
+      "peer": "server",
+      "verb": "map_world_read"
+    },
+    {
+      "n": 71,
+      "op_id": "d048593a1257a345-71",
+      "peer": "server",
+      "verb": "map_feature_locate"
+    },
+    {
+      "n": 72,
+      "op_id": "d048593a1257a345-72",
+      "peer": "server",
+      "verb": "map_place_ground"
+    },
+    {
+      "n": 73,
+      "op_id": "d048593a1257a345-73",
+      "peer": "server",
+      "verb": "map_place_ground"
+    },
+    {
+      "n": 74,
+      "op_id": "d048593a1257a345-74",
+      "peer": "server",
+      "verb": "map_place_ground"
+    },
+    {
+      "n": 75,
+      "op_id": "d048593a1257a345-75",
+      "peer": "server",
+      "verb": "map_place_ground"
+    },
+    {
+      "n": 76,
+      "op_id": "d048593a1257a345-76",
+      "peer": "server",
+      "verb": "map_place_ground"
+    }
+  ],
+  "op_nonce": "d048593a1257a345",
+  "part": "diag",
+  "spike_id": "S-mapa"
+}

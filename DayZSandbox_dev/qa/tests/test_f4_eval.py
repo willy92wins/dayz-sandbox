@@ -239,6 +239,10 @@ def _build_valid_run(
                 "t_ms": 0,
                 "dur_ms": 6000,
                 "pose": pose_0,
+                "mode": "path",
+                "ground_mm": 0,
+                "mark_seq": 0,
+                "marks": [],
             }
         },
     }
@@ -296,6 +300,10 @@ def _build_valid_run(
                         "t_ms": cam_t,
                         "dur_ms": 6000,
                         "pose": pose,
+                        "mode": "path",
+                        "ground_mm": 0,
+                        "mark_seq": 0,
+                        "marks": [],
                     }
                 },
             }
@@ -400,6 +408,10 @@ def _build_valid_run(
             "t_ms": 0,
             "dur_ms": 0,
             "pose": cam01_pose_wire,
+            "mode": "path",
+            "ground_mm": 0,
+            "mark_seq": 0,
+            "marks": [],
         }
     }
     cam01_play = {
@@ -526,6 +538,10 @@ def _build_valid_run(
                     "t_ms": 1500,
                     "dur_ms": 6000,
                     "pose": _independent_cam02_wire_pose(1500, sy_cam02),
+                    "mode": "path",
+                    "ground_mm": 0,
+                    "mark_seq": 0,
+                    "marks": [],
                 }
             },
         },
@@ -551,6 +567,10 @@ def _build_valid_run(
                     "t_ms": 1650,
                     "dur_ms": 6000,
                     "pose": _independent_cam02_wire_pose(1650, sy_cam02),
+                    "mode": "path",
+                    "ground_mm": 0,
+                    "mark_seq": 0,
+                    "marks": [],
                 }
             },
         },
@@ -1134,6 +1154,10 @@ class TestF4Eval(unittest.TestCase):
                     "t_ms": 6000,
                     "dur_ms": 6000,
                     "pose": _independent_cam02_wire_pose(6000, DEFAULT_SY_CAM02),
+                    "mode": "path",
+                    "ground_mm": 0,
+                    "mark_seq": 0,
+                    "marks": [],
                 }
             },
         }
@@ -1174,6 +1198,10 @@ class TestF4Eval(unittest.TestCase):
                     "t_ms": 5999,
                     "dur_ms": 6000,
                     "pose": _independent_cam02_wire_pose(5999, DEFAULT_SY_CAM02),
+                    "mode": "path",
+                    "ground_mm": 0,
+                    "mark_seq": 0,
+                    "marks": [],
                 }
             },
         }
@@ -1198,6 +1226,10 @@ class TestF4Eval(unittest.TestCase):
                         "t_ms": 5950,
                         "dur_ms": 6000,
                         "pose": _independent_cam02_wire_pose(5950, DEFAULT_SY_CAM02),
+                        "mode": "path",
+                        "ground_mm": 0,
+                        "mark_seq": 0,
+                        "marks": [],
                     }
                 },
             }
@@ -1479,6 +1511,15 @@ class TestF4Eval(unittest.TestCase):
         _, root, _ = self._make_run(pre_hud=hidden_pre, stop_restore_latency_ms=200.0)
         res = f4_eval.evaluate(root)
         self.assertEqual(res["criteria"]["stop_restore"]["verdict"], "PASA")
+
+    def test_stop_with_free_camera_marks_is_idle(self) -> None:
+        # Las marcas de la cámara libre sobreviven a la parada: la cámara está inactiva igual.
+        _, root, data = self._make_run()
+        sr = copy.deepcopy(data["stop_restore"])
+        sr["stop_op"]["read"]["cam"].update(
+            mark_seq=1, marks=[[1, 6110000, 324450, 7580000, 48000, -9000, 52000, 1500]])
+        _write_json(root / "stop_restore.json", sr)
+        self.assertEqual(f4_eval.evaluate(root)["criteria"]["stop_restore"]["verdict"], "PASA")
 
     def test_stop_restore_fails_at_1_2s_or_hud_mismatch_or_control_not_disabled(self) -> None:
         # Control devuelto a 1,2 s (>= 1 s) -> FALLA
@@ -1837,6 +1878,10 @@ class TestF4Eval(unittest.TestCase):
             "t_ms": 0,
             "dur_ms": 0,
             "pose": [6110000, 324450, 7580000, 48000, -9000, 52000],
+            "mode": "path",
+            "ground_mm": 0,
+            "mark_seq": 0,
+            "marks": [],
         }
         _write_jsonl(root / "neg_bad_args.jsonl", ba2)
         res2 = f4_eval.evaluate(root)
