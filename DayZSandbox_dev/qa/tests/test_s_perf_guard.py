@@ -90,7 +90,8 @@ def _in_snapshot_cb():
 # Los trabajos falsos de este fichero acaban en instantes arbitrarios: es la via clasica, la de los gestos que no
 # acaban solos. La cadena por tiempo, con claps de 3,0 s, se prueba en test_s_perf_gestos.py.
 _SIN_CADENA = mock.patch.multiple(r._ActorDriver, _timed_phase=lambda self, *a, **k: (set(), False),
-                                  _quiet_deadline=lambda self, allow_new, deadline: deadline)
+                                  _quiet_deadline=lambda self, allow_new, deadline: deadline,
+                                  timed_due=lambda self: False)
 
 
 def setUpModule():
@@ -305,7 +306,7 @@ class FakeCtx:
 
 # Politica vieja (8c82bc3): sin presupuesto por operacion y free inmediato. Se usa como control y como base de
 # M-pase-07 (guarda fija por pase via _maintain_ok_main + MAINT_OP_GUARD_S).
-def _legacy_maintain(self, allow_new, deadline=None):
+def _legacy_maintain(self, allow_new, deadline=None, archive_deadline=None):
     now = r.time.monotonic()
     for st in self.emotes:
         pending_free = ""
