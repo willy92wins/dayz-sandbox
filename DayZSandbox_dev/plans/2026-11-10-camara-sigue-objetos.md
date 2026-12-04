@@ -330,7 +330,7 @@ Commit `34e5099`. El informe está en `evidence/s-track2/_informe/informe.md` §
   - 144 fps PASA, sobre la corrida r6c del 28-nov, que fue a 143,9 fps con `VSync=0` en el perfil del banco.
   - La r6b de 144 se había quedado en 59 fps con `VSync=1`, pero la r5 llegó a 116 fps con ese mismo ajuste, así que la causa sigue abierta. El banco deja `VSync=0` antes de cada lanzamiento.
 - **La negativa `quatlerp`** (nlerp explícito, mod r6c) sale FALLA a 30 y a 144 fps, como debe.
-- **El suavizado por defecto con el objeto en manos** (§11) queda pendiente de la decisión de Guillermo. Datos de `mount` sobre el arma, por `smooth_s`:
+- **El suavizado por defecto con el objeto en manos** (§11) se decide así: es ajustable en la web y empieza en 0,5 s. Lo decidió Guillermo el 2026-12-04 («progresa»), con la opción recomendada, y es fácil de cambiar. Datos de `mount` sobre el arma, por `smooth_s`:
 
   | `smooth_s` | Temblor de cámara > 2 Hz, p95 | Retraso en los giros |
   |---|---|---|
@@ -341,7 +341,7 @@ Commit `34e5099`. El informe está en `evidence/s-track2/_informe/informe.md` §
   | 0,5 | 0,16° | 265 ms |
   | 1,0 | 0,089° | 488 ms |
 
-  Solo 1,0 queda por debajo de 0,1°. La serie no es monótona: 0,2 sale peor que 0,1. La recomendación es un valor ajustable en la web, con 0,5 por defecto.
+  Solo 1,0 queda por debajo de 0,1°. La serie no es monótona: 0,2 sale peor que 0,1. Con 0,5 el temblor de 0,16° está por encima de 0,1°: el aviso de la web lo dice, y quien quiera un plano quieto sube a 1,0.
 - **Mutantes del evaluador:** mueren los 9 de 9. `mascara_ignorada` solo cae por una aserción sobre la constante `USE_MASK`, que no prueba el comportamiento. Ya hay un test de comportamiento: sobre fondo cambiante, con máscara pasa y sin ella falla. Lo escribió Grok, y con él el mutante muere por aserción.
 - **Lo que falta jugar de S-track·2:** repetir `follow_Hb` con el giro lento. El 28-nov se cortó a los 41 s por actividad en el equipo, así que sigue valiendo el FALLA de r6b (2,1-2,2 px). Va detrás de M1 y del tráiler en Willy y en el portátil.
 
