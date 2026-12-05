@@ -1,11 +1,13 @@
 """Peer falso: orden P5, rafaga sin bloquear el frame y el contador de fallos."""
 
+import os
 import socket
 import threading
 import time
 import unittest
 from unittest import mock
 
+import fake_peer
 from bridge_qa import full_args
 from fake_peer import Peer
 
@@ -26,6 +28,26 @@ def _op(op_id, inst, issued_ms=0, ttl_ms=5000):
         "ttl_ms": ttl_ms,
         "verb": "srv_read",
     }
+
+
+class _VirtualClock:
+    """Reloj virtual para ``_frame_loop``: ``sleep`` avanza el tiempo."""
+
+    def __init__(self, peer, limit=0.5):
+        self.peer = peer
+        self.t = 0.0
+        self.limit = limit
+
+    def perf_counter(self):
+        return self.t
+
+    def monotonic(self):
+        return self.t
+
+    def sleep(self, seconds):
+        self.t += seconds
+        if self.t > self.limit:
+            self.peer.alive = False
 
 
 class FakePeerTests(unittest.TestCase):
@@ -99,6 +121,48 @@ class FakePeerTests(unittest.TestCase):
         self.assertFalse(done.is_set())
         self.peer.alive = False
         thread.join(timeout=2)
+
+    def _loop_frames(self, slow_at=None):
+        """Corre ``_frame_loop`` en este hilo con reloj virtual y apunta los dt."""
+        peer = _peer()
+        self.addCleanup(peer.udp.close)
+        clock = _VirtualClock(peer)
+        dts = []
+
+        def pump():
+            if slow_at is not None and peer.frame == slow_at:
+                clock.t += 0.08
+
+        peer._apply = lambda: None
+        peer._drain_rpc = lambda: None
+        peer._pump = pump
+        peer._step_extensions_and_jobs = lambda dt_s: dts.append(dt_s)
+        with mock.patch.object(fake_peer, "time", clock):
+            peer._frame_loop()
+        return peer, dts
+
+    def test_fixed_step_holds_dt_and_does_not_skip_frames(self):
+        prev = os.environ.get("DSBX_FAKE_PEER_FIXED_STEP")
+        try:
+            os.environ["DSBX_FAKE_PEER_FIXED_STEP"] = "1"
+            peer_fixed, dts_fixed = self._loop_frames(slow_at=10)
+            peer_clean, dts_clean = self._loop_frames()
+            os.environ.pop("DSBX_FAKE_PEER_FIXED_STEP", None)
+            peer_real, dts_real = self._loop_frames(slow_at=10)
+        finally:
+            if prev is None:
+                os.environ.pop("DSBX_FAKE_PEER_FIXED_STEP", None)
+            else:
+                os.environ["DSBX_FAKE_PEER_FIXED_STEP"] = prev
+
+        for dt in dts_fixed:
+            self.assertEqual(dt, 1.0 / 60.0)
+        for dt in dts_clean:
+            self.assertEqual(dt, 1.0 / 60.0)
+        self.assertEqual(peer_fixed.frame, peer_clean.frame)
+        self.assertGreaterEqual(len(dts_real), 11)
+        self.assertGreaterEqual(dts_real[10], 0.08 - 1e-9)
+        self.assertLess(peer_real.frame, peer_fixed.frame)
 
     def _batch(self, ops, ttl_b):
         fog_before = self.peer.fog
