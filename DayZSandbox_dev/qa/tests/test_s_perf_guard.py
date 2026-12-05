@@ -375,8 +375,45 @@ def _checkpoints(bridge):
     return r._final_cp_lead(base)
 
 
+def _p90_with_bounds(complete, bounds, take_max):
+    """p90 de ``complete`` y de ``complete + bounds``: el peor de los dos (mayor si ``take_max``, si no menor).
+
+    Una cota es un minimo de la latencia real, asi que contarla nunca puede mejorar el criterio (iii).
+    """
+    a, b = _pct(complete, 0.9), _pct(complete + bounds, 0.9)
+    if a is None or b is None:
+        return a if b is None else b
+    return max(a, b) if take_max else min(a, b)
+
+
 def _analyze(bridge):
     cps = _checkpoints(bridge)
+    # Terminales de gesto cuyo actor no vuelve a arrancar antes del fin de la ventana: su latencia de
+    # reinicio esta censurada por ese fin y solo se conoce la cota fin - terminal. La cota entra en el
+    # p90 de su zona por el lado malo (p90_in nunca baja, p90_out nunca sube), porque la latencia real
+    # es mayor o igual que la cota.
+    censored = []
+    fin = None if bridge.t0 is None else bridge.t0 + (r.WARMUP_MS + r.DURATION_MS) / 1000.0
+    if fin is not None:
+        for job, rec in bridge.jobs.items():
+            if job not in bridge.emote_jobs:
+                continue
+            terminal = rec["terminal"]
+            if not math.isfinite(terminal) or terminal >= fin:
+                continue
+            if any(s["actor"] == rec["actor"] and s["issued"] > terminal for s in bridge.starts):
+                continue
+            ahead = [cp - terminal for cp in cps if cp >= terminal]
+            if not ahead:
+                zone = "out"
+            elif min(ahead) < UNRECOVERABLE_S:
+                zone = "unrecoverable"
+            elif min(ahead) <= ZONE_OUTER_S:
+                zone = "in"
+            else:
+                zone = "out"
+            censored.append({"job": job, "actor": rec["actor"], "terminal": terminal,
+                             "bound": fin - terminal, "zone": zone})
     overlaps = []
     for op in bridge.ops:
         # P2 R4: sin exclusion por in_snapshot: una op de callback que cruce el SIGUIENTE
@@ -439,12 +476,15 @@ def _analyze(bridge):
     for job in bridge.emote_jobs:
         if bridge.releases[job] != 1:
             missing.append((job, bridge.releases[job]))
+    cotas_in = [c["bound"] for c in censored if c["zone"] == "in"]
+    cotas_out = [c["bound"] for c in censored if c["zone"] == "out"]
     return {
         "cps": cps, "overlaps": overlaps, "snap_starts": snap_starts, "gaps": gaps,
         "poll_issues": poll_issues, "poll_gaps": poll_gaps,
         "max_poll_gap": max(poll_gaps) if poll_gaps else None,
-        "lat_in": lat_in, "lat_out": lat_out, "d_in": d_in,
-        "p90_in": _pct(lat_in, 0.9), "p90_out": _pct(lat_out, 0.9),
+        "lat_in": lat_in, "lat_out": lat_out, "d_in": d_in, "censored": censored,
+        "p90_in": _p90_with_bounds(lat_in, cotas_in, True),
+        "p90_out": _p90_with_bounds(lat_out, cotas_out, False),
         "pair_in_zone": pair_in_zone, "bad_releases": missing,
         "n_emote_jobs": len(bridge.emote_jobs),
     }
@@ -1853,6 +1893,7 @@ def _collect_sweep(make_draw, **e2e_kw):
     """Corre el e2e en las 10 fases y devuelve analisis por fase + pool, sin asertar."""
     phases = []
     all_in, all_out, all_d = [], [], []
+    all_censored = []
     for off in PHASE_OFFSETS:
         bridge, result = _run_e2e(make_draw(), grid_offset=off, **e2e_kw)
         a = _analyze(bridge)
@@ -1861,9 +1902,14 @@ def _collect_sweep(make_draw, **e2e_kw):
         all_in.extend(a["lat_in"])
         all_out.extend(a["lat_out"])
         all_d.extend(a["d_in"])
+        all_censored.extend(a["censored"])
+    cotas_in = [c["bound"] for c in all_censored if c["zone"] == "in"]
+    cotas_out = [c["bound"] for c in all_censored if c["zone"] == "out"]
     return {
         "phases": phases, "lat_in": all_in, "lat_out": all_out, "d_in": all_d,
-        "p90_in": _pct(all_in, 0.9), "p90_out": _pct(all_out, 0.9),
+        "censored": all_censored,
+        "p90_in": _p90_with_bounds(all_in, cotas_in, True),
+        "p90_out": _p90_with_bounds(all_out, cotas_out, False),
         "pair_in_zone": sum(p["a"]["pair_in_zone"] for p in phases),
         "overlaps": sum(len(p["a"]["overlaps"]) for p in phases),
     }
