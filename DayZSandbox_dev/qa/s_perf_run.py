@@ -1170,10 +1170,13 @@ def _run_window(ctx, fixture, step_id, *, fault=None, expected_sig=None,
             if not force and now < next_poll:
                 return None
             if (cp_times and terminal is None and len(cp_times) - 2 <= cp_idx < len(cp_times)
-                    and window_end_min <= now < window_end_min + FINAL_CP_LATE_S):
+                    and window_end_min - MAINT_OP_GUARD_S <= now
+                    < window_end_min + FINAL_CP_LATE_S):
                 # Falta terminar el ultimo checkpoint y la ventana ya puede haber acabado: leer el terminal dejaria
                 # fuera las paginas que faltan (el oraculo las cuenta solo hasta esa lectura). Se sondea tras la foto,
-                # salvo que el checkpoint ya llegue demasiado tarde para contar.
+                # salvo que el checkpoint ya llegue demasiado tarde para contar. La franja empieza MAINT_OP_GUARD_S
+                # antes para reservar tambien la latencia del propio sondeo: emitido justo antes del fin, llega con
+                # la ventana ya acabada y esa lectura la cierra.
                 return None
             last_poll_issue = now
             probe = _poll_job(ctx, job, step_id, poll_path)
