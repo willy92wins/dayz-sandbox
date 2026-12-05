@@ -430,8 +430,10 @@ class TopePorFaseTests(unittest.TestCase):
     supera en algunas.
 
     La politica nueva se barre a 200 ms constantes y con fotos de 1 pagina, el caso para el que se derivo la cota:
-    sin sorteo, el resultado no depende de ninguna semilla. Con latencias sorteadas y fotos de 5 paginas el tope
-    por fase depende de la semilla y ese barrido no se aserta (NOTES_s_perf_guard.md, 6.4)."""
+    sin sorteo, el resultado no depende de ninguna semilla. Con latencias sorteadas el tope por fase de un solo
+    barrido depende de la semilla: ese criterio se juzga con las muestras de 21 semillas juntas, en el e2e de Willy
+    de test_s_perf_guard.py y, con fotos de 1 y de 5 paginas, en test_s_perf_runner52.py (NOTES_s_perf_guard.md,
+    6.4 y 7)."""
 
     def setUp(self):
         _via_clasica(self)
