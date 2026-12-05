@@ -857,6 +857,9 @@ Queda sin test y sin cota derivada el tope por fase con fotos de varias paginas 
 derivar su cota y ver por que se retrasa el reinicio. Sigue en la issue #52. Los barridos de este limite salen de
 scripts sueltos, fuera del repo; el de las 21 semillas va entero en la issue #52 y en el cuerpo de la PR #51.
 
+Cerrado en 7 (issue #52): el retraso era sobre todo un defecto del runner, ya arreglado, y el criterio (iii) del
+barrido con latencias sorteadas se juzga con las muestras de 21 semillas juntas, con las mismas cotas.
+
 ### 6.5 El e2e a 200 ms no distingue la politica nueva de la vieja: arreglado
 
 Con fotos de 1 pagina y 200 ms constantes la politica vieja (8c82bc3) no cae por ningun criterio. Con 5 paginas, como
@@ -912,3 +915,117 @@ de 570 ms (max 2031 ms); para perder la foto hace falta ademas que la ultima vay
 - En ese mismo fixture hay huecos de gesto de mas de 900 ms fuera de la unica fase que prueba `test_s_perf_gestos`
   (hasta 1,3 s en el barrido de 72 fases de 6.1).
 - `test_s_perf_fotos` corre las semillas 0..59. Con 400, la 93 da un hueco entre fotos de 6045 ms, igual en `main`.
+
+## 7. Issue #52: el reinicio que se quedaba para otro pase y el criterio (iii) con varias semillas
+
+6.4 dejo abierto por que, con fotos de 5 paginas y latencias de Willy, alguna fase supera 1,27 s segun la semilla. La
+hipotesis de 6.4 (las 4 paginas de mas) no se sostiene: en las trazas, el retraso no son las paginas.
+
+### 7.1 Diagnostico
+
+Trazas de las tres fases peores de 6.4 en `main` (77dd74d): fotos de 5 paginas, rejilla de 50 fases, tiempos en ms
+desde el terminal (los dos actores acaban a la vez).
+
+- A, defecto del runner (semilla 4, fase 2,45; +1423 ms). El pase de +571 lee y registra el terminal de a1 hasta
+  +750 y el de a3 hasta +868. El gesto siguiente no puede pedirse hasta `EMOTE_RESTART_DELAY_S` (200 ms) despues de
+  ver el terminal, +771 y +950, y el pase solo arrancaba si ese instante ya habia llegado
+  (`qa/s_perf_run.py:1002` en 77dd74d). Los dos arranques se quedan para otro pase, que llega con la foto: salen a
+  +2456 y +2655. De esas latencias, 1508 ms son sin ninguna op y 82 ms de pagina de foto.
+- B, lo que ya cuenta la derivacion (semilla 19, fase 0,75; +1512 ms). El pase de +915 solo tiene presupuesto para
+  una op antes del checkpoint (`MAINT_OP_GUARD_S`) y los arranques salen en el pase de la foto, a +2259 y +2865:
+  1256 ms sin op y 197 ms de paginas (solo la 0).
+- C, el ultimo checkpoint (semilla 20, fase 1,75; +1961 ms). El pase de +744 deja a1 y a3 a 51 y 75 ms de poder
+  arrancar (A). El ultimo checkpoint cae en +2050, la foto final de 5 paginas no deja mantener gestos (su pase tiene
+  el limite en +36 ms) y la ventana acaba antes: los dos terminales quedan censurados con cota de 3250 ms, que entra
+  en `p90_in` por el lado malo (6.3).
+
+Con el arreglo, esas tres fases dan +917 ms (A), ninguna muestra completa en zona (B: no se juzga) y +867 ms (C).
+
+A pasaba en todos los cierres rapidos con presupuesto. `ArranqueAplazadoBarridoTests` lo cuenta en `main` con 21
+semillas: con 1 pagina, 953 de 953 arranques que cabian en el pase de su cierre salieron despues, 654 mas de 0,5 s
+tarde (7 de ellos sin arranque hasta el fin de la ventana) y el peor 1833 ms; con 5 paginas, 928 de 928, 537 (8) y
+1966 ms.
+
+### 7.2 Arreglo del runner (35e087b)
+
+En `_ActorDriver.maintain` (`qa/s_perf_run.py:1004-1020`): tras un cierre limpio, si al acabar de registrarlo
+falta como mucho `EMOTE_RESTART_DELAY_S` para poder pedir el gesto siguiente, el pase espera ese resto y lo pide en
+el mismo pase, si la espera y la op caben en su presupuesto (`_fits`, `:716`, con el limite adelantado lo que dura
+la espera). Si no caben, sigue con el actor siguiente, como antes. Un arranque mas lejano (reinicio sucio,
+`EMOTE_UNCLEAN_WAIT_S`) no se espera ni corta el pase. El precedente de una espera dentro del pase es
+`_timed_start` (`:752`).
+
+Lo implemento DeepSeek (GX10) contra `ArranqueTrasCierreRapidoTests` y `ArranqueAplazadoBarridoTests`
+(`qa/tests/test_s_perf_runner52.py:77` y `:326`), escritos antes: 7 fallos en 77dd74d, verde en 35e087b.
+Mutacion del arreglo: 10 mutantes, 10 muertos (9 por `test_s_perf_runner52`, 1 por `test_s_perf_guard`).
+`test_s_perf_offline` en 35e087b, en un worktree limpio aparte: 370 de 370.
+
+### 7.3 El criterio (iii) con el arreglo
+
+Remedicion con 101 semillas (la del e2e y de la 1 a la 100), via clasica y el estimador de 6.3. Juzgado semilla a
+semilla, como hacia el e2e:
+
+| fotos | fases | semillas con alguna fase > 1270 (main / arreglo) | peor fase (main / arreglo) | semillas con pool > 1030 (main / arreglo) |
+|---|---|---|---|---|
+| 1 | 10 | 0 / 3 | +1237 / +1401 | 0 / 0 |
+| 1 | 50 | 5 / 9 | +1422 / +1454 | 0 / 0 |
+| 5 | 10 | 13 / 20 | +1961 / +1647 | 7 / 6 |
+| 5 | 50 | 31 / 49 | +1961 / +1904 | 3 / 1 |
+
+Semilla a semilla, el tope por fase falla mas con el arreglo, no menos, aunque los reinicios van antes en zona y
+fuera de ella. Con las 101 semillas juntas, `p90_in` baja de 2135 a 2058 ms con 1 pagina y de 2204 a 2124 con 5;
+`p90_out`, de 1456 a 1339 y de 1352 a 1264. Baja mas `p90_out` y el criterio mide la diferencia. Ademas una fase de
+una semilla tiene pocas muestras completas en zona (mediana 12, maximo 26), y su p90 es casi su peor muestra.
+
+Con las 21 semillas del e2e juntas (la del e2e y de la 1 a la 20; la peor fase, con su fase):
+
+| fotos | politica | pool | peor fase | fases juzgadas |
+|---|---|---|---|---|
+| 1 | nueva, `main` | +657 | +763 | 10 |
+| 1 | nueva, arreglo | +726 | +854 (2,00) | 10 |
+| 5 | nueva, `main` | +853 | +978 | 10 |
+| 5 | nueva, arreglo | +848 | +1000 (2,25) | 10 |
+| 1 | vieja (8c82bc3) | +1153 | +1434 (0,50) | 10 |
+| 5 | vieja (8c82bc3) | +1157 | +1303 (0,75) | 10 |
+
+- Con el arreglo y otros grupos de 21 semillas (21-41, 42-62 y 63-83): pool de +695 a +743 ms con 1 pagina y de +845
+  a +869 con 5; peor fase de +806 a +865 y de +937 a +1105 (fase 1,00, con 24 muestras). En 2 de los 4 grupos una
+  fase se queda con menos de 4 muestras y no se juzga.
+- En la rejilla de 50 fases: peor fase de +885 a +936 ms con 1 pagina y de +986 a +1208 con 5 (fase 0,90 del grupo
+  63-83, con 72 muestras). Es el margen mas corto medido: 62 ms.
+- Con 2, 3 y 8 paginas (21 semillas, 10 fases): pool +699, +708 y +751 ms; peor fase +804, +844 y +836.
+- Con las semillas juntas las dos cotas aguantan en todo lo medido, con 1, 2, 3, 5 y 8 paginas: no hace falta una
+  cota por fase propia para fotos de N paginas. La politica vieja sigue por encima del pool en todos los casos
+  (+1153 a +1190 ms).
+
+### 7.4 Decision del Auditor y tests
+
+Pregunta al Auditor (5-dic-2026, con 7.3 delante): como se juzga el criterio (iii) del barrido con latencias
+sorteadas. Respuesta: «Juntas, y también el e2e». Las muestras de las 21 semillas se juntan, tambien en el e2e de
+Willy, y las cotas no cambian: 1,03 s el pool y 1,27 s cada fase.
+
+- `_criterion_iii` (`qa/tests/test_s_perf_guard.py:1929`) da los numeros del criterio con las muestras de varias
+  fases juntas, por fase de la rejilla y en el pool, con el estimador de `_analyze`. `_assert_sweep` (`:1967`) lo usa
+  con las fases de un barrido y aserta lo mismo que antes: el criterio, en `_assert_iii` (`:1993`); lo demas, en
+  `_assert_phase_invariants` (`:1973`).
+- `test_e2e_willy_empirical` (`:2022`) corre las 21 semillas de `WILLY_SEEDS` (`:34`): los invariantes, en cada fase
+  de cada semilla; el criterio, con las muestras de las 21 juntas.
+- `CriterioVariasSemillasTests` (`qa/tests/test_s_perf_runner52.py:406`) hace lo mismo con fotos de 1 y de 5
+  paginas. Las dos cotas muerden: 1 ms por debajo de la peor fase juzgada, o del pool, el aserto falla con su
+  mensaje. Control: con las mismas semillas, la politica vieja supera la cota del pool (+1153 y +1157 ms).
+- Mutacion, con la guarda por op del runner cambiada como en `MutantTests` y el aserto `_assert_iii` sobre las 21
+  semillas: con 0,8 s pasa con 1 pagina (pool +983, peor fase +1146) y cae con 5 por el pool (+1100); con 1,0 y
+  1,3 s cae con 1 y con 5 paginas por el tope por fase (de +1289 a +1453 ms). El e2e de `test_s_perf_guard`, solo
+  con 1 pagina, no mata el de 0,8 s; `CriterioVariasSemillasTests` mata los tres.
+- Se juzgan, como antes, las fases con 4 muestras completas en zona o mas. Exigir las 10 dependeria de las
+  semillas: con las del test se juzgan todas (la que menos tiene, 14), pero no en 2 de los 4 grupos medidos.
+- El control de una semilla con la politica vieja (`ControlOldPolicyTests`) y `TopePorFaseTests` no cambian.
+
+### 7.5 Sin verificar
+
+- La cadena de gestos por tiempo: todo lo medido es la via clasica, la del e2e del criterio (iii).
+- El juego real: nada de esto corrio contra DayZ.
+- Semilla a semilla, el tope por fase sigue fallando con fotos de 5 paginas (20 de 101 semillas en la rejilla de 10
+  fases): por la decision de 7.4 ya no se juzga asi.
+- B y la censura de C se describen con una traza cada uno: no se midio cuanto pesa cada uno en el total.
+- Las mediciones de 7.1 y 7.3 salen de scripts sueltos, fuera del repo; van en la issue #52.
