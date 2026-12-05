@@ -95,6 +95,23 @@ class _UltimaFotoTardeBridge(g.FakeBridge):
         return out, job
 
 
+class _SondeoLentoBridge(_UltimaFotoTardeBridge):
+    """El mismo final con un tiron algo menor: ahora toca un sondeo justo ANTES del fin de la ventana, y ese sondeo
+    es lento. Tarda 507 ms, el maximo medido en una ventana real (NOTES_s_perf_guard.md, seccion 1): sale con la
+    ventana abierta y el servidor lo contesta con la ventana ya acabada."""
+
+    TIRON_S = 1.83
+    SONDEO_LENTO_S = 0.507
+    ZONA_LENTA_S = 0.5
+
+    def _op_latency(self, verb, job, page_n):
+        lat = super()._op_latency(verb, job, page_n)
+        if (verb == "job_read" and job and job == self.window_job and self.fotos == r.CP_COUNT - 1
+                and self.window_end_min - self.ZONA_LENTA_S <= self.clock.t < self.window_end_min):
+            return self.SONDEO_LENTO_S
+        return lat
+
+
 class FinDeVentanaTests(unittest.TestCase):
     """El oraculo cierra la instancia en la primera lectura que da la ventana por acabada (s_perf_eval.py:2640-2645) y
     una pagina de foto posterior ya no es un checkpoint (s_perf_eval.py:2668-2673). Con la ultima foto pendiente,
@@ -132,6 +149,21 @@ class FinDeVentanaTests(unittest.TestCase):
             len(fuera), 0,
             f"{len(fuera)} paginas de foto emitidas despues de leer el final de la ventana "
             f"(lectura emitida a {(cierre['issued'] - wem) * 1000:+.0f} ms del fin)")
+
+    def test_slow_poll_issued_just_before_the_window_end_cannot_close_it(self):
+        bridge, polls, ultima, cierre, fuera = self._final(_SondeoLentoBridge)
+        wem = bridge.window_end_min
+        # Tocaba un sondeo en los ultimos 300 ms antes del fin: a 507 ms, el servidor lo contesta con la ventana
+        # acabada. El runner no puede saber cuanto va a tardar: un sondeo que no cabe entero antes del fin no sale.
+        previo = [op for op in polls if op["issued"] < wem - _SondeoLentoBridge.ZONA_LENTA_S][-1]
+        toca = previo["result"] + POLL_S
+        self.assertTrue(wem - 0.3 <= toca <= wem - 0.05,
+                        f"el sondeo no tocaba justo antes del fin: {(toca - wem) * 1000:+.0f} ms del fin")
+        self.assertEqual(
+            len(fuera), 0,
+            f"{len(fuera)} paginas de foto emitidas despues de leer el final de la ventana "
+            f"(lectura emitida a {(cierre['issued'] - wem) * 1000:+.0f} ms del fin, "
+            f"contestada a {(cierre['result'] - wem) * 1000:+.0f} ms)")
 
 
 # --- Punto 1: el ultimo reinicio de gesto de la ventana ------------------------------------------------------------
