@@ -6,10 +6,13 @@ Cada clase cierra un punto de la issue con el ``_run_window`` real, reloj virtua
 - ``UltimoReinicioTests``: el clap que acaba dentro de la ventana no se queda sin reinicio.
 - ``ControlCincoPaginasTests``: con fotos de 5 paginas, el e2e a 200 ms separa la politica nueva de la vieja.
 - ``TerminalCensuradoTests``: ``_analyze`` no omite el terminal cuyo actor no vuelve a arrancar.
+- ``TopePorFaseTests``: el criterio (iii) con el tope por fase de 2 actores, en una rejilla de 50 fases.
 """
 from __future__ import annotations
 
 import collections
+import json
+import random
 import sys
 import tempfile
 import types
@@ -395,6 +398,73 @@ class TerminalCensuradoTests(unittest.TestCase):
         self.assertEqual((len(sweep["lat_in"]), len(sweep["lat_out"])), (len(fases), len(fases)))
         self.assertAlmostEqual(sweep["p90_in"], g._pct([0.2] * len(fases) + [8.0, 8.0], 0.9))
         self.assertAlmostEqual(sweep["p90_out"], 0.5)
+
+
+# --- Punto 4: tope por fase con 2 actores --------------------------------------------------------------------------
+
+REJILLA_FINA = [round(k * 0.05, 2) for k in range(50)]  # [0, GRID_PERIOD_S) en pasos de 0,05 s: 5 veces la del e2e
+
+
+def _willy():
+    """Las latencias de Willy del e2e, con la misma semilla en cada fase (como ``test_e2e_willy_empirical``)."""
+    lat = json.loads(g.WILLY_LAT.read_text(encoding="utf-8"))
+
+    def make_draw():
+        rng = random.Random(20261130)
+        return lambda: rng.choice(lat)
+
+    return make_draw
+
+
+def _difs_por_fase(sweep):
+    """``p90_in - p90_out`` de cada fase a la que se aplica el tope: las que tienen 4 muestras o mas en zona."""
+    return {p["offset"]: p["a"]["p90_in"] - p["a"]["p90_out"] for p in sweep["phases"]
+            if len(p["a"]["lat_in"]) >= 4 and p["a"]["p90_out"] is not None}
+
+
+class TopePorFaseTests(unittest.TestCase):
+    """El criterio (iii) como lo decidio el Auditor el 5-dic-2026: 1,03 s para el pool y 1,27 s para cada fase, la
+    cota derivada con 2 actores a la vez (``cota del pool + 0,10*N*(T_poll + L_poll)``, N = 2).
+
+    Con el tope por fase en 1,03 s el e2e pasaba por su rejilla de 10 fases: en una de 50, la politica nueva lo
+    supera en algunas."""
+
+    def setUp(self):
+        _via_clasica(self)
+        patch = mock.patch.object(g, "PHASE_OFFSETS", REJILLA_FINA)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_caps_are_the_derived_bounds(self):
+        self.assertAlmostEqual(g.POOL_LATENCY_CAP_S, 1.03)
+        self.assertAlmostEqual(g.PER_PHASE_LATENCY_CAP_S, g.POOL_LATENCY_CAP_S + 0.10 * 2 * (POLL_S + 0.20))
+        self.assertAlmostEqual(g.PER_PHASE_LATENCY_CAP_S, 1.27)
+
+    def test_new_policy_clears_the_e2e_bar_on_a_fine_grid(self):
+        barridos = (("1 pagina, 200 ms", g.FakeBridge, lambda: (lambda: g.CONST_200_MS)),
+                    ("5 paginas, Willy", _CincoPaginasBridge, _willy()))
+        for etiqueta, bridge_cls, make_draw in barridos:
+            with self.subTest(barrido=etiqueta), mock.patch.object(g, "FakeBridge", bridge_cls):
+                sweep = g._collect_sweep(make_draw)
+                self.assertEqual(len(sweep["phases"]), len(REJILLA_FINA))
+                difs = _difs_por_fase(sweep)
+                self.assertGreaterEqual(len(difs), 20, f"el tope por fase se aplica a pocas fases: {len(difs)}")
+                g.E2EGuardTests._assert_sweep(self, sweep, f"rejilla fina, {etiqueta}")
+                # Las dos cotas muerden: 1 ms por debajo de la peor fase, o del pool, ese mismo barrido ya no pasa.
+                for cota, valor, aviso in (("PER_PHASE_LATENCY_CAP_S", max(difs.values()), "diff por fase"),
+                                           ("POOL_LATENCY_CAP_S", g._pool_diff(sweep), "(iii) pool")):
+                    with mock.patch.object(g, cota, valor - 0.001), self.assertRaises(AssertionError) as rojo:
+                        g.E2EGuardTests._assert_sweep(self, sweep, etiqueta)
+                    self.assertIn(aviso, str(rojo.exception))
+
+    def test_old_policy_breaks_the_per_phase_cap_on_the_fine_grid(self):
+        sweep = g._collect_sweep(_willy(), guard=1.3, maintain=g._legacy_maintain)
+        for p in sweep["phases"]:
+            self.assertFalse(p["result"].get("fatal"))
+        fuera = {fase: round(d * 1000) for fase, d in _difs_por_fase(sweep).items()
+                 if d > g.PER_PHASE_LATENCY_CAP_S}
+        self.assertGreaterEqual(
+            len(fuera), 1, "la politica vieja (8c82bc3) deberia superar el tope por fase con latencias de Willy")
 
 
 if __name__ == "__main__":
