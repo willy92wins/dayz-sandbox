@@ -636,3 +636,204 @@ por op y `deadline=_maintenance_deadline()`); `FreeAfterStartTests` (act_emote_r
   `ValueError` antes del callback. La conversion ya existia y el material en linea no
   acredita que la sonda emita esos valores, asi que no se endurece aqui: queda para
   issue por si la sonda real puede devolver un `pages_n` ausente o no entero.
+
+## 6. Issue #41: los seis pendientes (5-dic-2026)
+
+Rama `claude/sperf-41-p2` sobre `main` 6fbf69a. Tests nuevos en `qa/tests/test_s_perf_runner41.py` (11). Los numeros
+salen del `_run_window` real con reloj virtual y puentes falsos, y de leer la evidencia de partidas ya jugadas: no se
+lanzo DayZ. Los oraculos (`qa/s_perf_eval.py`, `qa/s_perf_eval_b.py`) no se tocan.
+
+| pendiente de la issue | estado | prueba |
+|---|---|---|
+| P2 ultimo reinicio suprimido | descartado: no se reproduce | `UltimoReinicioTests` y barrido de 72 fases (6.1) |
+| P2 presupuesto nominal de la guarda | medido: 0,6 s se queda | 14 partidas reales (6.2) |
+| P2 terminal censurado en `_analyze` | arreglado | `TerminalCensuradoTests`: 6 rojos en `main`, verdes aqui (6.3) |
+| P2 tope por fase con 2 actores | aplazado: decide el Auditor | numeros y pregunta en 6.4; no cambia nada |
+| P2 el e2e a 200 ms no distingue politicas | arreglado | `ControlCincoPaginasTests` (6.5) |
+| P3 sondeo ordinario sin guarda | arreglado | `FinDeVentanaTests`: 1 rojo en `main`, verde aqui (6.6) |
+
+Resueltos antes de esta rama: el P3 de `pages_n` sin validar (01b6473, `qa/tests/test_s_perf_pages_n.py`) y S3-08
+(386fa5b, enmienda del criterio de S3).
+
+### 6.1 Ultimo reinicio suprimido al final de la ventana: descartado
+
+El P2 era de la via clasica de la PR #39 (§5, "P2 para issue"): el `start` que la reserva de paginas retenia en la foto
+final no se emitia si el sondeo siguiente devolvia `done`. Desde 0395a62 los gestos se piden por tiempo:
+
+- El bucle pide los gestos vencidos en cada vuelta ANTES de mirar el terminal (`qa/s_perf_run.py:1351-1356`): el
+  `start` retenido sale al acabar la foto aunque ese sondeo ya haya leido `done`.
+- Un gesto que vence hasta `EMOTE_TIMED_EARLY_S` (0,5 s) despues del inicio de una foto se pide antes de su pagina 0
+  (`qa/s_perf_run.py:1412-1414`): la reserva solo retiene los que vencen mas tarde.
+- La via clasica conserva el orden antiguo, pero solo se entra en ella tras un `act_emote_run` rechazado, y un `act_*`
+  rechazado ya es violacion de PRF-02 (`qa/s_perf_eval.py:2598-2608`): ahi no cambia ningun veredicto.
+
+Barrido de 72 fases (asentamiento inicial de 0 a 3,55 s en pasos de 0,05 s: un periodo de gesto, 3,58 s), con los
+mismos numeros en `main` y en la rama. "Foto final lenta" es el patron del P2: p0 a 0,2 s y 4 paginas a 0,507 s.
+
+| paginas de foto | paso | claps que acaban en los ultimos 3,5 s | sin reinicio pedido | reinicio pedido tras leer el terminal | rato sin gesto dentro de la ventana (max) |
+|---|---|---|---|---|---|
+| todas a 0,2 s | inc1 | 70 | 0 | 0 | 750 ms |
+| todas a 0,2 s | inc2 | 141 | 0 | 0 | 610 ms |
+| foto final lenta | inc1 | 70 | 0 | 27 | 750 ms |
+| foto final lenta | inc2 | 141 | 0 | 51 | 610 ms |
+
+0 ventanas fatales y 0 gestos rechazados. Con la foto final lenta el reinicio retenido se pide con la ventana ya
+acabada (hasta 2,33 s despues del fin del clap): es el compromiso de proteger PRF-03 que el P2 ya describia. Dentro de
+la ventana el rato sin gesto queda bajo el liston de 900 ms de `test_s_perf_gestos`.
+
+`UltimoReinicioTests` lo fija con 8 fases x 2 patrones x inc1/inc2. Pasa en `main` y en la rama: no hay rojo previo
+porque no hay bug. Mutantes de `qa/s_perf_run.py` contra ese test:
+
+| mutante | resultado |
+|---|---|
+| cortar el bucle al leer el terminal antes de pedir los gestos vencidos (el orden del P2) | muere (foto final lenta, inc1 e inc2) |
+| sin el arranque previo a la pagina 0 | muere (los 4 casos) |
+| sin arranques nuevos desde el checkpoint final | muere (los 4 casos) |
+| sin el primer intento, o sin ninguno, entre paginas de `_maintain_only` (`qa/s_perf_run.py:1279-1288`) | viven los dos |
+
+Los dos vivos no son equivalentes: retrasan el reinicio hasta despues de la foto final. Pero el rato sin gesto dentro
+de la ventana sigue bajo 900 ms y ningun test lo exige (tampoco `test_s_perf_gestos` ni `test_s_perf_fotos`).
+
+### 6.2 Presupuesto nominal de la guarda: `MAINT_OP_GUARD_S = 0.6` no cambia
+
+Muestra: las 14 partidas completas de `sperf_partida_*` (4 ventanas o mas y con manifiesto): 10 de Willy (29-nov a
+4-dic) y las 4 del portatil del 4-dic con 6a5836b, cuyo runner es el de `main` (`git diff 6a5836b 6fbf69a` no toca
+`qa/s_perf_run.py` ni `qa/f03_common.py`). Duracion de una op = `result.t_ms - enq.t_ms` en `samples/bridge.jsonl`
+(el reloj del puente, el que ve el runner), solo ops emitidas dentro de una ventana. El metodo reproduce la tabla de
+§1: la partida de 8c82bc3 del 30-nov da max 263 ms de mantenimiento y 508 ms de cualquier op.
+
+| ops de ventana (ms) | n | p50 | p90 | p99 | p99,9 | max | mas de 570 ms |
+|---|---|---|---|---|---|---|---|
+| portatil, cualquier op | 4070 | 198 | 201 | 203 | 217 | 224 | 0 |
+| portatil, mantenimiento de gestos | 1828 | 199 | 200 | 204 | 218 | 224 | 0 |
+| Willy, cualquier op | 10504 | 198 | 201 | 270 | 1017 | 3318 | 29 (0,28 %) |
+| Willy, mantenimiento de gestos | 4968 | 199 | 201 | 275 | 1493 | 2768 | 18 (0,36 %) |
+| Willy, sondeo de ventana | 3707 | 110 | 200 | 264 | 742 | 2031 | 6 |
+| Willy, pagina de foto | 1690 | 200 | 202 | 252 | 679 | 886 | 3 |
+
+570 ms es la guarda menos el tick de 30 ms. Las ops lentas de Willy salen en 5 de sus 10 partidas (16, 5, 5, 2 y 1
+ops de mas de 570 ms); en las otras 5 el maximo va de 261 a 508 ms.
+
+Con la regla de la derivacion original (maximo + tick + 12 %) el portatil daria 0,28 s y Willy 3,75 s: con esa cola
+el maximo no es un estadistico estable y la regla deja de servir. Lo que dicen las partidas del runner actual (la de
+Willy de 6a5836b y las 4 del portatil, las cinco PASA, 260 checkpoints):
+
+- 0 ops de mantenimiento en vuelo al vencer un checkpoint. En vuelo solo hay sondeos de ventana (68-315 ms) y
+  `act_emote_run` de 20 ms, que no pasan por esta guarda.
+- 0 de 1541 ops guardadas duraron mas que el margen con el que salieron.
+- Huecos entre fotos de 4286 a 5743 ms, ninguno fuera de [4000, 6000]; la foto que mas se retrasa, +874 ms.
+- La partida de Willy paso con 5 ops de mas de 570 ms (1480, 830, 692, 688 y 591 ms).
+
+Por que no se cambia: 0,6 s cubre todas las ops del portatil y el 99,7 % de las de Willy. Cubrir la cola pediria mas de
+3,3 s por op (hay un checkpoint cada 4,9 s) y 1,0 s solo cubriria la mitad de las ops lentas de mantenimiento (9 de 18
+pasan de 1 s), a cambio de alargar la zona sin mantenimiento que mide el criterio (iii), cuyo primer sumando es esta
+constante. Los dos FALLA de 01b6473, las partidas con mas ops lentas, no salen del presupuesto: son el checkpoint
+final fuera de la ventana, que arreglo 6a5836b. Los demas FALLA de la muestra son de heads anteriores y de otras reglas.
+
+No verificado: en Willy solo hay 1 partida con el runner actual. Ninguna partida real muestra una op guardada
+solapando un checkpoint, asi que ese efecto no esta observado. Que la cola de Willy sea carga ajena de la caja
+compartida es hipotesis: la tumbaria verla tambien con la caja libre.
+
+### 6.3 Terminal censurado en `_analyze`: arreglado
+
+Un terminal de gesto dentro de la ventana cuyo actor no vuelve a arrancar tiene la latencia de reinicio censurada: solo
+se sabe que es mayor que `fin - terminal`. `_analyze` lo omitia. Ahora lo lista en `censored` (trabajo, actor,
+terminal, cota y zona: `in`, `out` o `unrecoverable`) y cada p90 toma el peor de dos estimadores, con y sin las cotas
+de su zona: `p90_in` el mayor y `p90_out` el menor (`_p90_with_bounds`). `_collect_sweep` hace lo mismo con el pool.
+`lat_in`, `lat_out` y `d_in` siguen llevando solo muestras completas: los asertos de cobertura no cambian.
+
+No es una cota superior del p90 real: solo garantiza que contar una cota nunca mejora el criterio (iii).
+
+- Rojo antes, verde despues: los 6 tests de `TerminalCensuradoTests` dan `KeyError: 'censored'` con el
+  `test_s_perf_guard.py` de `main` y pasan con el de la rama.
+- Mutacion: 15 mutantes del estimador (mayor y menor cambiados, cotas fuera del p90, zonas cruzadas, pool sin cotas,
+  censura de terminales posteriores al fin, arranque posterior de otro actor...), los 15 muertos.
+- Efecto en el barrido de 10 fases del test: nuevo200 sin censurados (pool +628 ms) y nuevoWilly con 2, fuera de zona
+  y con cota 500 ms (pool +726 ms); los dos pools quedan como en la ronda 7.
+
+### 6.4 Tope por fase con 2 actores: numeros para el Auditor, sin cambiar nada
+
+Hoy el test aplica 1,03 s al pool y a cada fase con `len(lat_in) >= 4` (`qa/tests/test_s_perf_guard.py:44-46`,
+`:1944-1951`, `:1958-1964`). La derivacion de Neon6 §3 da 1,15 s por fase con 1 actor y 1,27 s con 2 ("CAMBIO DE
+CRITERIO (iii)"). `p90_in - p90_out` por fase con la politica nueva, via clasica, con el estimador de 6.3:
+
+| barrido | paginas | latencia | pool | fases con n_in >= 4 | mas de 750 ms | mas de 1030 | mas de 1150 | mas de 1270 | peor fase |
+|---|---|---|---|---|---|---|---|---|---|
+| 10 fases (el del test) | 1 | 200 ms | +628 | 9 | 2 | 0 | 0 | 0 | +977 |
+| 10 fases | 1 | Willy | +726 | 7 | 1 | 0 | 0 | 0 | +831 |
+| 10 fases | 5 | 200 ms | +620 | 9 | 1 | 0 | 0 | 0 | +808 |
+| 10 fases | 5 | Willy | +742 | 5 | 3 | 0 | 0 | 0 | +1015 |
+| 50 fases | 1 | 200 ms | +631 | 40 | 6 | 2 | 2 | 0 | +1172 |
+| 50 fases | 1 | Willy | +681 | 34 | 10 | 0 | 0 | 0 | +984 |
+| 50 fases | 5 | 200 ms | +692 | 40 | 4 | 0 | 0 | 0 | +873 |
+| 50 fases | 5 | Willy | +821 | 28 | 19 | 4 | 1 | 0 | +1180 |
+
+La politica vieja (8c82bc3), para comparar: en 10 fases tiene 1 o 2 fases por encima de 1030 ms en las cuatro
+combinaciones (peor +1255 ms) y ninguna por encima de 1270; en 50 fases, 2 por encima de 1270 con latencias de Willy
+(hasta +1786 ms). Su pool da +746 y +790 ms a 200 ms con 1 pagina, y entre +1023 y +1212 ms en el resto.
+
+Lo que sale de la tabla:
+
+- El pool pasa con 1,03 s en las ocho filas. Con los 0,75 s de antes fallaria una (+821 ms).
+- El tope por fase de 1,03 s pasa en la rejilla de 10 fases del test en las cuatro filas (la peor, +1015 ms), pero no
+  aguanta una rejilla mas fina: 2 de 40 fases a +1172 ms (1 pagina, 200 ms) y 4 de 28, hasta +1180 ms (5 paginas,
+  Willy).
+- Con 1,27 s no hay ninguna fase por encima en ninguna fila. Tampoco separa por si solo la politica vieja en 10
+  fases: a esa la tumban los solapes con fotos de 5 paginas (6.5), la regla #12 y el pool con latencias de Willy.
+
+Pregunta para el Auditor: (a) si acepta 1,03 s como cota del criterio (iii) en lugar de 0,75 s; (b) si el tope por
+fase, con 2 actores a la vez, se queda en 1,03 s o pasa a 1,27 s.
+
+### 6.5 El e2e a 200 ms no distingue la politica nueva de la vieja: arreglado
+
+Con fotos de 1 pagina y 200 ms constantes la politica vieja (8c82bc3) no cae por ningun criterio. Con 5 paginas, como
+las de inc2 en las partidas reales, si:
+
+| barrido de 10 fases a 200 ms | solapes de checkpoint | pool (iii) | rojo |
+|---|---|---|---|
+| 1 pagina, politica nueva | 0 | +628 ms | no |
+| 1 pagina, politica vieja | 0 | +746 ms | no |
+| 5 paginas, politica nueva | 0 | +620 ms | no |
+| 5 paginas, politica vieja | 11, en 6 de las 10 fases | +1023 ms | si |
+
+`ControlCincoPaginasTests` corre ese barrido con el puente de 5 paginas: la politica nueva pasa los asertos del e2e
+(`_assert_sweep`) y la vieja solapa checkpoints en 3 fases o mas. Con 1 pagina, ese mismo aserto de solapes falla
+(segunda fila): es el rojo que faltaba. Con 50 fases, la vieja da 49 solapes en 25 fases y la nueva ninguno.
+
+### 6.6 El sondeo ordinario frente a `window_end_min`: arreglado
+
+El oraculo cierra la instancia en la primera lectura que da la ventana por acabada (`qa/s_perf_eval.py:2640-2645`) y
+una pagina de foto posterior ya no cuenta como checkpoint (`qa/s_perf_eval.py:2668-2673`). Con la ultima foto
+pendiente, eso es un checkpoint perdido o incompleto: FALLA (`qa/s_perf_eval.py:3595-3602`, `:3630-3632`).
+
+- Desde 6a5836b `_poll_if_due` ya no sondea entre `window_end_min` y `window_end_min + FINAL_CP_LATE_S` con uno de los
+  dos ultimos checkpoints pendiente, pero ningun test lo exigia: sin esa guarda pasan los 8 modulos de S-perf de
+  `main` (guard, runner11, runner12, fix5, fix5b, pages_n, fotos y gestos; `test_s_perf_offline` no se corrio contra
+  ese mutante). `test_poll_due_after_the_window_end_waits_for_the_last_photo` la fija.
+- Quedaba el sondeo emitido justo ANTES del fin: sale con la ventana abierta y el servidor lo contesta con la ventana
+  acabada. Repro (`test_slow_poll_issued_just_before_the_window_end_cannot_close_it`): la penultima foto se retrasa
+  1,83 s y toca un sondeo 170 ms antes del fin; a 507 ms, el maximo de §1, se contesta 337 ms despues, lee `done` y las
+  5 paginas de la ultima foto salen tras el cierre. Rojo en `main`, verde en la rama.
+- Arreglo (`qa/s_perf_run.py:1172-1180`): la franja sin sondeo empieza `MAINT_OP_GUARD_S` antes de `window_end_min`,
+  la misma reserva que ya usaba el pre-sondeo del checkpoint final (`qa/s_perf_run.py:1397-1398`).
+- Mutantes: sin reserva, con reserva de 0,1 s y sin guarda. Mueren los tres.
+- Alcance: de 634 partidas simuladas (400 semillas de `test_s_perf_fotos`, el e2e a 200 ms y con latencias de Willy
+  en 50 fases con 1 y 5 paginas, 32 de gestos y los 2 finales de ventana), 632 dan la misma traza de ops en `main` y en
+  la rama. Cambian el repro y la semilla 322 de fotos (hueco de sondeo de 1756 a 2231 ms, dentro de PRF-03).
+- Coste, solo cuando la ultima foto ya va tarde: en 366 partidas con latencias de Willy y la penultima foto retrasada
+  de 0 a 3 s, `main` pierde la ultima foto en 5 y la rama en ninguna; a cambio, las partidas con un hueco de sondeo de
+  mas de 2,5 s (PRF-03 `missing`, INCONCLUSO) pasan de 154 a 169. Es el orden que ya fijo la ronda 11: PRF-02 `pass`
+  antes que PRF-03 `missing`.
+
+No cubierto: un sondeo emitido antes de la franja y mas lento que 0,6 s. En Willy 6 de 3707 sondeos de ventana pasan
+de 570 ms (max 2031 ms); para perder la foto hace falta ademas que la ultima vaya tarde.
+
+### 6.7 Visto de paso, sin tocar
+
+- Con paginas de foto sostenidas de 0,4-0,5 s y 2 actores con gestos (el fixture de `test_s_perf_gestos`, inc2) la
+  cadencia de fotos no aguanta: una foto dura hasta 7,7 s por las ops que se intercalan entre sus paginas, solo 9 de
+  las 13 acaban dentro de la ventana y la ultima empieza 14 s despues del fin. Igual en `main`. En las partidas reales
+  una pagina tarda 200 ms (p99 de 252 ms en Willy): no es un caso observado.
+- En ese mismo fixture hay huecos de gesto de mas de 900 ms fuera de la unica fase que prueba `test_s_perf_gestos`
+  (hasta 1,3 s en el barrido de 72 fases de 6.1).
+- `test_s_perf_fotos` corre las semillas 0..59. Con 400, la 93 da un hueco entre fotos de 6045 ms, igual en `main`.
