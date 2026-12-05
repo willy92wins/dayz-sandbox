@@ -11,6 +11,8 @@ medio segundo en mas de la mitad.
 - ``ArranqueAplazadoBarridoTests``: el ``_run_window`` real con reloj virtual y puente falso, 21 semillas, fotos de
   1 y de 5 paginas. Ningun arranque que cabia se queda para otro pase, ninguno sale antes del retraso minimo y los
   invariantes del barrido (solapes, cadencia, liberaciones, regla 12, sondeo PRF-03) se cumplen en todas.
+- ``CriterioVariasSemillasTests``: el criterio (iii) con las muestras de las 21 semillas juntas y las cotas de
+  siempre, con fotos de 1 y de 5 paginas, y el control con la politica vieja.
 """
 from __future__ import annotations
 
@@ -30,8 +32,8 @@ from qa import s_perf_run as r
 from qa.tests import test_s_perf_guard as g
 from qa.tests import test_s_perf_runner41 as t41
 
-# La semilla del e2e y las 20 siguientes: las 21 con las que se midio la issue 52.
-SEMILLAS = [20261130] + list(range(1, 21))
+# La semilla del e2e y las 20 siguientes: las 21 con las que se midio la issue 52 y con las que se juzga el e2e.
+SEMILLAS = g.WILLY_SEEDS
 PAGINAS = (1, 5)
 # Margen para no depender de la tolerancia de coma flotante con que el runner compara su presupuesto.
 EPS_S = 1e-6
@@ -372,6 +374,68 @@ class ArranqueAplazadoBarridoTests(unittest.TestCase):
                 self.assertLessEqual(
                     a["max_poll_gap"], g.PRF03_POLL_MAX_GAP_S,
                     f"{etiqueta}: hueco entre sondeos de ventana {a['max_poll_gap'] * 1000:.0f} ms (PRF-03)")
+
+
+# --- El criterio (iii) con las muestras de las 21 semillas juntas ----------------------------------------------------
+
+
+def _barridos_viejos(paginas):
+    """Control: la politica vieja (8c82bc3, guarda fija de pase de 1,3 s) con las mismas semillas, una sola vez."""
+    clave = ("vieja", paginas)
+    if clave not in _MEMO:
+        cls = g.FakeBridge if paginas == 1 else t41._CincoPaginasBridge
+        g._SIN_CADENA.start()
+        try:
+            barridos = []
+            for semilla in SEMILLAS:
+                with mock.patch.object(g, "FakeBridge", cls):
+                    sweep = g._collect_sweep(_willy(semilla), guard=1.3, maintain=g._legacy_maintain)
+                barridos.append({"semilla": semilla,
+                                 "fases": [{"offset": p["offset"], "a": p["a"]} for p in sweep["phases"]]})
+            _MEMO[clave] = barridos
+        finally:
+            g._SIN_CADENA.stop()
+    return _MEMO[clave]
+
+
+def _criterio(barridos):
+    """Los numeros del criterio (iii) con las fases de todos los barridos juntas (``_criterion_iii``)."""
+    return g._criterion_iii([fase for barrido in barridos for fase in barrido["fases"]])
+
+
+class CriterioVariasSemillasTests(unittest.TestCase):
+    """El criterio (iii) del barrido con latencias de Willy, con las muestras de las 21 semillas juntas y las cotas de
+    siempre: 1,27 s por fase y 1,03 s el pool (decision del Auditor del 5-dic-2026, NOTES_s_perf_guard.md, 7). Con
+    una sola semilla una fase tiene pocas muestras completas en zona y su p90 es casi su peor muestra, asi que el
+    tope por fase dependia de la semilla. Con estas 21, 7 de las 10 fases pasan de 100 muestras y la que menos tiene
+    14. Se juzgan, como en ``_assert_sweep``, las fases con 4 o mas: con otros grupos de 21 semillas alguna fase se
+    queda por debajo."""
+
+    def test_new_policy_meets_both_caps_with_the_seeds_pooled(self):
+        for paginas in PAGINAS:
+            crit = _criterio(_barridos(paginas))
+            etiqueta = f"{paginas} pag, {len(SEMILLAS)} semillas juntas"
+            with self.subTest(paginas=paginas):
+                g.E2EGuardTests._assert_iii(self, crit, etiqueta)
+                # Las dos cotas muerden: 1 ms por debajo de la peor fase juzgada, o del pool, esos barridos ya no
+                # pasan.
+                peor = max(ph["diff"] for ph in crit["phases"].values() if ph["n_in"] >= 4)
+                for cota, valor, aviso in (("PER_PHASE_LATENCY_CAP_S", peor, "diff por fase"),
+                                           ("POOL_LATENCY_CAP_S", crit["pool"]["diff"], "(iii) pool")):
+                    with mock.patch.object(g, cota, valor - 0.001), self.assertRaises(AssertionError) as rojo:
+                        g.E2EGuardTests._assert_iii(self, crit, etiqueta)
+                    self.assertIn(aviso, str(rojo.exception))
+
+    def test_old_policy_breaks_the_pool_cap_with_the_seeds_pooled(self):
+        # Control: con las mismas semillas juntas, la politica vieja supera la cota del pool con 1 y con 5 paginas.
+        for paginas in PAGINAS:
+            crit = _criterio(_barridos_viejos(paginas))
+            with self.subTest(paginas=paginas):
+                self.assertIsNotNone(crit["pool"]["diff"])
+                self.assertGreater(
+                    crit["pool"]["diff"], g.POOL_LATENCY_CAP_S,
+                    f"{paginas} pag: la politica vieja (8c82bc3) deberia superar la cota del pool con las semillas "
+                    f"juntas: {crit['pool']['diff'] * 1000:.0f} ms")
 
 
 if __name__ == "__main__":
