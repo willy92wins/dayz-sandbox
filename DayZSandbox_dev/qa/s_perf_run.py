@@ -921,6 +921,8 @@ class _ActorDriver:
         de otro actor.
 
         ``archive_deadline`` es un limite mas corto solo para archivar y liberar trabajos viejos (None = el mismo).
+        Tras un cierre limpio, si al acabar de registrarlo aun falta poco para EMOTE_RESTART_DELAY_S, el pase
+        espera ese resto y pide el gesto siguiente en el mismo pase (issue 52), si la espera y la op caben.
         """
         # Fase A (por tiempo): los gestos vencidos a EMOTE_NATURAL_S+margen desde su
         # emision se piden ANTES de leer/archivar ningun trabajo viejo y antes de la
@@ -999,9 +1001,23 @@ class _ActorDriver:
                             st["pending_seen"] = now
                             break
                         self._close_terminal(st, out, now, allow_new)
-            if not st["job"] and allow_new and time.monotonic() >= st["next_start"]:
-                if not self._fits(deadline):
+            arrancar = bool(not st["job"] and allow_new)
+            if arrancar:
+                # Tras un cierre rapido, leer y registrar el terminal pueden tardar menos que
+                # EMOTE_RESTART_DELAY_S; antes el arranque se quedaba para otro pase, hasta 2 s
+                # despues. Si la espera y la op caben, se espera aqui y el gesto se pide en este
+                # mismo pase (issue 52); si no caben, el pase sigue con el actor siguiente.
+                espera = st["next_start"] - time.monotonic()
+                if espera > EMOTE_RESTART_DELAY_S:
+                    arrancar = False
+                elif espera > 0.0:
+                    if not self._fits(None if deadline is None else deadline - espera):
+                        arrancar = False
+                    else:
+                        time.sleep(espera)
+                elif not self._fits(deadline):
                     break
+            if arrancar:
                 issued = time.monotonic()
                 out = _start_emote(self.ctx, st["actor_id"])
                 job = str(out.payload.get("str", {}).get("job") or "") if out.status == "done" else ""
