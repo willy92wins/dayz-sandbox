@@ -34,16 +34,16 @@ UNRECOVERABLE_S = 0.6       # dentro de la guarda nueva ninguna op cabe: no se c
 GRID_PERIOD_S = 2.5         # terminales de los dos actores casi simultaneos, con fase que deriva frente a los checkpoints
 GRID_OFFSET_S = 2.3         # fase por defecto (usos unitarios); los e2e barren PHASE_OFFSETS
 PHASE_OFFSETS = [k * 0.25 for k in range(10)]  # barrido uniforme de todo [0, GRID_PERIOD_S)
-# Cota (iii) ronda 5 (Neon5 §3), pool y tope por fase (fases con >=4 muestras en zona):
-# sobrecoste maximo de un actor cortado por un checkpoint =
-# MAINT_OP_GUARD_S (0,60: espera hasta el checkpoint) + L_snap0_p90 (0,20: pagina 0 del
-# snapshot antes del primer poll_cb) + L_poll_p90 (0,20: sondeo de ventana obligatorio en
-# poll_cb cuando next_poll cae dentro de WINDOW_POLL_GUARD_S) + tick (0,03) = 1,03 s.
-# Sustituye a LATENCY_MARGIN_S=0.75 (0,60+0,15: no derivable, ignora ese sondeo) y a
-# PER_PHASE_LATENCY_CAP_S=1.25. Ver NOTES_s_perf_guard.md "CAMBIO DE CRITERIO (iii)".
+# Cota (iii) del pool, ronda 5 (Neon5 §3): sobrecoste maximo de un actor cortado por un checkpoint =
+# MAINT_OP_GUARD_S (0,60: espera hasta el checkpoint) + L_snap0_p90 (0,20: pagina 0 del snapshot antes del primer
+# poll_cb) + L_poll_p90 (0,20: sondeo de ventana obligatorio en poll_cb cuando next_poll cae dentro de
+# WINDOW_POLL_GUARD_S) + tick (0,03) = 1,03 s. Sustituye a LATENCY_MARGIN_S=0.75 (0,60+0,15: no derivable).
+# Tope por fase (fases con >=4 muestras en zona), Neon6 §3: cota del pool + 0,10*N*(T_poll 1,00 + L_poll 0,20) con N
+# actores a la vez; el barrido corre inc2, con 2: 1,27 s. Las dos cotas, por decision del Auditor del 5-dic-2026
+# (issue 41). Ver NOTES_s_perf_guard.md "CAMBIO DE CRITERIO (iii)" y 6.4.
 LATENCY_BOUND_S = 0.60 + 0.20 + 0.20 + 0.03
 POOL_LATENCY_CAP_S = LATENCY_BOUND_S
-PER_PHASE_LATENCY_CAP_S = LATENCY_BOUND_S
+PER_PHASE_LATENCY_CAP_S = LATENCY_BOUND_S + 0.10 * 2 * (1.00 + 0.20)
 # Limite PRF-03 entre emisiones de sondeo de ventana: cadena 2000+500 ms del
 # oraculo (qa/s_perf_eval.py:2998 _poll_tol_ms=500.0 y :3131 2000.0+_poll_tol_ms;
 # identico en qa/s_perf_eval_b.py:3329 y :3462). 2,5 s entre job_read de ventana.
@@ -375,8 +375,45 @@ def _checkpoints(bridge):
     return r._final_cp_lead(base)
 
 
+def _p90_with_bounds(complete, bounds, take_max):
+    """p90 de ``complete`` y de ``complete + bounds``: el peor de los dos (mayor si ``take_max``, si no menor).
+
+    Una cota es un minimo de la latencia real, asi que contarla nunca puede mejorar el criterio (iii).
+    """
+    a, b = _pct(complete, 0.9), _pct(complete + bounds, 0.9)
+    if a is None or b is None:
+        return a if b is None else b
+    return max(a, b) if take_max else min(a, b)
+
+
 def _analyze(bridge):
     cps = _checkpoints(bridge)
+    # Terminales de gesto cuyo actor no vuelve a arrancar antes del fin de la ventana: su latencia de
+    # reinicio esta censurada por ese fin y solo se conoce la cota fin - terminal. La cota entra en el
+    # p90 de su zona por el lado malo (p90_in nunca baja, p90_out nunca sube), porque la latencia real
+    # es mayor o igual que la cota.
+    censored = []
+    fin = None if bridge.t0 is None else bridge.t0 + (r.WARMUP_MS + r.DURATION_MS) / 1000.0
+    if fin is not None:
+        for job, rec in bridge.jobs.items():
+            if job not in bridge.emote_jobs:
+                continue
+            terminal = rec["terminal"]
+            if not math.isfinite(terminal) or terminal >= fin:
+                continue
+            if any(s["actor"] == rec["actor"] and s["issued"] > terminal for s in bridge.starts):
+                continue
+            ahead = [cp - terminal for cp in cps if cp >= terminal]
+            if not ahead:
+                zone = "out"
+            elif min(ahead) < UNRECOVERABLE_S:
+                zone = "unrecoverable"
+            elif min(ahead) <= ZONE_OUTER_S:
+                zone = "in"
+            else:
+                zone = "out"
+            censored.append({"job": job, "actor": rec["actor"], "terminal": terminal,
+                             "bound": fin - terminal, "zone": zone})
     overlaps = []
     for op in bridge.ops:
         # P2 R4: sin exclusion por in_snapshot: una op de callback que cruce el SIGUIENTE
@@ -439,12 +476,15 @@ def _analyze(bridge):
     for job in bridge.emote_jobs:
         if bridge.releases[job] != 1:
             missing.append((job, bridge.releases[job]))
+    cotas_in = [c["bound"] for c in censored if c["zone"] == "in"]
+    cotas_out = [c["bound"] for c in censored if c["zone"] == "out"]
     return {
         "cps": cps, "overlaps": overlaps, "snap_starts": snap_starts, "gaps": gaps,
         "poll_issues": poll_issues, "poll_gaps": poll_gaps,
         "max_poll_gap": max(poll_gaps) if poll_gaps else None,
-        "lat_in": lat_in, "lat_out": lat_out, "d_in": d_in,
-        "p90_in": _pct(lat_in, 0.9), "p90_out": _pct(lat_out, 0.9),
+        "lat_in": lat_in, "lat_out": lat_out, "d_in": d_in, "censored": censored,
+        "p90_in": _p90_with_bounds(lat_in, cotas_in, True),
+        "p90_out": _p90_with_bounds(lat_out, cotas_out, False),
         "pair_in_zone": pair_in_zone, "bad_releases": missing,
         "n_emote_jobs": len(bridge.emote_jobs),
     }
@@ -1853,6 +1893,7 @@ def _collect_sweep(make_draw, **e2e_kw):
     """Corre el e2e en las 10 fases y devuelve analisis por fase + pool, sin asertar."""
     phases = []
     all_in, all_out, all_d = [], [], []
+    all_censored = []
     for off in PHASE_OFFSETS:
         bridge, result = _run_e2e(make_draw(), grid_offset=off, **e2e_kw)
         a = _analyze(bridge)
@@ -1861,9 +1902,14 @@ def _collect_sweep(make_draw, **e2e_kw):
         all_in.extend(a["lat_in"])
         all_out.extend(a["lat_out"])
         all_d.extend(a["d_in"])
+        all_censored.extend(a["censored"])
+    cotas_in = [c["bound"] for c in all_censored if c["zone"] == "in"]
+    cotas_out = [c["bound"] for c in all_censored if c["zone"] == "out"]
     return {
         "phases": phases, "lat_in": all_in, "lat_out": all_out, "d_in": all_d,
-        "p90_in": _pct(all_in, 0.9), "p90_out": _pct(all_out, 0.9),
+        "censored": all_censored,
+        "p90_in": _p90_with_bounds(all_in, cotas_in, True),
+        "p90_out": _p90_with_bounds(all_out, cotas_out, False),
         "pair_in_zone": sum(p["a"]["pair_in_zone"] for p in phases),
         "overlaps": sum(len(p["a"]["overlaps"]) for p in phases),
     }
@@ -1902,7 +1948,7 @@ class E2EGuardTests(unittest.TestCase):
                     diff, PER_PHASE_LATENCY_CAP_S,
                     f"{label} fase {off}: diff por fase {diff*1000:.0f} ms > "
                     f"{PER_PHASE_LATENCY_CAP_S*1000:.0f} ms "
-                    f"(MAINT_OP_GUARD+L_snap0_p90+L_poll_p90+tick=1,03 s)")
+                    f"(cota del pool 1,03 s + 0,10*N*(T_poll+L_poll), N=2: 1,27 s)")
         self.assertGreaterEqual(sweep["pair_in_zone"], 20,
                                 f"{label}: cobertura sum(pair_in_zone)={sweep['pair_in_zone']} < 20")
         self.assertTrue(any(0.6 <= d <= 1.3 for d in sweep["d_in"]),
