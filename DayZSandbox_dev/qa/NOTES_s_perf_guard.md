@@ -648,7 +648,7 @@ lanzo DayZ. Los oraculos (`qa/s_perf_eval.py`, `qa/s_perf_eval_b.py`) no se toca
 | P2 ultimo reinicio suprimido | descartado: no se reproduce | `UltimoReinicioTests` y barrido de 72 fases (6.1) |
 | P2 presupuesto nominal de la guarda | medido: 0,6 s se queda | 14 partidas reales (6.2) |
 | P2 terminal censurado en `_analyze` | arreglado | `TerminalCensuradoTests`: 6 rojos en `main`, verdes aqui (6.3) |
-| P2 tope por fase con 2 actores | decidido por el Auditor: 1,27 s por fase y 1,03 s el pool | `TopePorFaseTests`: 3 rojos con el tope en 1,03 s, verdes con 1,27 s (6.4) |
+| P2 tope por fase con 2 actores | decidido por el Auditor: 1,27 s por fase y 1,03 s el pool | `TopePorFaseTests`: 2 rojos con el tope en 1,03 s, verdes con 1,27 s; con fotos de 5 paginas depende de la semilla (6.4) |
 | P2 el e2e a 200 ms no distingue politicas | arreglado | `ControlCincoPaginasTests` (6.5) |
 | P3 sondeo ordinario sin guarda | arreglado | `FinDeVentanaTests`: 1 rojo en `main`, verde aqui (6.6) |
 
@@ -781,6 +781,8 @@ Lo que sale de la tabla:
   Willy).
 - Con 1,27 s no hay ninguna fase por encima en ninguna fila. Tampoco separa por si solo la politica vieja en 10
   fases: a esa la tumban los solapes con fotos de 5 paginas (6.5), la regla #12 y el pool con latencias de Willy.
+- Las cuatro filas con latencias de Willy son de una sola semilla, la del e2e. Con otras, las de 5 paginas superan
+  1,27 s: esta medido mas abajo ("Limite medido despues de la decision").
 
 La pregunta al Auditor era doble: (a) si aceptaba 1,03 s como cota del criterio (iii) en lugar de 0,75 s; (b) si el
 tope por fase, con 2 actores a la vez, se quedaba en 1,03 s o pasaba a 1,27 s.
@@ -795,20 +797,65 @@ Decision del Auditor (5-dic-2026): (a) acepta 1,03 s; (b) el tope por fase pasa 
 `TopePorFaseTests` (`qa/tests/test_s_perf_runner41.py`) lo fija sobre la rejilla de 50 fases:
 
 - Las dos constantes valen lo derivado, 1,03 y 1,27 s.
-- La politica nueva pasa el aserto completo del e2e (`_assert_sweep`) en los dos barridos que superaban 1,03 s:
-  1 pagina a 200 ms (peor fase, +1172 ms) y 5 paginas con latencias de Willy (+1180 ms). Y las dos cotas muerden:
-  1 ms por debajo de la peor fase, o del pool, ese mismo barrido ya no pasa.
+- La politica nueva pasa el aserto completo del e2e (`_assert_sweep`) con fotos de 1 pagina a 200 ms, el barrido sin
+  sorteo de latencias que superaba 1,03 s (peor fase, +1172 ms; pool, +631 ms). Y las dos cotas muerden: 1 ms por
+  debajo de la peor fase, o del pool, ese mismo barrido ya no pasa.
 - Control: la politica vieja, con latencias de Willy y 1 pagina, deja 2 fases por encima de 1,27 s (+1786 y
   +1717 ms).
 
-Rojo antes, verde despues: con el tope en 1,03 s fallan el test de las constantes y los dos barridos ("diff por fase
-1172 ms > 1030 ms" y "1180 ms > 1030 ms"); con 1,27 s pasan. Los otros dos barridos de la tabla (1 pagina con Willy
-y 5 paginas a 200 ms) ya pasaban el aserto completo con 1,03 s y no se anaden al test.
+Rojo antes, verde despues: con el tope en 1,03 s fallan el test de las constantes y el barrido ("diff por fase
+1172 ms > 1030 ms"); con 1,27 s pasan. De los otros tres barridos de 50 fases de la tabla, dos ya pasaban el aserto
+completo con 1,03 s (1 pagina con Willy y 5 paginas a 200 ms) y no se anaden. El tercero, 5 paginas con latencias de
+Willy (+1180 ms), estuvo en el test hasta 9f28a8f y salio por depender de la semilla (abajo).
 
 Mutacion: 11 mutantes de las dos constantes y de los dos asertos de `_assert_sweep` (tope por fase en 1,03, 1,15,
 1,25, 1,39 y 5 s; pool en 0,75 y 1,27 s; sin el aserto por fase, con el por fase solo desde 40 muestras, y cada
-aserto comparado con la cota del otro), los 11 muertos. El ultimo vivia hasta anadir la comprobacion de que el pool
-muerde: con las dos cotas iguales no se distinguia.
+aserto comparado con la cota del otro), los 11 muertos, tambien con el barrido de 1 pagina solo. El ultimo vivia
+hasta anadir la comprobacion de que el pool muerde: con las dos cotas iguales no se distinguia.
+
+Limite medido despues de la decision: la semilla. Las filas "Willy" de la tabla de arriba sortean las latencias con
+una sola semilla, la del e2e (20261130, la misma en cada fase). Repetidas con esa semilla y con las semillas 1 a 20,
+21 por fila, con la politica nueva y la via clasica:
+
+| paginas | fases | pasan `_assert_sweep` | lo pasaban en `main` | semillas con fase > 1270 | fases > 1270 | semillas con pool > 1030 | peor fase | peor pool |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 10, las del e2e | 20 de 21 | 11 | 0 | 0 de 145 | 0 | +1194 | +882 |
+| 1 | 50 | 20 de 21 | 6 | 1 | 1 de 745 | 0 | +1422 | +802 |
+| 5 | 10 | 13 de 21 | 10 | 5 | 6 de 143 | 1 | +1961 | +1062 |
+| 5 | 50 | 12 de 21 | 4 | 9 | 14 de 705 | 1 | +1961 | +1069 |
+
+"Lo pasaban en `main`" es con el estimador de antes de 6.3 y 1,03 s por fase.
+
+- Con fotos de 1 pagina, el caso para el que se derivo la cota y el que corre el e2e, la decision aguanta: ninguna
+  fase por encima de 1,27 s en la rejilla del e2e y 1 de 745 en la de 50 fases (semilla 16, +1422 ms, con 4
+  muestras). La semilla que no pasa en 10 fases, la 16, cae por la cobertura del barrido ("sin muestras en d"), no
+  por la cota.
+- El tope de 1,03 s por fase de `main` solo lo pasaban 11 de las 21 semillas en la configuracion del e2e: el e2e de
+  `main` pasaba por su semilla.
+- Con fotos de 5 paginas, las de inc2 en las partidas reales, 1,27 s no aguanta. En 50 fases, 9 de 21 semillas tienen
+  alguna fase por encima (14 fases de 705, hasta +1961 ms) y en 1 el pool pasa de 1,03 s (+1069 ms). Con la semilla
+  del e2e pasa con poco margen: en 250 fases la peor da +1255 ms. A 200 ms constantes no hay exceso: +910 ms en 250
+  fases.
+- No lo trae la rama. Con la condicion del sondeo de `main` (la de antes de 6.6) salen las mismas 84 filas. Con el
+  estimador de `main` tambien hay excesos con 5 paginas y 50 fases: 6 de 21 semillas, 8 fases de 705, peor +1512 ms.
+  El estimador de 6.3, que cuenta los terminales censurados, las sube a 9 y lleva la peor a +1961 ms.
+- No sale de ops lentas. El fichero de latencias de Willy tiene 1064 valores: p50 de 196 ms, p99 de 215 ms y 2 por
+  encima de 250 ms (max 508). Recortando esos dos a 250 ms siguen 7 de 21 semillas (5 paginas, 50 fases; peor
+  +1877 ms).
+- El control no depende de la semilla en lo medido: con las 21, la politica vieja deja entre 1 y 9 fases por encima
+  de 1,27 s (84 de 497; la nueva, 1 de 745). El margen mas corto es de 6 ms (semilla 4, peor fase +1276 ms).
+- Todo es la via clasica, la que mide el e2e del criterio (iii). La cadena de gestos por tiempo no se midio.
+
+Causa sin diagnosticar. La derivacion de Neon6 §3 cuenta una sola pagina de foto antes de volver a mantener los
+gestos. Que el exceso salga de las 4 paginas de mas es una hipotesis: la tumbaria una traza en la que el retraso no
+sean las paginas.
+
+Decision del Auditor (5-dic-2026, con esta tabla delante): el barrido de 5 paginas con latencias de Willy sale de
+`TopePorFaseTests` y se queda el de 1 pagina a 200 ms, que no sortea nada. Las cotas no cambian.
+
+Queda sin test y sin cota derivada el tope por fase con fotos de varias paginas y latencias sorteadas: hay que
+derivar su cota y ver por que se retrasa el reinicio. Los barridos de este limite salen de scripts sueltos, fuera
+del repo.
 
 ### 6.5 El e2e a 200 ms no distingue la politica nueva de la vieja: arreglado
 
