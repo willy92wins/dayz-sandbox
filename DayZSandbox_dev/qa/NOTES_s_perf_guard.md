@@ -419,7 +419,7 @@ pool nuevo200 quedaba rojo pese a no quedar ciclo perdido; con 1,03 los dos pool
 criterio (0,75 -> 1,03 s) lo debe aceptar el Auditor**: es una cota derivada de las constantes
 del runner, no una medicion, y sustituye a `LATENCY_MARGIN_S=0.75` y `PER_PHASE_LATENCY_CAP_S=1.25`
 por `LATENCY_BOUND_S`/`POOL_LATENCY_CAP_S`/`PER_PHASE_LATENCY_CAP_S` en
-`qa/tests/test_s_perf_guard.py:37-46`.
+`qa/tests/test_s_perf_guard.py:37-46`. Aceptado por el Auditor el 5-dic-2026 (6.4).
 
 Resultado por fase con la cota nueva: en ronda 5 nuevo200 fase 1.00 (`len(lat_in)=4`) daba
 +1037 ms, 7 ms sobre el tope. En ronda 6, con el orden pending-primero, esa fase da +977 ms
@@ -440,7 +440,7 @@ simultaneos (N=2), 1,03 + 0,10*2*1,20 = 1,27 s. Ademas (Neon6 §1), con `len(lat
 pasa con n=4 muestras por esa interpolacion del p90, no porque el peor caso (2,62 s en la
 traza R5) baje: el FIFO solo transfiere el maximo entre actores. **Queda como decision
 pendiente del Auditor** si el tope por fase debe ser 1,27 s para 2 actores simultaneos; en
-esta ronda el aserto (pool y por fase en 1,03 s) NO se cambia.
+esta ronda el aserto (pool y por fase en 1,03 s) NO se cambia. Decidido el 5-dic-2026: 1,27 s por fase (6.4).
 
 Tabla final del barrido ronda 11 (p90_in/p90_out/diff en ms por fase; pool al final; `-` = sin
 muestras en zona en esa fase; nuevo sin cambio frente a rondas 7-10: los snapshots del barrido son de
@@ -639,7 +639,7 @@ por op y `deadline=_maintenance_deadline()`); `FreeAfterStartTests` (act_emote_r
 
 ## 6. Issue #41: los seis pendientes (5-dic-2026)
 
-Rama `claude/sperf-41-p2` sobre `main` 6fbf69a. Tests nuevos en `qa/tests/test_s_perf_runner41.py` (11). Los numeros
+Rama `claude/sperf-41-p2` sobre `main` 6fbf69a. Tests nuevos en `qa/tests/test_s_perf_runner41.py` (14). Los numeros
 salen del `_run_window` real con reloj virtual y puentes falsos, y de leer la evidencia de partidas ya jugadas: no se
 lanzo DayZ. Los oraculos (`qa/s_perf_eval.py`, `qa/s_perf_eval_b.py`) no se tocan.
 
@@ -648,7 +648,7 @@ lanzo DayZ. Los oraculos (`qa/s_perf_eval.py`, `qa/s_perf_eval_b.py`) no se toca
 | P2 ultimo reinicio suprimido | descartado: no se reproduce | `UltimoReinicioTests` y barrido de 72 fases (6.1) |
 | P2 presupuesto nominal de la guarda | medido: 0,6 s se queda | 14 partidas reales (6.2) |
 | P2 terminal censurado en `_analyze` | arreglado | `TerminalCensuradoTests`: 6 rojos en `main`, verdes aqui (6.3) |
-| P2 tope por fase con 2 actores | aplazado: decide el Auditor | numeros y pregunta en 6.4; no cambia nada |
+| P2 tope por fase con 2 actores | decidido por el Auditor: 1,27 s por fase y 1,03 s el pool | `TopePorFaseTests`: 3 rojos con el tope en 1,03 s, verdes con 1,27 s (6.4) |
 | P2 el e2e a 200 ms no distingue politicas | arreglado | `ControlCincoPaginasTests` (6.5) |
 | P3 sondeo ordinario sin guarda | arreglado | `FinDeVentanaTests`: 1 rojo en `main`, verde aqui (6.6) |
 
@@ -751,11 +751,12 @@ No es una cota superior del p90 real: solo garantiza que contar una cota nunca m
 - Efecto en el barrido de 10 fases del test: nuevo200 sin censurados (pool +628 ms) y nuevoWilly con 2, fuera de zona
   y con cota 500 ms (pool +726 ms); los dos pools quedan como en la ronda 7.
 
-### 6.4 Tope por fase con 2 actores: numeros para el Auditor, sin cambiar nada
+### 6.4 Tope por fase con 2 actores: 1,27 s por decision del Auditor
 
-Hoy el test aplica 1,03 s al pool y a cada fase con `len(lat_in) >= 4` (`qa/tests/test_s_perf_guard.py:44-46`,
-`:1944-1951`, `:1958-1964`). La derivacion de Neon6 §3 da 1,15 s por fase con 1 actor y 1,27 s con 2 ("CAMBIO DE
-CRITERIO (iii)"). `p90_in - p90_out` por fase con la politica nueva, via clasica, con el estimador de 6.3:
+Hasta 4b81476 el test aplicaba 1,03 s al pool y a cada fase con `len(lat_in) >= 4`
+(`qa/tests/test_s_perf_guard.py:44-46`, `:1944-1951`, `:1958-1964`). La derivacion de Neon6 §3 da 1,15 s por fase con
+1 actor y 1,27 s con 2 ("CAMBIO DE CRITERIO (iii)"). `p90_in - p90_out` por fase con la politica nueva, via clasica,
+con el estimador de 6.3:
 
 | barrido | paginas | latencia | pool | fases con n_in >= 4 | mas de 750 ms | mas de 1030 | mas de 1150 | mas de 1270 | peor fase |
 |---|---|---|---|---|---|---|---|---|---|
@@ -781,8 +782,33 @@ Lo que sale de la tabla:
 - Con 1,27 s no hay ninguna fase por encima en ninguna fila. Tampoco separa por si solo la politica vieja en 10
   fases: a esa la tumban los solapes con fotos de 5 paginas (6.5), la regla #12 y el pool con latencias de Willy.
 
-Pregunta para el Auditor: (a) si acepta 1,03 s como cota del criterio (iii) en lugar de 0,75 s; (b) si el tope por
-fase, con 2 actores a la vez, se queda en 1,03 s o pasa a 1,27 s.
+La pregunta al Auditor era doble: (a) si aceptaba 1,03 s como cota del criterio (iii) en lugar de 0,75 s; (b) si el
+tope por fase, con 2 actores a la vez, se quedaba en 1,03 s o pasaba a 1,27 s.
+
+Decision del Auditor (5-dic-2026): (a) acepta 1,03 s; (b) el tope por fase pasa a 1,27 s.
+
+- (a) es lo que ya aplicaba el test: `POOL_LATENCY_CAP_S` no cambia.
+- (b) cambia `PER_PHASE_LATENCY_CAP_S` a `LATENCY_BOUND_S + 0,10*2*(1,00 + 0,20)`
+  (`qa/tests/test_s_perf_guard.py:46`): la derivacion de Neon6 §3 con N = 2, los actores con gesto de inc2, que es el
+  paso que corre el barrido.
+
+`TopePorFaseTests` (`qa/tests/test_s_perf_runner41.py`) lo fija sobre la rejilla de 50 fases:
+
+- Las dos constantes valen lo derivado, 1,03 y 1,27 s.
+- La politica nueva pasa el aserto completo del e2e (`_assert_sweep`) en los dos barridos que superaban 1,03 s:
+  1 pagina a 200 ms (peor fase, +1172 ms) y 5 paginas con latencias de Willy (+1180 ms). Y las dos cotas muerden:
+  1 ms por debajo de la peor fase, o del pool, ese mismo barrido ya no pasa.
+- Control: la politica vieja, con latencias de Willy y 1 pagina, deja 2 fases por encima de 1,27 s (+1786 y
+  +1717 ms).
+
+Rojo antes, verde despues: con el tope en 1,03 s fallan el test de las constantes y los dos barridos ("diff por fase
+1172 ms > 1030 ms" y "1180 ms > 1030 ms"); con 1,27 s pasan. Los otros dos barridos de la tabla (1 pagina con Willy
+y 5 paginas a 200 ms) ya pasaban el aserto completo con 1,03 s y no se anaden al test.
+
+Mutacion: 11 mutantes de las dos constantes y de los dos asertos de `_assert_sweep` (tope por fase en 1,03, 1,15,
+1,25, 1,39 y 5 s; pool en 0,75 y 1,27 s; sin el aserto por fase, con el por fase solo desde 40 muestras, y cada
+aserto comparado con la cota del otro), los 11 muertos. El ultimo vivia hasta anadir la comprobacion de que el pool
+muerde: con las dos cotas iguales no se distinguia.
 
 ### 6.5 El e2e a 200 ms no distingue la politica nueva de la vieja: arreglado
 
