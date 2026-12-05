@@ -650,7 +650,7 @@ lanzo DayZ. Los oraculos (`qa/s_perf_eval.py`, `qa/s_perf_eval_b.py`) no se toca
 | P2 terminal censurado en `_analyze` | arreglado | `TerminalCensuradoTests`: 6 rojos en `main`, verdes aqui (6.3) |
 | P2 tope por fase con 2 actores | decidido por el Auditor: 1,27 s por fase y 1,03 s el pool | `TopePorFaseTests`: 2 rojos con el tope en 1,03 s, verdes con 1,27 s; con fotos de 5 paginas depende de la semilla (6.4) |
 | P2 el e2e a 200 ms no distingue politicas | arreglado | `ControlCincoPaginasTests` (6.5) |
-| P3 sondeo ordinario sin guarda | arreglado | `FinDeVentanaTests`: 1 rojo en `main`, verde aqui (6.6) |
+| P3 sondeo ordinario sin guarda | arreglado; el Auditor acepta su coste | `FinDeVentanaTests`: 1 rojo en `main`, verde aqui (6.6) |
 
 Resueltos antes de esta rama: el P3 de `pages_n` sin validar (01b6473, `qa/tests/test_s_perf_pages_n.py`) y S3-08
 (386fa5b, enmienda del criterio de S3).
@@ -854,8 +854,8 @@ Decision del Auditor (5-dic-2026, con esta tabla delante): el barrido de 5 pagin
 `TopePorFaseTests` y se queda el de 1 pagina a 200 ms, que no sortea nada. Las cotas no cambian.
 
 Queda sin test y sin cota derivada el tope por fase con fotos de varias paginas y latencias sorteadas: hay que
-derivar su cota y ver por que se retrasa el reinicio. Los barridos de este limite salen de scripts sueltos, fuera
-del repo.
+derivar su cota y ver por que se retrasa el reinicio. Sigue en la issue #52. Los barridos de este limite salen de
+scripts sueltos, fuera del repo; el de las 21 semillas va entero en la issue #52 y en el cuerpo de la PR #51.
 
 ### 6.5 El e2e a 200 ms no distingue la politica nueva de la vieja: arreglado
 
@@ -897,6 +897,8 @@ pendiente, eso es un checkpoint perdido o incompleto: FALLA (`qa/s_perf_eval.py:
   de 0 a 3 s, `main` pierde la ultima foto en 5 y la rama en ninguna; a cambio, las partidas con un hueco de sondeo de
   mas de 2,5 s (PRF-03 `missing`, INCONCLUSO) pasan de 154 a 169. Es el orden que ya fijo la ronda 11: PRF-02 `pass`
   antes que PRF-03 `missing`.
+
+Decision del Auditor (5-dic-2026): el arreglo se queda, con ese coste a la vista.
 
 No cubierto: un sondeo emitido antes de la franja y mas lento que 0,6 s. En Willy 6 de 3707 sondeos de ventana pasan
 de 570 ms (max 2031 ms); para perder la foto hace falta ademas que la ultima vaya tarde.
