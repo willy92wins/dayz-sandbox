@@ -127,6 +127,23 @@ def check_diag_solo_en_diag(raw: str, token: str = "GroundDiag") -> list[str]:
     return violations
 
 
+# DayZDiag 1.30, tanda del 6-dic con 886bb00: en GroundDiag, `clip[0][1].ToString()` y `geom[0][1].ToString()`
+# daban "Virtual Machine Exception: Index out of range (1 >= 0)", una vez por edificio. Vanilla nunca llama a un
+# metodo sobre un doble indice: copia antes el elemento (`vector min = minMax[0];`,
+# 4_world/classes/constructionbase.c:304) y usa un solo indice (`value[1].ToString()`,
+# 5_mission/gui/debugmonitor.c:131).
+_METODO_TRAS_DOBLE_INDICE_RE = re.compile(r"\]\s*\[[^\]]*\]\s*\.\s*\w+\s*\(")
+
+
+def check_sin_metodo_tras_doble_indice(raw: str) -> list[str]:
+    """Ninguna llamada a metodo sobre un elemento con doble indice (`a[i][j].Metodo(`), sin contar comentarios."""
+    violations = []
+    for n, line in enumerate(_strip_comments(raw).splitlines(), 1):
+        if _METODO_TRAS_DOBLE_INDICE_RE.search(line):
+            violations.append(f"APOYO: linea {n}: metodo sobre un doble indice")
+    return violations
+
+
 def _real_sources() -> tuple[str, str]:
     scene = _strip_comments((REAL_MOD_DIR / SCENE_REL).read_bytes().decode("utf-8"))
     ops = _strip_comments((REAL_MOD_DIR / OPS_REL).read_bytes().decode("utf-8"))
@@ -177,6 +194,19 @@ class TestApoyoSueloMod(unittest.TestCase):
         fuera = raw_ops.replace("#ifdef DIAG_DEVELOPER\n\t\t\tif (obj.IsInherited(Building))", "\t\t\tif (obj.IsInherited(Building))", 1)
         self.assertNotEqual(fuera, raw_ops)
         self.assertNotEqual(check_diag_solo_en_diag(fuera), [])
+
+    def test_sin_metodo_tras_doble_indice(self):
+        ficheros = sorted((REAL_MOD_DIR / "scripts").rglob("*.c"))
+        self.assertIn("DSBX_Scene.c", [p.name for p in ficheros])
+        for p in ficheros:
+            with self.subTest(fichero=p.name):
+                self.assertEqual(check_sin_metodo_tras_doble_indice(p.read_bytes().decode("utf-8", "replace")), [])
+        malo = 'string s = " clip_min_y=" + clip[0][1].ToString();\n'
+        self.assertNotEqual(check_sin_metodo_tras_doble_indice(malo), [])
+        bueno = 'vector clipMin = clip[0];\nstring s = " clip_min_y=" + clipMin[1].ToString();\n'
+        self.assertEqual(check_sin_metodo_tras_doble_indice(bueno), [])
+        comentado = '// antes: clip[0][1].ToString()\nstring s = "";\n'
+        self.assertEqual(check_sin_metodo_tras_doble_indice(comentado), [])
 
 
 # Componente y del boundingCenter (m) en la cabecera ODOL de los p3d del juego 1.30: lo que sube el origen.
