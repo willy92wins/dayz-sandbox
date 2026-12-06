@@ -353,16 +353,21 @@ class DSBX_Scene
 
 #ifdef DIAG_DEVELOPER
 	// Solo diag: las medidas del motor para un edificio recien creado, para contrastar la regla en partida.
+	// Sin metodos sobre un doble indice: clip[0][1].ToString() daba en DayZDiag "Index out of range (1 >= 0)",
+	// una vez por edificio (tanda del 6-dic). Como vanilla, el elemento se copia antes a un vector
+	// (4_world/classes/constructionbase.c:304) y solo se indexa una vez.
 	static string GroundDiag(Object obj, float gy, float lift)
 	{
 		vector bc = obj.GetBoundingCenter();
 		vector clip[2];
 		obj.ClippingInfo(clip);
+		vector clipMin = clip[0];
 		vector geom[2];
 		bool hasGeom = obj.GetCollisionBox(geom);
+		vector geomMin = geom[0];
 		vector cur = obj.GetPosition();
 		string cls = obj.GetType();
-		return "apoyo cls=" + cls + " gy=" + gy.ToString() + " lift=" + lift.ToString() + " y=" + cur[1].ToString() + " bc_y=" + bc[1].ToString() + " clip_min_y=" + clip[0][1].ToString() + " geom=" + hasGeom.ToString() + " geom_min_y=" + geom[0][1].ToString();
+		return "apoyo cls=" + cls + " gy=" + gy.ToString() + " lift=" + lift.ToString() + " y=" + cur[1].ToString() + " bc_y=" + bc[1].ToString() + " clip_min_y=" + clipMin[1].ToString() + " geom=" + hasGeom.ToString() + " geom_min_y=" + geomMin[1].ToString();
 	}
 #endif
 
