@@ -150,3 +150,9 @@ Lo que aparece fuera del alcance de una tanda, o lo que un arbitraje aplaza, se 
 - **Qué pasa:** si `EnsureActiveCam` devuelve `false`, `ApplyAt(0)` descarta el fallo, el arranque se da por activo y el cliente manda `TAKE_CAM_ACK` sin cámara. Lo señaló Sol en la revisión de F5 parte 2; no se reprodujo.
 - **Por qué no se arregla aquí:** R20; va con el fallo hermano de `Play` y `Free` (entrada de F4 de arriba).
 - **Arreglo propuesto:** acusar solo con la cámara activa y la primera pose aplicada.
+
+## 2026-12-06 · Escena · un edificio alto, ya apoyado, no pasa el predicado del apply (P3)
+
+- **Qué pasa:** con el apoyo en el suelo (`DSBX_Scene.GroundLift`), un edificio se crea con el origen a `GetBoundingCenter()[1]` sobre `gy`. En objetos, `check_apply_predicate` acepta `|y - gy|` hasta `SUPPORT_TOL_OBJETO - EPS_Q` = 1998 mm (`app/backend/scene_plan.py:49` y `:1199`), así que un `Land_*` más alto acabaría en `fallido · lectura_no_cumple` y sin actores. Por la cabecera ODOL de los p3d del juego 1.30, son 307 de los 823 `Land_*` con `scope >= 1` y p3d medidos (`|apoyo|` > 1,998 m). De los 823, 49 tienen el apoyo negativo: su origen queda bajo `gy`. Antes del apoyo pasaban, enterrados.
+- **Por qué no se arregla aquí:** R20. La biblioteca de la web (`fixtures/catalog-m1.json`) solo ofrece seis `Land_*`, y el que más sube (`Land_Wreck_V3S`) se queda en 1,603 m. Pero el catálogo del mundo admite `scope >= 1` (T3-01), así que un documento escrito a mano sí puede traer uno alto. El oráculo F2P aplica 2,0 m (`qa/f2p_eval.py:95`), solo a las clases de su escena.
+- **Arreglo propuesto (lo decide Guillermo):** que la fila del checkpoint lleve el apoyo y el predicado juzgue `|y - (gy + apoyo)|`, que cambia el cable; o una tolerancia por clase en el backend; o subir `SUPPORT_TOL_OBJETO`, que afloja la detección de objetos mal apoyados.

@@ -6,6 +6,9 @@ class DSBX_SceneConst
 	const int FLAGS_ROOT = 29361188;
 	// FLAGS_CREATURE = FLAGS_ROOT + ECE_INITAI (2048), via (a) de Q9 validada por S-persist
 	const int FLAGS_CREATURE = 29363236;
+	// FLAGS_BUILDING = FLAGS_ROOT - ECE_TRACE (4) + ECE_KEEPHEIGHT (524288), scripts/3_game/ce/centraleconomy.c:10
+	// y :28: un edificio se crea a la y pedida, que ya lleva su apoyo (DSBX_Scene.GroundLift)
+	const int FLAGS_BUILDING = 29885472;
 	const int FLAG_RF_DEFAULT = 512;
 
 	const int MAX_REV = 999999999;
@@ -288,6 +291,80 @@ class DSBX_Scene
 		}
 		return false;
 	}
+
+	// Apoyo en el suelo de un edificio (config House: Land_*, HouseNoDestruct). CreateObjectEx deja su origen
+	// en la y pedida, y su p3d binarizado lo tiene en el centro de la caja (autocentrado): pedido en gy quedaba
+	// enterrado hasta media altura (Land_Container_1Bo, 1,24 m). El motor ya apoya los objetos de inventario y
+	// las criaturas. Un edificio se pide en gy + GroundLift(cls) con FLAGS_BUILDING, para que el origen con el
+	// que se modelo quede en gy, como en el mapa. Se pide ya a esa altura y no se mueve despues (T3-03 del brief
+	// de F2-partida): el testigo de F2P toma la pose en EEInit, que corre dentro de CreateObjectEx, y F2P-08 y
+	// F2P-12 la comparan con el censo. gy sigue siendo el SurfaceY del registro.
+	static ref map<string, float> s_GroundLift;
+
+	// Antes de crear: IsKindOf de config (scripts/3_game/global/game.c:1437).
+	static bool IsBuildingClass(string cls)
+	{
+		return g_Game.IsKindOf(cls, "House");
+	}
+
+	// GetBoundingCenter()[1] del modelo (scripts/3_game/entities/object.c:103): el origen de modelado esta a esa
+	// altura bajo el binarizado. Se lee una vez por clase en una copia local estatica del p3d
+	// (CreateStaticObjectUsingP3D, scripts/3_game/global/game.c:680), que no pasa por EEInit ni por la red y se
+	// borra en el acto. No se apoya la caja (ClippingInfo o GetCollisionBox): sus minimos salen de LOD como el
+	// roadway o los cimientos y dejarian el modelo en el aire. Con giro solo de yaw esa altura no cambia. Sin
+	// modelo legible, 0: como antes del arreglo.
+	static float GroundLift(string cls)
+	{
+		if (!s_GroundLift)
+		{
+			s_GroundLift = new map<string, float>();
+		}
+		float lift = 0.0;
+		if (s_GroundLift.Find(cls, lift))
+		{
+			return lift;
+		}
+		lift = 0.0;
+		string model = "";
+		g_Game.ConfigGetText(CFG_VEHICLESPATH + " " + cls + " model", model);
+		if (model.IndexOf("\\") == 0)
+		{
+			model = model.Substring(1, model.Length() - 1);
+		}
+		string lower = model;
+		lower.ToLower();
+		if (model != "" && !lower.Contains(".p3d"))
+		{
+			model = model + ".p3d";
+		}
+		if (model != "")
+		{
+			Object probe = g_Game.CreateStaticObjectUsingP3D(model, Vector(0.0, 0.0, 0.0), Vector(0.0, 0.0, 0.0), 1.0, true);
+			if (probe)
+			{
+				vector bc = probe.GetBoundingCenter();
+				lift = bc[1];
+				g_Game.ObjectDelete(probe);
+			}
+		}
+		s_GroundLift.Set(cls, lift);
+		return lift;
+	}
+
+#ifdef DIAG_DEVELOPER
+	// Solo diag: las medidas del motor para un edificio recien creado, para contrastar la regla en partida.
+	static string GroundDiag(Object obj, float gy, float lift)
+	{
+		vector bc = obj.GetBoundingCenter();
+		vector clip[2];
+		obj.ClippingInfo(clip);
+		vector geom[2];
+		bool hasGeom = obj.GetCollisionBox(geom);
+		vector cur = obj.GetPosition();
+		string cls = obj.GetType();
+		return "apoyo cls=" + cls + " gy=" + gy.ToString() + " lift=" + lift.ToString() + " y=" + cur[1].ToString() + " bc_y=" + bc[1].ToString() + " clip_min_y=" + clip[0][1].ToString() + " geom=" + hasGeom.ToString() + " geom_min_y=" + geom[0][1].ToString();
+	}
+#endif
 
 	static bool ContainsInt(array<int> arr, int val)
 	{
