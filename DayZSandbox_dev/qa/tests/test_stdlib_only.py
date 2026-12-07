@@ -95,6 +95,14 @@ class StdlibOnlyTests(unittest.TestCase):
                     rel = path.relative_to(QA).as_posix()
                     if top in sys.stdlib_module_names or _local(module, rel):
                         continue
+                    # Excepcion brief S-track·1 §3 (2026-11-10-s-track-1-brief.md §3):
+                    # en qa/strack/ estan permitidos numpy y Pillow (con su propio requirements.txt).
+                    if path.is_relative_to(QA / "strack") and (
+                        top in ("numpy", "PIL")
+                        or (QA / "strack" / f"{top}.py").is_file()
+                        or (QA / "strack" / top).is_dir()
+                    ):
+                        continue
                     if top == "pytest" and rel in PYTEST_IMPORTERS:
                         continue
                     if top == "app" and _app_import_allowed(rel, module):
