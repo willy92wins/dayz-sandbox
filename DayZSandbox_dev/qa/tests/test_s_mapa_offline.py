@@ -615,7 +615,7 @@ def _bridge_unverified_fixture() -> dict:
     """
     fx = gate_core.read_json(FIXTURE_PATH)
     old = json.loads(
-        _git_run(REPO_ROOT, "show", "e6cd3fc:DayZSandbox_dev/qa/fixtures/s_mapa_puntos.json").stdout
+        _git_run(REPO_ROOT, "show", "75c98c4:DayZSandbox_dev/qa/fixtures/s_mapa_puntos.json").stdout
     )
     fx["certifying_capture"]["surfaces"]["P_BRIDGE"] = copy.deepcopy(
         old["certifying_capture"]["surfaces"]["P_BRIDGE"]
@@ -659,7 +659,7 @@ def _compat_bridge_fixture() -> dict:
 
 _COMPAT_FROZEN_FIXTURE: dict | None = None
 REAL_FIXTURE_PATH = QA_DIR / "fixtures" / "s_mapa_puntos.json"
-APPROVED_PROBE_COMMIT = "b473de4"
+APPROVED_PROBE_COMMIT = "a7e4f29"
 
 
 def _load_fixture_or_compat(path) -> dict | None:
@@ -3811,7 +3811,7 @@ class SMapaOracleOfflineTests(unittest.TestCase):
     # =========================================================================
     def test_r5_01_contact_needs_independent_surface(self) -> None:
         """Sol 1 / Claude 1: el contacto no se acredita solo contra obs_surf_y_m."""
-        old_eval = _load_s_mapa_eval_at_commit("723d08c", "s_mapa_eval_old_r5_01")
+        old_eval = _load_s_mapa_eval_at_commit("fc96cbd", "s_mapa_eval_old_r5_01")
         with tempfile.TemporaryDirectory() as tmp:
             # Negativa de Sol: obs_surf es tautologico (obs_y+bbox_min == obs_surf)
             # pero la base queda 1,4 m sobre la superficie a-d independiente.
@@ -3930,7 +3930,7 @@ class SMapaOracleOfflineTests(unittest.TestCase):
 
     def test_r5_04_all_attempts_are_judged(self) -> None:
         """Claude 2: un reintento sano no oculta un intento fallido ni un paso duplicado."""
-        old_eval = _load_s_mapa_eval_at_commit("723d08c", "s_mapa_eval_old_r5_04")
+        old_eval = _load_s_mapa_eval_at_commit("fc96cbd", "s_mapa_eval_old_r5_04")
         cases = [
             ("retry_map03", "verify_and_place_V1_V3", "map_place_ground", "V1", None, 0, "duplicate_step_op:verify_and_place_V1_V3:V1"),
             ("retry_map04", "neg_inverted_axis", "map_feature_locate", "V1", "verify", 1, "duplicate_step_op:neg_inverted_axis:V1"),
@@ -4108,7 +4108,7 @@ class SMapaOracleOfflineTests(unittest.TestCase):
     def test_r5_06_interpolation_independent_expected_values(self) -> None:
         """Sol 5: valores esperados a mano, celda asimetrica, bordes y terreno del constructor."""
         base = _compat_bridge_fixture()
-        old_eval = _load_s_mapa_eval_at_commit("723d08c", "s_mapa_eval_old_r5_06")
+        old_eval = _load_s_mapa_eval_at_commit("fc96cbd", "s_mapa_eval_old_r5_06")
         roi = [100, 200, 115, 215]
         samples = [
             [5.0 + 2.0 * float(c) + 3.0 * float(r) + 0.5 * float(c) * float(r), 0.0]
@@ -4197,7 +4197,7 @@ class SMapaOracleOfflineTests(unittest.TestCase):
     def test_r5_07_terrain_witness_uses_interpolated_surface(self) -> None:
         """Claude MEN: el testigo de terreno no compara con la altura del rasgo."""
         base = _compat_bridge_fixture()
-        old_eval = _load_s_mapa_eval_at_commit("723d08c", "s_mapa_eval_old_r5_07")
+        old_eval = _load_s_mapa_eval_at_commit("fc96cbd", "s_mapa_eval_old_r5_07")
         cliff = _make_coast_step_fixture(base, 14.0)
         with tempfile.TemporaryDirectory() as tmp:
             frozen_cliff = _write_frozen_fixture(
@@ -4260,7 +4260,7 @@ class SMapaOracleOfflineTests(unittest.TestCase):
 
     def test_r5_08_projection_quantization_and_025_negative(self) -> None:
         """Claude MENOR 5/6: pin de proyeccion con residuo de cuantizacion y negativa de 0,25 m."""
-        old_eval = _load_s_mapa_eval_at_commit("723d08c", "s_mapa_eval_old_r5_08")
+        old_eval = _load_s_mapa_eval_at_commit("fc96cbd", "s_mapa_eval_old_r5_08")
         with tempfile.TemporaryDirectory() as tmp:
             pdir = Path(tmp) / "r5_08_projection_quantized"
             _build_synthetic_part(pdir, git_head=self.real_git_head, probe_stamp=self.real_probe_stamp)
@@ -4390,7 +4390,7 @@ class SMapaOracleOfflineTests(unittest.TestCase):
 
     def test_r6_01_contact_interval_sol_and_claude(self) -> None:
         """Punto 1: Sol 1/2/6 y Claude q06/N4 sobre el intervalo de contacto."""
-        old_eval = _load_s_mapa_eval_at_commit("d92f798", "s_mapa_eval_old_r6_01")
+        old_eval = _load_s_mapa_eval_at_commit("fd868ed", "s_mapa_eval_old_r6_01")
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             # Sol 1 / q06 honesto: V3 con contacto real 0,19 m, sin cuantizar.
@@ -4537,7 +4537,7 @@ class SMapaOracleOfflineTests(unittest.TestCase):
 
     def test_r6_02_step_signature_and_accounting(self) -> None:
         """Punto 2: cada operacion en su paso; pasos extra y ordenes sobrantes fallan."""
-        old_eval = _load_s_mapa_eval_at_commit("d92f798", "s_mapa_eval_old_r6_02")
+        old_eval = _load_s_mapa_eval_at_commit("fd868ed", "s_mapa_eval_old_r6_02")
         cases = [
             ("extra_step", "unexpected_step:verify_and_place_V1_retry"),
             ("place_in_calibrate", "unexpected_step_op:calibrate_C1_C3:map_place_ground:V1"),
@@ -4604,7 +4604,7 @@ class SMapaOracleOfflineTests(unittest.TestCase):
 
     def test_r6_04_cleanup_by_identity(self) -> None:
         """Punto 4: el censo por identidad, no los recuentos, acredita la ausencia de restos."""
-        old_eval = _load_s_mapa_eval_at_commit("d92f798", "s_mapa_eval_old_r6_04")
+        old_eval = _load_s_mapa_eval_at_commit("fd868ed", "s_mapa_eval_old_r6_04")
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             # Reproductor de Sol: previo {101}, posterior {202}, recuentos 1/1.
@@ -5144,7 +5144,7 @@ class SMapaOracleOfflineTests(unittest.TestCase):
 
     def test_r6_05_booleans_and_pground_request(self) -> None:
         """Punto 5: ray_hit_b booleano, hit_class coherente y P_GROUND pedida por la orden."""
-        old_eval = _load_s_mapa_eval_at_commit("d92f798", "s_mapa_eval_old_r6_05")
+        old_eval = _load_s_mapa_eval_at_commit("fd868ed", "s_mapa_eval_old_r6_05")
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             pnonbool = base / "r6_05_ray_two"
@@ -5290,7 +5290,7 @@ class SMapaOracleOfflineTests(unittest.TestCase):
         self.assertAlmostEqual(float(ad), 24.0476, places=3)
         contact = abs(measured_surface - float(ad))
         self.assertLess(contact, 0.2, "contacto honesto contra a-d debe ser PASA")
-        old_eval = _load_s_mapa_eval_at_commit("2ea0556", "s_mapa_eval_old_r7_02")
+        old_eval = _load_s_mapa_eval_at_commit("4bf08be", "s_mapa_eval_old_r7_02")
         old_w = old_eval.patch_surface_witness(samples, roi, x, z)
         self.assertIsNotNone(old_w)
         old_bilinear, old_eps = old_w
@@ -5355,7 +5355,7 @@ class SMapaOracleOfflineTests(unittest.TestCase):
 
     def test_r7_03_censo_obligatorio_y_getid_cero(self) -> None:
         """Punto 3: sin censo -> missing; con censo por identidad -> PASA/FALLA."""
-        old_eval = _load_s_mapa_eval_at_commit("2ea0556", "s_mapa_eval_old_r7_03")
+        old_eval = _load_s_mapa_eval_at_commit("4bf08be", "s_mapa_eval_old_r7_03")
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
 
@@ -5510,7 +5510,7 @@ class SMapaOracleOfflineTests(unittest.TestCase):
 
     def test_r7_05_baratos_booleanos_y_pasos(self) -> None:
         """Punto 5: booleanos exactos antes de elevar; paso extra y op fuera -> fail."""
-        old_eval = _load_s_mapa_eval_at_commit("2ea0556", "s_mapa_eval_old_r7_05")
+        old_eval = _load_s_mapa_eval_at_commit("4bf08be", "s_mapa_eval_old_r7_05")
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
 
@@ -5810,7 +5810,7 @@ class SMapaOracleOfflineTests(unittest.TestCase):
         # Comparacion con la fixture de efe577a: deja escrito que cambio y
         # comprueba que no cambio nada fuera de lo medido.
         old = json.loads(
-            _git_run(REPO_ROOT, "show", "efe577a:DayZSandbox_dev/qa/fixtures/s_mapa_puntos.json").stdout
+            _git_run(REPO_ROOT, "show", "bf10c5f:DayZSandbox_dev/qa/fixtures/s_mapa_puntos.json").stdout
         )
 
         def _walk(a, b, path=()):
@@ -6091,7 +6091,7 @@ class SMapaOracleOfflineTests(unittest.TestCase):
 
     def test_r8_01_sol_getid_cero_sin_ref(self) -> None:
         """(a) Sol: 0 previo y 0 propio sin ref_n -> missing, no PASA (efe577a: 0)."""
-        old_eval = _load_s_mapa_eval_at_commit("efe577a", "s_mapa_eval_old_r8_01a")
+        old_eval = _load_s_mapa_eval_at_commit("bf10c5f", "s_mapa_eval_old_r8_01a")
         with tempfile.TemporaryDirectory() as tmp:
             pdir = Path(tmp) / "r8_01_sol"
             _build_synthetic_part(pdir, git_head=self.real_git_head, probe_stamp=self.real_probe_stamp)
@@ -6122,7 +6122,7 @@ class SMapaOracleOfflineTests(unittest.TestCase):
 
     def test_r8_01_colision_float32(self) -> None:
         """(b) La colision medida de GetID en float32: FALLA por referencia."""
-        old_eval = _load_s_mapa_eval_at_commit("efe577a", "s_mapa_eval_old_r8_01b")
+        old_eval = _load_s_mapa_eval_at_commit("bf10c5f", "s_mapa_eval_old_r8_01b")
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             pcol = base / "r8_01_colision_ref"
@@ -6190,7 +6190,7 @@ class SMapaOracleOfflineTests(unittest.TestCase):
 
     def test_r8_01_post0_medido(self) -> None:
         """(c) El censo del mismo frame del borrado (post0) -> missing, no FALLA."""
-        old_eval = _load_s_mapa_eval_at_commit("efe577a", "s_mapa_eval_old_r8_01c")
+        old_eval = _load_s_mapa_eval_at_commit("bf10c5f", "s_mapa_eval_old_r8_01c")
         with tempfile.TemporaryDirectory() as tmp:
             pdir = Path(tmp) / "r8_01_post0"
             _build_synthetic_part(pdir, git_head=self.real_git_head, probe_stamp=self.real_probe_stamp)
@@ -6223,7 +6223,7 @@ class SMapaOracleOfflineTests(unittest.TestCase):
 
     def test_r8_01_controles(self) -> None:
         """(d) Controles: post1 sano, propio restante y tres censos mal formados."""
-        old_eval = _load_s_mapa_eval_at_commit("efe577a", "s_mapa_eval_old_r8_01d")
+        old_eval = _load_s_mapa_eval_at_commit("bf10c5f", "s_mapa_eval_old_r8_01d")
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
 
@@ -6363,7 +6363,7 @@ class SMapaOracleOfflineTests(unittest.TestCase):
 
     def test_r8_02_sol_puente_050(self) -> None:
         """(a) Sol: el puente 0,50 m mas bajo, con clase y rechazo, en offline: PASA."""
-        old_eval = _load_s_mapa_eval_at_commit("efe577a", "s_mapa_eval_old_r8_02a")
+        old_eval = _load_s_mapa_eval_at_commit("bf10c5f", "s_mapa_eval_old_r8_02a")
         # r9: la fixture real ya lleva P_BRIDGE medido; este test sigue la regla
         # de la superficie sin verificar de la r8 sobre la copia de e6cd3fc.
         fx = _compute_stamped_fixture(
@@ -6445,7 +6445,7 @@ class SMapaOracleOfflineTests(unittest.TestCase):
 
     def test_r8_02_solo_carretera(self) -> None:
         """(b) Solo la carretera acredita D3; el rayo sin impacto no bloquea en offline."""
-        old_eval = _load_s_mapa_eval_at_commit("efe577a", "s_mapa_eval_old_r8_02b")
+        old_eval = _load_s_mapa_eval_at_commit("bf10c5f", "s_mapa_eval_old_r8_02b")
         fx = _compute_stamped_fixture(
             _bridge_unverified_fixture(),
             cert_git_head=self.real_git_head,
@@ -6486,7 +6486,7 @@ class SMapaOracleOfflineTests(unittest.TestCase):
 
     def test_r8_02_motor_medido(self) -> None:
         """(c) El motor medido en (13210; 4200) da INCONCLUSO con el punto."""
-        old_eval = _load_s_mapa_eval_at_commit("efe577a", "s_mapa_eval_old_r8_02c")
+        old_eval = _load_s_mapa_eval_at_commit("bf10c5f", "s_mapa_eval_old_r8_02c")
         fx = _compute_stamped_fixture(
             _bridge_unverified_fixture(),
             cert_git_head=self.real_git_head,
@@ -6529,7 +6529,7 @@ class SMapaOracleOfflineTests(unittest.TestCase):
 
     def test_r8_02_diag_sin_verificar(self) -> None:
         """(d) Una corrida diag honesta con P_BRIDGE sin verificar -> missing."""
-        old_eval = _load_s_mapa_eval_at_commit("efe577a", "s_mapa_eval_old_r8_02d")
+        old_eval = _load_s_mapa_eval_at_commit("bf10c5f", "s_mapa_eval_old_r8_02d")
         frozen = _bridge_unverified_fixture()
         frozen_ingame = copy.deepcopy(frozen)
         frozen_ingame["accreditation"]["accredited_ingame"] = True
@@ -7577,7 +7577,7 @@ class SMapaOracleOfflineTests(unittest.TestCase):
 
     def test_r17_05_evaluate_stamp_is_part_head_not_frozen_probe(self) -> None:
         """La parte con head actual pasa; 279597c se prueba en test_r18_05."""
-        old_stamp = f03_common.compute_probe_stamp_at_commit("279597c", repo_root=REPO_ROOT)
+        old_stamp = f03_common.compute_probe_stamp_at_commit("d9a7a45", repo_root=REPO_ROOT)
         self.assertNotEqual(old_stamp, self.real_probe_stamp)
         with tempfile.TemporaryDirectory() as tmp:
             pdir = Path(tmp) / "stamp_limit"
@@ -7674,12 +7674,12 @@ class SMapaOracleOfflineTests(unittest.TestCase):
             self.assertEqual(v.get("reasons"), ["unaccredited_fixture"], v)
 
     def test_r18_05_part_head_279597c_inconclusive(self) -> None:
-        old_stamp = f03_common.compute_probe_stamp_at_commit("279597c", repo_root=REPO_ROOT)
+        old_stamp = f03_common.compute_probe_stamp_at_commit("d9a7a45", repo_root=REPO_ROOT)
         with tempfile.TemporaryDirectory() as tmp:
             pdir = Path(tmp) / "r18_05"
             _build_synthetic_part(
                 pdir,
-                git_head="279597c",
+                git_head="d9a7a45",
                 probe_stamp=old_stamp,
             )
             v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
@@ -7693,7 +7693,7 @@ class SMapaOracleOfflineTests(unittest.TestCase):
             pdir = Path(tmp) / "r25_rev"
             _build_synthetic_part(
                 pdir,
-                git_head="279597",
+                git_head="d9a7a4",
                 probe_stamp=self.real_probe_stamp,
             )
             with mock.patch.object(
@@ -7704,19 +7704,19 @@ class SMapaOracleOfflineTests(unittest.TestCase):
             self.assertIn("old_probe_unverified", v.get("reasons") or [], v)
 
     def test_r20_02_part_head_279597_short_inconclusive(self) -> None:
-        old_stamp = f03_common.compute_probe_stamp_at_commit("279597", repo_root=REPO_ROOT)
+        old_stamp = f03_common.compute_probe_stamp_at_commit("d9a7a4", repo_root=REPO_ROOT)
         with tempfile.TemporaryDirectory() as tmp:
             pdir = Path(tmp) / "r20_02"
             _build_synthetic_part(
                 pdir,
-                git_head="279597",
+                git_head="d9a7a4",
                 probe_stamp=old_stamp,
             )
             v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
             self.assertEqual(v.get("reasons"), ["old_probe_unverified"], v)
 
     def test_r20_03_part_head_279597c_full_sha_inconclusive(self) -> None:
-        full = "279597c4be224e7cea21113cdfc9c9920251b218"
+        full = "d9a7a452ad24659295059bdce7baaba1a59a1712"
         old_stamp = f03_common.compute_probe_stamp_at_commit(full, repo_root=REPO_ROOT)
         with tempfile.TemporaryDirectory() as tmp:
             pdir = Path(tmp) / "r20_03"
@@ -7729,7 +7729,7 @@ class SMapaOracleOfflineTests(unittest.TestCase):
             self.assertEqual(v.get("reasons"), ["old_probe_unverified"], v)
 
     def test_r20_04_part_head_279597c_uppercase_inconclusive(self) -> None:
-        upper = "279597C4BE224E7CEA21113CDFC9C9920251B218"
+        upper = "D9A7A452AD24659295059BDCE7BAABA1A59A1712"
         old_stamp = f03_common.compute_probe_stamp_at_commit(upper, repo_root=REPO_ROOT)
         with tempfile.TemporaryDirectory() as tmp:
             pdir = Path(tmp) / "r20_04"
@@ -7817,7 +7817,7 @@ class SMapaOracleOfflineTests(unittest.TestCase):
 
     def test_r21_01_part_head_2ea0556_inconclusive(self) -> None:
         """El sello historico de captura no acredita la sonda de 2ea0556."""
-        head = "2ea0556"
+        head = "4bf08be"
         stamp = f03_common.compute_probe_stamp_at_commit(head, repo_root=REPO_ROOT)
         self.assertEqual(stamp, "f041c0eddb6930af")
         self.assertFalse(s_mapa_eval._probe_e9_at_commit(head, REPO_ROOT))
@@ -7834,7 +7834,7 @@ class SMapaOracleOfflineTests(unittest.TestCase):
 
     def test_r22_e9_eebb2d6_probe_blob_not_execution(self) -> None:
         """eebb2d6: blob DSBX_QA_Probe.c como 2ea0556; no vale de sonda de ejecucion."""
-        head = "eebb2d6"
+        head = "0d6bf32"
         stamp = f03_common.compute_probe_stamp_at_commit(head, repo_root=REPO_ROOT)
         self.assertFalse(s_mapa_eval._probe_e9_at_commit(head, REPO_ROOT))
         with tempfile.TemporaryDirectory() as tmp:
@@ -8041,7 +8041,7 @@ class SMapaOracleOfflineTests(unittest.TestCase):
         )
         self.assertFalse(s_mapa_eval._probe_e9_source(handles_false))
         self.assertTrue(s_mapa_eval._probe_e9_at_commit(self.real_git_head, REPO_ROOT))
-        self.assertTrue(s_mapa_eval._probe_e9_at_commit("a36ed57", REPO_ROOT))
+        self.assertTrue(s_mapa_eval._probe_e9_at_commit("33cf1d5", REPO_ROOT))
 
     def test_r23_e9_synthetic_parts_negatives_and_positives(self) -> None:
         honest = self._map_c_text()
@@ -8116,7 +8116,7 @@ class SMapaOracleOfflineTests(unittest.TestCase):
                 ):
                     v = s_mapa_eval.evaluate(pdir, repo_root=REPO_ROOT)
                 self.assertEqual(v.get("verdict"), "PASA", v)
-        for head in (self.real_git_head, "a36ed57"):
+        for head in (self.real_git_head, "33cf1d5"):
             stamp = f03_common.compute_probe_stamp_at_commit(head, repo_root=REPO_ROOT)
             with tempfile.TemporaryDirectory() as tmp:
                 pdir = Path(tmp) / "e9pos"
