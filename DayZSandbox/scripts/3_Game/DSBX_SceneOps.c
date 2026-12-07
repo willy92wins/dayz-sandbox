@@ -1318,11 +1318,18 @@ class DSBX_SceneOps
 
 			int kind = DSBX_SceneWire.LidKind(lid);
 			int flags = DSBX_SceneConst.FLAGS_ROOT;
+			float lift = 0.0;
 			if (kind == 1 || kind == 2)
 			{
 				flags = DSBX_SceneConst.FLAGS_CREATURE;
 			}
-			vector targetPos = Vector(fx, gy, fz);
+			else if (DSBX_Scene.IsBuildingClass(clsName))
+			{
+				// Apoyo: el edificio se pide ya con su origen de modelado en gy; nada lo mueve despues (T3-03).
+				flags = DSBX_SceneConst.FLAGS_BUILDING;
+				lift = DSBX_Scene.GroundLift(clsName);
+			}
+			vector targetPos = Vector(fx, gy + lift, fz);
 			Object obj = g_Game.CreateObjectEx(clsName, targetPos, flags, DSBX_SceneConst.FLAG_RF_DEFAULT);
 			if (!obj)
 			{
@@ -1330,6 +1337,13 @@ class DSBX_SceneOps
 				return;
 			}
 			obj.SetOrientation(Vector(fyaw, 0.0, 0.0));
+#ifdef DIAG_DEVELOPER
+			if (obj.IsInherited(Building))
+			{
+				string apoyoDiag = DSBX_Scene.GroundDiag(obj, gy, lift);
+				peer.Log(apoyoDiag);
+			}
+#endif
 
 			int netLow = 0;
 			int netHigh = 0;
