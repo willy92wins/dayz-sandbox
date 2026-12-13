@@ -399,14 +399,19 @@ def _analyze(bridge):
     # es mayor o igual que la cota.
     censored = []
     fin = None if bridge.t0 is None else bridge.t0 + (r.WARMUP_MS + r.DURATION_MS) / 1000.0
+    starts = [s for s in bridge.starts if fin is None or s["issued"] < fin]
+
+    def terminal_in_window(t):
+        return math.isfinite(t) and (fin is None or t < fin)
+
     if fin is not None:
         for job, rec in bridge.jobs.items():
             if job not in bridge.emote_jobs:
                 continue
             terminal = rec["terminal"]
-            if not math.isfinite(terminal) or terminal >= fin:
+            if not terminal_in_window(terminal):
                 continue
-            if any(s["actor"] == rec["actor"] and s["issued"] > terminal for s in bridge.starts):
+            if any(s["actor"] == rec["actor"] and s["issued"] > terminal for s in starts):
                 continue
             ahead = [cp - terminal for cp in cps if cp >= terminal]
             if not ahead:
@@ -448,9 +453,9 @@ def _analyze(bridge):
         if job not in bridge.emote_jobs:
             continue
         terminal = rec["terminal"]
-        if not math.isfinite(terminal):
+        if not terminal_in_window(terminal):
             continue
-        later = [s for s in bridge.starts if s["actor"] == rec["actor"] and s["issued"] > terminal]
+        later = [s for s in starts if s["actor"] == rec["actor"] and s["issued"] > terminal]
         if not later:
             continue
         latency = min(s["issued"] for s in later) - terminal
@@ -469,7 +474,7 @@ def _analyze(bridge):
 
     pair_in_zone = 0
     all_terms = [rec["terminal"] for job, rec in bridge.jobs.items()
-                 if job in bridge.emote_jobs and math.isfinite(rec["terminal"])]
+                 if job in bridge.emote_jobs and terminal_in_window(rec["terminal"])]
     for t in all_terms:
         ahead = [cp - t for cp in cps if cp >= t]
         if not ahead or not (UNRECOVERABLE_S <= min(ahead) <= ZONE_OUTER_S):

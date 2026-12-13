@@ -341,6 +341,37 @@ class TerminalCensuradoTests(unittest.TestCase):
         self.assertEqual(len(a["lat_out"]), 2)
         self.assertEqual(a["lat_in"], [])
 
+    def test_restart_counts_only_before_window_end(self):
+        for start, complete in ((59.5, True), (60.0, False),
+                                (60.3, False), (None, False)):
+            with self.subTest(start=start):
+                bridge = _puente_sintetico([("a1", 58.0, start),
+                                            ("a2", 57.0, 59.0)], t0=60.0 - VENTANA_S)
+                with mock.patch.object(g, "_checkpoints", return_value=[59.9]):
+                    a = g._analyze(bridge)
+                self.assertEqual(a["lat_in"], [1.5] if complete else [])
+                self.assertEqual(a["lat_out"], [2.0])
+                self.assertEqual([(c["actor"], c["bound"]) for c in a["censored"]],
+                                 [] if complete else [("a1", 2.0)])
+
+    def test_terminal_at_or_after_end_is_not_an_observation(self):
+        bridge = _puente_sintetico([
+            ("a1", 60.0, 60.5), ("a2", 60.1, 60.5),
+        ], t0=60.0 - VENTANA_S)
+        with mock.patch.object(g, "_checkpoints", return_value=[61.0]):
+            a = g._analyze(bridge)
+        self.assertEqual((a["lat_in"], a["lat_out"], a["censored"]), ([], [], []))
+        self.assertEqual(a["pair_in_zone"], 0)
+
+    def test_unknown_window_end_keeps_observed_restarts(self):
+        bridge = _puente_sintetico([("a1", 58.0, 60.3), ("a2", 57.0, None)])
+        bridge.t0 = None
+        a = g._analyze(bridge)
+        self.assertEqual(a["lat_in"], [])
+        self.assertEqual(a["censored"], [])
+        self.assertEqual(len(a["lat_out"]), 1)
+        self.assertAlmostEqual(a["lat_out"][0], 2.3)
+
     def test_bound_inside_the_guard_zone_enters_p90_in(self):
         cps, fin = self.cps, self.fin
         gestos = [("a1", cps[i] - 1.0, cps[i] - 0.8) for i in range(1, 10)]  # 9 en zona, reinicio a 0,2 s
