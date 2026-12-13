@@ -10,7 +10,7 @@ QA_DIR = Path(__file__).resolve().parents[1]
 if str(QA_DIR) not in sys.path:
     sys.path.insert(0, str(QA_DIR))
 
-from s_cam03_offline_diagnostics import summarize
+from s_cam03_offline_diagnostics import fixtures, summarize
 
 
 SIDE_CAR = QA_DIR / "s_cam03_offline_diagnostics.py"
@@ -41,6 +41,13 @@ class Cam03DiagnosticTest(unittest.TestCase):
         self.assertEqual(quiet["aligned_rows"], [2, 3, 4, 5])
         self.assertEqual((quiet["max_path_residual"], drift["max_path_residual"]), (0, 3))
         self.assertEqual(quiet["legacy_max_step"], 969)
+
+    def test_pause_fixtures_advance_clock_without_advancing_reference(self):
+        for name in ("pause_and_end", "drift_during_pause"):
+            with self.subTest(name=name):
+                times, _, reference, _, _ = fixtures()[name]
+                self.assertTrue(all(b > a for a, b in zip(times, times[1:])))
+                self.assertEqual(reference[2], reference[3])
 
     def test_missing_wall_clock_is_not_inferred(self):
         self.assertIsNone(self.report["unmeasured_wall_clock"]["max_wall_interval_ms"])

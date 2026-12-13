@@ -40,23 +40,27 @@ def summarize(command_ms, observed, reference, end_ms, wall_ms=None):
 def fixtures():
     regular = (0, 10, 20, 30, 40, 50)
     hitch = (0, 10, 20, 60, 70, 80)
-    pause = (0, 10, 20, 20, 30, 40, 50)
+    pause_time = (0, 10, 20, 30, 40, 50, 60)
+    pause_reference = (0, 10, 20, 20, 30, 40, 50)
     pause_wall = (0, 10, 20, 50, 60, 70, 80)
+    hitch_observed = (0, 0, 10, 20, 60, 70)
     return {
-        "fixed_linear": (regular, (0, 0, 10, 20, 30, 40), 50, regular),
-        "long_frame": (hitch, (0, 0, 10, 20, 60, 70), 80, hitch),
-        "position_jump": (regular, (0, 0, 10, 70, 30, 40), 50, regular),
-        "pause_and_end": (pause, (-50, 0, 10, 20, 20, 30, 999), 40, pause_wall),
-        "drift_during_pause": (pause, (-50, 0, 10, 20, 23, 30, 999), 40, pause_wall),
-        "unmeasured_wall_clock": (hitch, (0, 0, 10, 20, 60, 70), 80, None),
+        "fixed_linear": (regular, (0, 0, 10, 20, 30, 40), regular, 50, regular),
+        "long_frame": (hitch, hitch_observed, hitch, 80, hitch),
+        "position_jump": (regular, (0, 0, 10, 70, 30, 40), regular, 50, regular),
+        "pause_and_end": (pause_time, (-50, 0, 10, 20, 20, 30, 999), pause_reference, 50, pause_wall),
+        "drift_during_pause": (
+            pause_time, (-50, 0, 10, 20, 23, 30, 999), pause_reference, 50, pause_wall,
+        ),
+        "unmeasured_wall_clock": (hitch, hitch_observed, hitch, 80, None),
     }
 
 
 def main():
     report = {}
-    for case, (command, observed_x, end, wall) in fixtures().items():
+    for case, (command, observed_x, reference_x, end, wall) in fixtures().items():
         observed = [(x, 0, 0) for x in observed_x]
-        reference = [(x, 0, 0) for x in command]
+        reference = [(x, 0, 0) for x in reference_x]
         report[case] = summarize(command, observed, reference, end, wall)
     print(json.dumps(report, indent=2, allow_nan=False))
 
