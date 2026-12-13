@@ -1337,7 +1337,22 @@ class DSBX_SceneOps
 				return;
 			}
 			obj.SetOrientation(Vector(fyaw, 0.0, 0.0));
+			// Vehiculo listo para usar: CreateObjectEx crea el chasis pelado (barco sin combustible ni bujia, coche sin
+			// ruedas, bateria ni liquidos), y quien rellena todo eso es OnDebugSpawn (3_game/entities/entityai.c:3955;
+			// override en 4_world/entities/vehicles/inheritedboats/boat_01.c:74 y en cada coche de inheritedcars), que el
+			// motor solo llama desde el menu de depuracion. Solo Transport (3_game/vehicles/transport.c:68): en armas y
+			// ropa OnDebugSpawn tambien pone accesorios, y la escena los quiere tal cual. Lo que crea son adjuntos, hijos
+			// del vehiculo: el registro de la escena y el checkpoint siguen viendo solo la raiz.
+			EntityAI vehiculo;
+			if (obj.IsInherited(Transport) && Class.CastTo(vehiculo, obj))
+			{
+				vehiculo.OnDebugSpawn();
+			}
 #ifdef DIAG_DEVELOPER
+			if (vehiculo)
+			{
+				peer.Log("vehiculo cls=" + clsName + " adjuntos=" + vehiculo.GetInventory().AttachmentCount().ToString());
+			}
 			if (obj.IsInherited(Building))
 			{
 				string apoyoDiag = DSBX_Scene.GroundDiag(obj, gy, lift);
