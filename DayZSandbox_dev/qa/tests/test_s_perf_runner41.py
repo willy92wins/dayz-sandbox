@@ -316,7 +316,7 @@ def _puente_sintetico(gestos, t0=1000.0):
 
 class TerminalCensuradoTests(unittest.TestCase):
     """Un terminal dentro de la ventana cuyo actor no vuelve a arrancar tiene la latencia censurada por el fin de la
-    ventana: solo se sabe que es mayor que ``fin - terminal``. ``_analyze`` lo lista en ``censored`` con esa cota y la
+    ventana: solo se sabe que es mayor o igual que ``fin - terminal``. ``_analyze`` lo lista en ``censored`` con esa cota y la
     cota entra en el p90 de su zona sin poder mejorar el criterio (iii): ``p90_in`` nunca baja y ``p90_out`` nunca
     sube por contarla. Las listas ``lat_in`` y ``lat_out`` siguen llevando solo las muestras completas."""
 
