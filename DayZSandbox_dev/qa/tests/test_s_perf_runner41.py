@@ -316,7 +316,7 @@ def _puente_sintetico(gestos, t0=1000.0):
 
 class TerminalCensuradoTests(unittest.TestCase):
     """Un terminal dentro de la ventana cuyo actor no vuelve a arrancar tiene la latencia censurada por el fin de la
-    ventana: solo se sabe que es mayor que ``fin - terminal``. ``_analyze`` lo lista en ``censored`` con esa cota y la
+    ventana: solo se sabe que es mayor o igual que ``fin - terminal``. ``_analyze`` lo lista en ``censored`` con esa cota y la
     cota entra en el p90 de su zona sin poder mejorar el criterio (iii): ``p90_in`` nunca baja y ``p90_out`` nunca
     sube por contarla. Las listas ``lat_in`` y ``lat_out`` siguen llevando solo las muestras completas."""
 
@@ -340,6 +340,37 @@ class TerminalCensuradoTests(unittest.TestCase):
         self.assertAlmostEqual(cens["bound"], 10.0)
         self.assertEqual(len(a["lat_out"]), 2)
         self.assertEqual(a["lat_in"], [])
+
+    def test_restart_counts_only_before_window_end(self):
+        for start, complete in ((59.5, True), (60.0, False),
+                                (60.3, False), (None, False)):
+            with self.subTest(start=start):
+                bridge = _puente_sintetico([("a1", 58.0, start),
+                                            ("a2", 57.0, 59.0)], t0=60.0 - VENTANA_S)
+                with mock.patch.object(g, "_checkpoints", return_value=[59.9]):
+                    a = g._analyze(bridge)
+                self.assertEqual(a["lat_in"], [1.5] if complete else [])
+                self.assertEqual(a["lat_out"], [2.0])
+                self.assertEqual([(c["actor"], c["bound"]) for c in a["censored"]],
+                                 [] if complete else [("a1", 2.0)])
+
+    def test_terminal_at_or_after_end_is_not_an_observation(self):
+        bridge = _puente_sintetico([
+            ("a1", 60.0, 60.5), ("a2", 60.1, 60.5),
+        ], t0=60.0 - VENTANA_S)
+        with mock.patch.object(g, "_checkpoints", return_value=[61.0]):
+            a = g._analyze(bridge)
+        self.assertEqual((a["lat_in"], a["lat_out"], a["censored"]), ([], [], []))
+        self.assertEqual(a["pair_in_zone"], 0)
+
+    def test_unknown_window_end_keeps_observed_restarts(self):
+        bridge = _puente_sintetico([("a1", 58.0, 60.3), ("a2", 57.0, None)])
+        bridge.t0 = None
+        a = g._analyze(bridge)
+        self.assertEqual(a["lat_in"], [])
+        self.assertEqual(a["censored"], [])
+        self.assertEqual(len(a["lat_out"]), 1)
+        self.assertAlmostEqual(a["lat_out"][0], 2.3)
 
     def test_bound_inside_the_guard_zone_enters_p90_in(self):
         cps, fin = self.cps, self.fin
