@@ -35,7 +35,7 @@ estás **obligado** a surfacearlo en el **Grill de plan (Modo B)** ANTES de impl
 
 ## Criterios de aceptación verificables (R26)
 
-> Estado: ✓ hecho · ⏳ en curso · ❓ sin empezar · [verify] correcto offline, falta validación final. Marcado el 2026-12-14 tras el cierre de M1 (#37), con la evidencia de `DayZSandbox_dev/plans/` y `evidence/`: la mayoría de los [verify] se probaron en partida con DayZDiag y les falta la pasada en retail (E4); B6 sigue abierto (reset entre tomas). D5 pasó a [verify] el mismo día: el mapa de la web ya coloca por clic; falta medir en partida el apoyo en el suelo.
+> Estado: ✓ hecho · ⏳ en curso · ❓ sin empezar · [verify] correcto offline, falta validación final. Marcado el 2026-12-14 tras el cierre de M1 (#37), con la evidencia de `DayZSandbox_dev/plans/` y `evidence/`: la mayoría de los [verify] se probaron en partida con DayZDiag y les falta la pasada en retail (E4); B6 sigue abierto (reset entre tomas). D5 pasó a [verify] el mismo día: el mapa de la web ya coloca por clic; la alineación del satélite con las coordenadas del juego queda contrastada con los 6 puntos certificados de Chernarus (evidencia en `DayZSandbox_dev/evidence/2026-12-14-mapa-georref.json`) y falta la medición en partida del apoyo en el suelo.
 > Salvo que se diga otra cosa, cada criterio se mide en DayZServer y cliente retail (no solo DayZDiag), en Chernarus y con el modset fijado.
 
 ### A — Escena como documento (M1)
