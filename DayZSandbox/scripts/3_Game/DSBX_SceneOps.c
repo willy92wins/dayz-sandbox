@@ -1349,14 +1349,14 @@ class DSBX_SceneOps
 				vehiculo.OnDebugSpawn();
 			}
 #ifdef DIAG_DEVELOPER
-			if (vehiculo)
-			{
-				peer.Log("vehiculo cls=" + clsName + " adjuntos=" + vehiculo.GetInventory().AttachmentCount().ToString());
-			}
 			if (obj.IsInherited(Building))
 			{
 				string apoyoDiag = DSBX_Scene.GroundDiag(obj, gy, lift);
 				peer.Log(apoyoDiag);
+			}
+			if (vehiculo)
+			{
+				peer.Log("vehiculo cls=" + clsName + " adjuntos=" + vehiculo.GetInventory().AttachmentCount().ToString());
 			}
 #endif
 
