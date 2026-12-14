@@ -78,6 +78,14 @@ python tools/mapa_satelite.py   # writes data/mapa/chernarus.png and chernarus.j
 
 Without it the map panel shows a 1 km grid and still works.
 
+To check that the generated image is aligned with the game's coordinates (north up, east right, 4 m/px), run the verifier against the six certified Chernarus points in `qa/fixtures/s_mapa_puntos.json`:
+
+```bash
+python tools/verificar_mapa.py --png data/mapa/chernarus.png   # 6/6 PASS, exit 0; non-zero if any point fails
+```
+
+The numbers from the last run (expected pixel, measured coastline transition, land/sea medians, PBO and PNG hashes) are in [`DayZSandbox_dev/evidence/2026-12-14-mapa-georref.json`](DayZSandbox_dev/evidence/2026-12-14-mapa-georref.json); the PNG itself is not committed.
+
 If the keys are missing, the server generates them, writes them to the file, and does not print them. It listens on `http://127.0.0.1:<port>`. Without a scene file it starts with the sample scene `fixtures/escena-basica-cine.json`. Without a built web UI, the backend still starts, and `GET /` reports that the build is missing.
 
 ## Roadmap

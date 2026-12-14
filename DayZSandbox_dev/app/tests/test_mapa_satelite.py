@@ -5,7 +5,7 @@ import struct
 import tempfile
 import unittest
 import zlib
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 from tools.mapa_satelite import (
@@ -20,6 +20,11 @@ from tools.mapa_satelite import (
     read_pbo,
     stretch_levels,
     write_png,
+)
+from tools.verificar_mapa import (
+    load_points,
+    main as verifier_main,
+    verify_map,
 )
 
 
@@ -103,6 +108,75 @@ def _make_tile_with_border(inner_rgb, border_rgb=(255, 0, 255)):
             buf[o + 1] = g
             buf[o + 2] = b
     return buf
+
+
+def _solid_cropped_tile(color):
+    """Devuelve una tesela ya recortada de 120x120 de un color RGB uniforme."""
+    return bytearray(bytes(color) * (TILE_USEFUL_PX * TILE_USEFUL_PX))
+
+
+SYNTH_PX = 960
+SYNTH_LAND = (100, 120, 40)  # B - R = -60 (tierra)
+SYNTH_SEA = (20, 80, 140)  # B - R = +120 (mar)
+
+
+def _make_synthetic_coast_rgb(px=SYNTH_PX):
+    """Imagen sintética con la costa de los 6 puntos según la convención declarada.
+
+    Por defecto todo es tierra; para cada punto se pinta mar en su banda de
+    costa: al sur (filas mayores) en `coast_ns` y al este (columnas mayores) en
+    `coast_ew`.
+    """
+    points, world = load_points()
+    mpp = world / px
+    buf = bytearray(bytes(SYNTH_LAND) * (px * px))
+    sea = bytes(SYNTH_SEA)
+    half_span = 10
+    depth = 60
+
+    def paint(x0, x1, y0, y1):
+        x0 = max(0, x0)
+        x1 = min(px, x1)
+        y0 = max(0, y0)
+        y1 = min(px, y1)
+        if x1 <= x0 or y1 <= y0:
+            return
+        row = sea * (x1 - x0)
+        for y in range(y0, y1):
+            o = (y * px + x0) * 3
+            buf[o : o + len(row)] = row
+
+    for point in points:
+        u = point["certified_x_m"] / mpp
+        v = (world - point["certified_z_m"]) / mpp
+        ui = int(round(u))
+        vi = int(round(v))
+        if point["feature_kind"] == "coast_ns":
+            paint(ui - half_span, ui + half_span + 1, vi, vi + depth + 1)
+        else:
+            paint(ui, ui + depth + 1, vi - half_span, vi + half_span + 1)
+    return px, buf
+
+
+def _flip_vertical(px, rgb):
+    row_len = px * 3
+    out = bytearray(len(rgb))
+    for y in range(px):
+        src = (px - 1 - y) * row_len
+        out[y * row_len : (y + 1) * row_len] = rgb[src : src + row_len]
+    return out
+
+
+def _flip_horizontal(px, rgb):
+    row_len = px * 3
+    out = bytearray(len(rgb))
+    for y in range(px):
+        row_start = y * row_len
+        for x in range(px):
+            src = row_start + (px - 1 - x) * 3
+            dst = row_start + x * 3
+            out[dst : dst + 3] = rgb[src : src + 3]
+    return out
 
 
 class TestMapaSatelite(unittest.TestCase):
@@ -273,6 +347,103 @@ class TestMapaSatelite(unittest.TestCase):
         self.assertIn("layers/s_000_002_lco.paa", msg)
         self.assertIn("layers/s_000_003_lco.paa", msg)
         self.assertIn("layers/s_000_004_lco.paa", msg)
+
+
+class TestGeorreferenciaMapa(unittest.TestCase):
+    """Anti-vacuidad: el verificador distingue orientaciones correctas e invertidas."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="dsbx-georref-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def test_verificador_pasa_con_costa_sintetica_bien_orientada(self):
+        px, rgb = _make_synthetic_coast_rgb()
+        png = self.tmp / "ok.png"
+        write_png(png, px, px, rgb)
+        result = verify_map(png)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual((result["passed"], result["total"]), (6, 6))
+        self.assertEqual(
+            [r["point_id"] for r in result["points"]],
+            ["C1", "C2", "C3", "V1", "V2", "V3"],
+        )
+        out = io.StringIO()
+        with redirect_stdout(out):
+            rc = verifier_main(["--png", str(png)])
+        self.assertEqual(rc, 0)
+        self.assertIn("6/6 puntos OK", out.getvalue())
+
+    def test_verificador_falla_si_la_imagen_se_invierte_verticalmente(self):
+        px, rgb = _make_synthetic_coast_rgb()
+        png = self.tmp / "vflip.png"
+        write_png(png, px, px, _flip_vertical(px, rgb))
+        result = verify_map(png)
+        self.assertFalse(result["ok"])
+        failed = {r["point_id"] for r in result["points"] if not r["passed"]}
+        self.assertTrue({"C1", "C2", "C3", "V1", "V2"} <= failed, failed)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            rc = verifier_main(["--png", str(png)])
+        self.assertNotEqual(rc, 0)
+        self.assertIn("FAIL", out.getvalue())
+
+    def test_verificador_falla_si_se_invierte_horizontalmente_coast_ew(self):
+        px, rgb = _make_synthetic_coast_rgb()
+        png = self.tmp / "hflip.png"
+        write_png(png, px, px, _flip_horizontal(px, rgb))
+        result = verify_map(png)
+        self.assertFalse(result["ok"])
+        v3 = next(r for r in result["points"] if r["point_id"] == "V3")
+        self.assertFalse(v3["passed"])
+        self.assertFalse(v3["side_ok"])
+        self.assertFalse(v3["transition_ok"])
+        out = io.StringIO()
+        with redirect_stdout(out):
+            rc = verifier_main(["--png", str(png)])
+        self.assertNotEqual(rc, 0)
+
+    def test_mosaic_orientacion_norte_arriba_y_este_a_la_derecha(self):
+        # Índice (a, b): a = columna oeste->este; b = fila norte->sur.
+        # La fila 0 del PNG es el norte (z = world_size_m).
+        no = (220, 30, 30)
+        ne = (30, 220, 30)
+        so = (30, 30, 220)
+        se = (220, 220, 30)
+        tiles = {
+            (0, 0): _solid_cropped_tile(no),
+            (31, 0): _solid_cropped_tile(ne),
+            (0, 31): _solid_cropped_tile(so),
+            (31, 31): _solid_cropped_tile(se),
+        }
+        out = mosaic(tiles)
+        w = 32 * TILE_USEFUL_PX
+        h = 32 * TILE_USEFUL_PX
+        self.assertEqual(len(out), w * h * 3)
+
+        def px_at(x, y):
+            o = (y * w + x) * 3
+            return tuple(out[o : o + 3])
+
+        self.assertEqual(px_at(0, 0), no)  # (0,0) arriba a la izquierda = NO
+        self.assertEqual(px_at(w - 1, 0), ne)  # (31,0) arriba a la derecha = NE
+        self.assertEqual(px_at(0, h - 1), so)  # (0,31) abajo a la izquierda = SO
+        self.assertEqual(px_at(w - 1, h - 1), se)  # (31,31) abajo a la derecha = SE
+        self.assertEqual(px_at(TILE_USEFUL_PX // 2, 0), no)
+        self.assertEqual(px_at(TILE_USEFUL_PX // 2, h - 1), so)
+        self.assertEqual(px_at(0, TILE_USEFUL_PX // 2), no)
+        self.assertEqual(px_at(w - 1, TILE_USEFUL_PX // 2), ne)
+
+    def test_mosaic_no_invierte_las_filas_dentro_de_la_tesela(self):
+        # Tesela asimétrica: fila superior roja, resto azul.
+        tile = bytearray()
+        for y in range(TILE_USEFUL_PX):
+            color = (255, 0, 0) if y == 0 else (0, 0, 255)
+            tile += bytes(color) * TILE_USEFUL_PX
+        out = mosaic({(0, 0): tile})
+        w = TILE_USEFUL_PX
+        self.assertEqual(tuple(out[0:3]), (255, 0, 0))
+        o = ((TILE_USEFUL_PX - 1) * w) * 3
+        self.assertEqual(tuple(out[o : o + 3]), (0, 0, 255))
 
 
 if __name__ == "__main__":
