@@ -35,7 +35,7 @@ estás **obligado** a surfacearlo en el **Grill de plan (Modo B)** ANTES de impl
 
 ## Criterios de aceptación verificables (R26)
 
-> Estado: ✓ hecho · ⏳ en curso · ❓ sin empezar · [verify] correcto offline, falta validación final.
+> Estado: ✓ hecho · ⏳ en curso · ❓ sin empezar · [verify] correcto offline, falta validación final. Marcado el 2026-12-14 tras el cierre de M1 (#37), con la evidencia de `DayZSandbox_dev/plans/` y `evidence/`: la mayoría de los [verify] se probaron en partida con DayZDiag y les falta la pasada en retail (E4); B6 y D5 siguen abiertos (reset entre tomas; el mapa de la web es todavía un marcador).
 > Salvo que se diga otra cosa, cada criterio se mide en DayZServer y cliente retail (no solo DayZDiag), en Chernarus y con el modset fijado.
 
 ### A — Escena como documento (M1)
@@ -44,12 +44,12 @@ estás **obligado** a surfacearlo en el **Grill de plan (Modo B)** ANTES de impl
 
 | # | Criterio | Cómo se verifica | Estado |
 |---|----------|------------------|--------|
-| A1 | Documento de escena versionado con JSON Schema publicado; 5 fixtures inválidas (clase desconocida, fuera del mapa, presupuesto excedido, campo extra, versión errónea) se rechazan con la ruta JSON del error | Test del backend con fixtures pos y neg (exit 0); el log del bridge no recibe ninguna orden de las inválidas | ❓ |
-| A2 | Aplicar `escena-basica-cine.json` (20 objetos, 10 infectados, 3 animales, 2 actores NPC con vestuario) da conteos exactos por clase y error de posición < 0,5 m | Lectura en servidor de las entidades registradas en la escena; infectados y animales, en un checkpoint al crearlos y antes de soltar su IA | ❓ |
-| A3 | Reset: borra el 100 % de lo suyo y nada ajeno; nunca mueve lo ajeno ni toca la persistencia. Si un contenedor suyo guarda algo ajeno, el contenedor se queda con ese contenido, lo ajeno conserva su clase, pose e inventario y el reset termina `parcial` con su motivo `[intent: el riesgo crítico del research es borrar lo ajeno]` | Fixture negativa: un objeto colocado a mano sobrevive; un objeto ajeno dentro de un contenedor suyo sigue dentro, con su pose, el contenedor sigue en pie y el reset sale `parcial` con su motivo; conteos antes y después | ❓ |
-| A4 | Recargar: guardar, cerrar, cargar y aplicar repite los conteos y las posiciones (< 0,5 m); sin cambios, el documento guardado conserva el hash | Test E2E de ida y vuelta | ❓ |
-| A5 | Deshacer y rehacer del documento como transacciones con nombre: deshacer 20 operaciones devuelve el hash inicial y rehacerlas, el final | Test del backend | ❓ |
-| A6 | Presupuestos con tope duro: una escena que lo excede se rechaza antes de llegar al juego y la web muestra el uso frente al tope | Fixture negativa; los topes salen de medir E5 | ❓ |
+| A1 | Documento de escena versionado con JSON Schema publicado; 5 fixtures inválidas (clase desconocida, fuera del mapa, presupuesto excedido, campo extra, versión errónea) se rechazan con la ruta JSON del error | Test del backend con fixtures pos y neg (exit 0); el log del bridge no recibe ninguna orden de las inválidas | ✓ |
+| A2 | Aplicar `escena-basica-cine.json` (20 objetos, 10 infectados, 3 animales, 2 actores NPC con vestuario) da conteos exactos por clase y error de posición < 0,5 m | Lectura en servidor de las entidades registradas en la escena; infectados y animales, en un checkpoint al crearlos y antes de soltar su IA | [verify] |
+| A3 | Reset: borra el 100 % de lo suyo y nada ajeno; nunca mueve lo ajeno ni toca la persistencia. Si un contenedor suyo guarda algo ajeno, el contenedor se queda con ese contenido, lo ajeno conserva su clase, pose e inventario y el reset termina `parcial` con su motivo `[intent: el riesgo crítico del research es borrar lo ajeno]` | Fixture negativa: un objeto colocado a mano sobrevive; un objeto ajeno dentro de un contenedor suyo sigue dentro, con su pose, el contenedor sigue en pie y el reset sale `parcial` con su motivo; conteos antes y después | ✓ |
+| A4 | Recargar: guardar, cerrar, cargar y aplicar repite los conteos y las posiciones (< 0,5 m); sin cambios, el documento guardado conserva el hash | Test E2E de ida y vuelta | ✓ |
+| A5 | Deshacer y rehacer del documento como transacciones con nombre: deshacer 20 operaciones devuelve el hash inicial y rehacerlas, el final | Test del backend | ✓ |
+| A6 | Presupuestos con tope duro: una escena que lo excede se rechaza antes de llegar al juego y la web muestra el uso frente al tope | Fixture negativa; los topes salen de medir E5 | [verify] |
 
 ### B — Rodaje: cámaras y tomas (M1)
 
@@ -57,13 +57,13 @@ estás **obligado** a surfacearlo en el **Grill de plan (Modo B)** ANTES de impl
 
 | # | Criterio | Cómo se verifica | Estado |
 |---|----------|------------------|--------|
-| B1 | La pose sale de una cámara libre mínima dentro del juego (mover, mirar y velocidad; sin cámara editorial completa). Guardar esa pose y volver a ella: error < 0,05 m y < 0,5° | Lectura de la cámara en el cliente | ❓ |
-| B2 | Camino de 3 claves en 6 s: posiciones muestreadas a < 0,5 m de las esperadas; termina entre 6,0 y 6,3 s; pose final igual a la última clave (< 0,05 m, < 0,5°); sin saltos: ningún paso entre frames consecutivos supera 3 veces la mediana | Muestreo de la pose en el cliente | ❓ |
-| B3 | Enfoque por cámara y por clave: con el actor a 2 m y el fondo a 50 m, el desenfoque del fondo baja al menos un 30 % la varianza del laplaciano frente a sin desenfoque | Captura y medida sobre un recorte del fondo, con la opción de vídeo de profundidad de campo activada; la web avisa si está apagada `[verify]`: si ni con la opción activada el juego desenfoca, B3 sale de M1 con una entrada en el Changelog | ❓ |
-| B4 | Sin HUD durante toda la toma | Estado del HUD leído en el cliente y capturas sin barra rápida | ❓ |
-| B5 | Una toma arranca cámara y actores a la vez y se puede parar, desde la web o con una tecla dentro del juego: parar devuelve el control en < 1 s y deja la escena coherente. "A la vez" quiere decir que cámara y actores reciben su orden en el mismo tick del servidor; el desfase real de cada actor se mide, se muestra en la web y varía ≤ 100 ms entre las tomas de B6 | Test en partida con parada a mitad desde la web y con la tecla; desfase de cada actor medido en cada toma | ❓ |
-| B6 | Repetibilidad: 3 tomas con reset entre ellas dan los mismos conteos, el mismo personaje en cada actor, actores en su marca (< 1,5 m), vestuario idéntico y camino a < 0,5 m en los mismos instantes | Test en partida con las 3 tomas; infectados y animales se cuentan en un checkpoint al crearlos y no se les exige repetir trayectoria | ❓ |
-| B7 | Cada toma arranca con la hora y el clima del documento (hora leída ±1 min; cada valor de clima leído a ±0,01 del pedido), y con `nieve` si el documento la trae (leída a ±0,01 de `GetSnowfall().GetActual()`; si no la trae, la nevada del servidor no cambia) | Lectura en servidor al empezar la toma, del valor actual del clima y no del previsto | ❓ |
+| B1 | La pose sale de una cámara libre mínima dentro del juego (mover, mirar y velocidad; sin cámara editorial completa). Guardar esa pose y volver a ella: error < 0,05 m y < 0,5° | Lectura de la cámara en el cliente | [verify] |
+| B2 | Camino de 3 claves en 6 s: posiciones muestreadas a < 0,5 m de las esperadas; termina entre 6,0 y 6,3 s; pose final igual a la última clave (< 0,05 m, < 0,5°); sin saltos: ningún paso entre frames consecutivos supera 3 veces la mediana | Muestreo de la pose en el cliente | [verify] |
+| B3 | Enfoque por cámara y por clave: con el actor a 2 m y el fondo a 50 m, el desenfoque del fondo baja al menos un 30 % la varianza del laplaciano frente a sin desenfoque | Captura y medida sobre un recorte del fondo, con la opción de vídeo de profundidad de campo activada; la web avisa si está apagada `[verify]`: si ni con la opción activada el juego desenfoca, B3 sale de M1 con una entrada en el Changelog | [verify] |
+| B4 | Sin HUD durante toda la toma | Estado del HUD leído en el cliente y capturas sin barra rápida | [verify] |
+| B5 | Una toma arranca cámara y actores a la vez y se puede parar, desde la web o con una tecla dentro del juego: parar devuelve el control en < 1 s y deja la escena coherente. "A la vez" quiere decir que cámara y actores reciben su orden en el mismo tick del servidor; el desfase real de cada actor se mide, se muestra en la web y varía ≤ 100 ms entre las tomas de B6 | Test en partida con parada a mitad desde la web y con la tecla; desfase de cada actor medido en cada toma | [verify] |
+| B6 | Repetibilidad: 3 tomas con reset entre ellas dan los mismos conteos, el mismo personaje en cada actor, actores en su marca (< 1,5 m), vestuario idéntico y camino a < 0,5 m en los mismos instantes | Test en partida con las 3 tomas; infectados y animales se cuentan en un checkpoint al crearlos y no se les exige repetir trayectoria | ⏳ |
+| B7 | Cada toma arranca con la hora y el clima del documento (hora leída ±1 min; cada valor de clima leído a ±0,01 del pedido), y con `nieve` si el documento la trae (leída a ±0,01 de `GetSnowfall().GetActual()`; si no la trae, la nevada del servidor no cambia) | Lectura en servidor al empezar la toma, del valor actual del clima y no del previsto | [verify] |
 
 ### C — Actores NPC (M1 con Expansion, M2 con IA propia)
 
@@ -71,11 +71,11 @@ estás **obligado** a surfacearlo en el **Grill de plan (Modo B)** ANTES de impl
 
 | # | Criterio | Cómo se verifica | Estado |
 |---|----------|------------------|--------|
-| C1 | Personaje y vestuario: el actor es el personaje del preset (la misma clase de superviviente cada vez que se aplica) y su equipo leído es el del preset (mismo multiconjunto de clases) | Lectura en servidor | ❓ |
-| C2 | Ir a marca: llega a < 1,5 m y se queda quieto (< 0,5 m en 10 s) | Lectura de posición en servidor | ❓ |
-| C3 | Gesto: se observa que empieza y termina; si no puede, el estado es rechazado o agotado, nunca terminado | Estado observado del gesto, con fixture negativa (actor en combate) | ❓ |
-| C4 | El documento usa un vocabulario propio de comportamiento (HOLD, ONCE, LOOP, ROAM; HOLD es quieto observable y ROAM es deambular sin salir de un radio de su posición inicial, que fija el spike de Expansion): la misma escena da C1-C3 con Expansion (M1) y con la IA propia (M2) | La misma fixture contra los dos motores | ❓ |
-| C5 | Sin Expansion cargado en M1, una escena con actores se rechaza entera (`expansion_unavailable`) antes de aplicar nada | Fixture negativa | ❓ |
+| C1 | Personaje y vestuario: el actor es el personaje del preset (la misma clase de superviviente cada vez que se aplica) y su equipo leído es el del preset (mismo multiconjunto de clases) | Lectura en servidor | [verify] |
+| C2 | Ir a marca: llega a < 1,5 m y se queda quieto (< 0,5 m en 10 s) | Lectura de posición en servidor | [verify] |
+| C3 | Gesto: se observa que empieza y termina; si no puede, el estado es rechazado o agotado, nunca terminado | Estado observado del gesto, con fixture negativa (actor en combate) | [verify] |
+| C4 | El documento usa un vocabulario propio de comportamiento (HOLD, ONCE, LOOP, ROAM; HOLD es quieto observable y ROAM es deambular sin salir de un radio de su posición inicial, que fija el spike de Expansion): la misma escena da C1-C3 con Expansion (M1) y con la IA propia (M2) | La misma fixture contra los dos motores | [verify] |
+| C5 | Sin Expansion cargado en M1, una escena con actores se rechaza entera (`expansion_unavailable`) antes de aplicar nada | Fixture negativa | [verify] |
 | C6 | M2: sin Expansion, la IA propia cumple C1-C3 y recorre por navmesh una ruta con tiempos entre marcas (trazada o grabada del pase del creador) de forma repetible: en 3 tomas con reset pasa por sus puntos de control a < 1 m. Puerta: los probes de locomoción de supervivientes de servidor (ficha 15) y de ruta (ficha 14) pasan antes de construirla; si fallan, M2 se replantea en un Grill | Test en partida `[verify]`: la locomoción de supervivientes de servidor no está probada | ❓ |
 
 ### D — Web e interfaz (M1)
@@ -84,11 +84,11 @@ estás **obligado** a surfacearlo en el **Grill de plan (Modo B)** ANTES de impl
 
 | # | Criterio | Cómo se verifica | Estado |
 |---|----------|------------------|--------|
-| D1 | El flujo completo (preparar, aplicar, rodar, resetear, recargar) se hace desde el navegador sin editar JSON | Test E2E (Playwright) que no abre ningún editor de JSON | ❓ |
-| D2 | Cada operación muestra su estado observado (pendiente, ejecutando, aplicado, observado, fallido, parcial) y la edad del dato; nada pendiente aparece como hecho | Test con el bridge desconectado: la operación queda pendiente o fallida, nunca aplicada | ❓ |
-| D3 | Layout personalizable: paneles movibles, guardados por usuario y restaurados al recargar la página | Test E2E | ❓ |
-| D4 | Las acciones principales (colocar, aplicar, toma, parar) tienen atajo reasignable y alternativa al arrastre | Test E2E solo con teclado | ❓ |
-| D5 | Mapa 2D de Chernarus con imagen propia (sin teselas de iZurvive ni xam.nu); colocar por clic con ajuste al suelo | Revisión de licencias de la imagen; el punto de contacto de la plantilla colocada queda a < 0,2 m del terreno (puentes y tejados, fuera de M1) | ❓ |
+| D1 | El flujo completo (preparar, aplicar, rodar, resetear, recargar) se hace desde el navegador sin editar JSON | Test E2E (Playwright) que no abre ningún editor de JSON | [verify] |
+| D2 | Cada operación muestra su estado observado (pendiente, ejecutando, aplicado, observado, fallido, parcial) y la edad del dato; nada pendiente aparece como hecho | Test con el bridge desconectado: la operación queda pendiente o fallida, nunca aplicada | [verify] |
+| D3 | Layout personalizable: paneles movibles, guardados por usuario y restaurados al recargar la página | Test E2E | ✓ |
+| D4 | Las acciones principales (colocar, aplicar, toma, parar) tienen atajo reasignable y alternativa al arrastre | Test E2E solo con teclado | [verify] |
+| D5 | Mapa 2D de Chernarus con imagen propia (sin teselas de iZurvive ni xam.nu); colocar por clic con ajuste al suelo | Revisión de licencias de la imagen; el punto de contacto de la plantilla colocada queda a < 0,2 m del terreno (puentes y tejados, fuera de M1) | ⏳ |
 
 ### E — Local y robusto (M1)
 
@@ -96,11 +96,11 @@ estás **obligado** a surfacearlo en el **Grill de plan (Modo B)** ANTES de impl
 
 | # | Criterio | Cómo se verifica | Estado |
 |---|----------|------------------|--------|
-| E1 | Bridge y API solo en 127.0.0.1 y con credencial; credencial inválida, sesión equivocada o conexión perdida no ejecutan órdenes | Fixtures negativas | ❓ |
-| E2 | Latencia web → juego → confirmación con p95 < 1 s en local (N = 100) | Medida del navegador a la confirmación observada en el juego, con una mezcla fija de 100 operaciones cortas (25 lecturas del servidor, 25 consultas de suelo, 25 cambios de pose de la cámara y 25 cambios de ambiente); los timeouts cuentan | ❓ |
-| E3 | Todo A-D funciona con el MCP apagado y sin LLM | Test E2E sin el proceso MCP | ❓ |
-| E4 | A-D pasan en DayZServer retail, no solo en DayZDiag | Mismo test en las dos builds | ❓ |
-| E5 | FPS de servidor por encima del umbral con el presupuesto máximo. La métrica se fija antes de medir: FPS medio del servidor por ventana de 60 s, con suelo provisional > 35 | Medida en servidor; el umbral definitivo y los topes de A6 salen de aquí | ❓ |
+| E1 | Bridge y API solo en 127.0.0.1 y con credencial; credencial inválida, sesión equivocada o conexión perdida no ejecutan órdenes | Fixtures negativas | ✓ |
+| E2 | Latencia web → juego → confirmación con p95 < 1 s en local (N = 100) | Medida del navegador a la confirmación observada en el juego, con una mezcla fija de 100 operaciones cortas (25 lecturas del servidor, 25 consultas de suelo, 25 cambios de pose de la cámara y 25 cambios de ambiente); los timeouts cuentan | [verify] |
+| E3 | Todo A-D funciona con el MCP apagado y sin LLM | Test E2E sin el proceso MCP | [verify] |
+| E4 | A-D pasan en DayZServer retail, no solo en DayZDiag | Mismo test en las dos builds | [verify] |
+| E5 | FPS de servidor por encima del umbral con el presupuesto máximo. La métrica se fija antes de medir: FPS medio del servidor por ventana de 60 s, con suelo provisional > 35 | Medida en servidor; el umbral definitivo y los topes de A6 salen de aquí | [verify] |
 
 ### F — Standalone y licencias (M2)
 
@@ -126,7 +126,7 @@ estás **obligado** a surfacearlo en el **Grill de plan (Modo B)** ANTES de impl
 
 | # | Criterio | Cómo se verifica | Estado |
 |---|----------|------------------|--------|
-| H1 | Fachada MCP sobre la misma API (validar, planificar, enviar, aplicar, estado); aplicar exige aprobación en la web ligada al hash del plan | Fixture negativa: una propuesta sin aprobar no llega al juego | ❓ |
+| H1 | Fachada MCP sobre la misma API (validar, planificar, enviar, aplicar, estado); aplicar exige aprobación en la web ligada al hash del plan | Fixture negativa: una propuesta sin aprobar no llega al juego | ✓ |
 | H2 | Primera IA útil: "prepara una escena con dos supervivientes y una cámara al amanecer" produce un borrador válido y editable, sin ejecutarlo | Test con el borrador validado por A1 | ❓ |
 
 ### I — Co-edición en vivo persona + IA (M1, decidido el 2026-11-10)
@@ -135,11 +135,11 @@ estás **obligado** a surfacearlo en el **Grill de plan (Modo B)** ANTES de impl
 
 | # | Criterio | Cómo se verifica | Estado |
 |---|----------|------------------|--------|
-| I1 | Los cambios de los dos autores llegan a todos los clientes en el mismo orden y con el mismo hash; del envío al evento en el otro cliente, p95 < 200 ms en local | 100 operaciones cruzadas; negativa: un cliente que pinta lo que mandó y no lo que llegó acaba con otro hash (CO-1) | ❓ |
-| I2 | La IA nunca pisa un cambio humano: conflicto por campo y entidad en uso por la persona → rechazo con el valor actual | Fixtures `conflict` y `busy_human` con 0 cambios (CO-2, CO-3) | ❓ |
-| I3 | Deshacer por autor y «Deshacer tanda» de la IA, sin pérdida silenciosa de lo retocado después | CO-4 positiva y negativa | ❓ |
-| I4 | La credencial de la IA no puede aplicar, rodar, parar ni quitar del juego; «Pausar IA» corta al momento; con la toma armada no edita nadie | 403 y 0 órdenes en el bridge; `take_locked` (CO-5, CO-7, CO-8) | ❓ |
-| I5 | Reconexión sin estado parcial: se repite lo que falta o llega una instantánea con aviso | Corte corto y corte más largo que el registro (CO-6) | ❓ |
+| I1 | Los cambios de los dos autores llegan a todos los clientes en el mismo orden y con el mismo hash; del envío al evento en el otro cliente, p95 < 200 ms en local | 100 operaciones cruzadas; negativa: un cliente que pinta lo que mandó y no lo que llegó acaba con otro hash (CO-1) | ✓ |
+| I2 | La IA nunca pisa un cambio humano: conflicto por campo y entidad en uso por la persona → rechazo con el valor actual | Fixtures `conflict` y `busy_human` con 0 cambios (CO-2, CO-3) | ✓ |
+| I3 | Deshacer por autor y «Deshacer tanda» de la IA, sin pérdida silenciosa de lo retocado después | CO-4 positiva y negativa | ✓ |
+| I4 | La credencial de la IA no puede aplicar, rodar, parar ni quitar del juego; «Pausar IA» corta al momento; con la toma armada no edita nadie | 403 y 0 órdenes en el bridge; `take_locked` (CO-5, CO-7, CO-8) | ✓ |
+| I5 | Reconexión sin estado parcial: se repite lo que falta o llega una instantánea con aviso | Corte corto y corte más largo que el registro (CO-6) | ✓ |
 
 ## Fuera de alcance (explícito) — R25
 
