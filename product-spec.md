@@ -35,7 +35,7 @@ estás **obligado** a surfacearlo en el **Grill de plan (Modo B)** ANTES de impl
 
 ## Criterios de aceptación verificables (R26)
 
-> Estado: ✓ hecho · ⏳ en curso · ❓ sin empezar · [verify] correcto offline, falta validación final. Marcado el 2026-12-14 tras el cierre de M1 (#37), con la evidencia de `DayZSandbox_dev/plans/` y `evidence/`: la mayoría de los [verify] se probaron en partida con DayZDiag y les falta la pasada en retail (E4); B6 y D5 siguen abiertos (reset entre tomas; el mapa de la web es todavía un marcador).
+> Estado: ✓ hecho · ⏳ en curso · ❓ sin empezar · [verify] correcto offline, falta validación final. Marcado el 2026-12-14 tras el cierre de M1 (#37), con la evidencia de `DayZSandbox_dev/plans/` y `evidence/`: la mayoría de los [verify] se probaron en partida con DayZDiag y les falta la pasada en retail (E4); B6 sigue abierto (reset entre tomas). D5 pasó a [verify] el mismo día: el mapa de la web ya coloca por clic; falta medir en partida el apoyo en el suelo.
 > Salvo que se diga otra cosa, cada criterio se mide en DayZServer y cliente retail (no solo DayZDiag), en Chernarus y con el modset fijado.
 
 ### A — Escena como documento (M1)
@@ -88,7 +88,7 @@ estás **obligado** a surfacearlo en el **Grill de plan (Modo B)** ANTES de impl
 | D2 | Cada operación muestra su estado observado (pendiente, ejecutando, aplicado, observado, fallido, parcial) y la edad del dato; nada pendiente aparece como hecho | Test con el bridge desconectado: la operación queda pendiente o fallida, nunca aplicada | [verify] |
 | D3 | Layout personalizable: paneles movibles, guardados por usuario y restaurados al recargar la página | Test E2E | ✓ |
 | D4 | Las acciones principales (colocar, aplicar, toma, parar) tienen atajo reasignable y alternativa al arrastre | Test E2E solo con teclado | [verify] |
-| D5 | Mapa 2D de Chernarus con imagen propia (sin teselas de iZurvive ni xam.nu); colocar por clic con ajuste al suelo | Revisión de licencias de la imagen; el punto de contacto de la plantilla colocada queda a < 0,2 m del terreno (puentes y tejados, fuera de M1) | ⏳ |
+| D5 | Mapa 2D de Chernarus con imagen propia (sin teselas de iZurvive ni xam.nu); colocar por clic con ajuste al suelo | Revisión de licencias de la imagen; el punto de contacto de la plantilla colocada queda a < 0,2 m del terreno (puentes y tejados, fuera de M1) | [verify] |
 
 ### E — Local y robusto (M1)
 
