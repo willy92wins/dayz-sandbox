@@ -230,6 +230,8 @@ export function setFlash(message: string | null) {
 
 export function resetStudioState() {
   resetCommitQueue();
+  pendingCreatedEntityId = null;
+  pendingCreatedKeepArmed = false;
   state = {
     view: 'studio',
     loginMessage: null,
@@ -573,6 +575,7 @@ export async function loadInitialStudioData(): Promise<void> {
 }
 
 let pendingCreatedEntityId: string | null = null;
+let pendingCreatedKeepArmed = false;
 
 function isUsableSceneDoc(doc: unknown): doc is SceneDoc {
   return (
@@ -630,14 +633,19 @@ export function applyIncomingSceneDoc(
     if (usable && pendingCreatedEntityId) {
       const createdId = pendingCreatedEntityId;
       if (doc.entities.some((e) => e.id === createdId)) {
+        const keepArmed = pendingCreatedKeepArmed;
         pendingCreatedEntityId = null;
+        pendingCreatedKeepArmed = false;
         patch.selectedIds = [createdId];
-        patch.pendingFocusField = { targetId: createdId, field: 'x' };
-        if (dockApiRef) {
-          openOrFocusPanel(dockApiRef, prev.mode, 'propiedades');
+        if (!keepArmed) {
+          patch.pendingFocusField = { targetId: createdId, field: 'x' };
+          if (dockApiRef) {
+            openOrFocusPanel(dockApiRef, prev.mode, 'propiedades');
+          }
         }
       } else if ((doc.cameras ?? []).some((c) => c.id === createdId)) {
         pendingCreatedEntityId = null;
+        pendingCreatedKeepArmed = false;
         patch.selectedIds = [createdId];
       }
     }
@@ -1696,7 +1704,13 @@ export async function triggerResetScene(): Promise<void> {
   }
 }
 
-export async function placeSelectedCatalogItem(): Promise<void> {
+export interface PlaceItemOptions {
+  x?: number;
+  z?: number;
+  keepArmed?: boolean;
+}
+
+export async function placeSelectedCatalogItem(opts?: PlaceItemOptions): Promise<void> {
   const item = state.placingItem;
   if (!item || state.sinBackend || !state.doc) return;
   const { kind, cls } = item;
@@ -1707,12 +1721,14 @@ export async function placeSelectedCatalogItem(): Promise<void> {
     setFlash(`Tope de ${kind} alcanzado (${count} / ${cap})`);
     return;
   }
+  const x = typeof opts?.x === 'number' ? opts.x : 7680;
+  const z = typeof opts?.z === 'number' ? opts.z : 7680;
   const args: Record<string, unknown> = {
     kind,
     cls,
     name: cls,
-    x: 7680,
-    z: 7680,
+    x,
+    z,
     yaw: 0,
   };
   if (kind === 'actor') {
@@ -1727,7 +1743,10 @@ export async function placeSelectedCatalogItem(): Promise<void> {
     args.marks = [];
     args.gestures = [];
   }
-  setState({ placingItem: null });
+  pendingCreatedKeepArmed = Boolean(opts?.keepArmed);
+  if (!opts?.keepArmed) {
+    setState({ placingItem: null });
+  }
   await commitSceneOps(`Colocar ${cls}`, [
     {
       name: 'entity.add',

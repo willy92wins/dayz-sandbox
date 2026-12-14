@@ -449,12 +449,8 @@ async function runS1(browser) {
 
     // Comprobar todos los paneles y huecos de Escena + 0 controles activos en huecos (mata Xt)
     const HUECOS_TEXT = {
-      mapa: [
-        "El mapa llega con S-mapa.",
-        "Mientras tanto, coloca con Intro desde Añadir y escribe X y Z en Propiedades.",
-      ],
-      // historial e ia dejaron de ser huecos con F6-web parte 2 (brief §8.3), camaras con F4-web (§4)
-      // y tomas con F5 parte 1 (§6).
+      // historial e ia dejaron de ser huecos con F6-web parte 2 (brief §8.3), camaras con F4-web (§4),
+      // tomas con F5 parte 1 (§6) y mapa con el panel 2D de Chernarus (D5).
       preparacion: [
         "Llega con F4 y F5.",
         "Aquí irán las cámaras, las tomas, la preparación y la vista previa del mapa.",
@@ -494,6 +490,9 @@ async function runS1(browser) {
 
     for (const pId of ["jerarquia", "mapa", "propiedades", "anadir", "actividad", "validacion", "historial", "ia"]) {
       await activatePanel(page, pId);
+      if (pId === "mapa") {
+        await page.locator('[data-panel="mapa"][data-map-ready="1"]').first().waitFor({ state: "visible", timeout: 5000 });
+      }
       if (HUECOS_TEXT[pId]) await verifyHueco(pId);
     }
     await activatePanel(page, "propiedades");
@@ -517,6 +516,9 @@ async function runS1(browser) {
 
     for (const pId of ["camaras", "tomas", "mapa", "preparacion", "propiedades", "actividad", "vista-previa"]) {
       await activatePanel(page, pId);
+      if (pId === "mapa") {
+        await page.locator('[data-panel="mapa"][data-map-ready="1"]').first().waitFor({ state: "visible", timeout: 5000 });
+      }
       if (HUECOS_TEXT[pId]) await verifyHueco(pId);
     }
     await switchMode(page, "escena");
