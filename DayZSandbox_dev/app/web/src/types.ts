@@ -83,11 +83,14 @@ export type TakeLiveState =
   | 'preparando'
   | 'armada'
   | 'rodando'
+  | 'parando'
   | 'terminada'
   | 'parada'
   | 'fallida';
 
 export type TakeOrigin = 'web' | 'juego' | 'hombre_muerto';
+export type TakeCheck = 'scene' | 'marks' | 'director' | 'cam';
+export type CheckResult = 'ok' | 'bad' | 'pending';
 
 export interface TakeLiveTake {
   take_id: string;
@@ -98,12 +101,15 @@ export interface TakeLiveTake {
   origin: TakeOrigin | null;
   reason: string | null;
   bad: string[];
+  checks?: Record<TakeCheck, CheckResult>;
+  checks_at?: number | null;
   t_ms: number;
   dur_ms: number;
 }
 
 export interface TakeLiveSnapshot {
   ok: boolean;
+  in_world?: boolean;
   take: TakeLiveTake | null;
 }
 

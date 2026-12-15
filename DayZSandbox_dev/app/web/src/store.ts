@@ -160,6 +160,9 @@ export interface StudioState {
   envApplyError: EnvApplyError | null;
   takeLive: TakeLiveSnapshot | null;
   takeError: TakeError | null;
+  takeCamId: string | null;
+  stoppingTakeId: string | null;
+  takeApplyOpId: string | null;
 }
 
 let state: StudioState = {
@@ -204,6 +207,9 @@ let state: StudioState = {
   envApplyError: null,
   takeLive: null,
   takeError: null,
+  takeCamId: null,
+  stoppingTakeId: null,
+  takeApplyOpId: null,
 };
 
 const listeners = new Set<() => void>();
@@ -274,6 +280,9 @@ export function resetStudioState() {
     envApplyError: null,
     takeLive: null,
     takeError: null,
+    takeCamId: null,
+    stoppingTakeId: null,
+    takeApplyOpId: null,
   };
   emitChange();
 }
@@ -962,6 +971,18 @@ export function readCamera(): Promise<boolean> {
   return postCameraPath('/api/camera/read', {});
 }
 
+let envReaders = 0;
+let envTimer: number;
+export function watchEnvLive() {
+  if (++envReaders === 1) {
+    void fetchEnvLive();
+    envTimer = window.setInterval(fetchEnvLive, 1000);
+  }
+  return () => {
+    if (--envReaders === 0) window.clearInterval(envTimer);
+  };
+}
+
 export async function fetchEnvLive(): Promise<void> {
   if (state.sinBackend) return;
   try {
@@ -1025,8 +1046,25 @@ export async function applyEnv(): Promise<boolean> {
   }
 }
 
+export function takeControls(st: StudioState) {
+  const cameras = (st.doc?.cameras ?? []).filter((c) => (c.keys ?? []).length >= 2);
+  const camera = cameras.find((c) => c.id === st.takeCamId) ?? cameras[0];
+  const take = st.takeLive?.take;
+  const stopping = !!take && (take.state === 'parando' || take.take_id === st.stoppingTakeId);
+  const live = take?.state === 'preparando' || take?.state === 'armada' || take?.state === 'rodando';
+  return {
+    cameras, camera, stopping,
+    canPrepare: !!camera && !live && !stopping && !st.applying && !st.takeApplyOpId && !st.sinBackend,
+    canGo: take?.state === 'armada' && !stopping && !st.sinBackend,
+    canStop: live && !stopping && !st.sinBackend,
+  };
+}
+
+let takeReadSeq = 0;
+let lastTakeRead = 0;
 export async function fetchTakeLive(): Promise<void> {
   if (state.sinBackend) return;
+  const seq = ++takeReadSeq;
   try {
     const res = await fetch('/api/take', { credentials: 'same-origin' });
     if (res.status === 401) {
@@ -1035,8 +1073,12 @@ export async function fetchTakeLive(): Promise<void> {
     }
     markBackendAlive();
     const data = (await res.json().catch(() => null)) as TakeLiveSnapshot | null;
-    if (!data || typeof data !== 'object') return;
-    setState({ takeLive: data });
+    if (!res.ok || !data?.ok || seq < lastTakeRead || state.view !== 'studio') return;
+    lastTakeRead = seq;
+    const take = data.take;
+    const stillStopping = take && take.take_id === state.stoppingTakeId &&
+      ['preparando', 'armada', 'rodando', 'parando'].includes(take.state);
+    setState({ takeLive: data, stoppingTakeId: stillStopping ? take.take_id : null });
   } catch {
     markBackendDown();
   }
@@ -1094,12 +1136,47 @@ export function prepareTake(camId: string): Promise<boolean> {
   return postTakePath('/api/take/prepare', { doc_id: docId, cam_id: camId });
 }
 
+export async function applyAndPrepareTake(camId: string) {
+  const doc = state.docInfo;
+  if (!doc || !takeControls(state).canPrepare) return;
+  const opId = await triggerApplyScene();
+  if (!opId) return;
+  setState({ takeApplyOpId: opId });
+
+  // El POST solo encola. La observación de esta misma orden llega por SSE.
+  const check = () => {
+    const row = state.rows.find((r) => r.op_id === opId);
+    const current = state.takeApplyOpId === opId && state.view === 'studio' && state.mode === 'rodaje' &&
+      !state.sinBackend && state.docInfo?.doc_id === doc.doc_id && state.docInfo.hash === doc.hash &&
+      state.docInfo.rev === doc.rev && takeControls(state).camera?.id === camId;
+    if (current && (!row || ['pendiente', 'ejecutando', 'aplicado'].includes(row.state))) return;
+    finish();
+    if (current && row?.state === 'observado' && row.rev === doc.rev && row.hash === doc.hash &&
+        takeControls(state).canPrepare) void prepareTake(camId);
+    else if (current) setFlash('La escena no quedó observada. Revisa la orden en Actividad.');
+  };
+  const unsubscribe = subscribeStore(check);
+  const timeout = window.setTimeout(() => {
+    finish();
+    setFlash('La lectura de la escena sigue pendiente. Revisa la orden en Actividad.');
+  }, 120_000);
+  function finish() {
+    unsubscribe();
+    window.clearTimeout(timeout);
+    if (state.takeApplyOpId === opId) setState({ takeApplyOpId: null });
+  }
+  check();
+}
+
 export function goTake(takeId: string): Promise<boolean> {
   return postTakePath('/api/take/go', { take_id: takeId });
 }
 
-export function stopTake(takeId: string): Promise<boolean> {
-  return postTakePath('/api/take/stop', { take_id: takeId });
+export async function stopTake(takeId: string): Promise<boolean> {
+  setState({ stoppingTakeId: takeId });
+  const ok = await postTakePath('/api/take/stop', { take_id: takeId });
+  if (!ok && state.stoppingTakeId === takeId) setState({ stoppingTakeId: null });
+  return ok;
 }
 
 // Scene Operations (POST /api/scene/ops)
@@ -1602,14 +1679,14 @@ export async function triggerUndoRedo(redo: boolean): Promise<void> {
   }
 }
 
-export async function triggerApplyScene(): Promise<void> {
+export async function triggerApplyScene(): Promise<string | null> {
   if (
     !state.docInfo ||
     state.applying ||
     state.sinBackend ||
     Object.keys(state.rejectedDrafts).length > 0
   ) {
-    return;
+    return null;
   }
   setState({ applying: true, applyError: null });
   try {
@@ -1629,29 +1706,30 @@ export async function triggerApplyScene(): Promise<void> {
     markBackendAlive();
     const data = (await res.json().catch(() => null)) as {
       ok?: boolean;
+      op_id?: string;
       code?: string;
       pointer?: string;
       msg?: string;
     } | null;
     if (res.status === 401 || (res.status === 403 && data?.code === 'csrf_failed')) {
       handleSessionExpired();
-      return;
+      return null;
     }
-    if (!res.ok) {
-      setState({
-        applyError: {
-          code: data?.code ?? String(res.status),
-          pointer: data?.pointer ?? '',
-          msg: data?.msg ?? '',
-        },
-      });
-    }
+    if (res.ok) return data?.op_id ?? null;
+    setState({
+      applyError: {
+        code: data?.code ?? String(res.status),
+        pointer: data?.pointer ?? '',
+        msg: data?.msg ?? '',
+      },
+    });
   } catch {
     markBackendDown();
     setState({ applyError: { code: 'network', pointer: '', msg: 'Error de red' } });
   } finally {
     setState({ applying: false });
   }
+  return null;
 }
 
 export async function triggerResetScene(): Promise<void> {
