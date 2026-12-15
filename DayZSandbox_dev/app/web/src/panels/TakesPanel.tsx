@@ -1,9 +1,6 @@
-import { useEffect, useState } from 'react';
 import { SceneCamera, TakeError, TakeLiveSnapshot, TakeLiveTake } from '../types';
-import { fetchTakeLive, goTake, prepareTake, stopTake, useStudioStore } from '../store';
+import { goTake, prepareTake, setState, stopTake, takeControls, useStudioStore } from '../store';
 import { fmt1 } from './CamerasPanel';
-
-const LIVE_STATES = new Set(['preparando', 'armada', 'rodando']);
 
 interface TakeDesfaseActor {
   actor_id: string;
@@ -55,16 +52,12 @@ const BAD_LABELS: Record<string, string> = {
   director: 'sin director',
 };
 
-function eligibleCameras(cameras: SceneCamera[]): SceneCamera[] {
-  return cameras.filter((c) => (c.keys ?? []).length >= 2);
-}
-
 function camName(cameras: SceneCamera[], camId: string): string {
   const named = cameras.find((c) => c.id === camId);
   return named ? named.name : camId;
 }
 
-function takeErrorText(error: TakeError): string {
+export function takeErrorText(error: TakeError): string {
   if (error.code === 'no_director') return 'Tu juego no está conectado';
   if (error.code === 'scene_not_observed') return 'Aplica la escena antes de preparar';
   if (error.code === 'take_busy') return 'Ya hay una toma en curso';
@@ -97,6 +90,8 @@ export function takeEstadoText(
       return `Rodando ${nombre} · ${fmt1(take.t_ms / 1000)} / ${fmt1(take.dur_ms / 1000)} s`;
     case 'terminada':
       return 'Terminada';
+    case 'parando':
+      return 'Parando…';
     case 'parada':
       if (take.origin === 'web') return 'Parada desde la web';
       if (take.origin === 'juego') return 'Parada con la tecla del juego';
@@ -110,23 +105,13 @@ export function takeEstadoText(
 }
 
 export function TakesPanel() {
-  const { doc, takeLive, takeError } = useStudioStore();
+  const st = useStudioStore();
+  const { doc, takeLive, takeError } = st;
   const cameras = doc?.cameras ?? [];
-  const eligible = eligibleCameras(cameras);
-  const [camId, setCamId] = useState('');
-  const chosen = eligible.some((c) => c.id === camId) ? camId : eligible[0]?.id ?? '';
+  const { cameras: eligible, camera, canPrepare, canGo, canStop, stopping } = takeControls(st);
   const take = (takeLive?.take ?? null) as TakeWithSkew | null;
-  const viva = take ? LIVE_STATES.has(take.state) : false;
   const desfase = take?.desfase ?? null;
   const variacion = take?.variacion ?? null;
-
-  useEffect(() => {
-    void fetchTakeLive();
-    const id = window.setInterval(() => {
-      void fetchTakeLive();
-    }, 500);
-    return () => window.clearInterval(id);
-  }, []);
 
   return (
     <div className="panel" data-panel="tomas">
@@ -137,8 +122,9 @@ export function TakesPanel() {
         <select
           id="take-cam"
           disabled={eligible.length === 0}
-          value={chosen}
-          onChange={(e) => setCamId(e.target.value)}
+          aria-label="Cámara de la toma"
+          value={camera?.id ?? ''}
+          onChange={(e) => setState({ takeCamId: e.target.value })}
         >
           {eligible.map((c) => (
             <option key={c.id} value={c.id}>
@@ -150,11 +136,8 @@ export function TakesPanel() {
           type="button"
           className="btn sm"
           id="take-prepare"
-          disabled={!chosen || viva}
-          onClick={() => {
-            if (!chosen) return;
-            void prepareTake(chosen);
-          }}
+          disabled={!canPrepare}
+          onClick={() => camera && void prepareTake(camera.id)}
         >
           Preparar
         </button>
@@ -162,7 +145,7 @@ export function TakesPanel() {
           type="button"
           className="btn sm primary"
           id="take-go"
-          disabled={!take || take.state !== 'armada'}
+          disabled={!canGo}
           onClick={() => {
             if (!take) return;
             void goTake(take.take_id);
@@ -174,7 +157,7 @@ export function TakesPanel() {
           type="button"
           className="btn sm"
           id="take-stop"
-          disabled={!viva || !take}
+          disabled={!canStop}
           onClick={() => {
             if (!take) return;
             void stopTake(take.take_id);
@@ -187,7 +170,7 @@ export function TakesPanel() {
         <div data-take-vacio>Crea una cámara con un camino para rodar.</div>
       ) : null}
       <div className="worldline" data-take-estado>
-        {takeEstadoText(takeError, takeLive, cameras)}
+        {stopping ? 'Parando…' : takeEstadoText(takeError, takeLive, cameras)}
       </div>
       {desfase ? (
         <div data-take-desfase>
