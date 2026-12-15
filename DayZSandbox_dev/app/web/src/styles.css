@@ -1545,3 +1545,174 @@ details.tech summary {
   color: var(--ai);
   font-size: 12px;
 }
+
+/* Mapa 2D de Chernarus */
+.map-panel {
+  position: relative;
+}
+
+.map-notice {
+  flex: none;
+  padding: 6px 10px;
+  background: var(--surface-3);
+  border-bottom: 1px solid var(--line-strong);
+  color: var(--fg);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.map-notice code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: var(--bg);
+  color: var(--fg);
+}
+
+.map-viewport {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--chassis);
+  user-select: none;
+  cursor: grab;
+}
+
+.map-viewport:active {
+  cursor: grabbing;
+}
+
+.map-viewport.placing {
+  cursor: crosshair;
+}
+
+.map-viewport.placing .map-marker {
+  pointer-events: none;
+}
+
+.map-world {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 3840px;
+  height: 3840px;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+
+.map-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  user-select: none;
+}
+
+.map-grid-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.map-grid-bg {
+  fill: var(--surface-2);
+}
+
+.map-grid-line {
+  stroke: var(--line);
+  stroke-width: 1;
+}
+
+.map-grid-border {
+  fill: none;
+  stroke: var(--line-strong);
+  stroke-width: 1.5;
+}
+
+.map-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.map-marker {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 12px;
+  height: 12px;
+  margin: -6px 0 0 -6px;
+  border-radius: 50%;
+  border: 2px solid var(--chassis);
+  pointer-events: auto;
+  cursor: pointer;
+  z-index: 2;
+}
+
+.map-marker.kind-objeto {
+  background: var(--g-obj);
+}
+
+.map-marker.kind-infectado {
+  background: var(--g-zmb);
+}
+
+.map-marker.kind-animal {
+  background: var(--g-ani);
+}
+
+.map-marker.kind-actor {
+  background: var(--g-act);
+}
+
+.map-marker.selected {
+  box-shadow: 0 0 0 2px var(--accent), 0 0 0 4px var(--chassis);
+  z-index: 4;
+}
+
+.map-marker.dragging {
+  cursor: grabbing;
+  z-index: 5;
+}
+
+.map-actor-mark {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 6px;
+  height: 6px;
+  margin: -3px 0 0 -3px;
+  border-radius: 50%;
+  background: var(--g-act);
+  border: 1px solid var(--chassis);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.map-actor-mark.selected {
+  box-shadow: 0 0 0 1.5px var(--accent);
+  z-index: 3;
+}
+
+.map-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  height: 28px;
+  padding: 0 10px;
+  background: var(--bg);
+  border-top: 1px solid var(--line);
+  color: var(--fg);
+  font-size: 12px;
+}
+
+.map-scale {
+  color: var(--muted);
+}

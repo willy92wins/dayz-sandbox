@@ -21,12 +21,13 @@ What works, proven in real game sessions:
 - **Cameras and takes.** Saved cameras and camera paths with keyframes, HUD hidden, and a take that starts the camera and the actors in the same tick and can be stopped from the web or with an in-game key.
 - **Time and weather** applied with each take, including optional snow.
 - **Scene budgets** with an adaptive guard, measured against a server frame-rate floor.
+- **A 2D map of Chernarus** in the web UI: the scene's entities on the game's own satellite imagery, click to place, drag to move, wheel to zoom. The image is generated locally from your DayZ install and is never distributed.
 - **Live co-editing, person + AI.** Both edit the same draft; the AI never overwrites a human change and cannot apply, shoot, stop or remove anything in the game. An optional MCP facade exposes the same API.
 - **Fully local.** The backend and the in-game bridge listen only on `127.0.0.1` and require a credential.
 
 What is not done yet:
 
-- **The 2D map in the web UI** and the **shooting-preparation panel** are still placeholders; objects are placed by entering coordinates, and the trailer was prepared with scripts on top of the same backend.
+- **The shooting-preparation panel** in the web UI is still a placeholder; the trailer was prepared with scripts on top of the same backend.
 - **No installer or launcher.** Running it end to end means building the mod, configuring a DayZ server and starting the backend by hand.
 - Open items: a camera-path check that fails on a single very long frame ([#55](https://github.com/willy92wins/dayz-sandbox/issues/55)), minor follow-ups of the performance guard ([#41](https://github.com/willy92wins/dayz-sandbox/issues/41)), and the known bugs in [`DayZSandbox_dev/bugs.md`](DayZSandbox_dev/bugs.md).
 
@@ -69,12 +70,28 @@ That config file is not in the repo (it holds credentials). The format is:
 }
 ```
 
+The map image is built once from your own DayZ install (about 5 s; it reads `Addons/worlds_chernarusplus_data.pbo` from the default Steam path, or pass `--pbo`):
+
+```bash
+python tools/mapa_satelite.py   # writes data/mapa/chernarus.png and chernarus.json (git-ignored)
+```
+
+Without it the map panel shows a 1 km grid and still works.
+
+To check that the generated image is aligned with the game's coordinates (north up, east right, 4 m/px), run the verifier against the six certified Chernarus points in `qa/fixtures/s_mapa_puntos.json`:
+
+```bash
+python tools/verificar_mapa.py --png data/mapa/chernarus.png   # 6/6 PASS, exit 0; non-zero if any point fails
+```
+
+The numbers from the last run (expected pixel, measured coastline transition, land/sea medians, PBO and PNG hashes) are in [`DayZSandbox_dev/evidence/2026-12-14-mapa-georref.json`](DayZSandbox_dev/evidence/2026-12-14-mapa-georref.json); the PNG itself is not committed.
+
 If the keys are missing, the server generates them, writes them to the file, and does not print them. It listens on `http://127.0.0.1:<port>`. Without a scene file it starts with the sample scene `fixtures/escena-basica-cine.json`. Without a built web UI, the backend still starts, and `GET /` reports that the build is missing.
 
 ## Roadmap
 
 - **M1 (closed)** — Cinema MVP on Chernarus, with Expansion AI as the optional NPC adapter.
-- **Next** — Finish the web UI (map and shooting panel) and add an installer, so M1 can be used without scripts.
+- **Next** — Finish the web UI (shooting panel) and add an installer, so M1 can be used without scripts.
 - **M2** — A first-party cinema AI (a repeatable path puppet) and map changes with a session restart, with no third-party mod dependencies.
 - **M3** — An AI that proposes and coordinates scenes, always with human approval.
 

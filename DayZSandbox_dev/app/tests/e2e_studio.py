@@ -8,6 +8,7 @@ import os
 import re
 import secrets
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -15,6 +16,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]  # DayZSandbox_dev/
@@ -44,6 +46,10 @@ elif GUION == "ambiente":
     # Ambiente §6: DSBX_GUION=ambiente corre ambiente.e2e.cjs con sus filas AM1-AM5.
     ALL_ROWS = ["AM%d" % i for i in range(1, 6)]
     SCRIPT = "ambiente.e2e.cjs"
+elif GUION == "mapa":
+    # Mapa 2D (D5): DSBX_GUION=mapa corre mapa.e2e.cjs con sus filas MP1-MP5.
+    ALL_ROWS = ["MP%d" % i for i in range(1, 6)]
+    SCRIPT = "mapa.e2e.cjs"
 else:
     ALL_ROWS = ["S%d" % i for i in range(1, 13)]
     SCRIPT = "studio.e2e.cjs"
@@ -85,6 +91,45 @@ def _write_empty_scene(scene_path):
         f.write("\n")
 
 
+def _write_test_map(map_dir, size=64):
+    """Escribe un PNG RGB mínimo y su chernarus.json de prueba en `map_dir`."""
+    os.makedirs(map_dir, exist_ok=True)
+    row = b"\x00" + (b"\x28\x44\x30" * size)
+    raw = row * size
+
+    def chunk(ctype, data):
+        crc = zlib.crc32(data, zlib.crc32(ctype)) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + ctype + data + struct.pack(">I", crc)
+
+    png = (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(raw, 6))
+        + chunk(b"IEND", b"")
+    )
+    with open(os.path.join(map_dir, "chernarus.png"), "wb") as f:
+        f.write(png)
+    meta = {
+        "world_size_m": 15360,
+        "px": size,
+        "m_per_px": 15360 // size,
+        "origin": "top-left",
+        "source": "prueba e2e",
+        "pbo_sha256": "0" * 64,
+        "png_sha256": "1" * 64,
+    }
+    with open(os.path.join(map_dir, "chernarus.json"), "w", encoding="utf-8", newline="\n") as f:
+        json.dump(meta, f, ensure_ascii=False)
+        f.write("\n")
+
+
+def _clear_test_map(map_dir):
+    for name in ("chernarus.png", "chernarus.json"):
+        p = os.path.join(map_dir, name)
+        if os.path.exists(p):
+            os.remove(p)
+
+
 def main():
     missing = []
     node = shutil.which("node")
@@ -110,6 +155,8 @@ def main():
     log_path = os.path.join(tmpdir, "backend.log")
     log_file = open(log_path, "w+", encoding="utf-8", newline="\n", buffering=1)
     profile_path = os.path.join(tmpdir, "profile.json")
+    map_dir = os.path.join(tmpdir, "mapa")
+    os.makedirs(map_dir, exist_ok=True)
     secrets_seen = {human_key, ai_key}
 
     def collect_secrets(backend):
@@ -150,6 +197,7 @@ def main():
                         web_root=str(ROOT / "app" / "web" / "dist"),
                         log=log_file,
                         profile_path=profile_path,
+                        map_dir=map_dir,
                     )
                     break
                 except OSError as exc:
@@ -329,6 +377,14 @@ def main():
             if cmd == "start_backend":
                 if b is None:
                     make_backend(port)
+                return {"ok": True}
+
+            if cmd == "map_write":
+                _write_test_map(map_dir)
+                return {"ok": True}
+
+            if cmd == "map_clear":
+                _clear_test_map(map_dir)
                 return {"ok": True}
 
             return {"ok": False, "code": "unknown_cmd"}
