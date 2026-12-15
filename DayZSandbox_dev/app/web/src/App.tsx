@@ -12,6 +12,7 @@ import { HierarchyPanel } from "./panels/HierarchyPanel";
 import { CamerasPanel } from "./panels/CamerasPanel";
 import { TakesPanel } from "./panels/TakesPanel";
 import { PlaceholderPanel } from "./panels/Placeholders";
+import { MapPanel } from "./panels/MapPanel";
 import { PropertiesPanel, confirmActiveFieldBeforeApply } from "./panels/PropertiesPanel";
 import { ValidationPanel } from "./panels/ValidationPanel";
 import { AiPanel } from "./panels/AiPanel";
@@ -87,7 +88,7 @@ function placeholderFor(id: StudioPanelId): PanelComponent {
 
 const PANEL_COMPONENTS: Record<string, PanelComponent> = {
   jerarquia: HierarchyPanel,
-  mapa: placeholderFor("mapa"),
+  mapa: MapPanel,
   propiedades: PropertiesPanel,
   anadir: AddPanel,
   actividad: ActivityPanel,
