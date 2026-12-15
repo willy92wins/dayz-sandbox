@@ -19,6 +19,7 @@ What works, proven in real game sessions:
 - **Scene as a document.** Save, load, apply, reset and repeat a scene of objects, infected, animals and NPC actors, without touching anything that does not belong to it. Buildings and vehicles are placed resting on the ground and ready to use.
 - **NPC actors** through Expansion AI: outfit, go to a mark, and vanilla gestures (8 certified for v1.0), with a scene rejected before anything is applied when Expansion is missing.
 - **Cameras and takes.** Saved cameras and camera paths with keyframes, HUD hidden, and a take that starts the camera and the actors in the same tick and can be stopped from the web or with an in-game key.
+- **Shooting preparation in the web UI.** A preparation panel lists what the game confirmed before arming a take (scene, your game, camera, marks, HUD and protection) with the fix for each failure; a map-preview timeline estimates the camera keys, actor moves and weather without touching the game; Shift+F9, Enter and Esc/Space prepare, shoot and stop.
 - **Time and weather** applied with each take, including optional snow.
 - **Scene budgets** with an adaptive guard, measured against a server frame-rate floor.
 - **A 2D map of Chernarus** in the web UI: the scene's entities on the game's own satellite imagery, click to place, drag to move, wheel to zoom. The image is generated locally from your DayZ install and is never distributed.
@@ -27,7 +28,6 @@ What works, proven in real game sessions:
 
 What is not done yet:
 
-- **The shooting-preparation panel** in the web UI is still a placeholder; the trailer was prepared with scripts on top of the same backend.
 - **No installer or launcher.** Running it end to end means building the mod, configuring a DayZ server and starting the backend by hand.
 - Open items: a camera-path check that fails on a single very long frame ([#55](https://github.com/willy92wins/dayz-sandbox/issues/55)), minor follow-ups of the performance guard ([#41](https://github.com/willy92wins/dayz-sandbox/issues/41)), and the known bugs in [`DayZSandbox_dev/bugs.md`](DayZSandbox_dev/bugs.md).
 
@@ -91,7 +91,7 @@ If the keys are missing, the server generates them, writes them to the file, and
 ## Roadmap
 
 - **M1 (closed)** — Cinema MVP on Chernarus, with Expansion AI as the optional NPC adapter.
-- **Next** — Finish the web UI (shooting panel) and add an installer, so M1 can be used without scripts.
+- **Next** — Reset between takes (B6) and an installer, so M1 can be used without scripts.
 - **M2** — A first-party cinema AI (a repeatable path puppet) and map changes with a session restart, with no third-party mod dependencies.
 - **M3** — An AI that proposes and coordinates scenes, always with human approval.
 
