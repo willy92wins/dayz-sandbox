@@ -42,6 +42,9 @@ elif GUION == "tomas":
     # F5 parte 1 §6 y F5 parte 2 §5: DSBX_GUION=tomas corre tomas.e2e.cjs con sus filas TM1-TM7.
     ALL_ROWS = ["TM%d" % i for i in range(1, 8)]
     SCRIPT = "tomas.e2e.cjs"
+elif GUION == "preparacion":
+    ALL_ROWS = ["PR%d" % i for i in range(1, 8)]
+    SCRIPT = "preparacion.e2e.cjs"
 elif GUION == "ambiente":
     # Ambiente §6: DSBX_GUION=ambiente corre ambiente.e2e.cjs con sus filas AM1-AM5.
     ALL_ROWS = ["AM%d" % i for i in range(1, 6)]

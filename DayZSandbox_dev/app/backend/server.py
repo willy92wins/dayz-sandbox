@@ -420,7 +420,8 @@ class Backend:
     def get_take(self):
         """GET /api/take: ultima toma. Siempre 200."""
         if self.take_live is None:
-            return {"ok": True, "take": None}
+            in_world = bool(self.bridge.client_in_world()) if self.bridge is not None else False
+            return {"ok": True, "in_world": in_world, "take": None}
         with self.store.lock:
             return self.take_live.snapshot_locked()
 
