@@ -5,6 +5,7 @@ Estado solo bajo el lock del bridge.
 import copy
 import hashlib
 import json
+import time
 
 from app.backend.camera_live import play_args_from_keys
 from app.backend.take_skew import delta_of, q4_ok, variation
@@ -105,19 +106,41 @@ class TakeLive:
         t = self._take
         self.backend.take_state = "libre" if t is None else t["state"]
 
+    def _checks_locked(self, t):
+        prepared = t.get("checks_at") is not None
+        bad = t.get("bad") or []
+        out = {}
+        for name in ("scene", "marks", "director"):
+            if name in bad:
+                out[name] = "bad"
+            elif prepared:
+                out[name] = "ok"
+            else:
+                out[name] = "pending"
+        if t.get("cam_ready"):
+            out["cam"] = "ok"
+        elif t["state"] == "fallida" and t.get("reason") == "cam_not_ready":
+            out["cam"] = "bad"
+        else:
+            out["cam"] = "pending"
+        return out
+
     def snapshot_locked(self):
+        in_world = self.bridge.client_in_world()
         if self._take is None:
-            return {"ok": True, "take": None}
+            return {"ok": True, "in_world": in_world, "take": None}
         t = self._take
         origin = t["origin"] if t["state"] == "parada" else None
         reason = t["reason"] if t["state"] == "fallida" else None
-        return {"ok": True, "take": {
+        return {"ok": True, "in_world": in_world, "take": {
             "take_id": t["take_id"], "doc_id": t["doc_id"], "rev": t["rev"],
             "cam_id": t["cam_id"], "state": t["state"], "origin": origin,
             "reason": reason, "bad": list(t["bad"]), "t_ms": t["t_ms"],
             "dur_ms": t["dur_ms"],
             "desfase": copy.deepcopy(t.get("desfase")),
             "variacion": copy.deepcopy(t.get("variacion")),
+            "checks": self._checks_locked(t),
+            "checks_at": t.get("checks_at"),
         }}
 
     def _order_live_locked(self, verb, take_id=None):
@@ -306,6 +329,7 @@ class TakeLive:
                 self._finish_locked("terminada")
             return
         if verb == "take.prepare":
+            t["checks_at"] = int(time.time() * 1000)
             bad = list(rec.get("bad") or []) if isinstance(rec, dict) else []
             t["bad"] = bad
             if bad:
@@ -420,6 +444,7 @@ class TakeLive:
             "take_id": take_id, "doc_id": snap["doc_id"], "rev": snap["rev"],
             "hash": snap["hash"], "cam_id": cam_id, "cam_hash": cam_hash,
             "state": "preparando", "origin": None, "reason": None, "bad": [],
+            "checks_at": None,
             "t_ms": 0, "dur_ms": dur_ms, "cam_ready": False, "prepare_ok": False,
             "stop_requested": False, "last_read_mono": None,
             "arm_retry_start_mono": None, "arm_retry_next_mono": None,
