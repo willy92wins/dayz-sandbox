@@ -1,5 +1,6 @@
 """B6: juez puro de repetibilidad y flujo de repetir toma con el mod falso."""
 import copy
+import threading
 import time
 import unittest
 
@@ -115,11 +116,14 @@ class J1JuezPuro(unittest.TestCase):
 
 
 class RepeatBase(LiveBase):
+    DOC = "escena-basica-cine.json"
+    ACTOR_ENGINE = "expansion"
+
     def setUp(self):
         self.env = self.make_env(bridge_kwargs={"enable_sweeper": True, "sweep_ms": 50})
-        self.fake = self.start(self.env, world=FakeWorld(), actor_engine="expansion")
+        self.fake = self.start(self.env, world=FakeWorld(), actor_engine=self.ACTOR_ENGINE)
         self.assertTrue(wait_until(self.env.bridge.client_in_world, 10), "cliente fuera del mundo")
-        doc = _load("escena-basica-cine.json")
+        doc = _load(self.DOC)
         doc["doc_id"] = self.env.snap()["doc_id"]
         self.env.set_doc(doc)
         self.apply_and_observe()
@@ -167,10 +171,28 @@ class RepeatBase(LiveBase):
         self.assertEqual(t["take_id"], tid)
         return tid
 
+    def roll_take(self, tid):
+        status, body = self.post("/api/take/go", {"take_id": tid})
+        self.assertEqual(status, 200, body)
+        self.wait_state("rodando")
+
     def stop_take(self, tid):
         status, body = self.post("/api/take/stop", {"take_id": tid})
         self.assertEqual(status, 200, body)
         self.wait_state("parada")
+
+    def wait_desfase(self, estado="medido", timeout=10.0):
+        b = self.live_until(
+            lambda live: live.get("take") is not None
+            and (live["take"].get("desfase") or {}).get("estado") == estado,
+            "desfase " + estado, timeout)
+        return b["take"]
+
+    def record_of(self, live, tid):
+        for r in live["repetibilidad"]["tomas"]:
+            if r["take_id"] == tid:
+                return r
+        return None
 
     def env_last_id(self):
         body = self.env.http("GET", "/api/env", key=HK)[1]
@@ -200,7 +222,7 @@ class RepeatBase(LiveBase):
 
 
 class R1TresTomas(RepeatBase):
-    def test_tres_tomas_iguales_dan_pasa_conjunto(self):
+    def test_tres_tomas_rodadas_con_reset_y_desfase_dan_pasa_conjunto(self):
         ids = []
         for i in range(3):
             if i > 0:
@@ -209,9 +231,9 @@ class R1TresTomas(RepeatBase):
             tid = self.make_take()
             ids.append(tid)
             self.wait_record(tid, "PASA")
-            if i == 2:
-                break
+            self.roll_take(tid)
             self.stop_take(tid)
+            self.wait_desfase("medido")
         b = self.live_until(
             lambda live: live["repetibilidad"]["conjunto"] == "PASA",
             "conjunto PASA")
@@ -219,6 +241,179 @@ class R1TresTomas(RepeatBase):
         self.assertEqual([r["take_id"] for r in rep["tomas"]], ids)
         self.assertTrue(all(r["veredicto"] == "PASA" for r in rep["tomas"]))
         self.assertEqual(rep["conjunto"], "PASA")
+
+
+class R6SinRodar(RepeatBase):
+    def test_tres_preparar_parar_sin_rodar_no_da_pasa(self):
+        ids = []
+        for i in range(3):
+            if i > 0:
+                self.repeat("PASA")
+            tid = self.make_take()
+            ids.append(tid)
+            self.wait_record(tid, "PASA")
+            self.stop_take(tid)
+        b = self.live_until(
+            lambda live: len(live["repetibilidad"]["tomas"]) == 3,
+            "3 tomas")
+        rep = b["repetibilidad"]
+        self.assertEqual([r["take_id"] for r in rep["tomas"]], ids)
+        self.assertTrue(all(r["veredicto"] == "PASA" for r in rep["tomas"]))
+        self.assertEqual(rep["conjunto"], "INCONCLUSO", rep)
+
+
+class R7SinResetEntreTomas(RepeatBase):
+    def test_tres_tomas_rodadas_sin_reset_no_dan_pasa(self):
+        for _ in range(3):
+            tid = self.make_take()
+            self.wait_record(tid, "PASA")
+            self.roll_take(tid)
+            self.stop_take(tid)
+            self.wait_desfase("medido")
+        b = self.live_until(
+            lambda live: len(live["repetibilidad"]["tomas"]) == 3,
+            "3 tomas")
+        rep = b["repetibilidad"]
+        self.assertTrue(all(r["veredicto"] == "PASA" for r in rep["tomas"]))
+        self.assertEqual(rep["conjunto"], "INCONCLUSO", rep)
+
+
+class R7bSinDesfaseMedido(RepeatBase):
+    def test_tres_tomas_sin_desfase_medido_no_dan_pasa(self):
+        self.fake.take.skew_malformed = True
+        for i in range(3):
+            if i > 0:
+                self.repeat("PASA")
+            tid = self.make_take()
+            self.wait_record(tid, "PASA")
+            self.roll_take(tid)
+            self.stop_take(tid)
+            self.wait_desfase("sin_medir")
+        b = self.live_until(
+            lambda live: len(live["repetibilidad"]["tomas"]) == 3,
+            "3 tomas")
+        rep = b["repetibilidad"]
+        self.assertEqual(rep["conjunto"], "INCONCLUSO", rep)
+
+
+class R8PrepareDuranteRepeat(RepeatBase):
+    def test_prepare_durante_observe_es_409_y_falla_no_deja_toma(self):
+        tid = self.make_take()
+        self.wait_record(tid, "PASA")
+        self.stop_take(tid)
+        before = len(self.get_live()["repetibilidad"]["tomas"])
+        orig = self.fake.world.actor_observe
+        entered = threading.Event()
+        release = threading.Event()
+
+        def wrapped(order):
+            entered.set()
+            release.wait(10)
+            status, reason, read = orig(order)
+            if status == "done":
+                read = copy.deepcopy(read)
+                for row in read.get("actors") or []:
+                    if row[0] == "act-01" and row[6]:
+                        row[6] = row[6][:-1]
+            return status, reason, read
+
+        self.fake.world.actor_observe = wrapped
+        self.addCleanup(setattr, self.fake.world, "actor_observe", orig)
+        status, body = self.post("/api/take/repeat", {"doc_id": self.env.snap()["doc_id"]})
+        try:
+            self.assertEqual(status, 200, body)
+            self.assertTrue(entered.wait(10), "el repeat no llego a actor.observe")
+            repeat = self.get_live()["repeat"]
+            self.assertEqual(repeat.get("estado"), "en_curso", repeat)
+            self.assertEqual(repeat.get("fase"), "observe", repeat)
+            status, res = self.prepare()
+            self.assertEqual(status, 409, res)
+            self.assertEqual(res.get("code"), "take_busy", res)
+            self.assertNotIn("take_id", res)
+            self.assertEqual(len(self.get_live()["repetibilidad"]["tomas"]), before)
+        finally:
+            release.set()
+        b = self.live_until(
+            lambda live: live.get("repeat", {}).get("estado") == "falla",
+            "repeat falla", timeout=15.0)
+        self.assertEqual(b["repeat"].get("veredicto"), "FALLA", b["repeat"])
+        live = self.get_live()
+        self.assertEqual(live["take"]["take_id"], tid, live["take"])
+        self.assertEqual(live["take"]["state"], "parada", live["take"])
+        self.assertEqual(len(live["repetibilidad"]["tomas"]), before)
+
+
+class R9LecturaFrescaAlPreparar(RepeatBase):
+    def test_prepare_no_reutiliza_foto_del_juez_del_repeat(self):
+        tid = self.make_take()
+        self.wait_record(tid, "PASA")
+        self.stop_take(tid)
+        self.repeat("PASA")
+        self.fake.world.actors.wardrobe_drop("act-01", "GorkaPants_Flat")
+        status, body = self.prepare()
+        self.assertEqual(status, 200, body)
+        tid2 = body["take_id"]
+        b = self.live_until(
+            lambda live: self.record_of(live, tid2) is not None
+            and self.record_of(live, tid2)["veredicto"] != "INCONCLUSO",
+            "veredicto de la toma nueva", timeout=10.0)
+        rec = self.record_of(b, tid2)
+        self.assertEqual(rec["veredicto"], "FALLA", rec)
+        self.assertTrue(any(m.get("tipo") == "vestuario" for m in rec["motivos"]),
+                        rec["motivos"])
+
+
+class R10PrimeraLecturaMala(RepeatBase):
+    def test_primera_lectura_falla_no_es_referencia_permanente(self):
+        self.fake.world.actors.wardrobe_drop("act-01", "GorkaPants_Flat")
+        tid = self.make_take()
+        self.wait_record(tid, "FALLA")
+        self.stop_take(tid)
+        self.fake.world.actors.wardrobe_add("act-01", "GorkaPants_Flat")
+        self.repeat("PASA")
+        status, body = self.prepare()
+        self.assertEqual(status, 200, body)
+        tid2 = body["take_id"]
+        b = self.wait_record(tid2, "PASA")
+        rec = self.record_of(b, tid2)
+        self.assertEqual(rec["veredicto"], "PASA", rec)
+        self.assertFalse(any(m.get("detalle") == "distinto_primera" for m in rec["motivos"]),
+                         rec["motivos"])
+
+
+class R11SinActoresSinMotor(RepeatBase):
+    DOC = "escena-sin-actores.json"
+    ACTOR_ENGINE = "none"
+
+    def test_repeat_no_bloquea_prepare_sin_motor(self):
+        tid = self.make_take()
+        self.stop_take(tid)
+        status, body = self.post("/api/take/repeat", {"doc_id": self.env.snap()["doc_id"]})
+        self.assertEqual(status, 200, body)
+        b = self.live_until(
+            lambda live: live.get("repeat", {}).get("estado") == "falla",
+            "repeat terminado", timeout=15.0)
+        self.assertEqual(b["repeat"].get("motivo"), "expansion_unavailable", b["repeat"])
+        status, res = self.prepare()
+        self.assertEqual(status, 200, res)
+        self.assertTrue(res.get("ok"), res)
+        t = self.wait_state("armada")
+        self.assertEqual(t["take_id"], res["take_id"])
+
+
+class R12ConActoresSinMotor(RepeatBase):
+    def test_repeat_con_actores_sin_motor_falla_expansion_unavailable(self):
+        tid = self.make_take()
+        self.wait_record(tid, "PASA")
+        self.stop_take(tid)
+        with self.env.bridge.cond:
+            self.env.bridge.peers["server"]["actor_engine"] = "none"
+        status, body = self.post("/api/take/repeat", {"doc_id": self.env.snap()["doc_id"]})
+        self.assertEqual(status, 200, body)
+        b = self.live_until(
+            lambda live: live.get("repeat", {}).get("estado") == "falla",
+            "repeat terminado", timeout=15.0)
+        self.assertEqual(b["repeat"].get("motivo"), "expansion_unavailable", b["repeat"])
 
 
 class R2VestuarioCambiado(RepeatBase):
