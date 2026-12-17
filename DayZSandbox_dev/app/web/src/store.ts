@@ -17,6 +17,7 @@ import {
   ProfilePayload,
   QueueRow,
   RejectedDraft,
+  RepeatState,
   SceneDoc,
   SceneEntity,
   SceneSchemaDoc,
@@ -1178,6 +1179,24 @@ export function goTake(takeId: string): Promise<boolean> {
   return postTakePath('/api/take/go', { take_id: takeId });
 }
 
+function repeatErrorText(rep: RepeatState | undefined): string {
+  const motivo = rep?.motivo;
+  const base =
+    motivo === 'doc_changed' ? 'El documento cambió durante la repetición'
+    : motivo === 'apply_failed' ? 'No se pudo reaplicar la escena'
+    : motivo === 'reset_failed' ? 'No se pudo resetear la escena'
+    : motivo === 'expansion_unavailable' ? 'El servidor no tiene motor de actores'
+    : motivo ? `La repetición falló (${motivo})`
+    : 'La repetición falló';
+  const seen: string[] = [];
+  for (const m of rep?.motivos ?? []) {
+    const detalle = m.detalle ? ` (${m.detalle})` : '';
+    const txt = `${m.actor ? m.actor + ': ' : ''}${String(m.tipo)}${detalle}`;
+    if (!seen.includes(txt)) seen.push(txt);
+  }
+  return seen.length ? `${base}: ${seen.join(' · ')}` : base;
+}
+
 export async function repeatTake(camId: string): Promise<boolean> {
   const docId = state.docInfo?.doc_id;
   if (!docId || state.sinBackend) return false;
@@ -1205,7 +1224,15 @@ export async function repeatTake(camId: string): Promise<boolean> {
     });
     return false;
   }
-  // Si el juez dio FALLA o INCONCLUSO, prepare devuelve el rechazo con su motivo.
+  if (state.takeLive?.repeat?.estado === 'falla') {
+    // No se prepara la siguiente toma si la repeticion fallo (p. ej. doc_changed).
+    setState({
+      repeatingTake: false,
+      takeError: { code: 'checks', msg: repeatErrorText(state.takeLive?.repeat) },
+    });
+    await fetchTakeLive();
+    return false;
+  }
   const ok = await prepareTake(camId);
   setState({ repeatingTake: false });
   await fetchTakeLive();

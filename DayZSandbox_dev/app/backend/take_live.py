@@ -107,6 +107,8 @@ class TakeLive:
         self._history = []
         self._first_obs = {}
         self._judge_wait = None
+        self._resets_observed = 0
+        self._reset_seen = set()
 
     def _live(self):
         t = self._take
@@ -155,6 +157,15 @@ class TakeLive:
                 "mark": {"x": ent.get("x", 0.0), "z": ent.get("z", 0.0)},
             })
         return out
+
+    def _note_resets_locked(self):
+        """Cuenta cada `scene.reset` que llega a estado `observado` una sola vez."""
+        for op_id, op in self.backend.ops.items():
+            if not isinstance(op, dict) or op.get("verb") != "scene.reset":
+                continue
+            if op.get("state") == "observado" and op_id not in self._reset_seen:
+                self._reset_seen.add(op_id)
+                self._resets_observed += 1
 
     def _fresh_observation_locked(self, not_before):
         sl = self.backend.scene_live
@@ -250,7 +261,16 @@ class TakeLive:
             "veredicto": "INCONCLUSO", "motivos": [
                 {"tipo": "lectura", "detalle": "sin_lectura"}],
             "actores": {}, "obs_mono": None,
+            "rolled": False, "desfase": None,
+            "resets": self._resets_observed,
         }
+
+    def _sync_record_take_locked(self, t):
+        rec = self._record_for_take_locked(t["take_id"])
+        if rec is None:
+            return
+        rec["rolled"] = bool(t.get("rolled"))
+        rec["desfase"] = copy.deepcopy(t.get("desfase"))
 
     def _judge_into_record_locked(self, rec, judge, observation, obs_mono):
         rec["veredicto"] = judge.get("veredicto", "INCONCLUSO")
@@ -258,7 +278,9 @@ class TakeLive:
         rec["actores"] = copy.deepcopy(judge.get("actores") or {})
         rec["obs_mono"] = obs_mono
         key = (rec["doc_id"], rec["rev"], rec["hash"])
-        if observation is not None and key not in self._first_obs:
+        # Solo una lectura que cuadra con el documento sirve de referencia permanente.
+        if observation is not None and judge.get("veredicto") == "PASA" \
+                and key not in self._first_obs:
             self._first_obs[key] = copy.deepcopy(observation)
 
     def _record_for_take_locked(self, take_id):
@@ -275,10 +297,12 @@ class TakeLive:
             "veredicto": "INCONCLUSO", "verdict": "INCONCLUSO",
             "motivos": [{"tipo": tipo, "detalle": detalle}], "actores": {},
         }
-        self._repeat_pending = {
-            "doc_id": run["doc_id"], "rev": run["rev"], "hash": run["hash"],
-            "observation": None, "obs_mono": None, "judge": judge,
-        }
+        self._repeat_pending = None
+        if detalle != "expansion_unavailable":
+            self._repeat_pending = {
+                "doc_id": run["doc_id"], "rev": run["rev"], "hash": run["hash"],
+                "observation": None, "obs_mono": None, "judge": judge,
+            }
         self._repeat_last = {"estado": "falla", "veredicto": "INCONCLUSO",
                              "motivo": detalle, "motivos": copy.deepcopy(judge["motivos"])}
         self._repeat_run = None
@@ -287,11 +311,13 @@ class TakeLive:
         run = self._repeat_run
         if run is None:
             return
+        self._note_resets_locked()
         phase = run["phase"]
         if phase == "reset":
             op = self.backend.ops.get(run.get("reset_op_id"))
             state = op.get("state") if isinstance(op, dict) else None
             if state == "observado":
+                self._note_resets_locked()
                 snap = self.backend.store.snapshot()
                 if (snap["doc_id"], snap["rev"], snap["hash"]) != \
                         (run["doc_id"], run["rev"], run["hash"]):
@@ -299,12 +325,20 @@ class TakeLive:
                     return
                 res = self.backend.apply(run["doc_id"], run["rev"], run["hash"])
                 if not isinstance(res, dict) or not res.get("ok"):
-                    self._repeat_fail_locked("apply_failed", "escena")
+                    code = res.get("code") if isinstance(res, dict) else None
+                    if code == "expansion_unavailable":
+                        self._repeat_fail_locked("expansion_unavailable", "lectura")
+                    else:
+                        self._repeat_fail_locked("apply_failed", "escena")
                     return
                 run["apply_op_id"] = res.get("op_id")
                 run["phase"] = "apply"
             elif state in ("parcial", "fallido"):
-                self._repeat_fail_locked("reset_failed", "escena")
+                rsn = op.get("reason") if isinstance(op, dict) else None
+                if rsn == "expansion_unavailable":
+                    self._repeat_fail_locked("expansion_unavailable", "lectura")
+                else:
+                    self._repeat_fail_locked("reset_failed", "escena")
             return
         if phase == "apply":
             op = self.backend.ops.get(run.get("apply_op_id"))
@@ -319,7 +353,11 @@ class TakeLive:
                         pass
                 run["phase"] = "observe_start"
             elif state in ("parcial", "fallido"):
-                self._repeat_fail_locked("apply_failed", "escena")
+                rsn = op.get("reason") if isinstance(op, dict) else None
+                if rsn == "expansion_unavailable":
+                    self._repeat_fail_locked("expansion_unavailable", "lectura")
+                else:
+                    self._repeat_fail_locked("apply_failed", "escena")
             return
         if phase == "observe_start":
             res = self._start_actor_observe_locked(run["doc_id"])
@@ -358,14 +396,16 @@ class TakeLive:
             self._repeat_run = None
             return
 
-    def _schedule_auto_judge_locked(self, t, snap):
+    def _schedule_auto_judge_locked(self, t, snap, prep_mono):
         doc_id, rev = snap["doc_id"], snap["rev"]
         h = snap["hash"]
         key = (doc_id, rev, h)
         rec = self._history_record_locked(t["take_id"], t["seq"], doc_id, rev, h)
         self._history.append(rec)
         expected = self._expected_actors_locked(snap["doc"])
-        obs, mono = self._fresh_observation_locked(self._stale_before)
+        # Solo vale una lectura posterior al inicio de esta preparacion (nunca la del
+        # reset, la toma previa ni el juez del repeat).
+        obs, mono = self._fresh_observation_locked(prep_mono)
         if obs is not None:
             judge = judge_repeat(expected, obs, self._first_obs.get(key))
             self._judge_into_record_locked(rec, judge, obs, mono)
@@ -463,6 +503,7 @@ class TakeLive:
         return checks, motivos
 
     def _repetibilidad_locked(self, t):
+        self._note_resets_locked()
         if t is not None:
             key = (t["doc_id"], t["rev"], t["hash"])
         else:
@@ -476,10 +517,21 @@ class TakeLive:
             "motivos": copy.deepcopy(r["motivos"]),
             "actores": copy.deepcopy(r.get("actores") or {}),
         } for r in recs]
-        if len(tomas) >= 3 and all(x["veredicto"] == "PASA" for x in tomas):
-            conjunto = "PASA"
-        elif any(x["veredicto"] == "FALLA" for x in tomas):
+        # Solo cuentan las tomas rodadas de verdad y con desfase medido.
+        medidas = [r for r in recs
+                   if r.get("rolled")
+                   and (r.get("desfase") or {}).get("estado") == "medido"]
+        # Y entre tomas consecutivas contadas tiene que haber un reset observado.
+        encadenadas = []
+        for r in medidas:
+            if r["veredicto"] != "PASA":
+                continue
+            if not encadenadas or (r.get("resets") or 0) > (encadenadas[-1].get("resets") or 0):
+                encadenadas.append(r)
+        if any(r["veredicto"] == "FALLA" for r in medidas):
             conjunto = "FALLA"
+        elif len(encadenadas) >= 3:
+            conjunto = "PASA"
         else:
             conjunto = "INCONCLUSO"
         return {
@@ -550,6 +602,8 @@ class TakeLive:
                 self._pending_skew[t["take_id"]] = t
             else:
                 t["desfase"] = {"estado": "sin_medir"}
+                self._sync_record_take_locked(t)
+        self._sync_record_take_locked(t)
 
     def _update_variation_locked(self, t):
         if t is None or (t.get("desfase") or {}).get("estado") != "medido":
@@ -605,6 +659,7 @@ class TakeLive:
                 rec = self._take
             if rec is not None and rec.get("desfase") is None:
                 rec["desfase"] = {"estado": "sin_medir"}
+                self._sync_record_take_locked(rec)
             return
         if verb not in _FAIL_VERBS:
             return
@@ -642,14 +697,17 @@ class TakeLive:
                 return
             if status != "done":
                 rec_skew["desfase"] = {"estado": "sin_medir"}
+                self._sync_record_take_locked(rec_skew)
                 return
             skew = (read or {}).get("skew")
             if not isinstance(skew, dict) or skew.get("take_id") != rec_skew["take_id"]:
                 rec_skew["desfase"] = {"estado": "sin_medir"}
+                self._sync_record_take_locked(rec_skew)
                 return
             actores = delta_of(skew)
             ok_q4 = q4_ok(skew)
             rec_skew["desfase"] = {"estado": "medido", "actores": actores, "q4_ok": ok_q4}
+            self._sync_record_take_locked(rec_skew)
             self._record_skew_locked(rec_skew, actores, ok_q4)
             return
         if t is None:
@@ -730,11 +788,13 @@ class TakeLive:
             t["state"] = "rodando"
             t["rolled"] = True
             self._sync_locked()
+            self._sync_record_take_locked(t)
             return
         if verb == "take.read" and isinstance(rec, dict) and rec.get("state") == "rodando":
             t["rolled"] = True
             t["t_ms"] = rec.get("t_ms", t["t_ms"])
             t["dur_ms"] = rec.get("dur_ms", t["dur_ms"])
+            self._sync_record_take_locked(t)
 
     def tick_locked(self):
         self._advance_repeat_locked()
@@ -771,6 +831,8 @@ class TakeLive:
                         t["last_read_mono"] = now
 
     def request_prepare_locked(self, doc_id, cam_id):
+        self._note_resets_locked()
+        prep_mono = self.bridge._now()
         snap = self.backend.store.snapshot()
         if doc_id != snap["doc_id"]:
             return _fail("doc_changed", "documento distinto", "/doc_id")
@@ -788,6 +850,8 @@ class TakeLive:
             return _fail("no_director", "El cliente no esta en el mundo")
         if self._live():
             return _fail("take_busy", "Hay una toma en curso")
+        if self._repeat_run is not None:
+            return _fail("take_busy", "Hay una repeticion en curso")
         ops = list(self.backend.ops.values())
         last = ops[-1] if ops else None
         verb = last.get("verb") if last else None
@@ -844,14 +908,8 @@ class TakeLive:
             "desfase": None, "variacion": None,
         }
         if has_pending:
-            rec = self._history_record_locked(
-                take_id, self._n, snap["doc_id"], snap["rev"], snap["hash"])
-            self._history.append(rec)
-            self._judge_into_record_locked(
-                rec, pending["judge"], pending.get("observation"), pending.get("obs_mono"))
             self._repeat_pending = None
-        else:
-            self._schedule_auto_judge_locked(self._take, snap)
+        self._schedule_auto_judge_locked(self._take, snap, prep_mono)
         self._sync_locked()
         return {"ok": True, "take_id": take_id}
 
@@ -885,6 +943,7 @@ class TakeLive:
         """B6: un reset de escena invalida las lecturas anteriores como prueba."""
         self._stale_before = self.bridge._now()
         self._repeat_pending = None
+        self._note_resets_locked()
 
     def request_repeat_locked(self, doc_id):
         """B6: prepara la repeticion de una toma (reset, apply, actor.observe y juez)."""

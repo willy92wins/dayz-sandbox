@@ -353,39 +353,135 @@ async function PR7(browser) {
 }
 
 async function PR8(browser) {
+  // Positivo: tres tomas rodadas de verdad, con reset observado entre ellas y desfase medido.
   await withFakeMod(browser, async (page) => {
     await prepareFromPanel(page);
     await state(page, "Armada");
     const takes = await panel(page, "tomas");
     const repeat = takes.locator("#take-repeat");
+    const go = takes.locator("#take-go");
     const stop = takes.locator("#take-stop");
     const firstId = (await (await page.request.get("/api/take")).json()).take.take_id;
     const row1 = takes.locator('[data-take-repetibilidad-fila][data-veredicto="PASA"]');
     await row1.first().waitFor();
 
-    for (let n = 2; n <= 3; n++) {
-      assert(!(await stop.isDisabled()), "PR8: Parar activo con la toma armada");
+    for (let n = 1; n <= 3; n++) {
+      assert(!(await go.isDisabled()), "PR8: Rodar activo con la toma armada");
+      await go.click();
+      await state(page, "Rodando");
+      assert(!(await stop.isDisabled()), "PR8: Parar activo con la toma rodando");
       await stop.click();
       await state(page, "Parada");
+      if (n === 3) break;
       await repeat.waitFor();
       assert(!(await repeat.isDisabled()), "PR8: Repetir toma activo con la toma parada");
       const [prepared] = await Promise.all([
         page.waitForResponse((r) => postTo(r, "/api/take/prepare"), { timeout: 25000 }),
         repeat.click(),
       ]);
-      assert.equal(prepared.status(), 200, "PR8: preparar tras repetir " + n);
+      assert.equal(prepared.status(), 200, "PR8: preparar tras repetir " + (n + 1));
       await state(page, "Armada");
       const live = await (await page.request.get("/api/take")).json();
       assert.equal(live.take.state, "armada");
       assert.notEqual(live.take.take_id, firstId, "PR8: la toma repetida cambia de id");
-      assert.equal(live.repetibilidad.tomas.length, n);
-      await takes.locator('[data-take-repetibilidad-fila][data-veredicto="PASA"]').nth(n - 1).waitFor();
+      assert.equal(live.repetibilidad.tomas.length, n + 1);
+      await takes.locator('[data-take-repetibilidad-fila][data-veredicto="PASA"]').nth(n).waitFor();
     }
+    const conj = takes.locator("[data-take-repetibilidad-conjunto]");
+    await takes.locator('[data-take-repetibilidad-conjunto][data-veredicto="PASA"]').waitFor({ timeout: 15000 });
     assert.equal(await takes.locator("[data-take-repetibilidad-fila]").count(), 3);
     assert.equal(await takes.locator('[data-take-repetibilidad-fila][data-veredicto="PASA"]').count(), 3);
-    const conj = takes.locator("[data-take-repetibilidad-conjunto]");
     assert.equal(await conj.getAttribute("data-veredicto"), "PASA");
     await conj.getByText("Veredicto conjunto: PASA (3 tomas)", { exact: true }).waitFor();
+  });
+
+  // P1-6: repeat en falla por doc_changed con el documento activo ya editado y aplicado.
+  await withFakeMod(browser, async (page) => {
+    await prepareFromPanel(page);
+    await state(page, "Armada");
+    let takes = await panel(page, "tomas");
+    const oldId = (await (await page.request.get("/api/take")).json()).take.take_id;
+    await takes.locator("#take-stop").click();
+    await state(page, "Parada");
+    const scene = await page.evaluate(async () =>
+      (await fetch("/api/scene", { credentials: "same-origin" })).json());
+    const edited = await page.request.post("/api/scene/ops", {
+      headers: { Authorization: "Bearer " + process.env.DSBX_HUMAN_KEY },
+      data: {
+        doc_id: scene.doc_id, request_id: "pr8-doc-change", base_rev: scene.rev, label: null,
+        ops: [{ name: "camera.set", target: "cam-04", args: { name: "Plano largo B" } }],
+      },
+    });
+    assert.equal(edited.status(), 200, "PR8 P1-6: editar documento");
+    const ed = await edited.json();
+    assert(ed.ok, "PR8 P1-6: editar documento " + JSON.stringify(ed));
+    await takes.locator("#take-cam option", { hasText: "Plano largo B" }).waitFor({ state: "attached" });
+    await applyScene(page);
+    takes = await panel(page, "tomas");
+    const repeat = takes.locator("#take-repeat");
+    let forceFalla = false;
+    await page.route("**/api/take/repeat", async (route) => {
+      await route.fulfill({
+        status: 200, contentType: "application/json",
+        body: JSON.stringify({ ok: true, op_id: "op-forzada", state: "reseteando" }),
+      });
+    });
+    await page.route("**/api/take", async (route) => {
+      if (route.request().method() !== "GET") return route.continue();
+      const response = await route.fetch();
+      const live = await response.json();
+      if (forceFalla) {
+        live.repeat = {
+          estado: "falla", veredicto: "INCONCLUSO", motivo: "doc_changed",
+          motivos: [{ tipo: "doc_changed", detalle: "doc_changed" }],
+        };
+      }
+      await route.fulfill({ response, json: live });
+    });
+    const prepares = [];
+    page.on("request", (r) => {
+      if (r.method() === "POST" && new URL(r.url()).pathname === "/api/take/prepare") prepares.push(r.url());
+    });
+    forceFalla = true;
+    await repeat.click();
+    await page.waitForTimeout(1000);
+    assert.equal(prepares.length, 0, "PR8 P1-6: se llamó a prepare tras repeat en falla: " + prepares.join(", "));
+    await takes.locator("[data-take-estado]")
+      .getByText(/documento cambió durante la repetición/i).waitFor();
+    assert(!(await repeat.isDisabled()), "PR8 P1-6: repeatingTake quedó activo");
+    const live = await page.evaluate(async () =>
+      (await fetch("/api/take", { credentials: "same-origin" })).json());
+    assert.equal(live.take.state, "parada", "PR8 P1-6: quedó toma armada nueva");
+    assert.equal(live.take.take_id, oldId, "PR8 P1-6: cambió la toma activa");
+  });
+
+  // Negativo P1-1: tres Preparar+Parar sin Rodar no pueden dar PASA.
+  await withFakeMod(browser, async (page) => {
+    await prepareFromPanel(page);
+    await state(page, "Armada");
+    const takes = await panel(page, "tomas");
+    const repeat = takes.locator("#take-repeat");
+    const stop = takes.locator("#take-stop");
+    for (let n = 2; n <= 3; n++) {
+      await stop.click();
+      await state(page, "Parada");
+      await repeat.waitFor();
+      assert(!(await repeat.isDisabled()), "PR8(-): Repetir toma activo con la toma parada");
+      const [prepared] = await Promise.all([
+        page.waitForResponse((r) => postTo(r, "/api/take/prepare"), { timeout: 25000 }),
+        repeat.click(),
+      ]);
+      assert.equal(prepared.status(), 200, "PR8(-): preparar tras repetir " + n);
+      await state(page, "Armada");
+    }
+    await stop.click();
+    await state(page, "Parada");
+    await takes.locator("[data-take-repetibilidad-fila]").nth(2).waitFor();
+    assert.equal(await takes.locator("[data-take-repetibilidad-fila]").count(), 3);
+    const conj = takes.locator("[data-take-repetibilidad-conjunto]");
+    assert.notEqual(await conj.getAttribute("data-veredicto"), "PASA",
+      "PR8(-): tres Preparar+Parar sin Rodar dan PASA");
+    await conj.getByText(/Veredicto conjunto: INCONCLUSO/).waitFor();
   });
 }
 
