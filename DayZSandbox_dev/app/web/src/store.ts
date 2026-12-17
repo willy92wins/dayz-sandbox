@@ -163,6 +163,7 @@ export interface StudioState {
   takeCamId: string | null;
   stoppingTakeId: string | null;
   takeApplyOpId: string | null;
+  repeatingTake: boolean;
 }
 
 let state: StudioState = {
@@ -210,6 +211,7 @@ let state: StudioState = {
   takeCamId: null,
   stoppingTakeId: null,
   takeApplyOpId: null,
+  repeatingTake: false,
 };
 
 const listeners = new Set<() => void>();
@@ -283,6 +285,7 @@ export function resetStudioState() {
     takeCamId: null,
     stoppingTakeId: null,
     takeApplyOpId: null,
+    repeatingTake: false,
   };
   emitChange();
 }
@@ -1052,11 +1055,14 @@ export function takeControls(st: StudioState) {
   const take = st.takeLive?.take;
   const stopping = !!take && (take.state === 'parando' || take.take_id === st.stoppingTakeId);
   const live = take?.state === 'preparando' || take?.state === 'armada' || take?.state === 'rodando';
+  const repeatRunning = st.repeatingTake || st.takeLive?.repeat?.estado === 'en_curso';
   return {
     cameras, camera, stopping,
-    canPrepare: !!camera && !live && !stopping && !st.applying && !st.takeApplyOpId && !st.sinBackend,
+    canPrepare: !!camera && !live && !stopping && !st.applying && !st.takeApplyOpId && !st.sinBackend && !repeatRunning,
     canGo: take?.state === 'armada' && !stopping && !st.sinBackend,
     canStop: live && !stopping && !st.sinBackend,
+    canRepeat: !!take && (take.state === 'terminada' || take.state === 'parada')
+      && !live && !stopping && !st.sinBackend && !repeatRunning,
   };
 }
 
@@ -1085,7 +1091,7 @@ export async function fetchTakeLive(): Promise<void> {
 }
 
 async function postTakePath(
-  path: '/api/take/prepare' | '/api/take/go' | '/api/take/stop',
+  path: '/api/take/prepare' | '/api/take/go' | '/api/take/stop' | '/api/take/repeat',
   body: Record<string, unknown>
 ): Promise<boolean> {
   if (state.sinBackend) return false;
@@ -1170,6 +1176,40 @@ export async function applyAndPrepareTake(camId: string) {
 
 export function goTake(takeId: string): Promise<boolean> {
   return postTakePath('/api/take/go', { take_id: takeId });
+}
+
+export async function repeatTake(camId: string): Promise<boolean> {
+  const docId = state.docInfo?.doc_id;
+  if (!docId || state.sinBackend) return false;
+  setState({ repeatingTake: true, takeError: null });
+  const started = await postTakePath('/api/take/repeat', { doc_id: docId });
+  if (!started) {
+    setState({ repeatingTake: false });
+    return false;
+  }
+  const deadline = Date.now() + 30000;
+  let done = false;
+  while (Date.now() < deadline && state.view === 'studio' && !state.sinBackend) {
+    await new Promise((resolve) => window.setTimeout(resolve, 150));
+    await fetchTakeLive();
+    const est = state.takeLive?.repeat?.estado;
+    if (est === 'listo' || est === 'falla') {
+      done = true;
+      break;
+    }
+  }
+  if (!done) {
+    setState({
+      repeatingTake: false,
+      takeError: { code: 'repeat_timeout', msg: 'La repetición no terminó' },
+    });
+    return false;
+  }
+  // Si el juez dio FALLA o INCONCLUSO, prepare devuelve el rechazo con su motivo.
+  const ok = await prepareTake(camId);
+  setState({ repeatingTake: false });
+  await fetchTakeLive();
+  return ok;
 }
 
 export async function stopTake(takeId: string): Promise<boolean> {

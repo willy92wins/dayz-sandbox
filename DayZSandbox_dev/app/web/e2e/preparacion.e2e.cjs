@@ -110,12 +110,15 @@ async function checkColor(row, token) {
   assert.equal(actual, expected, "Color de " + await row.getAttribute("data-check"));
 }
 
-async function wardrobe(page) {
+async function wardrobe(page, result = "ok") {
   const row = prep(page).locator('[data-check="wardrobe"]');
-  assert.equal(await row.getAttribute("data-result"), "neutral");
+  await prep(page).locator('[data-check="wardrobe"][data-result="' + result + '"]').waitFor();
+  assert.equal(await row.getAttribute("data-result"), result);
   await row.getByText("Vestuario leído", { exact: true }).waitFor();
-  await row.getByText("Sin comprobar en esta versión", { exact: true }).waitFor();
-  await checkColor(row, "--st-pend");
+  if (result === "ok") await row.getByText("El vestuario coincide con el documento", { exact: true }).waitFor();
+  if (result === "pending") await row.getByText("Pendiente de lectura de actores", { exact: true }).waitFor();
+  if (result === "bad") await row.getByText(/^Vestuario distinto/).waitFor();
+  await checkColor(row, result === "ok" ? "--st-obs" : result === "bad" ? "--st-fail" : "--st-pend");
 }
 
 async function PR1(browser) {
@@ -142,11 +145,16 @@ async function PR2(browser) {
     await prep(page).getByText("Preparación · Toma 01 · Armada", { exact: true }).waitFor();
     await openChecks(page);
     assert.equal(await prep(page).locator("[data-check]").count(), 7);
-    await prep(page).locator('details [data-check="env"]').getByText("Diferencias: nubes · informativo").waitFor();
-    await wardrobe(page);
+    const envRow = prep(page).locator('[data-check="env"][data-result="bad"]');
+    assert.equal(await envRow.evaluate((e) => !!e.closest("details")), false);
+    await envRow.getByText("Diferencias: nubes", { exact: true }).waitFor();
+    await checkColor(envRow, "--st-fail");
+    await wardrobe(page, "ok");
     const live = await (await page.request.get("/api/take")).json();
     assert.equal(live.take.state, "armada");
     assert.equal(live.take.cam_id, "cam-04");
+    assert.equal(live.checks.env, "bad");
+    assert.equal(live.checks.wardrobe, "ok");
   });
 }
 
@@ -167,7 +175,10 @@ async function PR3(browser) {
       await checkColor(row, "--st-obs");
     }
     await prep(page).getByText(/^hace \d+ (s|min|h)$/).waitFor();
-    await wardrobe(page);
+    await wardrobe(page, "ok");
+    const envRow = prep(page).locator('details [data-check="env"][data-result="pending"]');
+    await envRow.waitFor();
+    await envRow.getByText("Pendiente de lectura de ambiente", { exact: true }).waitFor();
   });
 }
 
@@ -314,6 +325,10 @@ async function PR7(browser) {
       const response = await route.fetch();
       const live = await response.json();
       delete live.in_world;
+      delete live.checks;
+      delete live.checks_motivos;
+      delete live.repetibilidad;
+      delete live.repeat;
       if (live.take) {
         delete live.take.checks;
         delete live.take.checks_at;
@@ -330,15 +345,54 @@ async function PR7(browser) {
     for (const id of GREEN) {
       await prep(page).locator('[data-check="' + id + '"][data-result="pending"]').getByText("Pendiente").waitFor();
     }
-    await wardrobe(page);
+    await wardrobe(page, "pending");
+    await prep(page).locator('details [data-check="env"][data-result="pending"]')
+      .getByText("Pendiente de lectura de ambiente", { exact: true }).waitFor();
     assert.equal(await prep(page).locator(".prep-summary small").count(), 0, "Fecha inventada en legacy");
+  });
+}
+
+async function PR8(browser) {
+  await withFakeMod(browser, async (page) => {
+    await prepareFromPanel(page);
+    await state(page, "Armada");
+    const takes = await panel(page, "tomas");
+    const repeat = takes.locator("#take-repeat");
+    const stop = takes.locator("#take-stop");
+    const firstId = (await (await page.request.get("/api/take")).json()).take.take_id;
+    const row1 = takes.locator('[data-take-repetibilidad-fila][data-veredicto="PASA"]');
+    await row1.first().waitFor();
+
+    for (let n = 2; n <= 3; n++) {
+      assert(!(await stop.isDisabled()), "PR8: Parar activo con la toma armada");
+      await stop.click();
+      await state(page, "Parada");
+      await repeat.waitFor();
+      assert(!(await repeat.isDisabled()), "PR8: Repetir toma activo con la toma parada");
+      const [prepared] = await Promise.all([
+        page.waitForResponse((r) => postTo(r, "/api/take/prepare"), { timeout: 25000 }),
+        repeat.click(),
+      ]);
+      assert.equal(prepared.status(), 200, "PR8: preparar tras repetir " + n);
+      await state(page, "Armada");
+      const live = await (await page.request.get("/api/take")).json();
+      assert.equal(live.take.state, "armada");
+      assert.notEqual(live.take.take_id, firstId, "PR8: la toma repetida cambia de id");
+      assert.equal(live.repetibilidad.tomas.length, n);
+      await takes.locator('[data-take-repetibilidad-fila][data-veredicto="PASA"]').nth(n - 1).waitFor();
+    }
+    assert.equal(await takes.locator("[data-take-repetibilidad-fila]").count(), 3);
+    assert.equal(await takes.locator('[data-take-repetibilidad-fila][data-veredicto="PASA"]').count(), 3);
+    const conj = takes.locator("[data-take-repetibilidad-conjunto]");
+    assert.equal(await conj.getAttribute("data-veredicto"), "PASA");
+    await conj.getByText("Veredicto conjunto: PASA (3 tomas)", { exact: true }).waitFor();
   });
 }
 
 module.exports = { testTakeShortcuts };
 
 async function main() {
-  const rows = { PR1, PR2, PR3, PR4, PR5: testTakeShortcuts, PR6, PR7 };
+  const rows = { PR1, PR2, PR3, PR4, PR5: testTakeShortcuts, PR6, PR7, PR8 };
   const selected = process.env.DSBX_ONLY?.toUpperCase().split(",").map((s) => s.trim()) ?? Object.keys(rows);
   const browser = await chromium.launch({ headless: true });
   const failed = [];
