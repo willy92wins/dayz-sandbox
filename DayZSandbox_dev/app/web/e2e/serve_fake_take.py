@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT))
 from app.backend.server import Backend
 from app.backend.store import Store
 from app.tests.fake_mod import FakeMod
+from app.tests.fake_world import FakeWorld
 
 
 def main():
@@ -44,6 +45,7 @@ def main():
         thread.start()
         try:
             with FakeMod("http://127.0.0.1:%d" % backend.bridge.port, peer_key,
+                         world=FakeWorld(), actor_engine="expansion",
                          maintenance_ms=20, catalog_page_size=200) as fake:
                 if not fake.wait_ready(timeout=15):
                     raise RuntimeError("El mod falso no está listo")
