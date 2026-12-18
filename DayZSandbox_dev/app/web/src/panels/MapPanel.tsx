@@ -93,9 +93,43 @@ export function MapPanel() {
   const lastClickedIdRef = useRef<string | null>(null);
   const cleanupDragRef = useRef<(() => void) | null>(null);
   const ignoredPointerDownRef = useRef<PointerEvent | null>(null);
+  // Contactos apoyados ahora mismo (pointerId). Un gesto armado solo arranca con un único
+  // contacto: tras cancelar un gesto por un segundo dedo, el bloqueo dura hasta que se
+  // levanten todos (revisión de Sol, ronda 2 de la #67).
+  const activePointersRef = useRef<Set<number>>(new Set());
 
   viewRef.current = view;
   worldSizeRef.current = worldSizeM;
+
+  // Seguimiento de contactos apoyados. Un pointerdown primario (sin otros contactos según
+  // el navegador) vacía el registro, así que una suelta perdida no bloquea para siempre.
+  useEffect(() => {
+    const active = activePointersRef.current;
+    const onDown = (ev: PointerEvent) => {
+      if (ev.isPrimary) active.clear();
+      active.add(ev.pointerId);
+    };
+    const onEnd = (ev: PointerEvent) => {
+      active.delete(ev.pointerId);
+    };
+    const onMove = (ev: PointerEvent) => {
+      if (ev.buttons === 0) active.delete(ev.pointerId);
+    };
+    const onBlur = () => active.clear();
+    window.addEventListener('pointerdown', onDown, true);
+    window.addEventListener('pointerup', onEnd, true);
+    window.addEventListener('pointercancel', onEnd, true);
+    window.addEventListener('pointermove', onMove, true);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('pointerdown', onDown, true);
+      window.removeEventListener('pointerup', onEnd, true);
+      window.removeEventListener('pointercancel', onEnd, true);
+      window.removeEventListener('pointermove', onMove, true);
+      window.removeEventListener('blur', onBlur);
+      active.clear();
+    };
+  }, []);
 
   // Consultar metadatos del mapa al montar.
   useEffect(() => {
@@ -290,6 +324,10 @@ export function MapPanel() {
     const st = getState();
     if (st.placingItem) {
       if (st.sinBackend) return;
+      // Otro contacto sigue apoyado (p. ej. el primer dedo de un gesto cancelado): no se
+      // arranca un gesto de colocación hasta que se levanten todos.
+      const others = activePointersRef.current;
+      if (others.size > 1 || (others.size === 1 && !others.has(e.pointerId))) return;
       // Con objeto armado, el clic coloca al soltar: un arrastre (> 3 px) desplaza el mapa y no crea nada.
       // El gesto pertenece a un solo puntero (pointerId) y se cancela ante segundo puntero,
       // botón derecho, desarmado/cambio de clase o pérdida de suelta (buttons === 0 / blur).

@@ -50,7 +50,7 @@ elif GUION == "ambiente":
     ALL_ROWS = ["AM%d" % i for i in range(1, 6)]
     SCRIPT = "ambiente.e2e.cjs"
 elif GUION == "mapa":
-    # Mapa 2D (D5): DSBX_GUION=mapa corre mapa.e2e.cjs con sus filas MP1-MP10.
+    # Mapa 2D (D5): DSBX_GUION=mapa corre mapa.e2e.cjs con sus filas MP1-MP11.
     ALL_ROWS = ["MP%d" % i for i in range(1, 11)]
     SCRIPT = "mapa.e2e.cjs"
 else:
