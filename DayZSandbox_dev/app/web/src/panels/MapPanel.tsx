@@ -7,6 +7,7 @@ import {
   NO_CHANGE,
   placeSelectedCatalogItem,
   setState,
+  subscribeStore,
   useStudioStore,
 } from '../store';
 
@@ -91,6 +92,7 @@ export function MapPanel() {
   const prevSizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
   const lastClickedIdRef = useRef<string | null>(null);
   const cleanupDragRef = useRef<(() => void) | null>(null);
+  const ignoredPointerDownRef = useRef<PointerEvent | null>(null);
 
   viewRef.current = view;
   worldSizeRef.current = worldSizeM;
@@ -262,6 +264,7 @@ export function MapPanel() {
   };
 
   const handleViewportContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
+    cleanupDragRef.current?.();
     if (getState().placingItem) {
       e.preventDefault();
       setState({ placingItem: null });
@@ -270,26 +273,51 @@ export function MapPanel() {
 
   const handleViewportPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button === 2) {
+      cleanupDragRef.current?.();
       if (getState().placingItem) {
         e.preventDefault();
         setState({ placingItem: null });
       }
       return;
     }
+    if (ignoredPointerDownRef.current === e.nativeEvent) {
+      ignoredPointerDownRef.current = null;
+      return;
+    }
+    ignoredPointerDownRef.current = null;
     if (e.button !== 0) return;
 
     const st = getState();
     if (st.placingItem) {
       if (st.sinBackend) return;
       // Con objeto armado, el clic coloca al soltar: un arrastre (> 3 px) desplaza el mapa y no crea nada.
+      // El gesto pertenece a un solo puntero (pointerId) y se cancela ante segundo puntero,
+      // botón derecho, desarmado/cambio de clase o pérdida de suelta (buttons === 0 / blur).
       cleanupDragRef.current?.();
+      const pointerId = e.pointerId;
+      const armedItem = st.placingItem;
+      const captureEl = viewportRef.current;
       const startX = e.clientX;
       const startY = e.clientY;
       const origTx = viewRef.current.tx;
       const origTy = viewRef.current.ty;
       let moved = false;
+      let active = true;
+
+      if (captureEl) {
+        try {
+          captureEl.setPointerCapture(pointerId);
+        } catch {
+          // Punteros sintéticos sin captura activa en el navegador
+        }
+      }
 
       const onMove = (ev: PointerEvent) => {
+        if (!active || ev.pointerId !== pointerId) return;
+        if (ev.buttons === 0 || ev.button === 2 || (ev.buttons & 2) !== 0) {
+          cleanup();
+          return;
+        }
         const dx = ev.clientX - startX;
         const dy = ev.clientY - startY;
         if (!moved && Math.hypot(dx, dy) <= 3) return;
@@ -301,22 +329,92 @@ export function MapPanel() {
         }));
       };
 
+      const onWindowPointerDown = (ev: PointerEvent) => {
+        if (!active) return;
+        ignoredPointerDownRef.current = ev;
+        cleanup();
+      };
+
+      const onWindowMouseDown = (ev: MouseEvent) => {
+        if (!active) return;
+        if (ev.button === 2) {
+          cleanup();
+        }
+      };
+
+      const onWindowContextMenu = () => {
+        if (!active) return;
+        cleanup();
+      };
+
+      const onBlur = () => {
+        if (!active) return;
+        cleanup();
+      };
+
+      const unsubscribe = subscribeStore(() => {
+        if (!active) return;
+        const cur = getState();
+        if (cur.placingItem !== armedItem || cur.sinBackend) {
+          cleanup();
+        }
+      });
+
       const cleanup = () => {
+        if (!active) return;
+        active = false;
+        unsubscribe();
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onUp);
         window.removeEventListener('pointercancel', onCancel);
+        window.removeEventListener('pointerdown', onWindowPointerDown, true);
+        window.removeEventListener('mousedown', onWindowMouseDown, true);
+        window.removeEventListener('contextmenu', onWindowContextMenu, true);
+        window.removeEventListener('blur', onBlur);
+        if (captureEl) {
+          try {
+            if (captureEl.hasPointerCapture(pointerId)) {
+              captureEl.releasePointerCapture(pointerId);
+            }
+          } catch {
+            // ignorar si el puntero ya no tiene captura
+          }
+        }
         if (cleanupDragRef.current === cleanup) cleanupDragRef.current = null;
       };
 
-      const onCancel = () => {
+      const onCancel = (ev: PointerEvent) => {
+        if (!active || ev.pointerId !== pointerId) return;
         cleanup();
       };
 
       const onUp = (ev: PointerEvent) => {
+        if (!active || ev.pointerId !== pointerId) return;
         cleanup();
-        if (moved) return;
+        if (moved || ev.button !== 0) return;
         const cur = getState();
-        if (!cur.placingItem || cur.sinBackend) return;
+        if (
+          !cur.placingItem ||
+          cur.placingItem !== armedItem ||
+          cur.placingItem.kind !== armedItem.kind ||
+          cur.placingItem.cls !== armedItem.cls ||
+          cur.sinBackend
+        ) {
+          return;
+        }
+        const el = viewportRef.current;
+        if (!el) return;
+        const rect = el.getBoundingClientRect();
+        if (
+          rect.width <= 0 ||
+          rect.height <= 0 ||
+          ev.clientX < rect.left ||
+          ev.clientX >= rect.right ||
+          ev.clientY < rect.top ||
+          ev.clientY >= rect.bottom
+        ) {
+          return;
+        }
         const pt = clientToWorld(ev.clientX, ev.clientY);
         if (!pt || pt.x < 0 || pt.x > worldSizeRef.current || pt.z < 0 || pt.z > worldSizeRef.current) {
           return;
@@ -332,17 +430,36 @@ export function MapPanel() {
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onUp);
       window.addEventListener('pointercancel', onCancel);
+      window.addEventListener('pointerdown', onWindowPointerDown, true);
+      window.addEventListener('mousedown', onWindowMouseDown, true);
+      window.addEventListener('contextmenu', onWindowContextMenu, true);
+      window.addEventListener('blur', onBlur);
       return;
     }
 
     // Arrastrar en vacío = desplazar el mapa.
     cleanupDragRef.current?.();
+    const pointerId = e.pointerId;
+    const captureEl = viewportRef.current;
     const startX = e.clientX;
     const startY = e.clientY;
     const origTx = viewRef.current.tx;
     const origTy = viewRef.current.ty;
 
+    if (captureEl) {
+      try {
+        captureEl.setPointerCapture(pointerId);
+      } catch {
+        // ignorar
+      }
+    }
+
     const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      if (ev.buttons === 0) {
+        cleanup();
+        return;
+      }
       const dx = ev.clientX - startX;
       const dy = ev.clientY - startY;
       setView((cur) => ({
@@ -356,10 +473,25 @@ export function MapPanel() {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('blur', onBlur);
+      if (captureEl) {
+        try {
+          if (captureEl.hasPointerCapture(pointerId)) {
+            captureEl.releasePointerCapture(pointerId);
+          }
+        } catch {
+          // ignorar
+        }
+      }
       if (cleanupDragRef.current === cleanup) cleanupDragRef.current = null;
     };
 
-    const onUp = () => {
+    const onBlur = () => {
+      cleanup();
+    };
+
+    const onUp = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
       cleanup();
     };
 
@@ -367,6 +499,7 @@ export function MapPanel() {
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
+    window.addEventListener('blur', onBlur);
   };
 
   const handleMarkerPointerDown = (e: React.PointerEvent<HTMLDivElement>, ent: SceneEntity) => {
@@ -405,6 +538,8 @@ export function MapPanel() {
     if (getState().sinBackend) return;
 
     cleanupDragRef.current?.();
+    const pointerId = e.pointerId;
+    const captureEl = e.currentTarget;
     const startX = e.clientX;
     const startY = e.clientY;
     const origX = ent.x;
@@ -413,7 +548,18 @@ export function MapPanel() {
     let latestX = origX;
     let latestZ = origZ;
 
+    try {
+      captureEl.setPointerCapture(pointerId);
+    } catch {
+      // ignorar en punteros sintéticos
+    }
+
     const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      if (ev.buttons === 0) {
+        cleanup();
+        return;
+      }
       const dxPx = ev.clientX - startX;
       const dyPx = ev.clientY - startY;
       if (!moved && Math.hypot(dxPx, dyPx) < 3) return;
@@ -432,17 +578,30 @@ export function MapPanel() {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('blur', onBlur);
+      try {
+        if (captureEl.hasPointerCapture(pointerId)) {
+          captureEl.releasePointerCapture(pointerId);
+        }
+      } catch {
+        // ignorar
+      }
+      setDragging(null);
       if (cleanupDragRef.current === cleanup) cleanupDragRef.current = null;
     };
 
-    const onCancel = () => {
+    const onBlur = () => {
       cleanup();
-      setDragging(null);
     };
 
-    const onUp = () => {
+    const onCancel = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
       cleanup();
-      setDragging(null);
+    };
+
+    const onUp = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      cleanup();
       if (!moved) return;
       const finalX = latestX;
       const finalZ = latestZ;
@@ -466,6 +625,7 @@ export function MapPanel() {
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('blur', onBlur);
   };
 
   const isReady = mapStatus === 'image-ready' || mapStatus === 'grid';
