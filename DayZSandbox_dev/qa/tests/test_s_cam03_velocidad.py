@@ -2,9 +2,10 @@
 
 Un frame recortado a 50 ms da un paso largo pero una velocidad normal (la
 que fija dtsum_ms), y un salto que el tiempo no explica sigue dando FALLA.
-Las filas sin avance de dtsum_ms (p. ej. el hold) no entran en la mediana:
-con la camara quieta se ignoran y con la camara movida dan FAIL
-step_without_dtsum.
+Una fila sin avance de dtsum_ms sigue siendo FALLA dtsum_not_increasing,
+este quieta o no la camara: el hold real se acredita como salto de frame
+con hold_dtsums (test_s_cam_cam09_hold), y un dtsum repetido dejaria pasar
+congelaciones y derivas sin reloj (revision de Sol en la #68).
 """
 
 import shutil
@@ -109,7 +110,7 @@ def _raw_step_ratio(rows):
     return (max(steps) / med) if med > 0.0 else float("inf")
 
 
-def _insertar_en_hold(rows, idx, n=1, delta_pos=(0.0, 0.0, 0.0)):
+def _insertar_en_hold(rows, idx, n=1, delta_pos=(0.0, 0.0, 0.0), deltas=None):
     """Inserta `n` filas tras rows[idx] con el mismo dtsum_ms (sin avance de
     reloj) y el nodo desplazado `delta_pos`.
 
@@ -122,7 +123,9 @@ def _insertar_en_hold(rows, idx, n=1, delta_pos=(0.0, 0.0, 0.0)):
     dt = tso.PATH_DURATION_MS / float(tso.PATH_COUNT - 1)
     ins = []
     prev_node = None
-    for _ in range(n):
+    for j in range(n):
+        if deltas is not None:
+            delta_pos = deltas[j]
         row = dict(base)
         row["dtsum_ms"] = float(base["dtsum_ms"])
         if prev_node is None:
@@ -267,10 +270,9 @@ class TestCam03Velocidad(_Cam03VelocidadBase):
         self.assertLess(ratio, 4.0, cam03)
 
     # ---------------------------------------------------------- repros done-when 1d/1e
-    def test_1d_salto_sin_avance_de_dtsum_falla_step_without_dtsum(self):
+    def test_1d_salto_sin_avance_de_dtsum_falla(self):
         """1d: una fila con el dtsum igual al de la anterior y la camara
-        movida 0,05 m es un salto que el tiempo no explica: FALLA con el
-        detalle propio step_without_dtsum."""
+        movida 0,05 m: FALLA dtsum_not_increasing."""
         part = self._part("salto_sin_dtsum")
         rows = _insertar_en_hold(
             self._rows(part, "path_catmull_scripted"), 120, 1, (0.05, 0.0, 0.0)
@@ -279,34 +281,36 @@ class TestCam03Velocidad(_Cam03VelocidadBase):
         cam03, verdict = self._cam03(part)
         self.assertEqual(cam03["status"], "fail", cam03)
         self.assertEqual(
-            cam03["detail"], "path_catmull_scripted_step_without_dtsum", cam03
+            cam03["detail"], "path_catmull_scripted_dtsum_not_increasing", cam03
         )
 
-    def test_1e_hold_legitimo_no_falla(self):
-        """1e: hold legitimo (dtsum quieto y camara quieta): las filas sin
-        avance de dtsum se ignoran y CAM-03 PASA."""
-        part = self._part("hold_legitimo")
-        rows = _insertar_en_hold(self._rows(part, "path_linear_hud"), 120, 15)
-        self._write_path(part, "path_linear_hud", rows)
+    def test_sol_p1a_congelacion_sin_reloj_falla(self):
+        """P1 de Sol (#68): 100 filas con el dtsum congelado y la camara
+        quieta (2 s de congelacion sin hold acreditado): FALLA."""
+        part = self._part("congelacion")
+        rows = _insertar_en_hold(self._rows(part, "path_catmull_scripted"), 100, 100)
+        self._write_path(part, "path_catmull_scripted", rows)
         cam03, verdict = self._cam03(part)
-        self.assertEqual(cam03["status"], "pass", cam03)
-        self.assertEqual(cam03["detail"], "ok", cam03)
-
-    def test_1e_hold_largo_quieto_no_entra_en_la_mediana(self):
-        """1e (mutante de la mediana): un hold largo y quieto deja mas filas
-        con dtsum quieto que filas con avance. Si esas filas entraran en la
-        mediana (velocidad 0) la hundirian y CAM-03 daria FALLA; como no
-        entran, CAM-03 PASA."""
-        part = self._part("hold_largo")
-        rows = _insertar_en_hold(self._rows(part, "path_linear_hud"), 120, 400)
-        quietas = sum(
-            1 for i in range(1, len(rows)) if float(rows[i]["dtsum_ms"]) == float(rows[i - 1]["dtsum_ms"])
+        self.assertEqual(cam03["status"], "fail", cam03)
+        self.assertEqual(
+            cam03["detail"], "path_catmull_scripted_dtsum_not_increasing", cam03
         )
-        self.assertGreater(quietas, len(rows) // 2)
-        self._write_path(part, "path_linear_hud", rows)
+
+    def test_sol_p1b_deriva_en_pasos_pequenos_sin_reloj_falla(self):
+        """P1 de Sol (#68): con el dtsum congelado, la camara deriva en pasos
+        de < 0,01 m hasta 0,45 m y vuelve: FALLA."""
+        part = self._part("deriva")
+        n = 100
+        deltas = [(0.0, 0.009 * min(j, n - j), 0.0) for j in range(n)]
+        rows = _insertar_en_hold(
+            self._rows(part, "path_catmull_scripted"), 100, n, deltas=deltas
+        )
+        self._write_path(part, "path_catmull_scripted", rows)
         cam03, verdict = self._cam03(part)
-        self.assertEqual(cam03["status"], "pass", cam03)
-        self.assertEqual(cam03["detail"], "ok", cam03)
+        self.assertEqual(cam03["status"], "fail", cam03)
+        self.assertEqual(
+            cam03["detail"], "path_catmull_scripted_dtsum_not_increasing", cam03
+        )
 
 
 if __name__ == "__main__":

@@ -684,10 +684,11 @@ def _path_status(
             if dtsums[0] != 0.0:
                 return "fail", "first_dtsum_not_zero"
         else:
-            # Un avance nulo (dtsum repetido, p. ej. una parada) no es por
-            # si solo FALLA: se juzga en el tramo de velocidad, donde la
-            # camara quieta se ignora y la que se mueve da step_without_dtsum.
-            if dtsums[i] < dtsums[i - 1]:
+            # dtsum_ms estrictamente creciente: un dtsum repetido no es la
+            # forma del hold (la sonda deja de emitir filas y el hold se
+            # acredita como salto de frame con hold_dtsums) y dejaria pasar
+            # congelaciones y derivas sin reloj (revision de Sol, #68).
+            if dtsums[i] <= dtsums[i - 1]:
                 return "fail", "dtsum_not_increasing"
             frame_delta = frame - float(rows[i - 1]["frame"])
             if abs(frame_delta - 1.0) > 1e-6:
@@ -740,19 +741,12 @@ def _path_status(
     # (hecho 2), asi que el avance entre las vistas de las filas i e i+1 es
     # el ordenado en la fila i, y le corresponde el intervalo
     # dtsums[i] - dtsums[i-1]. La vista de la fila 0 precede al recorrido y
-    # no se juzga (su paso no tiene intervalo).
+    # no se juzga (su paso no tiene intervalo). dt > 0 en todas las filas:
+    # el bucle anterior exige dtsum_ms estrictamente creciente.
     speeds = []
     for i in range(1, count - 1):
         step = _dist(_row_pos(rows[i + 1], "eng_"), _row_pos(rows[i], "eng_"))
-        dt = dtsums[i] - dtsums[i - 1]
-        if dt <= 0.0:
-            # Sin avance de dtsum (p. ej. el hold): esa fila no entra en la
-            # mediana. Si la camara se movio (paso >= 0.01 m, la misma
-            # tolerancia de la vista), es un salto que el tiempo no explica.
-            if step >= 0.01:
-                return "fail", "step_without_dtsum"
-            continue
-        speeds.append(step / dt)
+        speeds.append(step / (dtsums[i] - dtsums[i - 1]))
     med = _median(speeds)
     if med <= 0.0:
         return "fail", "median_speed_zero"
@@ -1685,15 +1679,13 @@ def _check_cam_02(samples: dict) -> dict:
 # la sonda coloca la cámara en el punto que corresponde a dtsum_ms y recorta
 # el dt del frame a 50 ms, así que un frame recortado da un paso largo con
 # velocidad normal; un salto que el tiempo no explica sigue dando FALLA.
-# Las filas sin avance de dtsum_ms (p. ej. el hold) no entran en la mediana:
-# si la cámara está quieta (paso < 0.01 m) se ignoran y si se movió dan
-# FAIL step_without_dtsum.
+# dtsum_ms tiene que crecer en cada fila: el hold se acredita como salto de
+# frame con hold_dtsums, nunca con filas de dtsum repetido.
 # La cobertura se acredita por seq_n y frame contiguos y sin huecos de
 # dtsum_ms > 100 ms, sin mínimo fijo de filas (enmienda del 24-nov,
 # hecho 5); su ausencia da missing (INCONCLUSO). La vista de cada fila
 # se compara con la pose ordenada en la fila anterior (hecho 2). PASS
-# exige dtsum_ms no decreciente (un avance nulo solo se admite con la
-# cámara quieta), vista y nodo anterior a < 0.01 m, error < 0.5 m y
+# exige dtsum_ms creciente, vista y nodo anterior a < 0.01 m, error < 0.5 m y
 # velocidad <= 3x mediana. FAIL en caso contrario.
 def _check_cam_03(samples: dict) -> dict:
     fixtures = (samples.get("fixtures_paths") or {}).get("paths") or {}
