@@ -1,0 +1,41 @@
+{
+  "schema": "dsbx.scene/1",
+  "doc_id": "d-7a11e203",
+  "name": "Tráiler NexoBases C: noche (10)",
+  "map": "chernarusplus",
+  "ambiente": {
+    "fecha": "2026-12-15",
+    "hora": "22:30",
+    "nubes": 0.3,
+    "niebla": 0.05,
+    "lluvia": 0,
+    "viento": 2,
+    "nieve": 0.2
+  },
+  "entities": [],
+  "cameras": [
+    {
+      "id": "cam-01",
+      "name": "10 Saco junto a la hoguera",
+      "keys": [
+        {
+          "t": 0,
+          "x": 6406.5,
+          "y": 1.1,
+          "z": 7809.5,
+          "yaw": 54.5,
+          "pitch": -10.5,
+          "fov": 50,
+          "focus": 4.4
+        }
+      ]
+    }
+  ],
+  "next": {
+    "act": 1,
+    "obj": 1,
+    "zmb": 1,
+    "ani": 1,
+    "cam": 2
+  }
+}
