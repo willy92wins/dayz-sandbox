@@ -5,20 +5,26 @@ en ``--build offline``; no se fabrica ningun DoF ni se escribe OPERATOR_DONE.
 """
 
 import argparse
+import ctypes
 import json
 import os
 import shutil
+import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+import f03_common
 import gate_core
 import s_cam_eval
 import s_cam_run
 
 SKIP_ENV = "DSBX_QA_SCAM_S0_SKIP"
+FIXED_STEP_ENV = "DSBX_FAKE_PEER_FIXED_STEP"
 S0_SKIP_EVENTS = ("operator_timeout", "dof_config", "operator_done", "s0_capture_error")
 
 
@@ -110,6 +116,125 @@ def _write_diag_part(src_part, dst_part, diag_rows):
 
 
 class ScamS0SkipTests(unittest.TestCase):
+    def setUp(self):
+        self._fixed_step_prev = os.environ.get(FIXED_STEP_ENV)
+        os.environ[FIXED_STEP_ENV] = "1"
+
+    def tearDown(self):
+        if self._fixed_step_prev is None:
+            os.environ.pop(FIXED_STEP_ENV, None)
+        else:
+            os.environ[FIXED_STEP_ENV] = self._fixed_step_prev
+
+    @unittest.skipUnless(sys.platform == "win32", "suspension de procesos: solo Windows")
+    def test_skip_env_verdict_survives_peer_stalls(self):
+        prev = os.environ.get(SKIP_ENV)
+        os.environ[SKIP_ENV] = "1"
+        stop = threading.Event()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp) / "ev"
+                procs = []
+                lock = threading.Lock()
+                suspensions = [0]
+                thread_errors = []
+                orig_spawn = f03_common.PartContext._spawn_peers
+
+                def spawn_and_capture(ctx):
+                    orig_spawn(ctx)
+                    with lock:
+                        procs[:] = list(ctx.procs.values())
+
+                def suspender():
+                    try:
+                        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                        ntdll = ctypes.WinDLL("ntdll")
+                        kernel32.OpenProcess.restype = ctypes.c_void_p
+                        kernel32.OpenProcess.argtypes = [
+                            ctypes.c_uint32,
+                            ctypes.c_int,
+                            ctypes.c_uint32,
+                        ]
+                        kernel32.CloseHandle.restype = ctypes.c_int
+                        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+                        ntdll.NtSuspendProcess.restype = ctypes.c_long
+                        ntdll.NtSuspendProcess.argtypes = [ctypes.c_void_p]
+                        ntdll.NtResumeProcess.restype = ctypes.c_long
+                        ntdll.NtResumeProcess.argtypes = [ctypes.c_void_p]
+                    except OSError as exc:  # pragma: no cover - solo Windows
+                        thread_errors.append(exc)
+                        return
+                    while not stop.wait(1.5):
+                        with lock:
+                            pids = [p.pid for p in procs if p.poll() is None]
+                        for pid in pids:
+                            handle = kernel32.OpenProcess(0x0800, False, pid)
+                            if not handle:
+                                continue
+                            try:
+                                if ntdll.NtSuspendProcess(handle) == 0:
+                                    with lock:
+                                        suspensions[0] += 1
+                                    try:
+                                        time.sleep(0.08)
+                                    finally:
+                                        ntdll.NtResumeProcess(handle)
+                            finally:
+                                kernel32.CloseHandle(handle)
+
+                thread = threading.Thread(target=suspender, daemon=True)
+                try:
+                    with mock.patch.object(
+                        f03_common.PartContext, "_spawn_peers", spawn_and_capture
+                    ):
+                        thread.start()
+                        verdict = s_cam_run.run_part(_args(), base, [], "run")
+                finally:
+                    stop.set()
+                    thread.join(timeout=10)
+                self.assertEqual(thread_errors, [], verdict)
+                self.assertFalse(thread.is_alive(), verdict)
+                self.assertGreaterEqual(suspensions[0], 10, verdict)
+
+                samples = s_cam_eval._load_samples(base / "run")
+                for name in ("path_catmull_scripted", "path_linear_hud"):
+                    rows = samples["paths"][name]
+                    recovered = [
+                        i
+                        for i in range(1, len(rows))
+                        if float(rows[i]["frame"]) - float(rows[i - 1]["frame"]) == 1.0
+                        and float(rows[i]["tick_ms"]) - float(rows[i - 1]["tick_ms"]) >= 50.0
+                    ]
+                    self.assertTrue(
+                        recovered,
+                        f"{name}: sin frames de recuperacion tras las paradas; {verdict}",
+                    )
+
+                checks = _checks(verdict)
+                self.assertEqual(sorted(checks), [f"CAM-{i:02d}" for i in range(1, 11)])
+                for cid in ("CAM-07", "CAM-08"):
+                    self.assertEqual(checks[cid]["status"], "missing", verdict)
+                    self.assertEqual(
+                        checks[cid]["detail"], "dof_config_unaccredited", verdict
+                    )
+                for cid in (
+                    "CAM-01",
+                    "CAM-02",
+                    "CAM-03",
+                    "CAM-04",
+                    "CAM-05",
+                    "CAM-06",
+                    "CAM-09",
+                    "CAM-10",
+                ):
+                    self.assertEqual(checks[cid]["status"], "pass", verdict)
+                self.assertEqual(verdict["verdict"], "INCONCLUSO", verdict)
+        finally:
+            if prev is None:
+                os.environ.pop(SKIP_ENV, None)
+            else:
+                os.environ[SKIP_ENV] = prev
+
     def test_skip_env_runs_phases_and_leaves_scam_s0_missing(self):
         prev = os.environ.get(SKIP_ENV)
         os.environ[SKIP_ENV] = "1"

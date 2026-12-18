@@ -19,7 +19,6 @@ import {
   deleteSelectedEntities,
   duplicateSelectedEntity,
   fetchCameraLive,
-  fetchEnvLive,
   getState,
   NO_CHANGE,
   playCamera,
@@ -29,6 +28,7 @@ import {
   setFieldDraft,
   setState,
   useStudioStore,
+  watchEnvLive,
 } from '../store';
 import { keyFromGameCam } from './CamerasPanel';
 import { keyLabel } from '../shortcuts';
@@ -404,13 +404,7 @@ export function PropertiesPanel() {
 
   const escapedKeyRef = useRef<string | null>(null);
 
-  useEffect(() => {
-    void fetchEnvLive();
-    const id = window.setInterval(() => {
-      void fetchEnvLive();
-    }, 1000);
-    return () => window.clearInterval(id);
-  }, []);
+  useEffect(watchEnvLive, []);
 
   useEffect(() => {
     if (!pendingFocusField) return;

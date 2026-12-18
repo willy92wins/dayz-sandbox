@@ -17,6 +17,7 @@ import {
   ProfilePayload,
   QueueRow,
   RejectedDraft,
+  RepeatState,
   SceneDoc,
   SceneEntity,
   SceneSchemaDoc,
@@ -160,6 +161,10 @@ export interface StudioState {
   envApplyError: EnvApplyError | null;
   takeLive: TakeLiveSnapshot | null;
   takeError: TakeError | null;
+  takeCamId: string | null;
+  stoppingTakeId: string | null;
+  takeApplyOpId: string | null;
+  repeatingTake: boolean;
 }
 
 let state: StudioState = {
@@ -204,6 +209,10 @@ let state: StudioState = {
   envApplyError: null,
   takeLive: null,
   takeError: null,
+  takeCamId: null,
+  stoppingTakeId: null,
+  takeApplyOpId: null,
+  repeatingTake: false,
 };
 
 const listeners = new Set<() => void>();
@@ -230,6 +239,8 @@ export function setFlash(message: string | null) {
 
 export function resetStudioState() {
   resetCommitQueue();
+  pendingCreatedEntityId = null;
+  pendingCreatedKeepArmed = false;
   state = {
     view: 'studio',
     loginMessage: null,
@@ -272,6 +283,10 @@ export function resetStudioState() {
     envApplyError: null,
     takeLive: null,
     takeError: null,
+    takeCamId: null,
+    stoppingTakeId: null,
+    takeApplyOpId: null,
+    repeatingTake: false,
   };
   emitChange();
 }
@@ -573,6 +588,7 @@ export async function loadInitialStudioData(): Promise<void> {
 }
 
 let pendingCreatedEntityId: string | null = null;
+let pendingCreatedKeepArmed = false;
 
 function isUsableSceneDoc(doc: unknown): doc is SceneDoc {
   return (
@@ -630,14 +646,19 @@ export function applyIncomingSceneDoc(
     if (usable && pendingCreatedEntityId) {
       const createdId = pendingCreatedEntityId;
       if (doc.entities.some((e) => e.id === createdId)) {
+        const keepArmed = pendingCreatedKeepArmed;
         pendingCreatedEntityId = null;
+        pendingCreatedKeepArmed = false;
         patch.selectedIds = [createdId];
-        patch.pendingFocusField = { targetId: createdId, field: 'x' };
-        if (dockApiRef) {
-          openOrFocusPanel(dockApiRef, prev.mode, 'propiedades');
+        if (!keepArmed) {
+          patch.pendingFocusField = { targetId: createdId, field: 'x' };
+          if (dockApiRef) {
+            openOrFocusPanel(dockApiRef, prev.mode, 'propiedades');
+          }
         }
       } else if ((doc.cameras ?? []).some((c) => c.id === createdId)) {
         pendingCreatedEntityId = null;
+        pendingCreatedKeepArmed = false;
         patch.selectedIds = [createdId];
       }
     }
@@ -954,6 +975,18 @@ export function readCamera(): Promise<boolean> {
   return postCameraPath('/api/camera/read', {});
 }
 
+let envReaders = 0;
+let envTimer: number;
+export function watchEnvLive() {
+  if (++envReaders === 1) {
+    void fetchEnvLive();
+    envTimer = window.setInterval(fetchEnvLive, 1000);
+  }
+  return () => {
+    if (--envReaders === 0) window.clearInterval(envTimer);
+  };
+}
+
 export async function fetchEnvLive(): Promise<void> {
   if (state.sinBackend) return;
   try {
@@ -1017,8 +1050,28 @@ export async function applyEnv(): Promise<boolean> {
   }
 }
 
+export function takeControls(st: StudioState) {
+  const cameras = (st.doc?.cameras ?? []).filter((c) => (c.keys ?? []).length >= 2);
+  const camera = cameras.find((c) => c.id === st.takeCamId) ?? cameras[0];
+  const take = st.takeLive?.take;
+  const stopping = !!take && (take.state === 'parando' || take.take_id === st.stoppingTakeId);
+  const live = take?.state === 'preparando' || take?.state === 'armada' || take?.state === 'rodando';
+  const repeatRunning = st.repeatingTake || st.takeLive?.repeat?.estado === 'en_curso';
+  return {
+    cameras, camera, stopping,
+    canPrepare: !!camera && !live && !stopping && !st.applying && !st.takeApplyOpId && !st.sinBackend && !repeatRunning,
+    canGo: take?.state === 'armada' && !stopping && !st.sinBackend,
+    canStop: live && !stopping && !st.sinBackend,
+    canRepeat: !!take && (take.state === 'terminada' || take.state === 'parada')
+      && !live && !stopping && !st.sinBackend && !repeatRunning,
+  };
+}
+
+let takeReadSeq = 0;
+let lastTakeRead = 0;
 export async function fetchTakeLive(): Promise<void> {
   if (state.sinBackend) return;
+  const seq = ++takeReadSeq;
   try {
     const res = await fetch('/api/take', { credentials: 'same-origin' });
     if (res.status === 401) {
@@ -1027,15 +1080,19 @@ export async function fetchTakeLive(): Promise<void> {
     }
     markBackendAlive();
     const data = (await res.json().catch(() => null)) as TakeLiveSnapshot | null;
-    if (!data || typeof data !== 'object') return;
-    setState({ takeLive: data });
+    if (!res.ok || !data?.ok || seq < lastTakeRead || state.view !== 'studio') return;
+    lastTakeRead = seq;
+    const take = data.take;
+    const stillStopping = take && take.take_id === state.stoppingTakeId &&
+      ['preparando', 'armada', 'rodando', 'parando'].includes(take.state);
+    setState({ takeLive: data, stoppingTakeId: stillStopping ? take.take_id : null });
   } catch {
     markBackendDown();
   }
 }
 
 async function postTakePath(
-  path: '/api/take/prepare' | '/api/take/go' | '/api/take/stop',
+  path: '/api/take/prepare' | '/api/take/go' | '/api/take/stop' | '/api/take/repeat',
   body: Record<string, unknown>
 ): Promise<boolean> {
   if (state.sinBackend) return false;
@@ -1086,12 +1143,107 @@ export function prepareTake(camId: string): Promise<boolean> {
   return postTakePath('/api/take/prepare', { doc_id: docId, cam_id: camId });
 }
 
+export async function applyAndPrepareTake(camId: string) {
+  const doc = state.docInfo;
+  if (!doc || !takeControls(state).canPrepare) return;
+  const opId = await triggerApplyScene();
+  if (!opId) return;
+  setState({ takeApplyOpId: opId });
+
+  // El POST solo encola. La observación de esta misma orden llega por SSE.
+  const check = () => {
+    const row = state.rows.find((r) => r.op_id === opId);
+    const current = state.takeApplyOpId === opId && state.view === 'studio' && state.mode === 'rodaje' &&
+      !state.sinBackend && state.docInfo?.doc_id === doc.doc_id && state.docInfo.hash === doc.hash &&
+      state.docInfo.rev === doc.rev && takeControls(state).camera?.id === camId;
+    if (current && (!row || ['pendiente', 'ejecutando', 'aplicado'].includes(row.state))) return;
+    finish();
+    if (current && row?.state === 'observado' && row.rev === doc.rev && row.hash === doc.hash &&
+        takeControls(state).canPrepare) void prepareTake(camId);
+    else if (current) setFlash('La escena no quedó observada. Revisa la orden en Actividad.');
+  };
+  const unsubscribe = subscribeStore(check);
+  const timeout = window.setTimeout(() => {
+    finish();
+    setFlash('La lectura de la escena sigue pendiente. Revisa la orden en Actividad.');
+  }, 120_000);
+  function finish() {
+    unsubscribe();
+    window.clearTimeout(timeout);
+    if (state.takeApplyOpId === opId) setState({ takeApplyOpId: null });
+  }
+  check();
+}
+
 export function goTake(takeId: string): Promise<boolean> {
   return postTakePath('/api/take/go', { take_id: takeId });
 }
 
-export function stopTake(takeId: string): Promise<boolean> {
-  return postTakePath('/api/take/stop', { take_id: takeId });
+function repeatErrorText(rep: RepeatState | undefined): string {
+  const motivo = rep?.motivo;
+  const base =
+    motivo === 'doc_changed' ? 'El documento cambió durante la repetición'
+    : motivo === 'apply_failed' ? 'No se pudo reaplicar la escena'
+    : motivo === 'reset_failed' ? 'No se pudo resetear la escena'
+    : motivo === 'expansion_unavailable' ? 'El servidor no tiene motor de actores'
+    : motivo ? `La repetición falló (${motivo})`
+    : 'La repetición falló';
+  const seen: string[] = [];
+  for (const m of rep?.motivos ?? []) {
+    const detalle = m.detalle ? ` (${m.detalle})` : '';
+    const txt = `${m.actor ? m.actor + ': ' : ''}${String(m.tipo)}${detalle}`;
+    if (!seen.includes(txt)) seen.push(txt);
+  }
+  return seen.length ? `${base}: ${seen.join(' · ')}` : base;
+}
+
+export async function repeatTake(camId: string): Promise<boolean> {
+  const docId = state.docInfo?.doc_id;
+  if (!docId || state.sinBackend) return false;
+  setState({ repeatingTake: true, takeError: null });
+  const started = await postTakePath('/api/take/repeat', { doc_id: docId });
+  if (!started) {
+    setState({ repeatingTake: false });
+    return false;
+  }
+  const deadline = Date.now() + 30000;
+  let done = false;
+  while (Date.now() < deadline && state.view === 'studio' && !state.sinBackend) {
+    await new Promise((resolve) => window.setTimeout(resolve, 150));
+    await fetchTakeLive();
+    const est = state.takeLive?.repeat?.estado;
+    if (est === 'listo' || est === 'falla') {
+      done = true;
+      break;
+    }
+  }
+  if (!done) {
+    setState({
+      repeatingTake: false,
+      takeError: { code: 'repeat_timeout', msg: 'La repetición no terminó' },
+    });
+    return false;
+  }
+  if (state.takeLive?.repeat?.estado === 'falla') {
+    // No se prepara la siguiente toma si la repeticion fallo (p. ej. doc_changed).
+    setState({
+      repeatingTake: false,
+      takeError: { code: 'checks', msg: repeatErrorText(state.takeLive?.repeat) },
+    });
+    await fetchTakeLive();
+    return false;
+  }
+  const ok = await prepareTake(camId);
+  setState({ repeatingTake: false });
+  await fetchTakeLive();
+  return ok;
+}
+
+export async function stopTake(takeId: string): Promise<boolean> {
+  setState({ stoppingTakeId: takeId });
+  const ok = await postTakePath('/api/take/stop', { take_id: takeId });
+  if (!ok && state.stoppingTakeId === takeId) setState({ stoppingTakeId: null });
+  return ok;
 }
 
 // Scene Operations (POST /api/scene/ops)
@@ -1594,14 +1746,14 @@ export async function triggerUndoRedo(redo: boolean): Promise<void> {
   }
 }
 
-export async function triggerApplyScene(): Promise<void> {
+export async function triggerApplyScene(): Promise<string | null> {
   if (
     !state.docInfo ||
     state.applying ||
     state.sinBackend ||
     Object.keys(state.rejectedDrafts).length > 0
   ) {
-    return;
+    return null;
   }
   setState({ applying: true, applyError: null });
   try {
@@ -1621,29 +1773,30 @@ export async function triggerApplyScene(): Promise<void> {
     markBackendAlive();
     const data = (await res.json().catch(() => null)) as {
       ok?: boolean;
+      op_id?: string;
       code?: string;
       pointer?: string;
       msg?: string;
     } | null;
     if (res.status === 401 || (res.status === 403 && data?.code === 'csrf_failed')) {
       handleSessionExpired();
-      return;
+      return null;
     }
-    if (!res.ok) {
-      setState({
-        applyError: {
-          code: data?.code ?? String(res.status),
-          pointer: data?.pointer ?? '',
-          msg: data?.msg ?? '',
-        },
-      });
-    }
+    if (res.ok) return data?.op_id ?? null;
+    setState({
+      applyError: {
+        code: data?.code ?? String(res.status),
+        pointer: data?.pointer ?? '',
+        msg: data?.msg ?? '',
+      },
+    });
   } catch {
     markBackendDown();
     setState({ applyError: { code: 'network', pointer: '', msg: 'Error de red' } });
   } finally {
     setState({ applying: false });
   }
+  return null;
 }
 
 export async function triggerResetScene(): Promise<void> {
@@ -1696,7 +1849,13 @@ export async function triggerResetScene(): Promise<void> {
   }
 }
 
-export async function placeSelectedCatalogItem(): Promise<void> {
+export interface PlaceItemOptions {
+  x?: number;
+  z?: number;
+  keepArmed?: boolean;
+}
+
+export async function placeSelectedCatalogItem(opts?: PlaceItemOptions): Promise<void> {
   const item = state.placingItem;
   if (!item || state.sinBackend || !state.doc) return;
   const { kind, cls } = item;
@@ -1707,12 +1866,14 @@ export async function placeSelectedCatalogItem(): Promise<void> {
     setFlash(`Tope de ${kind} alcanzado (${count} / ${cap})`);
     return;
   }
+  const x = typeof opts?.x === 'number' ? opts.x : 7680;
+  const z = typeof opts?.z === 'number' ? opts.z : 7680;
   const args: Record<string, unknown> = {
     kind,
     cls,
     name: cls,
-    x: 7680,
-    z: 7680,
+    x,
+    z,
     yaw: 0,
   };
   if (kind === 'actor') {
@@ -1727,7 +1888,10 @@ export async function placeSelectedCatalogItem(): Promise<void> {
     args.marks = [];
     args.gestures = [];
   }
-  setState({ placingItem: null });
+  pendingCreatedKeepArmed = Boolean(opts?.keepArmed);
+  if (!opts?.keepArmed) {
+    setState({ placingItem: null });
+  }
   await commitSceneOps(`Colocar ${cls}`, [
     {
       name: 'entity.add',

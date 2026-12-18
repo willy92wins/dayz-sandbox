@@ -1,0 +1,233 @@
+{
+  "schema": "dsbx.scene/1",
+  "doc_id": "d-7a11e202",
+  "name": "Tráiler NexoBases B: base de día (04-09)",
+  "map": "chernarusplus",
+  "ambiente": {
+    "fecha": "2026-12-15",
+    "hora": "13:00",
+    "nubes": 0.6,
+    "niebla": 0.1,
+    "lluvia": 0,
+    "viento": 4,
+    "nieve": 0.2
+  },
+  "entities": [
+    {
+      "id": "act-01",
+      "kind": "actor",
+      "cls": "SurvivorM_Mirek",
+      "name": "Constructor",
+      "x": 6360.0,
+      "z": 7770.0,
+      "yaw": 54.5,
+      "wardrobe": "civil",
+      "behaviour": "ONCE",
+      "roam": 15,
+      "marks": [
+        {
+          "x": 6367.0,
+          "z": 7775.0
+        },
+        {
+          "x": 6374.0,
+          "z": 7780.0
+        },
+        {
+          "x": 6381.0,
+          "z": 7785.0
+        },
+        {
+          "x": 6388.0,
+          "z": 7790.0
+        }
+      ],
+      "gestures": []
+    }
+  ],
+  "cameras": [
+    {
+      "id": "cam-01",
+      "name": "04 Bandera en contrapicado",
+      "keys": [
+        {
+          "t": 0,
+          "x": 6394.0,
+          "y": 0.4,
+          "z": 7796.0,
+          "yaw": 56.3,
+          "pitch": 37.8,
+          "fov": 40,
+          "focus": 9.1
+        }
+      ]
+    },
+    {
+      "id": "cam-02",
+      "name": "05 Por detrás del constructor",
+      "keys": [
+        {
+          "t": 0.0,
+          "x": 6356.5,
+          "y": 1.6,
+          "z": 7767.5,
+          "yaw": 54.5,
+          "pitch": -1.8,
+          "fov": 45,
+          "focus": 12.9
+        },
+        {
+          "t": 4.3,
+          "x": 6363.5,
+          "y": 1.6,
+          "z": 7772.5,
+          "yaw": 54.5,
+          "pitch": -1.8,
+          "fov": 45,
+          "focus": 12.9
+        },
+        {
+          "t": 8.6,
+          "x": 6370.5,
+          "y": 1.6,
+          "z": 7777.5,
+          "yaw": 54.5,
+          "pitch": -1.8,
+          "fov": 45,
+          "focus": 12.9
+        },
+        {
+          "t": 12.9,
+          "x": 6377.5,
+          "y": 1.6,
+          "z": 7782.5,
+          "yaw": 54.5,
+          "pitch": -1.8,
+          "fov": 45,
+          "focus": 12.9
+        },
+        {
+          "t": 17.2,
+          "x": 6384.5,
+          "y": 1.6,
+          "z": 7787.5,
+          "yaw": 54.5,
+          "pitch": -1.8,
+          "fov": 45,
+          "focus": 12.9
+        }
+      ]
+    },
+    {
+      "id": "cam-03",
+      "name": "06 Fijo de la obra (timelapse)",
+      "keys": [
+        {
+          "t": 0,
+          "x": 6414.0,
+          "y": 2.2,
+          "z": 7790.0,
+          "yaw": 305.5,
+          "pitch": -2.3,
+          "fov": 50,
+          "focus": 17.2
+        }
+      ]
+    },
+    {
+      "id": "cam-04",
+      "name": "07 Desde la puerta, alejarse y subir",
+      "keys": [
+        {
+          "t": 0,
+          "x": 6400.0,
+          "y": 1.8,
+          "z": 7794.0,
+          "yaw": 0.0,
+          "pitch": -0.0,
+          "fov": 60,
+          "focus": 6.0
+        },
+        {
+          "t": 3.5,
+          "x": 6385.0,
+          "y": 12,
+          "z": 7760.0,
+          "yaw": 20.6,
+          "pitch": -13.2,
+          "fov": 55,
+          "focus": 43.9
+        },
+        {
+          "t": 7,
+          "x": 6365.0,
+          "y": 35,
+          "z": 7710.0,
+          "yaw": 21.3,
+          "pitch": -18.3,
+          "fov": 50,
+          "focus": 101.7
+        }
+      ]
+    },
+    {
+      "id": "cam-05",
+      "name": "08 Travelling por las cajas",
+      "keys": [
+        {
+          "t": 0,
+          "x": 6396.0,
+          "y": 1.2,
+          "z": 7803.0,
+          "yaw": 0.0,
+          "pitch": -11.3,
+          "fov": 40,
+          "focus": 3.1
+        },
+        {
+          "t": 4,
+          "x": 6400.0,
+          "y": 1.2,
+          "z": 7803.0,
+          "yaw": 0.0,
+          "pitch": -11.3,
+          "fov": 40,
+          "focus": 3.1
+        },
+        {
+          "t": 8,
+          "x": 6404.0,
+          "y": 1.2,
+          "z": 7803.0,
+          "yaw": 0.0,
+          "pitch": -11.3,
+          "fov": 40,
+          "focus": 3.1
+        }
+      ]
+    },
+    {
+      "id": "cam-06",
+      "name": "09 Gunrack frontal",
+      "keys": [
+        {
+          "t": 0,
+          "x": 6406.0,
+          "y": 1.4,
+          "z": 7802.0,
+          "yaw": 0.0,
+          "pitch": -4.6,
+          "fov": 45,
+          "focus": 2.5
+        }
+      ]
+    }
+  ],
+  "next": {
+    "act": 2,
+    "obj": 1,
+    "zmb": 1,
+    "ani": 1,
+    "cam": 7
+  }
+}

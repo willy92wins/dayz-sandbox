@@ -5,8 +5,11 @@ Estado solo bajo el lock del bridge.
 import copy
 import hashlib
 import json
+import time
 
 from app.backend.camera_live import play_args_from_keys
+from app.backend.env_live import apply_args_from_ambient, judge_env
+from app.backend.take_repeat import judge_repeat
 from app.backend.take_skew import delta_of, q4_ok, variation
 
 CHECKS = ("scene", "marks", "wardrobe", "env", "director")
@@ -96,6 +99,16 @@ class TakeLive:
         self._take = None
         self._skew_history = []
         self._pending_skew = {}
+        # B6: repetibilidad entre tomas (juez puro en take_repeat.py)
+        self._stale_before = 0.0
+        self._repeat_run = None
+        self._repeat_pending = None
+        self._repeat_last = None
+        self._history = []
+        self._first_obs = {}
+        self._judge_wait = None
+        self._resets_observed = 0
+        self._reset_seen = set()
 
     def _live(self):
         t = self._take
@@ -105,20 +118,461 @@ class TakeLive:
         t = self._take
         self.backend.take_state = "libre" if t is None else t["state"]
 
+    def _checks_locked(self, t):
+        prepared = t.get("checks_at") is not None
+        bad = t.get("bad") or []
+        out = {}
+        for name in ("scene", "marks", "director"):
+            if name in bad:
+                out[name] = "bad"
+            elif prepared:
+                out[name] = "ok"
+            else:
+                out[name] = "pending"
+        if t.get("cam_ready"):
+            out["cam"] = "ok"
+        elif t["state"] == "fallida" and t.get("reason") == "cam_not_ready":
+            out["cam"] = "bad"
+        else:
+            out["cam"] = "pending"
+        return out
+
+    # --- B6: repetibilidad -------------------------------------------------
+
+    def _expected_actors_locked(self, doc):
+        cat = self.backend.store.catalog
+        items_by = cat.get("wardrobe_items") if isinstance(cat, dict) else {}
+        if not isinstance(items_by, dict):
+            items_by = {}
+        out = []
+        for ent in (doc.get("entities") or []):
+            if not isinstance(ent, dict) or ent.get("kind") != "actor":
+                continue
+            wd = ent.get("wardrobe")
+            items = items_by.get(wd) if isinstance(wd, str) else []
+            out.append({
+                "lid": ent.get("id"),
+                "cls": ent.get("cls"),
+                "items": list(items or []),
+                "mark": {"x": ent.get("x", 0.0), "z": ent.get("z", 0.0)},
+            })
+        return out
+
+    def _note_resets_locked(self):
+        """Cuenta cada `scene.reset` que llega a estado `observado` una sola vez."""
+        for op_id, op in self.backend.ops.items():
+            if not isinstance(op, dict) or op.get("verb") != "scene.reset":
+                continue
+            if op.get("state") == "observado" and op_id not in self._reset_seen:
+                self._reset_seen.add(op_id)
+                self._resets_observed += 1
+
+    def _fresh_observation_locked(self, not_before):
+        sl = self.backend.scene_live
+        if sl is None:
+            return None, None
+        obs = getattr(sl, "_actor_observation", None)
+        mono = getattr(sl, "_actor_observation_mono", None)
+        if obs is None or mono is None or mono < not_before:
+            return None, None
+        return copy.deepcopy(obs), mono
+
+    def _actor_observe_active_locked(self):
+        sl = self.backend.scene_live
+        if sl is None:
+            return None
+        oid = getattr(sl, "_actor_observe_op_id", None)
+        if oid is None:
+            return None
+        order = self.bridge.orders.get((self.bridge.session, oid))
+        if order is not None and order.get("bstate") in ("pendiente", "ejecutando"):
+            return oid
+        return None
+
+    def _order_terminal_locked(self, op_id):
+        if op_id is None:
+            return True
+        order = self.bridge.orders.get((self.bridge.session, op_id))
+        if order is None:
+            return True
+        return order.get("bstate") in ("terminal", "descartada")
+
+    def _start_actor_observe_locked(self, doc_id):
+        if self._actor_observe_active_locked() is not None:
+            return {"ok": True, "wait": True}
+        if self.backend.scene_live is None:
+            return _fail("scene_unsupported", "El servidor no soporta escena F2")
+        not_before = self.bridge._now()
+        res = self.backend.scene_live.request_actor_observe_locked(doc_id)
+        if not isinstance(res, dict) or not res.get("ok"):
+            return res if isinstance(res, dict) else _fail("scene_unsupported", "Sin lectura de actores")
+        return {"ok": True, "wait": False, "read_id": res.get("read_id"),
+                "not_before": not_before}
+
+    def _motivos_text(self, judge):
+        parts = []
+        for m in judge.get("motivos") or []:
+            if not isinstance(m, dict):
+                continue
+            tipo = m.get("tipo")
+            actor = m.get("actor")
+            if tipo == "conteo":
+                if actor:
+                    det = m.get("detalle")
+                    parts.append("%s: %s" % (actor, det or "conteo"))
+                else:
+                    parts.append("conteo (faltan %s, sobran %s)" % (
+                        ", ".join(m.get("faltan") or []) or "-",
+                        ", ".join(m.get("sobran") or []) or "-"))
+            elif actor:
+                parts.append("%s: %s" % (actor, tipo))
+            else:
+                parts.append(str(tipo))
+        seen = []
+        for p in parts:
+            if p not in seen:
+                seen.append(p)
+        return ", ".join(seen)
+
+    def _repeat_reject_locked(self, judge):
+        motivos = copy.deepcopy(judge.get("motivos") or [])
+        tipos = {m.get("tipo") for m in motivos if isinstance(m, dict)}
+        bad = []
+        if tipos & {"conteo", "personaje", "vestuario", "muerto", "lectura"} or not tipos:
+            bad.append("wardrobe")
+        if "marca" in tipos:
+            bad.append("marks")
+        if tipos & {"escena", "doc_changed"}:
+            bad.append("scene")
+        bad = sorted(set(bad))
+        detalle = self._motivos_text(judge)
+        msg = "La escena no vuelve igual: " + detalle if detalle else \
+            "La escena no vuelve igual (%s)" % judge.get("veredicto", "INCONCLUSO")
+        res = _fail("checks", msg)
+        res["bad"] = bad
+        res["veredicto"] = judge.get("veredicto", "INCONCLUSO")
+        res["motivos"] = motivos
+        res["actores"] = copy.deepcopy(judge.get("actores") or {})
+        return res
+
+    def _history_record_locked(self, take_id, seq, doc_id, rev, h):
+        return {
+            "take_id": take_id, "seq": seq, "doc_id": doc_id, "rev": rev, "hash": h,
+            "veredicto": "INCONCLUSO", "motivos": [
+                {"tipo": "lectura", "detalle": "sin_lectura"}],
+            "actores": {}, "obs_mono": None,
+            "rolled": False, "desfase": None,
+            "resets": self._resets_observed,
+        }
+
+    def _sync_record_take_locked(self, t):
+        rec = self._record_for_take_locked(t["take_id"])
+        if rec is None:
+            return
+        rec["rolled"] = bool(t.get("rolled"))
+        rec["desfase"] = copy.deepcopy(t.get("desfase"))
+
+    def _judge_into_record_locked(self, rec, judge, observation, obs_mono):
+        rec["veredicto"] = judge.get("veredicto", "INCONCLUSO")
+        rec["motivos"] = copy.deepcopy(judge.get("motivos") or [])
+        rec["actores"] = copy.deepcopy(judge.get("actores") or {})
+        rec["obs_mono"] = obs_mono
+        key = (rec["doc_id"], rec["rev"], rec["hash"])
+        # Solo una lectura que cuadra con el documento sirve de referencia permanente.
+        if observation is not None and judge.get("veredicto") == "PASA" \
+                and key not in self._first_obs:
+            self._first_obs[key] = copy.deepcopy(observation)
+
+    def _record_for_take_locked(self, take_id):
+        for rec in reversed(self._history):
+            if rec["take_id"] == take_id:
+                return rec
+        return None
+
+    def _repeat_fail_locked(self, detalle, tipo="escena"):
+        if self._repeat_run is None:
+            return
+        run = self._repeat_run
+        judge = {
+            "veredicto": "INCONCLUSO", "verdict": "INCONCLUSO",
+            "motivos": [{"tipo": tipo, "detalle": detalle}], "actores": {},
+        }
+        self._repeat_pending = None
+        if detalle != "expansion_unavailable":
+            self._repeat_pending = {
+                "doc_id": run["doc_id"], "rev": run["rev"], "hash": run["hash"],
+                "observation": None, "obs_mono": None, "judge": judge,
+            }
+        self._repeat_last = {"estado": "falla", "veredicto": "INCONCLUSO",
+                             "motivo": detalle, "motivos": copy.deepcopy(judge["motivos"])}
+        self._repeat_run = None
+
+    def _advance_repeat_locked(self):
+        run = self._repeat_run
+        if run is None:
+            return
+        self._note_resets_locked()
+        phase = run["phase"]
+        if phase == "reset":
+            op = self.backend.ops.get(run.get("reset_op_id"))
+            state = op.get("state") if isinstance(op, dict) else None
+            if state == "observado":
+                self._note_resets_locked()
+                snap = self.backend.store.snapshot()
+                if (snap["doc_id"], snap["rev"], snap["hash"]) != \
+                        (run["doc_id"], run["rev"], run["hash"]):
+                    self._repeat_fail_locked("doc_changed", "doc_changed")
+                    return
+                res = self.backend.apply(run["doc_id"], run["rev"], run["hash"])
+                if not isinstance(res, dict) or not res.get("ok"):
+                    code = res.get("code") if isinstance(res, dict) else None
+                    if code == "expansion_unavailable":
+                        self._repeat_fail_locked("expansion_unavailable", "lectura")
+                    else:
+                        self._repeat_fail_locked("apply_failed", "escena")
+                    return
+                run["apply_op_id"] = res.get("op_id")
+                run["phase"] = "apply"
+            elif state in ("parcial", "fallido"):
+                rsn = op.get("reason") if isinstance(op, dict) else None
+                if rsn == "expansion_unavailable":
+                    self._repeat_fail_locked("expansion_unavailable", "lectura")
+                else:
+                    self._repeat_fail_locked("reset_failed", "escena")
+            return
+        if phase == "apply":
+            op = self.backend.ops.get(run.get("apply_op_id"))
+            state = op.get("state") if isinstance(op, dict) else None
+            if state == "observado":
+                el = getattr(self.backend, "env_live", None)
+                if el is not None and not run.get("env_requested"):
+                    run["env_requested"] = True
+                    try:
+                        el.request_read_locked()
+                    except Exception:
+                        pass
+                run["phase"] = "observe_start"
+            elif state in ("parcial", "fallido"):
+                rsn = op.get("reason") if isinstance(op, dict) else None
+                if rsn == "expansion_unavailable":
+                    self._repeat_fail_locked("expansion_unavailable", "lectura")
+                else:
+                    self._repeat_fail_locked("apply_failed", "escena")
+            return
+        if phase == "observe_start":
+            res = self._start_actor_observe_locked(run["doc_id"])
+            if res.get("wait"):
+                return
+            if not res.get("ok"):
+                self._repeat_fail_locked(res.get("code", "lectura_ausente"), "lectura")
+                return
+            run["observe_read_id"] = res["read_id"]
+            run["observe_not_before"] = res["not_before"]
+            run["phase"] = "observe"
+            return
+        if phase == "observe":
+            obs, mono = self._fresh_observation_locked(run["observe_not_before"])
+            terminal = self._order_terminal_locked(run.get("observe_read_id"))
+            if obs is None and not terminal:
+                return
+            snap = self.backend.store.snapshot()
+            if (snap["doc_id"], snap["rev"], snap["hash"]) != \
+                    (run["doc_id"], run["rev"], run["hash"]):
+                self._repeat_fail_locked("doc_changed", "doc_changed")
+                return
+            expected = self._expected_actors_locked(snap["doc"])
+            key = (run["doc_id"], run["rev"], run["hash"])
+            judge = judge_repeat(expected, obs, self._first_obs.get(key))
+            self._repeat_pending = {
+                "doc_id": run["doc_id"], "rev": run["rev"], "hash": run["hash"],
+                "observation": copy.deepcopy(obs) if obs is not None else None,
+                "obs_mono": mono, "judge": judge,
+            }
+            self._repeat_last = {
+                "estado": "listo" if judge.get("veredicto") == "PASA" else "falla",
+                "veredicto": judge.get("veredicto"),
+                "motivos": copy.deepcopy(judge.get("motivos") or []),
+            }
+            self._repeat_run = None
+            return
+
+    def _schedule_auto_judge_locked(self, t, snap, prep_mono):
+        doc_id, rev = snap["doc_id"], snap["rev"]
+        h = snap["hash"]
+        key = (doc_id, rev, h)
+        rec = self._history_record_locked(t["take_id"], t["seq"], doc_id, rev, h)
+        self._history.append(rec)
+        expected = self._expected_actors_locked(snap["doc"])
+        # Solo vale una lectura posterior al inicio de esta preparacion (nunca la del
+        # reset, la toma previa ni el juez del repeat).
+        obs, mono = self._fresh_observation_locked(prep_mono)
+        if obs is not None:
+            judge = judge_repeat(expected, obs, self._first_obs.get(key))
+            self._judge_into_record_locked(rec, judge, obs, mono)
+            return
+        sl = self.backend.scene_live
+        if sl is None or sl._actor_engine_locked() != "expansion":
+            rec["motivos"] = [{"tipo": "lectura", "detalle": "sin_motor"}]
+            return
+        self._judge_wait = {
+            "take_id": t["take_id"], "rec": rec, "expected": expected,
+            "doc_id": doc_id, "rev": rev, "hash": h,
+            "phase": "start", "not_before": None, "read_id": None,
+        }
+
+    def _advance_judge_wait_locked(self):
+        wait = self._judge_wait
+        if wait is None:
+            return
+        key = (wait["doc_id"], wait["rev"], wait["hash"])
+        if wait["phase"] == "start":
+            res = self._start_actor_observe_locked(wait["doc_id"])
+            if res.get("wait"):
+                return
+            if not res.get("ok"):
+                wait["rec"]["motivos"] = [
+                    {"tipo": "lectura", "detalle": res.get("code", "lectura_ausente")}]
+                self._judge_wait = None
+                return
+            wait["read_id"] = res["read_id"]
+            wait["not_before"] = res["not_before"]
+            wait["phase"] = "observe"
+            return
+        if wait["phase"] == "observe":
+            obs, mono = self._fresh_observation_locked(wait["not_before"])
+            terminal = self._order_terminal_locked(wait.get("read_id"))
+            if obs is None and not terminal:
+                return
+            judge = judge_repeat(wait["expected"], obs, self._first_obs.get(key))
+            self._judge_into_record_locked(wait["rec"], judge, obs, mono)
+            self._judge_wait = None
+
+    def _extended_checks_locked(self, t):
+        if t is not None:
+            checks = self._checks_locked(t)
+        else:
+            checks = {"scene": "pending", "marks": "pending",
+                      "director": "pending", "cam": "pending"}
+        motivos = {}
+        # wardrobe: veredicto del juez para esta toma, solo si la lectura es posterior
+        # al ultimo reset o al final de la ultima toma
+        w_state = "pending"
+        w_mot = []
+        if t is not None:
+            rec = self._record_for_take_locked(t["take_id"])
+            if rec is not None and rec.get("obs_mono") is not None \
+                    and rec["obs_mono"] >= self._stale_before:
+                v = rec.get("veredicto")
+                if v == "PASA":
+                    w_state = "ok"
+                elif v == "FALLA":
+                    w_state = "bad"
+                else:
+                    w_state = "pending"
+                w_mot = copy.deepcopy(rec.get("motivos") or [])
+        checks["wardrobe"] = w_state
+        motivos["wardrobe"] = w_mot
+        # env: ultima lectura de ambiente contra lo que pide el documento
+        e_state = "pending"
+        e_diffs = []
+        snap = self.backend.store.snapshot()
+        doc = snap["doc"]
+        if t is not None and (t["doc_id"], t["rev"], t["hash"]) != \
+                (snap["doc_id"], snap["rev"], snap["hash"]):
+            doc = None
+        el = getattr(self.backend, "env_live", None)
+        if doc is not None and el is not None:
+            env = getattr(el, "_env", None)
+            mono = getattr(el, "_env_mono", None)
+            if env is not None and mono is not None and mono >= self._stale_before:
+                try:
+                    asked = apply_args_from_ambient(doc.get("ambiente") or {})
+                except Exception:
+                    asked = None
+                if asked is not None:
+                    hour_ok = getattr(el, "_hour_ok", None) \
+                        if getattr(el, "_asked", None) == asked else None
+                    match, diffs = judge_env(asked, env, hour_ok)
+                    if match is True:
+                        e_state = "ok"
+                    elif match is False:
+                        e_state = "bad"
+                    e_diffs = list(diffs or [])
+        checks["env"] = e_state
+        motivos["env"] = e_diffs
+        return checks, motivos
+
+    def _repetibilidad_locked(self, t):
+        self._note_resets_locked()
+        if t is not None:
+            key = (t["doc_id"], t["rev"], t["hash"])
+        else:
+            snap = self.backend.store.snapshot()
+            key = (snap["doc_id"], snap["rev"], snap["hash"])
+        recs = [r for r in self._history
+                if (r["doc_id"], r["rev"], r["hash"]) == key]
+        recs.sort(key=lambda r: r["seq"])
+        tomas = [{
+            "take_id": r["take_id"], "veredicto": r["veredicto"],
+            "motivos": copy.deepcopy(r["motivos"]),
+            "actores": copy.deepcopy(r.get("actores") or {}),
+        } for r in recs]
+        # Solo cuentan las tomas rodadas de verdad y con desfase medido.
+        medidas = [r for r in recs
+                   if r.get("rolled")
+                   and (r.get("desfase") or {}).get("estado") == "medido"]
+        # Y entre tomas consecutivas contadas tiene que haber un reset observado.
+        encadenadas = []
+        for r in medidas:
+            if r["veredicto"] != "PASA":
+                continue
+            if not encadenadas or (r.get("resets") or 0) > (encadenadas[-1].get("resets") or 0):
+                encadenadas.append(r)
+        if any(r["veredicto"] == "FALLA" for r in medidas):
+            conjunto = "FALLA"
+        elif len(encadenadas) >= 3:
+            conjunto = "PASA"
+        else:
+            conjunto = "INCONCLUSO"
+        return {
+            "doc_id": key[0], "rev": key[1], "hash": key[2],
+            "tomas": tomas, "conjunto": conjunto,
+            "veredicto_conjunto": conjunto, "min_tomas": 3,
+        }
+
+    def _repeat_state_locked(self):
+        run = self._repeat_run
+        if run is not None:
+            return {"estado": "en_curso", "fase": run.get("phase"),
+                    "doc_id": run.get("doc_id")}
+        if self._repeat_last is not None:
+            return copy.deepcopy(self._repeat_last)
+        return {"estado": "inactivo"}
+
     def snapshot_locked(self):
+        in_world = self.bridge.client_in_world()
         if self._take is None:
-            return {"ok": True, "take": None}
+            checks, motivos = self._extended_checks_locked(None)
+            return {"ok": True, "in_world": in_world, "take": None,
+                    "checks": checks, "checks_motivos": motivos,
+                    "repetibilidad": self._repetibilidad_locked(None),
+                    "repeat": self._repeat_state_locked()}
         t = self._take
         origin = t["origin"] if t["state"] == "parada" else None
         reason = t["reason"] if t["state"] == "fallida" else None
-        return {"ok": True, "take": {
+        checks, motivos = self._extended_checks_locked(t)
+        return {"ok": True, "in_world": in_world, "take": {
             "take_id": t["take_id"], "doc_id": t["doc_id"], "rev": t["rev"],
             "cam_id": t["cam_id"], "state": t["state"], "origin": origin,
             "reason": reason, "bad": list(t["bad"]), "t_ms": t["t_ms"],
             "dur_ms": t["dur_ms"],
             "desfase": copy.deepcopy(t.get("desfase")),
             "variacion": copy.deepcopy(t.get("variacion")),
-        }}
+            "checks": self._checks_locked(t),
+            "checks_at": t.get("checks_at"),
+        }, "checks": checks, "checks_motivos": motivos,
+            "repetibilidad": self._repetibilidad_locked(t),
+            "repeat": self._repeat_state_locked()}
 
     def _order_live_locked(self, verb, take_id=None):
         for o in self.bridge.orders.values():
@@ -135,6 +589,9 @@ class TakeLive:
         t["state"] = state
         t["origin"] = origin if state == "parada" else None
         t["reason"] = reason if state == "fallida" else None
+        if state in ("terminada", "parada", "fallida"):
+            # B6: una lectura anterior a la ultima toma ya no cuenta como ok
+            self._stale_before = self.bridge._now()
         self._sync_locked()
         if state in ("terminada", "parada") and was_rolling and not t.get("skew_enqueued"):
             t["skew_enqueued"] = True
@@ -145,6 +602,8 @@ class TakeLive:
                 self._pending_skew[t["take_id"]] = t
             else:
                 t["desfase"] = {"estado": "sin_medir"}
+                self._sync_record_take_locked(t)
+        self._sync_record_take_locked(t)
 
     def _update_variation_locked(self, t):
         if t is None or (t.get("desfase") or {}).get("estado") != "medido":
@@ -200,6 +659,7 @@ class TakeLive:
                 rec = self._take
             if rec is not None and rec.get("desfase") is None:
                 rec["desfase"] = {"estado": "sin_medir"}
+                self._sync_record_take_locked(rec)
             return
         if verb not in _FAIL_VERBS:
             return
@@ -237,14 +697,17 @@ class TakeLive:
                 return
             if status != "done":
                 rec_skew["desfase"] = {"estado": "sin_medir"}
+                self._sync_record_take_locked(rec_skew)
                 return
             skew = (read or {}).get("skew")
             if not isinstance(skew, dict) or skew.get("take_id") != rec_skew["take_id"]:
                 rec_skew["desfase"] = {"estado": "sin_medir"}
+                self._sync_record_take_locked(rec_skew)
                 return
             actores = delta_of(skew)
             ok_q4 = q4_ok(skew)
             rec_skew["desfase"] = {"estado": "medido", "actores": actores, "q4_ok": ok_q4}
+            self._sync_record_take_locked(rec_skew)
             self._record_skew_locked(rec_skew, actores, ok_q4)
             return
         if t is None:
@@ -306,6 +769,7 @@ class TakeLive:
                 self._finish_locked("terminada")
             return
         if verb == "take.prepare":
+            t["checks_at"] = int(time.time() * 1000)
             bad = list(rec.get("bad") or []) if isinstance(rec, dict) else []
             t["bad"] = bad
             if bad:
@@ -324,13 +788,17 @@ class TakeLive:
             t["state"] = "rodando"
             t["rolled"] = True
             self._sync_locked()
+            self._sync_record_take_locked(t)
             return
         if verb == "take.read" and isinstance(rec, dict) and rec.get("state") == "rodando":
             t["rolled"] = True
             t["t_ms"] = rec.get("t_ms", t["t_ms"])
             t["dur_ms"] = rec.get("dur_ms", t["dur_ms"])
+            self._sync_record_take_locked(t)
 
     def tick_locked(self):
+        self._advance_repeat_locked()
+        self._advance_judge_wait_locked()
         if not self._live():
             return
         srv = self.bridge.peers.get("server") or {}
@@ -363,6 +831,8 @@ class TakeLive:
                         t["last_read_mono"] = now
 
     def request_prepare_locked(self, doc_id, cam_id):
+        self._note_resets_locked()
+        prep_mono = self.bridge._now()
         snap = self.backend.store.snapshot()
         if doc_id != snap["doc_id"]:
             return _fail("doc_changed", "documento distinto", "/doc_id")
@@ -380,6 +850,8 @@ class TakeLive:
             return _fail("no_director", "El cliente no esta en el mundo")
         if self._live():
             return _fail("take_busy", "Hay una toma en curso")
+        if self._repeat_run is not None:
+            return _fail("take_busy", "Hay una repeticion en curso")
         ops = list(self.backend.ops.values())
         last = ops[-1] if ops else None
         verb = last.get("verb") if last else None
@@ -387,6 +859,13 @@ class TakeLive:
                 or last.get("state") != "observado" \
                 or last.get("rev") != snap["rev"] or last.get("hash") != snap["hash"]:
             return _fail("scene_not_observed", "Aplica la escena antes de preparar")
+        pending = self._repeat_pending
+        has_pending = pending is not None and (
+            pending.get("doc_id"), pending.get("rev"), pending.get("hash")) == \
+            (snap["doc_id"], snap["rev"], snap["hash"])
+        if has_pending and isinstance(pending, dict) \
+                and pending["judge"].get("veredicto") != "PASA":
+            return self._repeat_reject_locked(pending["judge"])
         all_keys = cam.get("keys") if isinstance(cam.get("keys"), list) else []
         if len(all_keys) < 2:
             return _fail("invalid", "Una camara con una sola clave no sirve",
@@ -420,6 +899,7 @@ class TakeLive:
             "take_id": take_id, "doc_id": snap["doc_id"], "rev": snap["rev"],
             "hash": snap["hash"], "cam_id": cam_id, "cam_hash": cam_hash,
             "state": "preparando", "origin": None, "reason": None, "bad": [],
+            "checks_at": None,
             "t_ms": 0, "dur_ms": dur_ms, "cam_ready": False, "prepare_ok": False,
             "stop_requested": False, "last_read_mono": None,
             "arm_retry_start_mono": None, "arm_retry_next_mono": None,
@@ -427,6 +907,9 @@ class TakeLive:
             "rolled": False, "skew_enqueued": False,
             "desfase": None, "variacion": None,
         }
+        if has_pending:
+            self._repeat_pending = None
+        self._schedule_auto_judge_locked(self._take, snap, prep_mono)
         self._sync_locked()
         return {"ok": True, "take_id": take_id}
 
@@ -455,3 +938,37 @@ class TakeLive:
                 "take.stop", {"f2": 1, "take_id": take_id},
                 internal=True, role="server")
         return {"ok": True}
+
+    def on_scene_reset_locked(self):
+        """B6: un reset de escena invalida las lecturas anteriores como prueba."""
+        self._stale_before = self.bridge._now()
+        self._repeat_pending = None
+        self._note_resets_locked()
+
+    def request_repeat_locked(self, doc_id):
+        """B6: prepara la repeticion de una toma (reset, apply, actor.observe y juez)."""
+        snap = self.backend.store.snapshot()
+        if doc_id != snap["doc_id"]:
+            return _fail("doc_changed", "documento distinto", "/doc_id")
+        if not self.bridge.client_in_world():
+            return _fail("no_director", "El cliente no esta en el mundo")
+        if self._live() or self._repeat_run is not None:
+            return _fail("take_busy", "Hay una toma en curso")
+        t = self._take
+        if t is None or t["state"] not in ("terminada", "parada"):
+            return _fail("take_state", "La toma anterior no ha terminado")
+        if self.backend.scene_live is None:
+            return _fail("scene_unsupported", "El servidor no soporta escena F2")
+        ok, info = self.backend.scene_live.enqueue_reset_locked(None, doc_id)
+        if not ok:
+            return info if isinstance(info, dict) else _fail("internal", "No se pudo resetear")
+        reset_op_id = info.get("op_id") if isinstance(info, dict) else None
+        self._repeat_pending = None
+        self._repeat_last = None
+        self._stale_before = self.bridge._now()
+        self._repeat_run = {
+            "phase": "reset", "doc_id": snap["doc_id"], "rev": snap["rev"],
+            "hash": snap["hash"], "reset_op_id": reset_op_id,
+            "started_mono": self.bridge._now(),
+        }
+        return {"ok": True, "op_id": reset_op_id, "state": "reseteando"}

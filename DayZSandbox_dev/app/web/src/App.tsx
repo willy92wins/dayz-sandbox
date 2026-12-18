@@ -11,7 +11,9 @@ import { ActivityPanel } from "./panels/ActivityPanel";
 import { HierarchyPanel } from "./panels/HierarchyPanel";
 import { CamerasPanel } from "./panels/CamerasPanel";
 import { TakesPanel } from "./panels/TakesPanel";
-import { PlaceholderPanel } from "./panels/Placeholders";
+import { PreparationPanel } from "./panels/PreparationPanel";
+import { MapPreviewPanel } from "./panels/MapPreviewPanel";
+import { MapPanel } from "./panels/MapPanel";
 import { PropertiesPanel, confirmActiveFieldBeforeApply } from "./panels/PropertiesPanel";
 import { ValidationPanel } from "./panels/ValidationPanel";
 import { AiPanel } from "./panels/AiPanel";
@@ -51,8 +53,10 @@ import {
   deleteSelectedEntities,
   duplicateSelectedEntity,
   fetchAuthoritativeScene,
+  fetchTakeLive,
   getDockviewApi,
   getState,
+  goTake,
   handleDockviewLayoutChange,
   handleOpStateEvent,
   handleSnapshotEvent,
@@ -61,6 +65,7 @@ import {
   markBackendDown,
   openPropertiesAndFocus,
   placeSelectedCatalogItem,
+  prepareTake,
   releaseActiveLeaseOnUnmount,
   resetAllShortcutsToDefault,
   resetCurrentModeLayoutToFactory,
@@ -68,7 +73,9 @@ import {
   setDockviewApi,
   setFlash,
   setState,
+  stopTake,
   switchStudioMode,
+  takeControls,
   triggerApplyScene,
   triggerResetScene,
   triggerUndoRedo,
@@ -79,15 +86,9 @@ import type { StudioPanelId } from "./types";
 
 type PanelComponent = FunctionComponent<IDockviewPanelProps>;
 
-function placeholderFor(id: StudioPanelId): PanelComponent {
-  return function Placeholder() {
-    return <PlaceholderPanel id={id} />;
-  };
-}
-
 const PANEL_COMPONENTS: Record<string, PanelComponent> = {
   jerarquia: HierarchyPanel,
-  mapa: placeholderFor("mapa"),
+  mapa: MapPanel,
   propiedades: PropertiesPanel,
   anadir: AddPanel,
   actividad: ActivityPanel,
@@ -96,8 +97,8 @@ const PANEL_COMPONENTS: Record<string, PanelComponent> = {
   ia: AiPanel,
   camaras: CamerasPanel,
   tomas: TakesPanel,
-  preparacion: placeholderFor("preparacion"),
-  "vista-previa": placeholderFor("vista-previa"),
+  preparacion: PreparationPanel,
+  "vista-previa": MapPreviewPanel,
 };
 
 function StudioTab({ api }: IDockviewPanelHeaderProps) {
@@ -344,6 +345,13 @@ export default function App() {
     };
   }, [st.view, st.connected, expireSession]);
 
+  useEffect(() => {
+    if (st.view !== "studio" || st.mode !== "rodaje") return;
+    void fetchTakeLive();
+    const timer = window.setInterval(fetchTakeLive, 500);
+    return () => window.clearInterval(timer);
+  }, [st.view, st.mode]);
+
   // Recalculo de edades (§5.2.3 de F1b-web / P2b).
   useEffect(() => {
     if (st.view !== "studio") return;
@@ -468,7 +476,10 @@ export default function App() {
 
       if (!combo) return;
 
-      if (combo === "Escape") {
+      const bound = ACTIONS.filter((a) => cur.keymap[a.id] === combo);
+      const takeAction = cur.mode === "rodaje" ? bound.find((a) => a.ctx === "toma") : undefined;
+      const stopOnEscape = takeAction?.id === "parar" && takeControls(cur).canStop;
+      if (combo === "Escape" && !stopOnEscape) {
         if (cur.toolsMenuOpen) {
           e.preventDefault();
           setState({ toolsMenuOpen: false });
@@ -484,39 +495,40 @@ export default function App() {
           setState({ placingItem: null });
           return;
         }
-        if (cur.keymap["parar"] === "Escape") {
-          e.preventDefault();
-          setFlash("Llega con F5");
-        }
-        return;
       }
 
-      if (target && target.tagName === "BUTTON" && e.key === " ") return;
+      const active = takeAction ?? bound.find((a) => a.ctx !== "toma");
+      if (!active) return;
+      if (!takeAction && target?.tagName === "BUTTON" && e.key === " ") return;
 
-      const bound = ACTIONS.filter((a) => cur.keymap[a.id] === combo);
-      const active = bound.find((a) => a.ctx !== "toma");
-      if (!active) {
-        if (bound.length > 0) {
-          // Una tecla que solo es de toma no le quita a un botón, enlace o resumen su activación
-          // nativa: con Colocar fuera de Intro, Intro tiene que seguir pulsando botones.
-          if (
-            (combo === "Enter" || combo === "Space") &&
-            target &&
-            target.matches("button, a[href], summary")
-          ) {
-            return;
-          }
-          e.preventDefault();
-          setFlash("Llega con F5");
-        }
-        return;
-      }
-
-      if (e.repeat && ["colocar", "aplicar", "preparar", "rodar"].includes(active.id)) {
+      if (e.repeat && (takeAction || ["colocar", "aplicar"].includes(active.id))) {
+        e.preventDefault();
         return;
       }
 
       switch (active.id) {
+        case "preparar":
+        case "rodar":
+        case "parar":
+        case "parar-espacio": {
+          const { camera, canPrepare, canGo, canStop } = takeControls(cur);
+          const take = cur.takeLive?.take;
+          if (active.id === "preparar" && canPrepare && camera) {
+            e.preventDefault();
+            void prepareTake(camera.id);
+          } else if (active.id === "rodar" && canGo && take) {
+            e.preventDefault();
+            void goTake(take.take_id);
+          } else if (canStop && take && (active.id === "parar" ||
+                     (active.id === "parar-espacio" && take.state === "rodando"))) {
+            e.preventDefault();
+            void stopTake(take.take_id);
+          } else if (active.id === "parar-espacio" && take?.state === "armada" && target?.closest("#take-go")) {
+            // Espacio sobre Rodar tampoco arranca la toma armada.
+            e.preventDefault();
+          }
+          return;
+        }
         case "colocar":
           if (cur.placingItem && !cur.sinBackend) {
             e.preventDefault();

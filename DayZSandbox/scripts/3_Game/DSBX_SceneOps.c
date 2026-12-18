@@ -1318,11 +1318,18 @@ class DSBX_SceneOps
 
 			int kind = DSBX_SceneWire.LidKind(lid);
 			int flags = DSBX_SceneConst.FLAGS_ROOT;
+			float lift = 0.0;
 			if (kind == 1 || kind == 2)
 			{
 				flags = DSBX_SceneConst.FLAGS_CREATURE;
 			}
-			vector targetPos = Vector(fx, gy, fz);
+			else if (DSBX_Scene.IsBuildingClass(clsName))
+			{
+				// Apoyo: el edificio se pide ya con su origen de modelado en gy; nada lo mueve despues (T3-03).
+				flags = DSBX_SceneConst.FLAGS_BUILDING;
+				lift = DSBX_Scene.GroundLift(clsName);
+			}
+			vector targetPos = Vector(fx, gy + lift, fz);
 			Object obj = g_Game.CreateObjectEx(clsName, targetPos, flags, DSBX_SceneConst.FLAG_RF_DEFAULT);
 			if (!obj)
 			{
@@ -1330,6 +1337,28 @@ class DSBX_SceneOps
 				return;
 			}
 			obj.SetOrientation(Vector(fyaw, 0.0, 0.0));
+			// Vehiculo listo para usar: CreateObjectEx crea el chasis pelado (barco sin combustible ni bujia, coche sin
+			// ruedas, bateria ni liquidos), y quien rellena todo eso es OnDebugSpawn (3_game/entities/entityai.c:3955;
+			// override en 4_world/entities/vehicles/inheritedboats/boat_01.c:74 y en cada coche de inheritedcars), que el
+			// motor solo llama desde el menu de depuracion. Solo Transport (3_game/vehicles/transport.c:68): en armas y
+			// ropa OnDebugSpawn tambien pone accesorios, y la escena los quiere tal cual. Lo que crea son adjuntos, hijos
+			// del vehiculo: el registro de la escena y el checkpoint siguen viendo solo la raiz.
+			EntityAI vehiculo;
+			if (obj.IsInherited(Transport) && Class.CastTo(vehiculo, obj))
+			{
+				vehiculo.OnDebugSpawn();
+			}
+#ifdef DIAG_DEVELOPER
+			if (obj.IsInherited(Building))
+			{
+				string apoyoDiag = DSBX_Scene.GroundDiag(obj, gy, lift);
+				peer.Log(apoyoDiag);
+			}
+			if (vehiculo)
+			{
+				peer.Log("vehiculo cls=" + clsName + " adjuntos=" + vehiculo.GetInventory().AttachmentCount().ToString());
+			}
+#endif
 
 			int netLow = 0;
 			int netHigh = 0;

@@ -63,7 +63,8 @@ function assert(cond, msg) {
 // POST que cambian la escena o el juego. Los negativos de «no actúa» cuentan solo estos:
 // el préstamo de un campo enfocado (/api/lease…) y el guardado del perfil (/api/profile)
 // son efectos del foco y del layout, no de la acción que se prueba (arbitraje del orquestador).
-const EFFECT_POST_PATHS = ["/api/scene/ops", "/api/scene/undo", "/api/scene/redo", "/api/apply", "/api/reset"];
+const EFFECT_POST_PATHS = ["/api/scene/ops", "/api/scene/undo", "/api/scene/redo", "/api/apply", "/api/reset",
+  "/api/take/prepare", "/api/take/go", "/api/take/stop"];
 function isEffectPost(req) {
   if (req.method() !== "POST") return false;
   const p = new URL(req.url()).pathname;
@@ -447,59 +448,17 @@ async function runS1(browser) {
     assert(dispEscena[2].active === "propiedades", "S1(+): propiedades no activa en Escena");
     assert(dispEscena[3].active === "actividad", "S1(+): actividad no activa en Escena");
 
-    // Comprobar todos los paneles y huecos de Escena + 0 controles activos en huecos (mata Xt)
-    const HUECOS_TEXT = {
-      mapa: [
-        "El mapa llega con S-mapa.",
-        "Mientras tanto, coloca con Intro desde Añadir y escribe X y Z en Propiedades.",
-      ],
-      // historial e ia dejaron de ser huecos con F6-web parte 2 (brief §8.3), camaras con F4-web (§4)
-      // y tomas con F5 parte 1 (§6).
-      preparacion: [
-        "Llega con F4 y F5.",
-        "Aquí irán las cámaras, las tomas, la preparación y la vista previa del mapa.",
-      ],
-      "vista-previa": [
-        "Llega con F4 y F5.",
-        "Aquí irán las cámaras, las tomas, la preparación y la vista previa del mapa.",
-      ],
-    };
-
-    async function verifyHueco(id) {
-      await activatePanel(page, id);
-      const h = page.locator('[data-hueco="' + id + '"]');
-      await h.first().waitFor({ state: "visible", timeout: 5000 });
-      const txt = (await h.first().innerText()).replace(/\s+/g, " ").trim();
-      for (const piece of HUECOS_TEXT[id]) {
-        assert(txt.includes(piece), "S1(+): hueco " + id + " sin texto '" + piece + "': '" + txt + "'");
-      }
-      const activeControls = await h.first().evaluate((root) => {
-        const sel = [
-          "button:not([disabled]):not([aria-disabled='true'])",
-          "input:not([disabled]):not([aria-disabled='true'])",
-          "select:not([disabled]):not([aria-disabled='true'])",
-          "textarea:not([disabled]):not([aria-disabled='true'])",
-          "a[href]",
-          "[contenteditable]:not([contenteditable='false'])",
-          "[role='button']:not([aria-disabled='true'])",
-          "[tabindex]:not([tabindex='-1'])",
-        ].join(", ");
-        return Array.from(root.querySelectorAll(sel)).map((e) => e.tagName + ":" + (e.textContent || "").trim());
-      });
-      assert(
-        activeControls.length === 0,
-        "S1(-): hueco " + id + " tiene controles activos: " + JSON.stringify(activeControls)
-      );
-    }
-
     for (const pId of ["jerarquia", "mapa", "propiedades", "anadir", "actividad", "validacion", "historial", "ia"]) {
       await activatePanel(page, pId);
-      if (HUECOS_TEXT[pId]) await verifyHueco(pId);
+      if (pId === "mapa") {
+        await page.locator('[data-panel="mapa"][data-map-ready="1"]').first().waitFor({ state: "visible", timeout: 5000 });
+      }
+      assert(await page.locator('[data-panel="' + pId + '"] [data-hueco]').count() === 0, "S1: hueco en " + pId);
     }
     await activatePanel(page, "propiedades");
     await activatePanel(page, "actividad");
 
-    // Positivo: layout de fabrica de Rodaje (§4.3) y sus huecos
+    // Positivo: layout de fabrica de Rodaje (§4.3) y sus paneles
     await switchMode(page, "rodaje");
     const dispRodaje = await readDockDisposition(page);
     const tabsRodaje = dispRodaje.map((g) => g.tabs);
@@ -517,7 +476,10 @@ async function runS1(browser) {
 
     for (const pId of ["camaras", "tomas", "mapa", "preparacion", "propiedades", "actividad", "vista-previa"]) {
       await activatePanel(page, pId);
-      if (HUECOS_TEXT[pId]) await verifyHueco(pId);
+      if (pId === "mapa") {
+        await page.locator('[data-panel="mapa"][data-map-ready="1"]').first().waitFor({ state: "visible", timeout: 5000 });
+      }
+      assert(await page.locator('[data-panel="' + pId + '"] [data-hueco]').count() === 0, "S1: hueco en " + pId);
     }
     await switchMode(page, "escena");
 
@@ -3619,7 +3581,7 @@ async function runS8(browser) {
       "S8(+): F2 no duplico con '(copia)' y X+2: " + JSON.stringify(copyEnt)
     );
 
-    // Negativo: Mayus+F9, Esc y Espacio -> «Llega con F5» y 0 peticiones
+    // En Escena las teclas de toma quedan libres. En Rodaje actúan contra el bridge.
     await page.locator('[data-testid="barra-estado"]').click({ position: { x: 8, y: 8 } });
     await page.keyboard.press("Escape"); // limpia seleccion si hubiera
     await sleep(100);
@@ -3631,17 +3593,13 @@ async function runS8(browser) {
     try {
       for (const tk of ["Shift+F9", "Escape", "Space"]) {
         await page.keyboard.press(tk);
-        await page.waitForFunction(
-          () => /Llega con F5/.test(document.body.innerText || ""),
-          null,
-          { timeout: 3000 }
-        );
       }
       await sleep(200);
-      assert(takeKeyPosts === 0, "S8(-): Mayus+F9/Esc/Espacio enviaron peticiones: " + takeKeyPosts);
+      assert(takeKeyPosts === 0, "S8(-): atajos de toma en Escena: " + takeKeyPosts);
     } finally {
       page.off("request", onTakeKey);
     }
+    await require("./preparacion.e2e.cjs").testTakeShortcuts(browser);
 
     // Positivo 3: Deshacer a medias (mata XA)
     await page.locator('[data-panel="jerarquia"] [data-entity-id="' + placedId + '"]').click();
