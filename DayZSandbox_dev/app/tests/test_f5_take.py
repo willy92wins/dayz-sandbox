@@ -178,10 +178,17 @@ class T3PararWeb(TakeBase):
 class T4StopPrimero(TakeBase):
     def test_t4_el_stop_sale_antes_que_la_lectura_pendiente(self):
         tid = self.rolling()
-        self.fake.cut_polls("server", 450)
-        time.sleep(0.35)
-        self.assertTrue([o for o in self.take_orders("take.read") if o["bstate"] == "pendiente"],
-                        "sin take.read pendiente")
+        # El corte no cancela el long-poll que ya estaba en vuelo (hold_ms=150 ms):
+        # un take.read emitido justo tras cortar puede entregarse y quedar terminal, y
+        # el siguiente no sale hasta TAKE_READ_MS (250 ms). Se corta un hueco que cubre
+        # ese caso y el stop, sin agotar el lease del servidor (lease_ms=600), y se
+        # espera (con tope) a que el take.read pendiente exista ya sin poll en vuelo.
+        t_cut = time.monotonic()
+        self.fake.cut_polls("server", 550)
+        self.assertTrue(wait_until(
+            lambda: time.monotonic() >= t_cut + 0.2
+            and [o for o in self.take_orders("take.read") if o["bstate"] == "pendiente"],
+            8.0), "sin take.read pendiente: %s" % self.take_orders("take.read"))
         n0 = len(self.fake.server.received_orders)
         status, body = self.post("/api/take/stop", {"take_id": tid})
         self.assertEqual(status, 200, body)
