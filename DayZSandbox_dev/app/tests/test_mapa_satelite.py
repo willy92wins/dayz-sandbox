@@ -461,6 +461,67 @@ class TestGeorreferenciaMapa(unittest.TestCase):
             rc3 = verifier_main(["--png", str(png), "--fixture", str(incompleto)])
         self.assertNotEqual(rc3, 0)
 
+    def test_fixture_rechaza_sitios_repetidos_y_desajuste_con_referencia(self):
+        base = json.loads(Path(DEFAULT_FIXTURE).read_text(encoding="utf-8"))
+        px, rgb = _make_synthetic_coast_rgb()
+        png = self.tmp / "ok.png"
+        write_png(png, px, px, rgb)
+
+        # Caso 1 (Sol): copiar los datos de C1 bajo los 6 IDs (sin certifying_capture)
+        c1 = dict(base["calibration_points"][0])
+        repetido_min = {
+            "world_size_m": base.get("world_size_m", 15360.0),
+            "calibration_points": [
+                {**c1, "point_id": pid} for pid in ("C1", "C2", "C3")
+            ],
+            "verification_points": [
+                {**c1, "point_id": pid} for pid in ("V1", "V2", "V3")
+            ],
+        }
+        p_rep = self.tmp / "repetido.json"
+        p_rep.write_text(json.dumps(repetido_min), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            load_points(p_rep)
+        err = io.StringIO()
+        with redirect_stderr(err):
+            rc = verifier_main(["--png", str(png), "--fixture", str(p_rep)])
+        self.assertEqual(rc, 2)
+
+        # Caso 2: mismos 6 sitios copiados de C1 con desplazamiento diminuto (1 m)
+        cercanos = {
+            "world_size_m": base.get("world_size_m", 15360.0),
+            "calibration_points": [
+                {**c1, "point_id": pid, "certified_x_m": c1["certified_x_m"] + i}
+                for i, pid in enumerate(("C1", "C2", "C3"))
+            ],
+            "verification_points": [
+                {
+                    **c1,
+                    "point_id": pid,
+                    "certified_x_m": c1["certified_x_m"] + i + 3,
+                    "feature_kind": "coast_ew" if pid == "V3" else "coast_ns",
+                }
+                for i, pid in enumerate(("V1", "V2", "V3"))
+            ],
+        }
+        p_cerca = self.tmp / "cercanos.json"
+        p_cerca.write_text(json.dumps(cercanos), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            load_points(p_cerca)
+
+        # Caso 3: 6 sitios distintos pero uno no coincide con certifying_capture.patches
+        desajuste = json.loads(json.dumps(base))
+        desajuste["verification_points"][0]["certified_x_m"] = 5000.0
+        p_des = self.tmp / "desajuste.json"
+        p_des.write_text(json.dumps(desajuste), encoding="utf-8")
+        with self.assertRaises(ValueError) as ctx_des:
+            load_points(p_des)
+        self.assertIn("V1", str(ctx_des.exception))
+        err2 = io.StringIO()
+        with redirect_stderr(err2):
+            rc2 = verifier_main(["--png", str(png), "--fixture", str(p_des)])
+        self.assertEqual(rc2, 2)
+
     def test_verify_map_lee_el_png_una_sola_vez(self):
         px, rgb = _make_synthetic_coast_rgb()
         png = self.tmp / "ok.png"
