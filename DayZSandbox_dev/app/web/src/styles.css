@@ -1804,3 +1804,47 @@ details.tech summary {
 .map-scale {
   color: var(--muted);
 }
+
+[data-take-repetibilidad] {
+  margin-top: 8px;
+  font-size: 12px;
+}
+
+[data-take-repetibilidad] table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 4px;
+}
+
+[data-take-repetibilidad] th,
+[data-take-repetibilidad] td {
+  text-align: left;
+  padding: 2px 4px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+
+[data-take-repetibilidad] th {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+[data-take-repetibilidad-fila][data-veredicto="PASA"] td:nth-child(2),
+[data-take-repetibilidad-conjunto][data-veredicto="PASA"] {
+  color: var(--st-obs);
+}
+
+[data-take-repetibilidad-fila][data-veredicto="FALLA"] td:nth-child(2),
+[data-take-repetibilidad-conjunto][data-veredicto="FALLA"] {
+  color: var(--st-fail);
+}
+
+[data-take-repetibilidad-fila][data-veredicto="INCONCLUSO"] td:nth-child(2),
+[data-take-repetibilidad-conjunto][data-veredicto="INCONCLUSO"] {
+  color: var(--st-pend);
+}
+
+[data-take-repetibilidad-conjunto] {
+  margin-top: 4px;
+  font-weight: 600;
+}

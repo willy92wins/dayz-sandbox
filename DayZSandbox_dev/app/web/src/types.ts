@@ -90,7 +90,44 @@ export type TakeLiveState =
 
 export type TakeOrigin = 'web' | 'juego' | 'hombre_muerto';
 export type TakeCheck = 'scene' | 'marks' | 'director' | 'cam';
+export type TakeCheckAll = TakeCheck | 'wardrobe' | 'env';
 export type CheckResult = 'ok' | 'bad' | 'pending';
+
+export interface RepeatMotivo {
+  tipo: string;
+  actor?: string | null;
+  detalle?: string;
+  faltan?: string[];
+  sobran?: string[];
+  distancia_m?: number;
+  [key: string]: unknown;
+}
+
+export interface RepetibilidadToma {
+  take_id: string;
+  veredicto: 'PASA' | 'FALLA' | 'INCONCLUSO';
+  motivos: RepeatMotivo[];
+  actores?: Record<string, { veredicto: string; motivos: string[] }>;
+}
+
+export interface Repetibilidad {
+  doc_id: string;
+  rev: number;
+  hash: string;
+  tomas: RepetibilidadToma[];
+  conjunto: 'PASA' | 'FALLA' | 'INCONCLUSO';
+  veredicto_conjunto?: string;
+  min_tomas?: number;
+}
+
+export interface RepeatState {
+  estado: 'inactivo' | 'en_curso' | 'listo' | 'falla';
+  fase?: string;
+  veredicto?: 'PASA' | 'FALLA' | 'INCONCLUSO';
+  motivos?: RepeatMotivo[];
+  motivo?: string;
+  doc_id?: string;
+}
 
 export interface TakeLiveTake {
   take_id: string;
@@ -111,6 +148,10 @@ export interface TakeLiveSnapshot {
   ok: boolean;
   in_world?: boolean;
   take: TakeLiveTake | null;
+  checks?: Record<TakeCheckAll, CheckResult>;
+  checks_motivos?: { wardrobe?: RepeatMotivo[]; env?: string[] };
+  repetibilidad?: Repetibilidad;
+  repeat?: RepeatState;
 }
 
 export interface TakeError {

@@ -2,8 +2,8 @@ import { useEffect } from 'react';
 import { formatAgo } from '../coedit';
 import { StatusStateIcon } from '../icons';
 import { applyAndPrepareTake, prepareTake, takeControls, useStudioStore, watchEnvLive } from '../store';
-import type { CheckResult, TakeCheck, TakeLiveTake, TakeLiveState } from '../types';
-import { takeErrorText } from './TakesPanel';
+import type { CheckResult, RepeatMotivo, TakeCheckAll, TakeLiveSnapshot, TakeLiveTake, TakeLiveState } from '../types';
+import { motivosTexto, takeErrorText } from './TakesPanel';
 
 const HEAD: Record<TakeLiveState, string> = {
   preparando: 'Leyendo el juego…', armada: 'Armada', rodando: 'Rodando', parando: 'Parando…',
@@ -12,12 +12,22 @@ const HEAD: Record<TakeLiveState, string> = {
 const BLOCKED = ['checks', 'cam_not_ready', 'scene_not_observed', 'doc_changed', 'no_director'];
 const ICON = { ok: 'observado', bad: 'fallido', pending: 'pendiente', neutral: 'pendiente' };
 
-function checkResult(take: TakeLiveTake | null, id: TakeCheck, reason: string | null): CheckResult {
-  const measured = take?.checks?.[id];
-  if (measured) return measured;
-  if (take?.bad?.includes(id)) return 'bad';
+function checkResult(
+  take: TakeLiveTake | null,
+  id: TakeCheckAll,
+  reason: string | null,
+  live: TakeLiveSnapshot | null
+): CheckResult {
   if (id === 'scene' && (reason === 'scene_not_observed' || reason === 'doc_changed')) return 'bad';
   if (id === 'cam' && reason === 'cam_not_ready') return 'bad';
+  if (!take) return 'pending';
+  const measured = live?.checks?.[id];
+  if (measured) return measured;
+  if (take.checks && id in take.checks) {
+    const legacy = take.checks[id as keyof typeof take.checks];
+    if (legacy) return legacy;
+  }
+  if (take.bad?.includes(id)) return 'bad';
   return 'pending';
 }
 
@@ -48,13 +58,23 @@ export function PreparationPanel() {
   const inWorld = st.takeLive?.in_world;
   const match = st.envLive?.match;
   const differences = st.envLive?.diffs?.join(', ');
+  const envDiffs = (st.takeLive?.checks_motivos?.env ?? []).join(', ') || differences;
+  const wardrobeMotivos: RepeatMotivo[] = st.takeLive?.checks_motivos?.wardrobe ?? [];
   const sceneFix = reason === 'scene_not_observed' || reason === 'doc_changed';
   const camName = st.doc?.cameras.find((c) => c.id === take?.cam_id)?.name;
-  const scene = checkResult(take, 'scene', reason);
-  const cam = checkResult(take, 'cam', reason);
-  const marks = checkResult(take, 'marks', reason);
-  const director = checkResult(take, 'director', reason);
+  const scene = checkResult(take, 'scene', reason, st.takeLive);
+  const cam = checkResult(take, 'cam', reason, st.takeLive);
+  const marks = checkResult(take, 'marks', reason, st.takeLive);
+  const wardrobe = checkResult(take, 'wardrobe', reason, st.takeLive);
+  const envCheck = checkResult(take, 'env', reason, st.takeLive);
+  const director = checkResult(take, 'director', reason, st.takeLive);
   const connection = inWorld === true ? 'ok' : inWorld === false || reason === 'no_director' ? 'bad' : 'pending';
+  const wardrobeText = wardrobe === 'ok' ? 'El vestuario coincide con el documento'
+    : wardrobe === 'bad' ? `Vestuario distinto${wardrobeMotivos.length ? ': ' + motivosTexto(wardrobeMotivos) : ''}`
+      : 'Pendiente de lectura de actores';
+  const envText = envCheck === 'ok' ? 'Hora y clima coinciden con el documento'
+    : envCheck === 'bad' ? `${envDiffs ? 'Diferencias: ' + envDiffs : 'No coinciden con el documento'}`
+      : 'Pendiente de lectura de ambiente';
   const rows: CheckRow[] = [
     { id: 'scene', title: 'Escena aplicada y leída', result: scene,
       text: scene === 'bad' ? 'Aplica la escena del documento antes de rodar.' : undefined,
@@ -67,20 +87,18 @@ export function PreparationPanel() {
       text: cam === 'bad' ? 'Tu juego no confirmó la carga de la cámara.'
         : camName && cam === 'ok' ? `«${camName}» cargada` : undefined,
       repair: 'Volver a preparar' },
-    { id: 'wardrobe', title: 'Vestuario leído', result: 'neutral', text: 'Sin comprobar en esta versión' },
+    { id: 'wardrobe', title: 'Vestuario leído', result: wardrobe, text: wardrobeText },
     { id: 'marks', title: 'Actores en su marca inicial', result: marks,
       text: marks === 'bad' ? 'Hay actores fuera de su marca inicial.' : undefined,
       repair: 'Reaplicar y preparar' },
-    { id: 'env', title: 'Hora y clima del documento', result: 'neutral',
-      text: match === true ? 'Coinciden con lo leído · informativo' : match === false
-        ? `${differences ? 'Diferencias: ' + differences : 'No coinciden'} · informativo` : 'Pendiente · informativo' },
+    { id: 'env', title: 'Hora y clima del documento', result: envCheck, text: envText },
     { id: 'director', title: 'Sin HUD y tu personaje protegido', result: director,
       text: director === 'ok' ? 'Barra rápida oculta y tu personaje sin daño durante la toma' : undefined,
       repair: 'Volver a preparar' },
   ];
   const failed = rows.filter((r) => r.result === 'bad');
   const rest = rows.filter((r) => r.result !== 'bad');
-  const done = rows.filter((r) => r.result === 'ok' || r.result === 'bad').length + (typeof match === 'boolean' ? 1 : 0);
+  const done = rows.filter((r) => r.result === 'ok' || r.result === 'bad').length;
   const reading = take?.state === 'preparando' && !stopping;
   const summary = failed.length && !reading
     ? `${failed.length === 1 ? 'Falla 1' : 'Fallan ' + failed.length} de ${rows.length} comprobaciones`

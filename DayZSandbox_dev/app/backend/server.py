@@ -443,6 +443,13 @@ class Backend:
                 return fail("scene_unsupported", "El servidor no soporta escena F2")
             return self.take_live.request_stop_locked(take_id)
 
+    def request_take_repeat(self, doc_id):
+        """B6: reset + apply + actor.observe + juez de repetibilidad."""
+        with self.store.lock:
+            if self.bridge is None or self.take_live is None:
+                return fail("scene_unsupported", "El servidor no soporta escena F2")
+            return self.take_live.request_repeat_locked(doc_id)
+
     def get_observation(self):
         """GET /api/observation (§4.2): ultima lectura `now` y su antiguedad.
 
@@ -991,6 +998,17 @@ class Handler(BaseHTTPRequestHandler):
                                              "/take_id"))
                     return
                 self.send_result(self.backend.request_take_stop(v[0]))
+        elif path == "/api/take/repeat":
+            if not human:
+                self.send_json(403, fail("forbidden", "Solo la persona repite la toma"))
+                return
+            v = self.fields(body, [("doc_id", (str,))])
+            if v is not None:
+                if not v[0]:
+                    self.send_json(400, fail("bad_request", "Falta o tiene mal tipo: doc_id",
+                                             "/doc_id"))
+                    return
+                self.send_result(self.backend.request_take_repeat(v[0]))
         else:
             self.send_json(404, fail("not_found", "Ruta desconocida"))
 

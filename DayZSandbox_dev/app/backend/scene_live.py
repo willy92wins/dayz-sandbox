@@ -462,6 +462,9 @@ class SceneLive:
         order["f2"] = True
         # La fila pudo existir antes (p. ej. un apply reutilizado): el verbo manda.
         self.backend.ops[op_id]["verb"] = "scene.reset"
+        tl = getattr(self.backend, "take_live", None)
+        if tl is not None:
+            tl.on_scene_reset_locked()
         return True, order
 
     def request_observe_locked(self, doc_id):
