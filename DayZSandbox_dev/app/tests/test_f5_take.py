@@ -178,20 +178,24 @@ class T3PararWeb(TakeBase):
 class T4StopPrimero(TakeBase):
     def test_t4_el_stop_sale_antes_que_la_lectura_pendiente(self):
         tid = self.rolling()
-        # El corte no cancela el long-poll que ya estaba en vuelo (hold_ms=150 ms):
-        # un take.read emitido justo tras cortar puede entregarse y quedar terminal, y
-        # el siguiente no sale hasta TAKE_READ_MS (250 ms). Se corta un hueco que cubre
-        # ese caso y el stop, sin agotar el lease del servidor (lease_ms=600), y se
-        # espera (con tope) a que el take.read pendiente exista ya sin poll en vuelo.
-        t_cut = time.monotonic()
-        self.fake.cut_polls("server", 550)
-        self.assertTrue(wait_until(
-            lambda: time.monotonic() >= t_cut + 0.2
-            and [o for o in self.take_orders("take.read") if o["bstate"] == "pendiente"],
-            8.0), "sin take.read pendiente: %s" % self.take_orders("take.read"))
-        n0 = len(self.fake.server.received_orders)
-        status, body = self.post("/api/take/stop", {"take_id": tid})
-        self.assertEqual(status, 200, body)
+        # Barrera en el peer: bloquea nuevas entregas y espera a que termine el
+        # poll entregador en vuelo (si lo hay), sin cortar los polls de
+        # mantenimiento (deliver=0), que siguen refrescando el lease. Asi el
+        # take.read pendiente no puede entregarse entre la comprobacion y el POST,
+        # y take.stop queda encolado antes de soltar la barrera.
+        self.assertTrue(self.fake.server.hold_deliveries(5.0), "el poll en vuelo no termino")
+        try:
+            self.assertTrue(wait_until(
+                lambda: [o for o in self.take_orders("take.read") if o["bstate"] == "pendiente"],
+                8.0), "sin take.read pendiente: %s" % self.take_orders("take.read"))
+            n0 = len(self.fake.server.received_orders)
+            status, body = self.post("/api/take/stop", {"take_id": tid})
+            self.assertEqual(status, 200, body)
+            self.assertTrue(wait_until(
+                lambda: [o for o in self.take_orders("take.stop") if o["bstate"] == "pendiente"],
+                2.0), "take.stop no encolado: %s" % self.take_orders("take.stop"))
+        finally:
+            self.fake.server.release_deliveries()
         self.wait_state("parada")
         after = [o["verb"] for o in self.fake.server.received_orders[n0:] if o["verb"].startswith("take.")]
         self.assertTrue(after, "el servidor no recibio nada")
