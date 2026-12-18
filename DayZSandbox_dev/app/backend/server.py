@@ -4,6 +4,7 @@ Uso, desde DayZSandbox_dev/:  python app/backend/server.py --config backend.json
 Solo biblioteca estándar. Brief: plans/2026-11-11-m1-f1a-brief.md §5.
 """
 import argparse
+import hashlib
 import hmac
 import json
 import os
@@ -776,10 +777,19 @@ class Handler(BaseHTTPRequestHandler):
                 except OSError:
                     self.send_json(404, fail("map_missing", "Falta la imagen del mapa: python tools/mapa_satelite.py"))
                     return
+                etag = '"' + hashlib.sha256(body).hexdigest() + '"'
+                if self.headers.get("If-None-Match") == etag:
+                    self.send_response(304)
+                    self.send_header("ETag", etag)
+                    self.send_header("Cache-Control", "private, no-cache")
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.end_headers()
+                    return
                 self.send_response(200)
                 self.send_header("Content-Type", "image/png")
                 self.send_header("X-Content-Type-Options", "nosniff")
-                self.send_header("Cache-Control", "private, max-age=3600")
+                self.send_header("Cache-Control", "private, no-cache")
+                self.send_header("ETag", etag)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)

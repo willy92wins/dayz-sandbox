@@ -281,15 +281,57 @@ export function MapPanel() {
     const st = getState();
     if (st.placingItem) {
       if (st.sinBackend) return;
-      const pt = clientToWorld(e.clientX, e.clientY);
-      if (!pt || pt.x < 0 || pt.x > worldSizeM || pt.z < 0 || pt.z > worldSizeM) {
-        return;
-      }
-      void placeSelectedCatalogItem({
-        x: round1(pt.x),
-        z: round1(pt.z),
-        keepArmed: e.ctrlKey || e.metaKey,
-      });
+      // Con objeto armado, el clic coloca al soltar: un arrastre (> 3 px) desplaza el mapa y no crea nada.
+      cleanupDragRef.current?.();
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const origTx = viewRef.current.tx;
+      const origTy = viewRef.current.ty;
+      let moved = false;
+
+      const onMove = (ev: PointerEvent) => {
+        const dx = ev.clientX - startX;
+        const dy = ev.clientY - startY;
+        if (!moved && Math.hypot(dx, dy) <= 3) return;
+        moved = true;
+        setView((cur) => ({
+          ...cur,
+          tx: origTx + dx,
+          ty: origTy + dy,
+        }));
+      };
+
+      const cleanup = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onCancel);
+        if (cleanupDragRef.current === cleanup) cleanupDragRef.current = null;
+      };
+
+      const onCancel = () => {
+        cleanup();
+      };
+
+      const onUp = (ev: PointerEvent) => {
+        cleanup();
+        if (moved) return;
+        const cur = getState();
+        if (!cur.placingItem || cur.sinBackend) return;
+        const pt = clientToWorld(ev.clientX, ev.clientY);
+        if (!pt || pt.x < 0 || pt.x > worldSizeRef.current || pt.z < 0 || pt.z > worldSizeRef.current) {
+          return;
+        }
+        void placeSelectedCatalogItem({
+          x: round1(pt.x),
+          z: round1(pt.z),
+          keepArmed: ev.ctrlKey || ev.metaKey,
+        });
+      };
+
+      cleanupDragRef.current = cleanup;
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onCancel);
       return;
     }
 

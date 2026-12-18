@@ -1268,7 +1268,7 @@ let resyncNeeded = false;
 // nunca, ni toca el estado al volver de una espera (revisión de Sol, SEG-01).
 let sessionGen = 0;
 
-type OpsContext = { targetId?: string; field?: string; rawValue?: string };
+type OpsContext = { targetId?: string; field?: string; rawValue?: string; keepArmed?: boolean };
 
 // Una tanda que se quedó sin respuesta en el plazo: el backend pudo aplicarla o no, y una lectura de
 // la escena no lo demuestra (puede llegar antes que ella). Antes de la tanda siguiente se vuelve a
@@ -1559,6 +1559,8 @@ async function handleOpsResponse(
     }
     if (Array.isArray(data.created) && data.created.length > 0) {
       pendingCreatedEntityId = data.created[0];
+      // La opción viaja con la operación concreta: dos clics seguidos no se pisan el keepArmed.
+      pendingCreatedKeepArmed = Boolean(context?.keepArmed);
     }
     // Un borrador posterior al envío (otra tecla, otro valor) no se borra con este éxito.
     if (context?.targetId && context?.field && fieldKey && (draftGen[fieldKey] ?? 0) === genAtSend) {
@@ -1888,16 +1890,19 @@ export async function placeSelectedCatalogItem(opts?: PlaceItemOptions): Promise
     args.marks = [];
     args.gestures = [];
   }
-  pendingCreatedKeepArmed = Boolean(opts?.keepArmed);
   if (!opts?.keepArmed) {
     setState({ placingItem: null });
   }
-  await commitSceneOps(`Colocar ${cls}`, [
-    {
-      name: 'entity.add',
-      args,
-    },
-  ]);
+  await commitSceneOps(
+    `Colocar ${cls}`,
+    [
+      {
+        name: 'entity.add',
+        args,
+      },
+    ],
+    { keepArmed: Boolean(opts?.keepArmed) }
+  );
 }
 
 export async function deleteSelectedEntities(): Promise<void> {
