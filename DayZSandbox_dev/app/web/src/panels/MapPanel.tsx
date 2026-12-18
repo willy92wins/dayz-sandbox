@@ -7,6 +7,7 @@ import {
   NO_CHANGE,
   placeSelectedCatalogItem,
   setState,
+  subscribeStore,
   useStudioStore,
 } from '../store';
 
@@ -91,9 +92,44 @@ export function MapPanel() {
   const prevSizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
   const lastClickedIdRef = useRef<string | null>(null);
   const cleanupDragRef = useRef<(() => void) | null>(null);
+  const ignoredPointerDownRef = useRef<PointerEvent | null>(null);
+  // Contactos apoyados ahora mismo (pointerId). Un gesto armado solo arranca con un único
+  // contacto: tras cancelar un gesto por un segundo dedo, el bloqueo dura hasta que se
+  // levanten todos (revisión de Sol, ronda 2 de la #67).
+  const activePointersRef = useRef<Set<number>>(new Set());
 
   viewRef.current = view;
   worldSizeRef.current = worldSizeM;
+
+  // Seguimiento de contactos apoyados. Un pointerdown primario (sin otros contactos según
+  // el navegador) vacía el registro, así que una suelta perdida no bloquea para siempre.
+  useEffect(() => {
+    const active = activePointersRef.current;
+    const onDown = (ev: PointerEvent) => {
+      if (ev.isPrimary) active.clear();
+      active.add(ev.pointerId);
+    };
+    const onEnd = (ev: PointerEvent) => {
+      active.delete(ev.pointerId);
+    };
+    const onMove = (ev: PointerEvent) => {
+      if (ev.buttons === 0) active.delete(ev.pointerId);
+    };
+    const onBlur = () => active.clear();
+    window.addEventListener('pointerdown', onDown, true);
+    window.addEventListener('pointerup', onEnd, true);
+    window.addEventListener('pointercancel', onEnd, true);
+    window.addEventListener('pointermove', onMove, true);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('pointerdown', onDown, true);
+      window.removeEventListener('pointerup', onEnd, true);
+      window.removeEventListener('pointercancel', onEnd, true);
+      window.removeEventListener('pointermove', onMove, true);
+      window.removeEventListener('blur', onBlur);
+      active.clear();
+    };
+  }, []);
 
   // Consultar metadatos del mapa al montar.
   useEffect(() => {
@@ -262,6 +298,7 @@ export function MapPanel() {
   };
 
   const handleViewportContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
+    cleanupDragRef.current?.();
     if (getState().placingItem) {
       e.preventDefault();
       setState({ placingItem: null });
@@ -270,37 +307,197 @@ export function MapPanel() {
 
   const handleViewportPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button === 2) {
+      cleanupDragRef.current?.();
       if (getState().placingItem) {
         e.preventDefault();
         setState({ placingItem: null });
       }
       return;
     }
+    if (ignoredPointerDownRef.current === e.nativeEvent) {
+      ignoredPointerDownRef.current = null;
+      return;
+    }
+    ignoredPointerDownRef.current = null;
     if (e.button !== 0) return;
 
     const st = getState();
     if (st.placingItem) {
       if (st.sinBackend) return;
-      const pt = clientToWorld(e.clientX, e.clientY);
-      if (!pt || pt.x < 0 || pt.x > worldSizeM || pt.z < 0 || pt.z > worldSizeM) {
-        return;
+      // Otro contacto sigue apoyado (p. ej. el primer dedo de un gesto cancelado): no se
+      // arranca un gesto de colocación hasta que se levanten todos.
+      const others = activePointersRef.current;
+      if (others.size > 1 || (others.size === 1 && !others.has(e.pointerId))) return;
+      // Con objeto armado, el clic coloca al soltar: un arrastre (> 3 px) desplaza el mapa y no crea nada.
+      // El gesto pertenece a un solo puntero (pointerId) y se cancela ante segundo puntero,
+      // botón derecho, desarmado/cambio de clase o pérdida de suelta (buttons === 0 / blur).
+      cleanupDragRef.current?.();
+      const pointerId = e.pointerId;
+      const armedItem = st.placingItem;
+      const captureEl = viewportRef.current;
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const origTx = viewRef.current.tx;
+      const origTy = viewRef.current.ty;
+      let moved = false;
+      let active = true;
+
+      if (captureEl) {
+        try {
+          captureEl.setPointerCapture(pointerId);
+        } catch {
+          // Punteros sintéticos sin captura activa en el navegador
+        }
       }
-      void placeSelectedCatalogItem({
-        x: round1(pt.x),
-        z: round1(pt.z),
-        keepArmed: e.ctrlKey || e.metaKey,
+
+      const onMove = (ev: PointerEvent) => {
+        if (!active || ev.pointerId !== pointerId) return;
+        if (ev.buttons === 0 || ev.button === 2 || (ev.buttons & 2) !== 0) {
+          cleanup();
+          return;
+        }
+        const dx = ev.clientX - startX;
+        const dy = ev.clientY - startY;
+        if (!moved && Math.hypot(dx, dy) <= 3) return;
+        moved = true;
+        setView((cur) => ({
+          ...cur,
+          tx: origTx + dx,
+          ty: origTy + dy,
+        }));
+      };
+
+      const onWindowPointerDown = (ev: PointerEvent) => {
+        if (!active) return;
+        ignoredPointerDownRef.current = ev;
+        cleanup();
+      };
+
+      const onWindowMouseDown = (ev: MouseEvent) => {
+        if (!active) return;
+        if (ev.button === 2) {
+          cleanup();
+        }
+      };
+
+      const onWindowContextMenu = () => {
+        if (!active) return;
+        cleanup();
+      };
+
+      const onBlur = () => {
+        if (!active) return;
+        cleanup();
+      };
+
+      const unsubscribe = subscribeStore(() => {
+        if (!active) return;
+        const cur = getState();
+        if (cur.placingItem !== armedItem || cur.sinBackend) {
+          cleanup();
+        }
       });
+
+      const cleanup = () => {
+        if (!active) return;
+        active = false;
+        unsubscribe();
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onCancel);
+        window.removeEventListener('pointerdown', onWindowPointerDown, true);
+        window.removeEventListener('mousedown', onWindowMouseDown, true);
+        window.removeEventListener('contextmenu', onWindowContextMenu, true);
+        window.removeEventListener('blur', onBlur);
+        if (captureEl) {
+          try {
+            if (captureEl.hasPointerCapture(pointerId)) {
+              captureEl.releasePointerCapture(pointerId);
+            }
+          } catch {
+            // ignorar si el puntero ya no tiene captura
+          }
+        }
+        if (cleanupDragRef.current === cleanup) cleanupDragRef.current = null;
+      };
+
+      const onCancel = (ev: PointerEvent) => {
+        if (!active || ev.pointerId !== pointerId) return;
+        cleanup();
+      };
+
+      const onUp = (ev: PointerEvent) => {
+        if (!active || ev.pointerId !== pointerId) return;
+        cleanup();
+        if (moved || ev.button !== 0) return;
+        const cur = getState();
+        if (
+          !cur.placingItem ||
+          cur.placingItem !== armedItem ||
+          cur.placingItem.kind !== armedItem.kind ||
+          cur.placingItem.cls !== armedItem.cls ||
+          cur.sinBackend
+        ) {
+          return;
+        }
+        const el = viewportRef.current;
+        if (!el) return;
+        const rect = el.getBoundingClientRect();
+        if (
+          rect.width <= 0 ||
+          rect.height <= 0 ||
+          ev.clientX < rect.left ||
+          ev.clientX >= rect.right ||
+          ev.clientY < rect.top ||
+          ev.clientY >= rect.bottom
+        ) {
+          return;
+        }
+        const pt = clientToWorld(ev.clientX, ev.clientY);
+        if (!pt || pt.x < 0 || pt.x > worldSizeRef.current || pt.z < 0 || pt.z > worldSizeRef.current) {
+          return;
+        }
+        void placeSelectedCatalogItem({
+          x: round1(pt.x),
+          z: round1(pt.z),
+          keepArmed: ev.ctrlKey || ev.metaKey,
+        });
+      };
+
+      cleanupDragRef.current = cleanup;
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onCancel);
+      window.addEventListener('pointerdown', onWindowPointerDown, true);
+      window.addEventListener('mousedown', onWindowMouseDown, true);
+      window.addEventListener('contextmenu', onWindowContextMenu, true);
+      window.addEventListener('blur', onBlur);
       return;
     }
 
     // Arrastrar en vacío = desplazar el mapa.
     cleanupDragRef.current?.();
+    const pointerId = e.pointerId;
+    const captureEl = viewportRef.current;
     const startX = e.clientX;
     const startY = e.clientY;
     const origTx = viewRef.current.tx;
     const origTy = viewRef.current.ty;
 
+    if (captureEl) {
+      try {
+        captureEl.setPointerCapture(pointerId);
+      } catch {
+        // ignorar
+      }
+    }
+
     const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      if (ev.buttons === 0) {
+        cleanup();
+        return;
+      }
       const dx = ev.clientX - startX;
       const dy = ev.clientY - startY;
       setView((cur) => ({
@@ -314,10 +511,25 @@ export function MapPanel() {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('blur', onBlur);
+      if (captureEl) {
+        try {
+          if (captureEl.hasPointerCapture(pointerId)) {
+            captureEl.releasePointerCapture(pointerId);
+          }
+        } catch {
+          // ignorar
+        }
+      }
       if (cleanupDragRef.current === cleanup) cleanupDragRef.current = null;
     };
 
-    const onUp = () => {
+    const onBlur = () => {
+      cleanup();
+    };
+
+    const onUp = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
       cleanup();
     };
 
@@ -325,6 +537,7 @@ export function MapPanel() {
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
+    window.addEventListener('blur', onBlur);
   };
 
   const handleMarkerPointerDown = (e: React.PointerEvent<HTMLDivElement>, ent: SceneEntity) => {
@@ -363,6 +576,8 @@ export function MapPanel() {
     if (getState().sinBackend) return;
 
     cleanupDragRef.current?.();
+    const pointerId = e.pointerId;
+    const captureEl = e.currentTarget;
     const startX = e.clientX;
     const startY = e.clientY;
     const origX = ent.x;
@@ -371,7 +586,18 @@ export function MapPanel() {
     let latestX = origX;
     let latestZ = origZ;
 
+    try {
+      captureEl.setPointerCapture(pointerId);
+    } catch {
+      // ignorar en punteros sintéticos
+    }
+
     const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      if (ev.buttons === 0) {
+        cleanup();
+        return;
+      }
       const dxPx = ev.clientX - startX;
       const dyPx = ev.clientY - startY;
       if (!moved && Math.hypot(dxPx, dyPx) < 3) return;
@@ -390,17 +616,30 @@ export function MapPanel() {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('blur', onBlur);
+      try {
+        if (captureEl.hasPointerCapture(pointerId)) {
+          captureEl.releasePointerCapture(pointerId);
+        }
+      } catch {
+        // ignorar
+      }
+      setDragging(null);
       if (cleanupDragRef.current === cleanup) cleanupDragRef.current = null;
     };
 
-    const onCancel = () => {
+    const onBlur = () => {
       cleanup();
-      setDragging(null);
     };
 
-    const onUp = () => {
+    const onCancel = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
       cleanup();
-      setDragging(null);
+    };
+
+    const onUp = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      cleanup();
       if (!moved) return;
       const finalX = latestX;
       const finalZ = latestZ;
@@ -424,6 +663,7 @@ export function MapPanel() {
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('blur', onBlur);
   };
 
   const isReady = mapStatus === 'image-ready' || mapStatus === 'grid';

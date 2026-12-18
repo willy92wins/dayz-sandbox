@@ -1,5 +1,7 @@
 """Pruebas sintéticas de tools/mapa_satelite.py (sin datos del juego)."""
+import hashlib
 import io
+import json
 import shutil
 import struct
 import tempfile
@@ -7,6 +9,7 @@ import unittest
 import zlib
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 from tools.mapa_satelite import (
     PAA_DXT1,
@@ -22,6 +25,7 @@ from tools.mapa_satelite import (
     write_png,
 )
 from tools.verificar_mapa import (
+    DEFAULT_FIXTURE,
     load_points,
     main as verifier_main,
     verify_map,
@@ -401,6 +405,153 @@ class TestGeorreferenciaMapa(unittest.TestCase):
         with redirect_stdout(out):
             rc = verifier_main(["--png", str(png)])
         self.assertNotEqual(rc, 0)
+
+    def test_fixture_incompleto_es_error_y_no_da_1_de_1(self):
+        base = json.loads(Path(DEFAULT_FIXTURE).read_text(encoding="utf-8"))
+        px, rgb = _make_synthetic_coast_rgb()
+        png = self.tmp / "ok.png"
+        write_png(png, px, px, rgb)
+
+        # Falta un punto certificado (V3): load_points y verify_map fallan
+        faltante = self.tmp / "falta_v3.json"
+        sin_v3 = dict(base)
+        sin_v3["verification_points"] = [
+            p for p in base["verification_points"] if p.get("point_id") != "V3"
+        ]
+        faltante.write_text(json.dumps(sin_v3), encoding="utf-8")
+        with self.assertRaises(ValueError) as ctx:
+            load_points(faltante)
+        self.assertIn("V3", str(ctx.exception))
+        err = io.StringIO()
+        with redirect_stderr(err):
+            rc = verifier_main(["--png", str(png), "--fixture", str(faltante)])
+        self.assertNotEqual(rc, 0)
+        self.assertIn("V3", err.getvalue())
+
+        # Un solo punto suelto tampoco cuela
+        uno = self.tmp / "uno.json"
+        uno.write_text(
+            json.dumps(
+                {
+                    "world_size_m": base.get("world_size_m", 15360.0),
+                    "calibration_points": [base["calibration_points"][0]],
+                    "verification_points": [],
+                }
+            ),
+            encoding="utf-8",
+        )
+        with self.assertRaises(ValueError):
+            load_points(uno)
+        err2 = io.StringIO()
+        with redirect_stderr(err2):
+            rc2 = verifier_main(["--png", str(png), "--fixture", str(uno)])
+        self.assertNotEqual(rc2, 0)
+        self.assertNotIn("1/1 puntos OK", err2.getvalue())
+
+        # Registro incompleto (sin certified_x_m) es error
+        incompleto = self.tmp / "incompleto.json"
+        roto = json.loads(json.dumps(base))
+        del roto["calibration_points"][0]["certified_x_m"]
+        incompleto.write_text(json.dumps(roto), encoding="utf-8")
+        with self.assertRaises(ValueError) as ctx2:
+            load_points(incompleto)
+        self.assertIn("C1", str(ctx2.exception))
+        err3 = io.StringIO()
+        with redirect_stderr(err3):
+            rc3 = verifier_main(["--png", str(png), "--fixture", str(incompleto)])
+        self.assertNotEqual(rc3, 0)
+
+    def test_fixture_rechaza_sitios_repetidos_y_desajuste_con_referencia(self):
+        base = json.loads(Path(DEFAULT_FIXTURE).read_text(encoding="utf-8"))
+        px, rgb = _make_synthetic_coast_rgb()
+        png = self.tmp / "ok.png"
+        write_png(png, px, px, rgb)
+
+        # Caso 1 (Sol): copiar los datos de C1 bajo los 6 IDs (sin certifying_capture)
+        c1 = dict(base["calibration_points"][0])
+        repetido_min = {
+            "world_size_m": base.get("world_size_m", 15360.0),
+            "calibration_points": [
+                {**c1, "point_id": pid} for pid in ("C1", "C2", "C3")
+            ],
+            "verification_points": [
+                {**c1, "point_id": pid} for pid in ("V1", "V2", "V3")
+            ],
+        }
+        p_rep = self.tmp / "repetido.json"
+        p_rep.write_text(json.dumps(repetido_min), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            load_points(p_rep)
+        err = io.StringIO()
+        with redirect_stderr(err):
+            rc = verifier_main(["--png", str(png), "--fixture", str(p_rep)])
+        self.assertEqual(rc, 2)
+
+        # Caso 2: mismos 6 sitios copiados de C1 con desplazamiento diminuto (1 m)
+        cercanos = {
+            "world_size_m": base.get("world_size_m", 15360.0),
+            "calibration_points": [
+                {**c1, "point_id": pid, "certified_x_m": c1["certified_x_m"] + i}
+                for i, pid in enumerate(("C1", "C2", "C3"))
+            ],
+            "verification_points": [
+                {
+                    **c1,
+                    "point_id": pid,
+                    "certified_x_m": c1["certified_x_m"] + i + 3,
+                    "feature_kind": "coast_ew" if pid == "V3" else "coast_ns",
+                }
+                for i, pid in enumerate(("V1", "V2", "V3"))
+            ],
+        }
+        p_cerca = self.tmp / "cercanos.json"
+        p_cerca.write_text(json.dumps(cercanos), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            load_points(p_cerca)
+
+        # Caso 3: 6 sitios distintos pero uno no coincide con certifying_capture.patches
+        desajuste = json.loads(json.dumps(base))
+        desajuste["verification_points"][0]["certified_x_m"] = 5000.0
+        p_des = self.tmp / "desajuste.json"
+        p_des.write_text(json.dumps(desajuste), encoding="utf-8")
+        with self.assertRaises(ValueError) as ctx_des:
+            load_points(p_des)
+        self.assertIn("V1", str(ctx_des.exception))
+        err2 = io.StringIO()
+        with redirect_stderr(err2):
+            rc2 = verifier_main(["--png", str(png), "--fixture", str(p_des)])
+        self.assertEqual(rc2, 2)
+
+        # Caso 4 (Sol, r2): un redondeo de 5 mm frente a la captura está dentro de la
+        # tolerancia de QA (0,02 m) y se acepta; 3 cm ya no.
+        redondeo = json.loads(json.dumps(base))
+        z0 = redondeo["calibration_points"][0]["certified_z_m"]
+        redondeo["calibration_points"][0]["certified_z_m"] = round(z0 + 0.005, 3)
+        p_red = self.tmp / "redondeo.json"
+        p_red.write_text(json.dumps(redondeo), encoding="utf-8")
+        load_points(p_red)
+        redondeo["calibration_points"][0]["certified_z_m"] = z0 + 0.03
+        p_red.write_text(json.dumps(redondeo), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            load_points(p_red)
+
+    def test_verify_map_lee_el_png_una_sola_vez(self):
+        px, rgb = _make_synthetic_coast_rgb()
+        png = self.tmp / "ok.png"
+        write_png(png, px, px, rgb)
+        raw = png.read_bytes()
+        original = Path.read_bytes
+        calls = []
+
+        def counting_read_bytes(self_path):
+            calls.append(str(self_path))
+            return original(self_path)
+
+        with mock.patch.object(Path, "read_bytes", counting_read_bytes):
+            result = verify_map(png)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(len(calls), 1, calls)
+        self.assertEqual(result["png_sha256"], hashlib.sha256(raw).hexdigest())
 
     def test_mosaic_orientacion_norte_arriba_y_este_a_la_derecha(self):
         # Índice (a, b): a = columna oeste->este; b = fila norte->sur.

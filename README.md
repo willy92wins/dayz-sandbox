@@ -22,7 +22,7 @@ What works, proven in real game sessions:
 - **Shooting preparation in the web UI.** A preparation panel lists what the game confirmed before arming a take (scene, your game, camera, marks, HUD and protection) with the fix for each failure; a map-preview timeline estimates the camera keys, actor moves and weather without touching the game; Shift+F9, Enter and Esc/Space prepare, shoot and stop.
 - **Time and weather** applied with each take, including optional snow.
 - **Scene budgets** with an adaptive guard, measured against a server frame-rate floor.
-- **A 2D map of Chernarus** in the web UI: the scene's entities on the game's own satellite imagery, click to place, drag to move, wheel to zoom. The image is generated locally from your DayZ install and is never distributed.
+- **A 2D map of Chernarus** in the web UI: the scene's entities on the game's own satellite imagery, click to place, drag to move, wheel to zoom. The image is generated locally from your DayZ install and is never distributed. Its georeferencing is checked against certified points; aligning placed objects with the ground is still pending in-game measurement.
 - **Live co-editing, person + AI.** Both edit the same draft; the AI never overwrites a human change and cannot apply, shoot, stop or remove anything in the game. An optional MCP facade exposes the same API.
 - **Fully local.** The backend and the in-game bridge listen only on `127.0.0.1` and require a credential.
 

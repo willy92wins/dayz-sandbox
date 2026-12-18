@@ -31,6 +31,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import statistics
 import struct
 import sys
@@ -50,6 +51,11 @@ SEARCH_REF_PX = 60
 LAND_THRESHOLD = 0.0  # tierra: mediana de B-R < 0
 SEA_THRESHOLD = 10.0  # mar: mediana de B-R > +10
 
+REQUIRED_POINT_IDS = ("C1", "C2", "C3", "V1", "V2", "V3")
+POINT_FIELDS = ("certified_x_m", "certified_z_m", "feature_kind", "cfg_name")
+ALLOWED_FEATURE_KINDS = ("coast_ns", "coast_ew")
+MIN_SITE_SEP_REF_M = 2.0 * BAND_FAR_REF_PX * REF_M_PER_PX  # 200 m a escala Chernarus
+
 
 def _paeth(a: int, b: int, c: int) -> int:
     p = a + b - c
@@ -63,15 +69,14 @@ def _paeth(a: int, b: int, c: int) -> int:
     return c
 
 
-def decode_png(path: str | Path) -> tuple[int, int, bytearray]:
-    """Decodifica un PNG 8 bits RGB o RGBA (sin entrelazar) a RGB.
+def decode_png_bytes(data: bytes, label: str = "<bytes>") -> tuple[int, int, bytearray]:
+    """Decodifica bytes de un PNG 8 bits RGB o RGBA (sin entrelazar) a RGB.
 
     Soporta los cinco filtros de fila de PNG (0..4); los PNG que escribe
     `mapa_satelite.encode_png` usan el filtro 0 (camino rápido).
     """
-    data = Path(path).read_bytes()
     if data[:8] != b"\x89PNG\r\n\x1a\n":
-        raise ValueError(f"No es un PNG: {path}")
+        raise ValueError(f"No es un PNG: {label}")
     pos = 8
     width = height = None
     bit_depth = color_type = interlace = None
@@ -153,23 +158,127 @@ def decode_png(path: str | Path) -> tuple[int, int, bytearray]:
     return width, height, rgb
 
 
+def decode_png(path: str | Path) -> tuple[int, int, bytearray]:
+    """Decodifica un PNG desde disco (lee el fichero una vez)."""
+    return decode_png_bytes(Path(path).read_bytes(), str(path))
+
+
 def load_points(fixture_path: str | Path = DEFAULT_FIXTURE) -> tuple[list[dict], float]:
-    """Carga los 6 puntos certificados (calibration_points + verification_points)."""
+    """Carga los 6 puntos certificados (calibration_points + verification_points).
+
+    Exige los seis (C1..C3 y V1..V3) completos, sitios distintos (sin
+    coordenadas repetidas ni bandas solapadas) y, si el fixture incluye
+    `certifying_capture.patches`, coherencia con los datos de referencia por ID.
+    """
     fixture = json.loads(Path(fixture_path).read_text(encoding="utf-8"))
     world_size_m = float(fixture.get("world_size_m", WORLD_SIZE_M))
+    if not math.isfinite(world_size_m) or world_size_m <= 0:
+        raise ValueError(f"world_size_m inválido en {fixture_path}: {world_size_m}")
+    min_sep_m = MIN_SITE_SEP_REF_M * (world_size_m / WORLD_SIZE_M)
     points: list[dict] = []
     seen: set[str] = set()
+    seen_sites: list[tuple[str, float, float]] = []
+    seen_kinds: set[str] = set()
     for group in ("calibration_points", "verification_points"):
-        for point in fixture.get(group, []):
+        for idx, point in enumerate(fixture.get(group, [])):
+            if not isinstance(point, dict):
+                raise ValueError(
+                    f"Registro incompleto en {group}[{idx}] de {fixture_path}: no es un objeto"
+                )
             pid = point.get("point_id")
-            if not isinstance(pid, str) or pid in seen:
-                continue
-            if "certified_x_m" not in point or "certified_z_m" not in point:
-                continue
+            if not isinstance(pid, str) or not pid:
+                raise ValueError(
+                    f"Registro sin point_id en {group}[{idx}] de {fixture_path}"
+                )
+            if pid in seen:
+                raise ValueError(f"Punto duplicado en {fixture_path}: {pid}")
+            missing = [f for f in POINT_FIELDS if point.get(f) in (None, "")]
+            if missing:
+                raise ValueError(
+                    f"Punto incompleto en {fixture_path}: {pid} (falta {', '.join(missing)})"
+                )
+            kind = point["feature_kind"]
+            if kind not in ALLOWED_FEATURE_KINDS:
+                raise ValueError(
+                    f"feature_kind no soportado en {fixture_path} para {pid}: {kind}"
+                )
+            try:
+                x_m = float(point["certified_x_m"])
+                z_m = float(point["certified_z_m"])
+            except (TypeError, ValueError):
+                raise ValueError(
+                    f"Punto incompleto en {fixture_path}: {pid} (coordenadas no numéricas)"
+                ) from None
+            if not (math.isfinite(x_m) and math.isfinite(z_m)):
+                raise ValueError(
+                    f"Coordenadas no finitas en {fixture_path} para {pid}: ({x_m}, {z_m})"
+                )
+            if not (0.0 <= x_m <= world_size_m and 0.0 <= z_m <= world_size_m):
+                raise ValueError(
+                    f"Coordenadas fuera del mundo en {fixture_path} para {pid}: ({x_m}, {z_m})"
+                )
+            for other_pid, ox, oz in seen_sites:
+                if x_m == ox and z_m == oz:
+                    raise ValueError(
+                        f"Coordenadas repetidas en {fixture_path}: {pid} repite el sitio de "
+                        f"{other_pid} ({x_m}, {z_m})"
+                    )
+                dist = math.hypot(x_m - ox, z_m - oz)
+                if dist < min_sep_m:
+                    raise ValueError(
+                        f"Sitios demasiado próximos en {fixture_path}: {pid} y {other_pid} "
+                        f"están a {dist:.1f} m (mínimo {min_sep_m:.1f} m)"
+                    )
             seen.add(pid)
+            seen_sites.append((pid, x_m, z_m))
+            seen_kinds.add(kind)
             points.append(point)
-    if not points:
-        raise ValueError(f"El fixture no tiene puntos certificados: {fixture_path}")
+    missing_ids = [pid for pid in REQUIRED_POINT_IDS if pid not in seen]
+    if missing_ids:
+        raise ValueError(
+            f"El fixture no tiene los 6 puntos certificados: faltan {', '.join(missing_ids)} "
+            f"({fixture_path})"
+        )
+    missing_kinds = [k for k in ALLOWED_FEATURE_KINDS if k not in seen_kinds]
+    if missing_kinds:
+        raise ValueError(
+            f"El fixture debe cubrir ambas orientaciones de costa: faltan "
+            f"{', '.join(missing_kinds)} ({fixture_path})"
+        )
+    capture = fixture.get("certifying_capture")
+    patches = capture.get("patches") if isinstance(capture, dict) else None
+    if isinstance(patches, dict):
+        for point in points:
+            pid = point["point_id"]
+            patch = patches.get(pid)
+            if not isinstance(patch, dict):
+                continue
+            ref_kind = patch.get("feature_kind")
+            if ref_kind is not None and point["feature_kind"] != ref_kind:
+                raise ValueError(
+                    f"El punto {pid} en {fixture_path} tiene feature_kind={point['feature_kind']!r} "
+                    f"pero su referencia en certifying_capture.patches es {ref_kind!r}"
+                )
+            read = (
+                patch.get("feature_locate_op", {}).get("result", {}).get("read", {})
+                if isinstance(patch.get("feature_locate_op"), dict)
+                else {}
+            )
+            nk = read.get("nk") if isinstance(read, dict) else None
+            nv = read.get("nv") if isinstance(read, dict) else None
+            if isinstance(nk, list) and isinstance(nv, list) and len(nk) == len(nv):
+                kv = dict(zip(nk, nv))
+                if "srv_x_m" in kv and "srv_z_m" in kv:
+                    ref_x = float(kv["srv_x_m"])
+                    ref_z = float(kv["srv_z_m"])
+                    px = float(point["certified_x_m"])
+                    pz = float(point["certified_z_m"])
+                    # Misma tolerancia que QA al certificar (0,02 m, qa/s_mapa_eval.py).
+                    if abs(px - ref_x) > 0.02 or abs(pz - ref_z) > 0.02:
+                        raise ValueError(
+                            f"El punto {pid} en {fixture_path} ({px}, {pz}) no coincide con "
+                            f"su referencia en certifying_capture.patches ({ref_x}, {ref_z})"
+                        )
     return points, world_size_m
 
 
@@ -337,8 +446,9 @@ def verify_map(
     """Verifica un PNG del mapa contra todos los puntos certificados del fixture."""
     png_path = Path(png_path)
     points, world_size_m = load_points(fixture_path)
-    width, height, rgb = decode_png(png_path)
-    png_sha256 = hashlib.sha256(png_path.read_bytes()).hexdigest()
+    png_bytes = png_path.read_bytes()
+    width, height, rgb = decode_png_bytes(png_bytes, str(png_path))
+    png_sha256 = hashlib.sha256(png_bytes).hexdigest()
     results = [
         verify_point(rgb, width, height, point, world_size_m=world_size_m) for point in points
     ]

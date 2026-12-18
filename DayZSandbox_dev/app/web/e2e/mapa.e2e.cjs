@@ -12,7 +12,7 @@ if (!BASE || !HUMAN_KEY) {
 }
 
 const WORLD_M = 15360;
-const ROW_ORDER = ["MP1", "MP2", "MP3", "MP4", "MP5"];
+const ROW_ORDER = ["MP1", "MP2", "MP3", "MP4", "MP5", "MP6", "MP7", "MP8", "MP9", "MP10", "MP11"];
 function resolveSelectedRows() {
   const raw = process.env.DSBX_ONLY;
   if (!raw || !raw.trim()) return ROW_ORDER.slice();
@@ -413,7 +413,478 @@ async function MP5(browser) {
   }
 }
 
-const RUNNERS = { MP1, MP2, MP3, MP4, MP5 };
+// --- MP6: con objeto armado, arrastrar >3 px no crea entidad; clic quieto sí -------
+async function MP6(browser) {
+  await clearScene();
+  assert((await cmd({ cmd: "map_write" })).ok, "map_write");
+  const { context, page } = await openStudio(browser);
+  try {
+    await waitMapReady(page);
+    await activatePanel(page, "anadir");
+    await page.locator('[data-panel="anadir"] [data-cls="Barrel_Red"]').first().click();
+    await page.waitForFunction(() => {
+      const el = document.querySelector('[data-panel="anadir"] [data-cls="Barrel_Red"]');
+      return !!el && el.getAttribute("aria-pressed") === "true";
+    }, null, { timeout: 3000 });
+
+    const wb = await worldBox(page);
+    const vp = await viewportBox(page);
+    assert(wb && vp, "MP6: faltan cajas del mapa");
+    const start = worldToClient(wb, 7680, 7680);
+    assert(
+      start.x > vp.x + 4 && start.x < vp.x + vp.width - 4 &&
+        start.y > vp.y + 4 && start.y < vp.y + vp.height - 4,
+      "MP6: punto inicial fuera del visor: " + JSON.stringify({ start, vp })
+    );
+
+    const ops = countOps(page);
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move(start.x + 60, start.y + 40, { steps: 6 });
+    await page.mouse.up();
+    await sleep(400);
+    ops.stop();
+    assert(ops.n === 0, "MP6: arrastre con objeto armado envió POST /api/scene/ops (" + ops.n + ")");
+    const snap0 = await cmd({ cmd: "snapshot" });
+    assert(snap0.doc.entities.length === 0, "MP6: arrastre con objeto armado creó una entidad");
+
+    // Un clic sin moverse (> 3 px de tolerancia) sí coloca
+    const wb2 = await worldBox(page);
+    const clickPt = worldToClient(wb2, 7680, 7680);
+    assert(
+      clickPt.x > vp.x + 4 && clickPt.x < vp.x + vp.width - 4 &&
+        clickPt.y > vp.y + 4 && clickPt.y < vp.y + vp.height - 4,
+      "MP6: punto de clic fuera del visor: " + JSON.stringify({ clickPt, vp })
+    );
+    await page.mouse.click(clickPt.x, clickPt.y);
+    const snap1 = await waitForSnap((s) => s.doc.entities.length === 1, "MP6: clic quieto crea entidad");
+    assert(snap1.doc.entities[0].cls === "Barrel_Red", "MP6: clase inesperada " + snap1.doc.entities[0].cls);
+  } finally {
+    await context.close().catch(() => {});
+  }
+}
+
+// --- MP7: dos clics rapidos con keepArmed distinto no se pisan --------------------
+async function MP7(browser) {
+  await clearScene();
+  assert((await cmd({ cmd: "map_write" })).ok, "map_write");
+  const { context, page } = await openStudio(browser);
+  try {
+    await waitMapReady(page);
+    await activatePanel(page, "anadir");
+    await page.locator('[data-panel="anadir"] [data-cls="Barrel_Red"]').first().click();
+    await page.waitForFunction(() => {
+      const el = document.querySelector('[data-panel="anadir"] [data-cls="Barrel_Red"]');
+      return !!el && el.getAttribute("aria-pressed") === "true";
+    }, null, { timeout: 3000 });
+
+    const wb = await worldBox(page);
+    const vp = await viewportBox(page);
+    assert(wb && vp, "MP7: faltan cajas del mapa");
+    const ptA = worldToClient(wb, 7600, 7700);
+    const ptB = worldToClient(wb, 7720, 7540);
+    for (const p of [ptA, ptB]) {
+      assert(
+        p.x > vp.x + 4 && p.x < vp.x + vp.width - 4 &&
+          p.y > vp.y + 4 && p.y < vp.y + vp.height - 4,
+        "MP7: punto fuera del visor: " + JSON.stringify({ p, vp })
+      );
+    }
+
+    // Retrasar las respuestas de ops para que el segundo clic se encole antes de que confirme el primero
+    let opsCount = 0;
+    await page.route("**/api/scene/ops", async (route) => {
+      if (route.request().method() === "POST") {
+        opsCount += 1;
+        const n = opsCount;
+        await sleep(n === 1 ? 500 : 1500);
+      }
+      await route.continue();
+    });
+
+    // 1) Ctrl+clic (keepArmed=true), 2) clic normal inmediato (keepArmed=false)
+    await page.mouse.move(ptA.x, ptA.y);
+    await page.keyboard.down("Control");
+    await page.mouse.click(ptA.x, ptA.y);
+    await page.keyboard.up("Control");
+    await page.mouse.click(ptB.x, ptB.y);
+
+    await waitForSnap((s) => s.doc.entities.length === 1, "MP7: primer clic crea entidad", 8000);
+    await sleep(400);
+    const props = page.locator('[data-panel="propiedades"]').first();
+    const propsVisibleTrasPrimero = await props.isVisible().catch(() => false);
+    assert(
+      !propsVisibleTrasPrimero,
+      "MP7: el Ctrl+clic (keepArmed=true) abrió Propiedades: la opción del segundo clic pisó al primero"
+    );
+
+    const snap2 = await waitForSnap(
+      (s) => s.doc.entities.length === 2,
+      "MP7: segundo clic crea entidad",
+      10000
+    );
+    assert(snap2.doc.entities.every((e) => e.cls === "Barrel_Red"), "MP7: clase inesperada");
+    await props.waitFor({ state: "visible", timeout: 5000 });
+  } finally {
+    await context.close().catch(() => {});
+  }
+}
+
+// --- MP8: multipuntero o botón derecho durante gesto armado no colocan (P1 a) -----
+async function MP8(browser) {
+  await clearScene();
+  assert((await cmd({ cmd: "map_write" })).ok, "map_write");
+  const { context, page } = await openStudio(browser);
+  try {
+    await waitMapReady(page);
+    await activatePanel(page, "anadir");
+    const armBarrel = async () => {
+      const btn = page.locator('[data-panel="anadir"] [data-cls="Barrel_Red"]').first();
+      if ((await btn.getAttribute("aria-pressed")) !== "true") {
+        await btn.click();
+      }
+      await page.waitForFunction(() => {
+        const el = document.querySelector('[data-panel="anadir"] [data-cls="Barrel_Red"]');
+        return !!el && el.getAttribute("aria-pressed") === "true";
+      }, null, { timeout: 3000 });
+    };
+    await armBarrel();
+
+    const wb = await worldBox(page);
+    const vp = await viewportBox(page);
+    assert(wb && vp, "MP8: faltan cajas del mapa");
+    const ptA = worldToClient(wb, 7600, 7700);
+    const ptB = worldToClient(wb, 7760, 7540);
+    for (const p of [ptA, ptB]) {
+      assert(
+        p.x > vp.x + 4 && p.x < vp.x + vp.width - 4 &&
+          p.y > vp.y + 4 && p.y < vp.y + vp.height - 4,
+        "MP8: punto fuera del visor: " + JSON.stringify({ p, vp })
+      );
+    }
+
+    // 1) Multipuntero: dedo 1 baja, dedo 2 baja en otro sitio, dedo 1 sube mientras dedo 2 sigue apoyado
+    const ops1 = countOps(page);
+    await page.evaluate(({ a, b }) => {
+      const el = document.querySelector('[data-panel="mapa"] [data-map-viewport="1"]');
+      el.dispatchEvent(new PointerEvent("pointerdown", {
+        bubbles: true, cancelable: true, pointerId: 1, button: 0, buttons: 1, isPrimary: true,
+        clientX: a.x, clientY: a.y,
+      }));
+      el.dispatchEvent(new PointerEvent("pointerdown", {
+        bubbles: true, cancelable: true, pointerId: 2, button: 0, buttons: 1, isPrimary: false,
+        clientX: b.x, clientY: b.y,
+      }));
+      window.dispatchEvent(new PointerEvent("pointerup", {
+        bubbles: true, cancelable: true, pointerId: 1, button: 0, buttons: 0, isPrimary: true,
+        clientX: a.x, clientY: a.y,
+      }));
+      window.dispatchEvent(new PointerEvent("pointerup", {
+        bubbles: true, cancelable: true, pointerId: 2, button: 0, buttons: 0, isPrimary: false,
+        clientX: b.x, clientY: b.y,
+      }));
+    }, { a: ptA, b: ptB });
+    await sleep(350);
+    ops1.stop();
+    assert(ops1.n === 0, "MP8(multipuntero): envió POST /api/scene/ops (" + ops1.n + ")");
+    const snap1 = await cmd({ cmd: "snapshot" });
+    assert(snap1.doc.entities.length === 0, "MP8(multipuntero): creó una entidad");
+
+    // 2) Secuencia izquierdo abajo -> derecho abajo -> izquierdo arriba -> derecho arriba
+    await armBarrel();
+    const ops2 = countOps(page);
+    await page.mouse.move(ptA.x, ptA.y);
+    await page.mouse.down({ button: "left" });
+    await page.mouse.down({ button: "right" });
+    await page.mouse.up({ button: "left" });
+    await page.mouse.up({ button: "right" });
+    await sleep(350);
+    ops2.stop();
+    assert(ops2.n === 0, "MP8(botón derecho): envió POST /api/scene/ops (" + ops2.n + ")");
+    const snap2 = await cmd({ cmd: "snapshot" });
+    assert(snap2.doc.entities.length === 0, "MP8(botón derecho): creó una entidad");
+
+    // 3) Anti-vacuidad: tras rearmar, un clic limpio con un solo puntero sí coloca
+    await armBarrel();
+    await page.mouse.click(ptA.x, ptA.y);
+    const snap3 = await waitForSnap((s) => s.doc.entities.length === 1, "MP8: clic limpio coloca");
+    assert(snap3.doc.entities[0].cls === "Barrel_Red", "MP8: clase inesperada " + snap3.doc.entities[0].cls);
+  } finally {
+    await context.close().catch(() => {});
+  }
+}
+
+// --- MP11: con el primer dedo apoyado, retocar con el segundo no coloca (P1 de Sol, r2) ---
+async function MP11(browser) {
+  await clearScene();
+  assert((await cmd({ cmd: "map_write" })).ok, "map_write");
+  const { context, page } = await openStudio(browser);
+  try {
+    await waitMapReady(page);
+    await activatePanel(page, "anadir");
+    const btn = page.locator('[data-panel="anadir"] [data-cls="Barrel_Red"]').first();
+    if ((await btn.getAttribute("aria-pressed")) !== "true") await btn.click();
+    await page.waitForFunction(() => {
+      const el = document.querySelector('[data-panel="anadir"] [data-cls="Barrel_Red"]');
+      return !!el && el.getAttribute("aria-pressed") === "true";
+    }, null, { timeout: 3000 });
+    const wb = await worldBox(page);
+    assert(wb, "MP11: falta la caja del mapa");
+    const ptA = worldToClient(wb, 7600, 7700);
+    const ptB = worldToClient(wb, 7760, 7540);
+    const ops = countOps(page);
+    const pe = (type, id, primary, p, buttons) => ({
+      type, init: {
+        bubbles: true, cancelable: true, pointerId: id, pointerType: "touch", button: 0,
+        buttons, isPrimary: primary, clientX: p.x, clientY: p.y,
+      },
+    });
+    // Dedo 1 abajo, dedo 2 abajo (cancela), dedo 2 arriba, dedo 2 abajo y arriba otra vez,
+    // con el dedo 1 todavía apoyado; al final se levanta el dedo 1.
+    await page.evaluate(({ steps }) => {
+      const el = document.querySelector('[data-panel="mapa"] [data-map-viewport="1"]');
+      for (const s of steps) {
+        const target = s.type === "pointerdown" ? el : window;
+        target.dispatchEvent(new PointerEvent(s.type, s.init));
+      }
+    }, { steps: [
+      pe("pointerdown", 11, true, ptA, 1),
+      pe("pointerdown", 12, false, ptB, 1),
+      pe("pointerup", 12, false, ptB, 0),
+      pe("pointerdown", 12, false, ptB, 1),
+      pe("pointerup", 12, false, ptB, 0),
+      pe("pointerup", 11, true, ptA, 0),
+    ] });
+    await sleep(350);
+    ops.stop();
+    assert(ops.n === 0, "MP11: retocar con el primer dedo apoyado envió POST /api/scene/ops (" + ops.n + ")");
+    const snap = await cmd({ cmd: "snapshot" });
+    assert(snap.doc.entities.length === 0, "MP11: creó una entidad");
+    // Anti-vacuidad: un toque limpio de un solo dedo sí coloca.
+    await page.evaluate(({ steps }) => {
+      const el = document.querySelector('[data-panel="mapa"] [data-map-viewport="1"]');
+      for (const s of steps) {
+        const target = s.type === "pointerdown" ? el : window;
+        target.dispatchEvent(new PointerEvent(s.type, s.init));
+      }
+    }, { steps: [pe("pointerdown", 21, true, ptA, 1), pe("pointerup", 21, true, ptA, 0)] });
+    await waitForSnap((s) => s.doc.entities.length === 1, "MP11: toque limpio coloca");
+  } finally {
+    await context.close().catch(() => {});
+  }
+}
+
+// --- MP9: soltar fuera del visor ampliado (< 3 px) no crea entidad (P1 b) ----------
+async function MP9(browser) {
+  await clearScene();
+  assert((await cmd({ cmd: "map_write" })).ok, "map_write");
+  const { context, page } = await openStudio(browser);
+  try {
+    await waitMapReady(page);
+    const wb0 = await worldBox(page);
+    assert(wb0, "MP9: falta worldBox");
+    await page.mouse.move(wb0.x + wb0.width / 2, wb0.y + wb0.height / 2);
+    for (let i = 0; i < 16; i++) {
+      await page.mouse.wheel(0, -100);
+    }
+    await page.waitForFunction(() => {
+      const w = document.querySelector('[data-panel="mapa"] [data-map-world="1"]');
+      const v = document.querySelector('[data-panel="mapa"] [data-map-viewport="1"]');
+      if (!w || !v) return false;
+      const wr = w.getBoundingClientRect();
+      const vr = v.getBoundingClientRect();
+      return wr.left < vr.left - 50 && wr.right > vr.right + 50;
+    }, null, { timeout: 5000 });
+
+    await activatePanel(page, "anadir");
+    await page.locator('[data-panel="anadir"] [data-cls="Barrel_Red"]').first().click();
+    await page.waitForFunction(() => {
+      const el = document.querySelector('[data-panel="anadir"] [data-cls="Barrel_Red"]');
+      return !!el && el.getAttribute("aria-pressed") === "true";
+    }, null, { timeout: 3000 });
+
+    const vp = await viewportBox(page);
+    const wb = await worldBox(page);
+    assert(vp && wb, "MP9: faltan cajas del mapa");
+    assert(
+      wb.y < vp.y - 20 && wb.y + wb.height > vp.y + vp.height + 20,
+      "MP9: el mundo no desborda el visor en vertical"
+    );
+    const midX = vp.x + vp.width / 2;
+
+    // Pulsar a 1 px dentro del borde inferior (sobre el visor), mover 2 px hacia fuera (sobre la barra) y soltar
+    const ops = countOps(page);
+    await page.mouse.move(midX, vp.y + vp.height - 1);
+    await page.mouse.down();
+    await page.mouse.move(midX, vp.y + vp.height + 1);
+    await page.mouse.up();
+    await sleep(350);
+
+    // También por el borde superior (1 px dentro -> 1 px fuera)
+    await page.mouse.move(midX, vp.y + 1);
+    await page.mouse.down();
+    await page.mouse.move(midX, vp.y - 1);
+    await page.mouse.up();
+    await sleep(350);
+    ops.stop();
+
+    assert(ops.n === 0, "MP9: soltar fuera del visor envió POST /api/scene/ops (" + ops.n + ")");
+    const snap0 = await cmd({ cmd: "snapshot" });
+    assert(snap0.doc.entities.length === 0, "MP9: soltar fuera del visor creó una entidad");
+
+    // Anti-vacuidad: un clic dentro del visor sí coloca
+    await page.mouse.click(midX, vp.y + vp.height / 2);
+    const snap1 = await waitForSnap((s) => s.doc.entities.length === 1, "MP9: clic dentro coloca");
+    assert(snap1.doc.entities[0].cls === "Barrel_Red", "MP9: clase inesperada " + snap1.doc.entities[0].cls);
+  } finally {
+    await context.close().catch(() => {});
+  }
+}
+
+// --- MP10: desarmado/cambio, buttons===0, dragging sustituido y keepArmed con 503 --
+async function MP10(browser) {
+  await clearScene();
+  assert((await cmd({ cmd: "map_write" })).ok, "map_write");
+  const rSeed = await cmd({
+    cmd: "ai_ops",
+    label: "Semilla MP10",
+    ops: [{ name: "entity.add", args: { kind: "objeto", cls: "Barrel_Red", name: "Barril fijo", x: 7680, z: 7680, yaw: 0 } }],
+  });
+  assert(rSeed && rSeed.ok, "MP10: fallo al sembrar entidad");
+  const seedId = rSeed.created[0];
+
+  const { context, page } = await openStudio(browser);
+  try {
+    await waitMapReady(page);
+    await activatePanel(page, "anadir");
+
+    // 1) Sustituir un arrastre de entidad por un gesto armado limpia la previsualización (.dragging)
+    const marker = page.locator('[data-panel="mapa"] [data-entity-id="' + seedId + '"]').first();
+    await marker.waitFor({ state: "visible", timeout: 5000 });
+    const mb = await marker.boundingBox();
+    assert(mb, "MP10: falta boundingBox del marcador");
+    const msx = mb.x + mb.width / 2;
+    const msy = mb.y + mb.height / 2;
+    await page.evaluate(({ id, x, y }) => {
+      const m = document.querySelector('[data-panel="mapa"] [data-entity-id="' + id + '"]');
+      m.dispatchEvent(new PointerEvent("pointerdown", {
+        bubbles: true, cancelable: true, pointerId: 10, button: 0, buttons: 1, isPrimary: true,
+        clientX: x, clientY: y,
+      }));
+      window.dispatchEvent(new PointerEvent("pointermove", {
+        bubbles: true, cancelable: true, pointerId: 10, button: -1, buttons: 1, isPrimary: true,
+        clientX: x + 40, clientY: y,
+      }));
+    }, { id: seedId, x: msx, y: msy });
+    const draggingBefore = await marker.evaluate((el) => el.classList.contains("dragging"));
+    assert(draggingBefore, "MP10: el marcador no entró en estado dragging");
+
+    // Armar un objeto sin lanzar pointerup en window e iniciar gesto armado en el visor:
+    // debe cancelar la previsualización del marcador (.dragging)
+    await page.evaluate(() => {
+      document.querySelector('[data-panel="anadir"] [data-cls="Barrel_Red"]').click();
+    });
+    const vp = await viewportBox(page);
+    const wb = await worldBox(page);
+    assert(vp && wb, "MP10: faltan cajas del mapa");
+    const ptA = worldToClient(wb, 7000, 8000);
+    await page.mouse.move(ptA.x, ptA.y);
+    await page.mouse.down();
+    const draggingAfter = await marker.evaluate((el) => el.classList.contains("dragging"));
+    assert(!draggingAfter, "MP10: sustituir el arrastre dejó la previsualización .dragging activa");
+
+    // 2) Esc durante el gesto armado lo cancela: mover no desplaza el mapa y soltar no coloca
+    const wbBeforeEsc = await worldBox(page);
+    const opsEsc = countOps(page);
+    await page.keyboard.press("Escape");
+    await page.mouse.move(ptA.x + 80, ptA.y + 40, { steps: 4 });
+    await page.mouse.up();
+    await sleep(250);
+    opsEsc.stop();
+    const wbAfterEsc = await worldBox(page);
+    assert(opsEsc.n === 0, "MP10(Esc): envió ops tras Esc (" + opsEsc.n + ")");
+    assert(
+      Math.abs(wbAfterEsc.x - wbBeforeEsc.x) < 1 && Math.abs(wbAfterEsc.y - wbBeforeEsc.y) < 1,
+      "MP10(Esc): el mapa se desplazó tras cancelar con Esc"
+    );
+
+    // 3) Un pointermove con buttons === 0 cancela el gesto (suelta perdida)
+    await page.locator('[data-panel="anadir"] [data-cls="Barrel_Red"]').first().click();
+    const wbBeforeLost = await worldBox(page);
+    const opsLost = countOps(page);
+    await page.evaluate(({ x, y }) => {
+      const el = document.querySelector('[data-panel="mapa"] [data-map-viewport="1"]');
+      el.dispatchEvent(new PointerEvent("pointerdown", {
+        bubbles: true, cancelable: true, pointerId: 20, button: 0, buttons: 1, isPrimary: true,
+        clientX: x, clientY: y,
+      }));
+      window.dispatchEvent(new PointerEvent("pointermove", {
+        bubbles: true, cancelable: true, pointerId: 20, button: -1, buttons: 0, isPrimary: true,
+        clientX: x + 60, clientY: y + 30,
+      }));
+      window.dispatchEvent(new PointerEvent("pointerup", {
+        bubbles: true, cancelable: true, pointerId: 20, button: 0, buttons: 0, isPrimary: true,
+        clientX: x, clientY: y,
+      }));
+    }, { x: ptA.x, y: ptA.y });
+    await sleep(250);
+    opsLost.stop();
+    const wbAfterLost = await worldBox(page);
+    assert(opsLost.n === 0, "MP10(buttons===0): envió ops tras move sin botones");
+    assert(
+      Math.abs(wbAfterLost.x - wbBeforeLost.x) < 1 && Math.abs(wbAfterLost.y - wbBeforeLost.y) < 1,
+      "MP10(buttons===0): el mapa se desplazó tras perder la suelta"
+    );
+
+    // 4) store.ts: SSE antes de la respuesta POST del 1er clic normal + 503 en su lectura posterior
+    //    + 2º Ctrl+clic (keepArmed=true) no pierde la apertura de Propiedades del 1er clic
+    let opsSeq = 0;
+    let failNextSceneRead = false;
+    await page.route("**/api/scene", async (route) => {
+      if (route.request().method() === "GET" && failNextSceneRead) {
+        failNextSceneRead = false;
+        await route.fulfill({ status: 503, contentType: "application/json", body: '{"ok":false,"code":"temp"}' });
+        return;
+      }
+      await route.continue();
+    });
+    await page.route("**/api/scene/ops", async (route) => {
+      if (route.request().method() === "POST") {
+        opsSeq += 1;
+        if (opsSeq === 1) {
+          const resp = await route.fetch();
+          const body = await resp.body();
+          // Dejar que el SSE scene.commit entregue rev 2 antes de devolver la respuesta del POST
+          await sleep(400);
+          failNextSceneRead = true;
+          await route.fulfill({ response: resp, body });
+          return;
+        }
+      }
+      await route.continue();
+    });
+
+    const wbNow = await worldBox(page);
+    const p1 = worldToClient(wbNow, 7200, 7400);
+    const p2 = worldToClient(wbNow, 7400, 7200);
+    // Primer clic normal (keepArmed=false)
+    await page.mouse.click(p1.x, p1.y);
+    await waitForSnap((s) => s.doc.entities.length === 2, "MP10: primer clic crea entidad");
+    // Rearmar mientras el POST #1 sigue retenido y lanzar segundo Ctrl+clic (keepArmed=true)
+    await activatePanel(page, "anadir");
+    await page.locator('[data-panel="anadir"] [data-cls="Barrel_Red"]').first().click();
+    await page.keyboard.down("Control");
+    await page.mouse.click(p2.x, p2.y);
+    await page.keyboard.up("Control");
+    await waitForSnap((s) => s.doc.entities.length === 3, "MP10: segundo clic crea entidad", 10000);
+
+    await page.locator('[data-panel="propiedades"]').first().waitFor({ state: "visible", timeout: 5000 });
+  } finally {
+    await context.close().catch(() => {});
+  }
+}
+
+const RUNNERS = { MP1, MP2, MP3, MP4, MP5, MP6, MP7, MP8, MP9, MP10, MP11 };
 
 async function main() {
   const rows = resolveSelectedRows();
