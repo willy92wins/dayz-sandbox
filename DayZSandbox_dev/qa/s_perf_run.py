@@ -921,6 +921,8 @@ class _ActorDriver:
         de otro actor.
 
         ``archive_deadline`` es un limite mas corto solo para archivar y liberar trabajos viejos (None = el mismo).
+        Tras un cierre limpio, si al acabar de registrarlo aun falta poco para EMOTE_RESTART_DELAY_S, el pase
+        espera ese resto y pide el gesto siguiente en el mismo pase (issue 52), si la espera y la op caben.
         """
         # Fase A (por tiempo): los gestos vencidos a EMOTE_NATURAL_S+margen desde su
         # emision se piden ANTES de leer/archivar ningun trabajo viejo y antes de la
@@ -999,9 +1001,23 @@ class _ActorDriver:
                             st["pending_seen"] = now
                             break
                         self._close_terminal(st, out, now, allow_new)
-            if not st["job"] and allow_new and time.monotonic() >= st["next_start"]:
-                if not self._fits(deadline):
+            arrancar = bool(not st["job"] and allow_new)
+            if arrancar:
+                # Tras un cierre rapido, leer y registrar el terminal pueden tardar menos que
+                # EMOTE_RESTART_DELAY_S; antes el arranque se quedaba para otro pase, hasta 2 s
+                # despues. Si la espera y la op caben, se espera aqui y el gesto se pide en este
+                # mismo pase (issue 52); si no caben, el pase sigue con el actor siguiente.
+                espera = st["next_start"] - time.monotonic()
+                if espera > EMOTE_RESTART_DELAY_S:
+                    arrancar = False
+                elif espera > 0.0:
+                    if not self._fits(None if deadline is None else deadline - espera):
+                        arrancar = False
+                    else:
+                        time.sleep(espera)
+                elif not self._fits(deadline):
                     break
+            if arrancar:
                 issued = time.monotonic()
                 out = _start_emote(self.ctx, st["actor_id"])
                 job = str(out.payload.get("str", {}).get("job") or "") if out.status == "done" else ""
@@ -1170,10 +1186,13 @@ def _run_window(ctx, fixture, step_id, *, fault=None, expected_sig=None,
             if not force and now < next_poll:
                 return None
             if (cp_times and terminal is None and len(cp_times) - 2 <= cp_idx < len(cp_times)
-                    and window_end_min <= now < window_end_min + FINAL_CP_LATE_S):
+                    and window_end_min - MAINT_OP_GUARD_S <= now
+                    < window_end_min + FINAL_CP_LATE_S):
                 # Falta terminar el ultimo checkpoint y la ventana ya puede haber acabado: leer el terminal dejaria
                 # fuera las paginas que faltan (el oraculo las cuenta solo hasta esa lectura). Se sondea tras la foto,
-                # salvo que el checkpoint ya llegue demasiado tarde para contar.
+                # salvo que el checkpoint ya llegue demasiado tarde para contar. La franja empieza MAINT_OP_GUARD_S
+                # antes para reservar tambien la latencia del propio sondeo: emitido justo antes del fin, llega con
+                # la ventana ya acabada y esa lectura la cierra.
                 return None
             last_poll_issue = now
             probe = _poll_job(ctx, job, step_id, poll_path)

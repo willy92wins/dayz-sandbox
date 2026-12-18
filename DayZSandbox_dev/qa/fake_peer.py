@@ -33,6 +33,20 @@ DEFAULT_CALLBACK_BUDGET = 2000
 CACHE_CAP = 1024
 LOG_CAP = 512
 
+# Modo de paso fijo. Los tests que exigen un veredicto exacto corren en una
+# maquina compartida: a 60 Hz un frame recortado a 50 ms (fake_ext_cam.py:1462)
+# ya es 3,0x la mediana y hace FALLAR CAM-03, y lo recortado separa el reloj de
+# juego del de pared (CAM-10). Con este modo cada frame avanza 1/frame_hz y no se
+# salta ninguno; el modo por defecto (sin la variable) imita al motor.
+FIXED_STEP_ENV = "DSBX_FAKE_PEER_FIXED_STEP"
+
+
+def fixed_step_requested() -> bool:
+    """True si el lanzador pidio frames de dt fijo (misma convencion que s_cam_run)."""
+    raw = str(os.environ.get(FIXED_STEP_ENV, "") or "").strip().lower()
+    return raw in ("1", "si", "sí", "true", "yes", "on")
+
+
 JOB_MAX_LIVE = 8
 JOB_MAX_ROWS = 4096
 JOB_MAX_DURATION_MS = 900000.0
@@ -661,6 +675,7 @@ class Peer:
 
     def _frame_loop(self):
         period = 1.0 / self.frame_hz
+        fixed_step = fixed_step_requested()
         nxt = time.perf_counter()
         prev_mono = time.monotonic()
         while self.alive:
@@ -668,12 +683,19 @@ class Peer:
             if now < nxt:
                 time.sleep(min(0.005, nxt - now))
                 continue
-            nxt += period
-            if nxt < time.perf_counter() - period:
-                nxt = time.perf_counter() + period
-            cur_mono = time.monotonic()
-            dt_s = max(0.0, cur_mono - prev_mono)
-            prev_mono = cur_mono
+            if fixed_step:
+                # Paso fijo: el frame vale 1/frame_hz aunque el hilo llegue tarde
+                # y los frames perdidos se corren seguidos (sin saltarlos) hasta
+                # alcanzar al reloj, para que el tiempo de juego no se despegue.
+                nxt += period
+                dt_s = period
+            else:
+                nxt += period
+                if nxt < time.perf_counter() - period:
+                    nxt = time.perf_counter() + period
+                cur_mono = time.monotonic()
+                dt_s = max(0.0, cur_mono - prev_mono)
+                prev_mono = cur_mono
             self.frame += 1
             self._apply()
             self._drain_rpc()

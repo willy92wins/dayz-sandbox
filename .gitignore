@@ -1,1 +1,7 @@
 __pycache__/
+*.pyc
+node_modules/
+DayZSandbox_dev/app/web/dist/
+DayZSandbox_dev/backend.json
+DayZSandbox_dev/data/mapa/
+.env

@@ -1,7 +1,8 @@
 """S-perf guard-prf02: guarda adaptativa por operacion y job_free diferido.
 
-Incluye unitarias de A/B, dos e2e offline que ejecutan el ``_run_window`` real con reloj virtual y puente falso,
-el control con la politica vieja (guarda de pase 1,3 s) y cuatro mutantes que deben dar rojo.
+Incluye unitarias de A/B, dos e2e offline que ejecutan el ``_run_window`` real con reloj virtual y puente falso
+(el de latencias de Willy, con 21 semillas y el criterio (iii) sobre sus muestras juntas), el control con la
+politica vieja (guarda de pase 1,3 s) y cuatro mutantes que deben dar rojo.
 """
 from __future__ import annotations
 
@@ -28,22 +29,26 @@ from qa import s_perf_run as r
 DATA_DIR = Path(__file__).resolve().parent / "data"
 WILLY_LAT = DATA_DIR / "sperf_lat_willy_20261130.json"
 WILLY_SHA256 = "e0fc38c90bfe950d1fc516a942e11b0519146169b3b543652076a105c7be20b9"
+# Semillas del barrido con latencias de Willy: la de siempre y las 20 siguientes. El criterio (iii) de ese barrido se
+# juzga con las muestras de las 21 juntas (issue 52, decision del Auditor del 5-dic-2026; NOTES_s_perf_guard.md, 7).
+WILLY_SEEDS = [20261130] + list(range(1, 21))
 CONST_200_MS = 200.0
 ZONE_OUTER_S = 2.3          # zona de guardas del informe (1,3 de pase + ~1,0 de cadena de snapshot)
 UNRECOVERABLE_S = 0.6       # dentro de la guarda nueva ninguna op cabe: no se compara
 GRID_PERIOD_S = 2.5         # terminales de los dos actores casi simultaneos, con fase que deriva frente a los checkpoints
 GRID_OFFSET_S = 2.3         # fase por defecto (usos unitarios); los e2e barren PHASE_OFFSETS
 PHASE_OFFSETS = [k * 0.25 for k in range(10)]  # barrido uniforme de todo [0, GRID_PERIOD_S)
-# Cota (iii) ronda 5 (Neon5 §3), pool y tope por fase (fases con >=4 muestras en zona):
-# sobrecoste maximo de un actor cortado por un checkpoint =
-# MAINT_OP_GUARD_S (0,60: espera hasta el checkpoint) + L_snap0_p90 (0,20: pagina 0 del
-# snapshot antes del primer poll_cb) + L_poll_p90 (0,20: sondeo de ventana obligatorio en
-# poll_cb cuando next_poll cae dentro de WINDOW_POLL_GUARD_S) + tick (0,03) = 1,03 s.
-# Sustituye a LATENCY_MARGIN_S=0.75 (0,60+0,15: no derivable, ignora ese sondeo) y a
-# PER_PHASE_LATENCY_CAP_S=1.25. Ver NOTES_s_perf_guard.md "CAMBIO DE CRITERIO (iii)".
+# Cota (iii) del pool, ronda 5 (Neon5 §3): sobrecoste maximo de un actor cortado por un checkpoint =
+# MAINT_OP_GUARD_S (0,60: espera hasta el checkpoint) + L_snap0_p90 (0,20: pagina 0 del snapshot antes del primer
+# poll_cb) + L_poll_p90 (0,20: sondeo de ventana obligatorio en poll_cb cuando next_poll cae dentro de
+# WINDOW_POLL_GUARD_S) + tick (0,03) = 1,03 s. Sustituye a LATENCY_MARGIN_S=0.75 (0,60+0,15: no derivable).
+# Tope por fase (fases con >=4 muestras en zona), Neon6 §3: cota del pool + 0,10*N*(T_poll 1,00 + L_poll 0,20) con N
+# actores a la vez; el barrido corre inc2, con 2: 1,27 s. Las dos cotas, por decision del Auditor del 5-dic-2026
+# (issue 41). Ver NOTES_s_perf_guard.md "CAMBIO DE CRITERIO (iii)" y 6.4. Con latencias sorteadas se aplican a las
+# muestras de las semillas de WILLY_SEEDS juntas (issue 52, NOTES 7).
 LATENCY_BOUND_S = 0.60 + 0.20 + 0.20 + 0.03
 POOL_LATENCY_CAP_S = LATENCY_BOUND_S
-PER_PHASE_LATENCY_CAP_S = LATENCY_BOUND_S
+PER_PHASE_LATENCY_CAP_S = LATENCY_BOUND_S + 0.10 * 2 * (1.00 + 0.20)
 # Limite PRF-03 entre emisiones de sondeo de ventana: cadena 2000+500 ms del
 # oraculo (qa/s_perf_eval.py:2998 _poll_tol_ms=500.0 y :3131 2000.0+_poll_tol_ms;
 # identico en qa/s_perf_eval_b.py:3329 y :3462). 2,5 s entre job_read de ventana.
@@ -375,8 +380,50 @@ def _checkpoints(bridge):
     return r._final_cp_lead(base)
 
 
+def _p90_with_bounds(complete, bounds, take_max):
+    """p90 de ``complete`` y de ``complete + bounds``: el peor de los dos (mayor si ``take_max``, si no menor).
+
+    Una cota es un minimo de la latencia real, asi que contarla nunca puede mejorar el criterio (iii).
+    """
+    a, b = _pct(complete, 0.9), _pct(complete + bounds, 0.9)
+    if a is None or b is None:
+        return a if b is None else b
+    return max(a, b) if take_max else min(a, b)
+
+
 def _analyze(bridge):
     cps = _checkpoints(bridge)
+    # Terminales de gesto cuyo actor no vuelve a arrancar antes del fin de la ventana: su latencia de
+    # reinicio esta censurada por ese fin y solo se conoce la cota fin - terminal. La cota entra en el
+    # p90 de su zona por el lado malo (p90_in nunca baja, p90_out nunca sube), porque la latencia real
+    # es mayor o igual que la cota.
+    censored = []
+    fin = None if bridge.t0 is None else bridge.t0 + (r.WARMUP_MS + r.DURATION_MS) / 1000.0
+    starts = [s for s in bridge.starts if fin is None or s["issued"] < fin]
+
+    def terminal_in_window(t):
+        return math.isfinite(t) and (fin is None or t < fin)
+
+    if fin is not None:
+        for job, rec in bridge.jobs.items():
+            if job not in bridge.emote_jobs:
+                continue
+            terminal = rec["terminal"]
+            if not terminal_in_window(terminal):
+                continue
+            if any(s["actor"] == rec["actor"] and s["issued"] > terminal for s in starts):
+                continue
+            ahead = [cp - terminal for cp in cps if cp >= terminal]
+            if not ahead:
+                zone = "out"
+            elif min(ahead) < UNRECOVERABLE_S:
+                zone = "unrecoverable"
+            elif min(ahead) <= ZONE_OUTER_S:
+                zone = "in"
+            else:
+                zone = "out"
+            censored.append({"job": job, "actor": rec["actor"], "terminal": terminal,
+                             "bound": fin - terminal, "zone": zone})
     overlaps = []
     for op in bridge.ops:
         # P2 R4: sin exclusion por in_snapshot: una op de callback que cruce el SIGUIENTE
@@ -406,9 +453,9 @@ def _analyze(bridge):
         if job not in bridge.emote_jobs:
             continue
         terminal = rec["terminal"]
-        if not math.isfinite(terminal):
+        if not terminal_in_window(terminal):
             continue
-        later = [s for s in bridge.starts if s["actor"] == rec["actor"] and s["issued"] > terminal]
+        later = [s for s in starts if s["actor"] == rec["actor"] and s["issued"] > terminal]
         if not later:
             continue
         latency = min(s["issued"] for s in later) - terminal
@@ -427,7 +474,7 @@ def _analyze(bridge):
 
     pair_in_zone = 0
     all_terms = [rec["terminal"] for job, rec in bridge.jobs.items()
-                 if job in bridge.emote_jobs and math.isfinite(rec["terminal"])]
+                 if job in bridge.emote_jobs and terminal_in_window(rec["terminal"])]
     for t in all_terms:
         ahead = [cp - t for cp in cps if cp >= t]
         if not ahead or not (UNRECOVERABLE_S <= min(ahead) <= ZONE_OUTER_S):
@@ -439,12 +486,15 @@ def _analyze(bridge):
     for job in bridge.emote_jobs:
         if bridge.releases[job] != 1:
             missing.append((job, bridge.releases[job]))
+    cotas_in = [c["bound"] for c in censored if c["zone"] == "in"]
+    cotas_out = [c["bound"] for c in censored if c["zone"] == "out"]
     return {
         "cps": cps, "overlaps": overlaps, "snap_starts": snap_starts, "gaps": gaps,
         "poll_issues": poll_issues, "poll_gaps": poll_gaps,
         "max_poll_gap": max(poll_gaps) if poll_gaps else None,
-        "lat_in": lat_in, "lat_out": lat_out, "d_in": d_in,
-        "p90_in": _pct(lat_in, 0.9), "p90_out": _pct(lat_out, 0.9),
+        "lat_in": lat_in, "lat_out": lat_out, "d_in": d_in, "censored": censored,
+        "p90_in": _p90_with_bounds(lat_in, cotas_in, True),
+        "p90_out": _p90_with_bounds(lat_out, cotas_out, False),
         "pair_in_zone": pair_in_zone, "bad_releases": missing,
         "n_emote_jobs": len(bridge.emote_jobs),
     }
@@ -1853,6 +1903,7 @@ def _collect_sweep(make_draw, **e2e_kw):
     """Corre el e2e en las 10 fases y devuelve analisis por fase + pool, sin asertar."""
     phases = []
     all_in, all_out, all_d = [], [], []
+    all_censored = []
     for off in PHASE_OFFSETS:
         bridge, result = _run_e2e(make_draw(), grid_offset=off, **e2e_kw)
         a = _analyze(bridge)
@@ -1861,9 +1912,14 @@ def _collect_sweep(make_draw, **e2e_kw):
         all_in.extend(a["lat_in"])
         all_out.extend(a["lat_out"])
         all_d.extend(a["d_in"])
+        all_censored.extend(a["censored"])
+    cotas_in = [c["bound"] for c in all_censored if c["zone"] == "in"]
+    cotas_out = [c["bound"] for c in all_censored if c["zone"] == "out"]
     return {
         "phases": phases, "lat_in": all_in, "lat_out": all_out, "d_in": all_d,
-        "p90_in": _pct(all_in, 0.9), "p90_out": _pct(all_out, 0.9),
+        "censored": all_censored,
+        "p90_in": _p90_with_bounds(all_in, cotas_in, True),
+        "p90_out": _p90_with_bounds(all_out, cotas_out, False),
         "pair_in_zone": sum(p["a"]["pair_in_zone"] for p in phases),
         "overlaps": sum(len(p["a"]["overlaps"]) for p in phases),
     }
@@ -1875,48 +1931,94 @@ def _pool_diff(sweep):
     return sweep["p90_in"] - sweep["p90_out"]
 
 
+def _criterion_iii(phases):
+    """Los numeros del criterio (iii) con las muestras de ``phases`` juntas: fases (``offset`` y su ``a`` de
+    ``_analyze``) de uno o de varios barridos con la misma rejilla. Por cada fase de la rejilla, ``p90_in - p90_out``
+    con sus muestras de todos los barridos; en el pool, con todas; y la cobertura de la zona. Mismo estimador que
+    ``_analyze``: las cotas de censura entran en el p90 de su zona por el lado malo. Con las fases de un solo barrido
+    da lo mismo que ``_analyze`` en cada fase y que ``_collect_sweep`` en el pool.
+
+    Issue 52: con una sola semilla una fase tiene pocas muestras completas en zona y su p90 es casi su peor muestra,
+    asi que el tope por fase de un barrido sorteado dependia de la semilla."""
+    by_offset = {}
+    for p in phases:
+        a = p["a"]
+        acc = by_offset.setdefault(p["offset"], {"in": [], "out": [], "bounds_in": [], "bounds_out": [],
+                                                 "pair_in_zone": 0, "d_in": []})
+        acc["in"].extend(a["lat_in"])
+        acc["out"].extend(a["lat_out"])
+        acc["bounds_in"].extend(c["bound"] for c in a["censored"] if c["zone"] == "in")
+        acc["bounds_out"].extend(c["bound"] for c in a["censored"] if c["zone"] == "out")
+        acc["pair_in_zone"] += a["pair_in_zone"]
+        acc["d_in"].extend(a["d_in"])
+
+    def numbers(accs):
+        lat_in = [x for acc in accs for x in acc["in"]]
+        lat_out = [x for acc in accs for x in acc["out"]]
+        p90_in = _p90_with_bounds(lat_in, [x for acc in accs for x in acc["bounds_in"]], True)
+        p90_out = _p90_with_bounds(lat_out, [x for acc in accs for x in acc["bounds_out"]], False)
+        return {"n_in": len(lat_in), "n_out": len(lat_out), "p90_in": p90_in, "p90_out": p90_out,
+                "diff": None if p90_in is None or p90_out is None else p90_in - p90_out}
+
+    return {"phases": {off: numbers([acc]) for off, acc in by_offset.items()},
+            "pool": numbers(list(by_offset.values())),
+            "pair_in_zone": sum(acc["pair_in_zone"] for acc in by_offset.values()),
+            "d_in": [d for acc in by_offset.values() for d in acc["d_in"]]}
+
+
 class E2EGuardTests(unittest.TestCase):
+    # _assert_sweep y los demas se llaman tambien desde otros TestCase (test_s_perf_runner41/52) con su self: entre
+    # ellos se llaman cualificados con la clase.
     def _assert_sweep(self, sweep, label):
         for p in sweep["phases"]:
-            off, a = p["offset"], p["a"]
-            self.assertFalse(p["result"].get("fatal"), f"{label} fase {off}: ventana fatal")
-            for name, check in (("overlap", _check_overlap), ("cadence", _check_cadence),
-                                ("release", _check_release)):
-                ok, detail = check(a)
-                self.assertTrue(ok, f"{label} fase {off} {name}: {detail}")
-            self.assertEqual(p["rule12"], [],
-                             f"{label} fase {off} regla #12: {p['rule12'][:3]}")
-            self.assertGreaterEqual(len(a["snap_starts"]), r.CP_COUNT,
-                                    f"{label} fase {off}: snapshots {len(a['snap_starts'])}")
-            # R8 (ciego del gate, Sol P2): hueco maximo entre sondeos de ventana <= PRF-03.
-            self.assertIsNotNone(a["max_poll_gap"],
-                                 f"{label} fase {off}: sin sondeos de ventana")
-            self.assertLessEqual(
-                a["max_poll_gap"], PRF03_POLL_MAX_GAP_S,
-                f"{label} fase {off}: hueco max entre sondeos de ventana "
-                f"{a['max_poll_gap']*1000:.0f} ms > {PRF03_POLL_MAX_GAP_S*1000:.0f} ms (PRF-03)")
-            if len(a["lat_in"]) >= 4:
-                self.assertIsNotNone(a["p90_out"], f"{label} fase {off}: sin p90_out")
-                diff = a["p90_in"] - a["p90_out"]
-                self.assertLessEqual(
-                    diff, PER_PHASE_LATENCY_CAP_S,
-                    f"{label} fase {off}: diff por fase {diff*1000:.0f} ms > "
-                    f"{PER_PHASE_LATENCY_CAP_S*1000:.0f} ms "
-                    f"(MAINT_OP_GUARD+L_snap0_p90+L_poll_p90+tick=1,03 s)")
-        self.assertGreaterEqual(sweep["pair_in_zone"], 20,
-                                f"{label}: cobertura sum(pair_in_zone)={sweep['pair_in_zone']} < 20")
-        self.assertTrue(any(0.6 <= d <= 1.3 for d in sweep["d_in"]),
-                        f"{label}: sin muestras en d en [0.6,1.3]: {sorted(sweep['d_in'])[:10]}")
-        self.assertTrue(any(1.3 < d <= 2.3 for d in sweep["d_in"]),
-                        f"{label}: sin muestras en d en (1.3,2.3]")
-        diff = _pool_diff(sweep)
-        self.assertIsNotNone(diff, f"{label}: faltan muestras pool in/out")
-        self.assertLessEqual(
-            diff, POOL_LATENCY_CAP_S,
-            f"{label}: (iii) pool p90_in={sweep['p90_in']*1000:.0f} ms "
-            f"p90_out={sweep['p90_out']*1000:.0f} ms diff={diff*1000:.0f} ms > "
-            f"{POOL_LATENCY_CAP_S*1000:.0f} ms (n_in={len(sweep['lat_in'])} n_out={len(sweep['lat_out'])})")
+            E2EGuardTests._assert_phase_invariants(self, p, label)
+        E2EGuardTests._assert_iii(self, _criterion_iii(sweep["phases"]), label)
         return sweep
+
+    def _assert_phase_invariants(self, p, label):
+        """Lo que se cumple en cada fase de cada barrido, con cualquier semilla: todo menos el criterio (iii)."""
+        off, a = p["offset"], p["a"]
+        self.assertFalse(p["result"].get("fatal"), f"{label} fase {off}: ventana fatal")
+        for name, check in (("overlap", _check_overlap), ("cadence", _check_cadence),
+                            ("release", _check_release)):
+            ok, detail = check(a)
+            self.assertTrue(ok, f"{label} fase {off} {name}: {detail}")
+        self.assertEqual(p["rule12"], [],
+                         f"{label} fase {off} regla #12: {p['rule12'][:3]}")
+        self.assertGreaterEqual(len(a["snap_starts"]), r.CP_COUNT,
+                                f"{label} fase {off}: snapshots {len(a['snap_starts'])}")
+        # R8 (ciego del gate, Sol P2): hueco maximo entre sondeos de ventana <= PRF-03.
+        self.assertIsNotNone(a["max_poll_gap"],
+                             f"{label} fase {off}: sin sondeos de ventana")
+        self.assertLessEqual(
+            a["max_poll_gap"], PRF03_POLL_MAX_GAP_S,
+            f"{label} fase {off}: hueco max entre sondeos de ventana "
+            f"{a['max_poll_gap']*1000:.0f} ms > {PRF03_POLL_MAX_GAP_S*1000:.0f} ms (PRF-03)")
+
+    def _assert_iii(self, crit, label):
+        """El criterio (iii) sobre los numeros de ``_criterion_iii``, de un barrido o de varias semillas juntas: tope
+        por fase en las fases con 4 muestras completas en zona o mas, cobertura de la zona y cota del pool."""
+        for off, ph in crit["phases"].items():
+            if ph["n_in"] >= 4:
+                self.assertIsNotNone(ph["p90_out"], f"{label} fase {off}: sin p90_out")
+                self.assertLessEqual(
+                    ph["diff"], PER_PHASE_LATENCY_CAP_S,
+                    f"{label} fase {off}: diff por fase {ph['diff']*1000:.0f} ms > "
+                    f"{PER_PHASE_LATENCY_CAP_S*1000:.0f} ms "
+                    f"(cota del pool 1,03 s + 0,10*N*(T_poll+L_poll), N=2: 1,27 s; n_in={ph['n_in']})")
+        self.assertGreaterEqual(crit["pair_in_zone"], 20,
+                                f"{label}: cobertura sum(pair_in_zone)={crit['pair_in_zone']} < 20")
+        self.assertTrue(any(0.6 <= d <= 1.3 for d in crit["d_in"]),
+                        f"{label}: sin muestras en d en [0.6,1.3]: {sorted(crit['d_in'])[:10]}")
+        self.assertTrue(any(1.3 < d <= 2.3 for d in crit["d_in"]),
+                        f"{label}: sin muestras en d en (1.3,2.3]")
+        pool = crit["pool"]
+        self.assertIsNotNone(pool["diff"], f"{label}: faltan muestras pool in/out")
+        self.assertLessEqual(
+            pool["diff"], POOL_LATENCY_CAP_S,
+            f"{label}: (iii) pool p90_in={pool['p90_in']*1000:.0f} ms "
+            f"p90_out={pool['p90_out']*1000:.0f} ms diff={pool['diff']*1000:.0f} ms > "
+            f"{POOL_LATENCY_CAP_S*1000:.0f} ms (n_in={pool['n_in']} n_out={pool['n_out']})")
 
     def test_e2e_200(self):
         sweep = _collect_sweep(lambda: (lambda: CONST_200_MS))
@@ -1928,12 +2030,22 @@ class E2EGuardTests(unittest.TestCase):
         lat = json.loads(WILLY_LAT.read_text(encoding="utf-8"))
         self.assertEqual(len(lat), 1064)
 
-        def make_draw():
-            rng = random.Random(20261130)  # misma semilla willy por fase
-            return lambda: rng.choice(lat)
+        def draws(seed):
+            def make_draw():
+                rng = random.Random(seed)  # misma semilla en cada fase
+                return lambda: rng.choice(lat)
+            return make_draw
 
-        sweep = _collect_sweep(make_draw)
-        self._assert_sweep(sweep, "e2e-willy")
+        # Issue 52: los invariantes, en cada fase del barrido de cada semilla; el criterio (iii), con las muestras de
+        # las 21 semillas juntas. Con una sola, el tope por fase dependia de la semilla (NOTES_s_perf_guard.md, 7).
+        phases = []
+        for seed in WILLY_SEEDS:
+            sweep = _collect_sweep(draws(seed))
+            for p in sweep["phases"]:
+                self._assert_phase_invariants(p, f"e2e-willy semilla {seed}")
+                phases.append({"offset": p["offset"], "a": p["a"]})
+        self.assertEqual(len(phases), len(WILLY_SEEDS) * len(PHASE_OFFSETS))
+        self._assert_iii(_criterion_iii(phases), f"e2e-willy, {len(WILLY_SEEDS)} semillas juntas")
 
 
 def _rule12_violations(bridge):

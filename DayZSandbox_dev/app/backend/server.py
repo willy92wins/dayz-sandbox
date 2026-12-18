@@ -44,7 +44,7 @@ STATUS = {
     "entity_gone": 409, "busy_human": 409, "lease_expired": 409,
     "bad_op": 422, "invalid": 422, "bad_base": 422,
     "unauthorized": 401, "forbidden": 403, "author_mismatch": 403, "csrf_failed": 403,
-    "bad_request": 400, "not_found": 404, "internal": 500,
+    "bad_request": 400, "not_found": 404, "map_missing": 404, "internal": 500,
     "queue_full": 409, "wire_cap_exceeded": 500,
     "expansion_unavailable": 422, "actor_invalid": 422, "catalog_pending": 409,
     "unknown_class": 422, "out_of_map": 422, "budget_exceeded": 422,
@@ -68,7 +68,7 @@ class Backend:
 
     def __init__(self, store, human_key, ai_key, port=0, horizon=1000, log=None, clock=time.monotonic,
                  web_root=None, bridge_port=None, peer_key=None, bridge_kwargs=None,
-                 profile_path=None, schema_path=None):
+                 profile_path=None, schema_path=None, map_dir=None):
         if not human_key or not ai_key or human_key == ai_key:
             raise ValueError("human_key y ai_key deben ser distintas y no vacías")
         if peer_key is not None and (not peer_key or peer_key == human_key or peer_key == ai_key):
@@ -79,6 +79,7 @@ class Backend:
         self.store = store
         self.clock = clock
         self.web_root = web_root
+        self.map_dir = map_dir
         self.sessions = {}
         self._sessions_lock = threading.Lock()
         self.op_mono = {}
@@ -419,7 +420,8 @@ class Backend:
     def get_take(self):
         """GET /api/take: ultima toma. Siempre 200."""
         if self.take_live is None:
-            return {"ok": True, "take": None}
+            in_world = bool(self.bridge.client_in_world()) if self.bridge is not None else False
+            return {"ok": True, "in_world": in_world, "take": None}
         with self.store.lock:
             return self.take_live.snapshot_locked()
 
@@ -441,6 +443,13 @@ class Backend:
                 return fail("scene_unsupported", "El servidor no soporta escena F2")
             return self.take_live.request_stop_locked(take_id)
 
+    def request_take_repeat(self, doc_id):
+        """B6: reset + apply + actor.observe + juez de repetibilidad."""
+        with self.store.lock:
+            if self.bridge is None or self.take_live is None:
+                return fail("scene_unsupported", "El servidor no soporta escena F2")
+            return self.take_live.request_repeat_locked(doc_id)
+
     def get_observation(self):
         """GET /api/observation (§4.2): ultima lectura `now` y su antiguedad.
 
@@ -451,6 +460,15 @@ class Backend:
             if self.scene_live is None:
                 return {"ok": True, "observation": None, "age_ms": None}
             return self.scene_live.observation_locked()
+
+    def map_paths(self):
+        if not self.map_dir:
+            return None
+        meta = os.path.join(self.map_dir, "chernarus.json")
+        img = os.path.join(self.map_dir, "chernarus.png")
+        if not (os.path.isfile(meta) and os.path.isfile(img)):
+            return None
+        return meta, img
 
     def author_for(self, header):
         token = header[7:] if header and header.startswith("Bearer ") else None
@@ -735,6 +753,36 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(200, self.backend.get_env())
         elif url.path == "/api/take":
             self.send_json(200, self.backend.get_take())
+        elif url.path == "/api/map":
+            paths = self.backend.map_paths()
+            if paths is None:
+                self.send_json(404, fail("map_missing", "Falta la imagen del mapa: python tools/mapa_satelite.py"))
+            else:
+                try:
+                    with open(paths[0], encoding="utf-8") as f:
+                        meta = json.load(f)
+                except (OSError, ValueError):
+                    self.send_json(404, fail("map_missing", "Falta la imagen del mapa: python tools/mapa_satelite.py"))
+                    return
+                self.send_json(200, meta)
+        elif url.path == "/api/map/image":
+            paths = self.backend.map_paths()
+            if paths is None:
+                self.send_json(404, fail("map_missing", "Falta la imagen del mapa: python tools/mapa_satelite.py"))
+            else:
+                try:
+                    with open(paths[1], "rb") as f:
+                        body = f.read()
+                except OSError:
+                    self.send_json(404, fail("map_missing", "Falta la imagen del mapa: python tools/mapa_satelite.py"))
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Cache-Control", "private, max-age=3600")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
         else:
             self.send_json(404, fail("not_found", "Ruta desconocida"))
 
@@ -950,6 +998,17 @@ class Handler(BaseHTTPRequestHandler):
                                              "/take_id"))
                     return
                 self.send_result(self.backend.request_take_stop(v[0]))
+        elif path == "/api/take/repeat":
+            if not human:
+                self.send_json(403, fail("forbidden", "Solo la persona repite la toma"))
+                return
+            v = self.fields(body, [("doc_id", (str,))])
+            if v is not None:
+                if not v[0]:
+                    self.send_json(400, fail("bad_request", "Falta o tiene mal tipo: doc_id",
+                                             "/doc_id"))
+                    return
+                self.send_result(self.backend.request_take_repeat(v[0]))
         else:
             self.send_json(404, fail("not_found", "Ruta desconocida"))
 
@@ -1005,7 +1064,7 @@ def load_config(path, persist_peer_key=False):
         with open(path, encoding="utf-8") as f:
             cfg = json.load(f)
     defaults = {"port": 8765, "bridge_port": 8766, "scene": "data/scene.json", "catalog": "fixtures/catalog-m1.json",
-                "web": "app/web/dist"}
+                "web": "app/web/dist", "map_dir": "data/mapa"}
     changed = not os.path.exists(path)
     for k, v in defaults.items():
         cfg.setdefault(k, v)
@@ -1057,7 +1116,7 @@ def main(argv=None):
         backend = Backend(store, cfg["human_key"], cfg["ai_key"],
                           port=args.port if args.port is not None else cfg["port"],
                           web_root=cfg.get("web"), bridge_port=bridge_port,
-                          peer_key=cfg.get("peer_key"))
+                          peer_key=cfg.get("peer_key"), map_dir=cfg.get("map_dir"))
     except ValueError as e:
         print(str(e), file=sys.stderr)
         return 2
