@@ -522,6 +522,19 @@ class TestGeorreferenciaMapa(unittest.TestCase):
             rc2 = verifier_main(["--png", str(png), "--fixture", str(p_des)])
         self.assertEqual(rc2, 2)
 
+        # Caso 4 (Sol, r2): un redondeo de 5 mm frente a la captura está dentro de la
+        # tolerancia de QA (0,02 m) y se acepta; 3 cm ya no.
+        redondeo = json.loads(json.dumps(base))
+        z0 = redondeo["calibration_points"][0]["certified_z_m"]
+        redondeo["calibration_points"][0]["certified_z_m"] = round(z0 + 0.005, 3)
+        p_red = self.tmp / "redondeo.json"
+        p_red.write_text(json.dumps(redondeo), encoding="utf-8")
+        load_points(p_red)
+        redondeo["calibration_points"][0]["certified_z_m"] = z0 + 0.03
+        p_red.write_text(json.dumps(redondeo), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            load_points(p_red)
+
     def test_verify_map_lee_el_png_una_sola_vez(self):
         px, rgb = _make_synthetic_coast_rgb()
         png = self.tmp / "ok.png"

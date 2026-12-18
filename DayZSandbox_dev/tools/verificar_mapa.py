@@ -273,7 +273,8 @@ def load_points(fixture_path: str | Path = DEFAULT_FIXTURE) -> tuple[list[dict],
                     ref_z = float(kv["srv_z_m"])
                     px = float(point["certified_x_m"])
                     pz = float(point["certified_z_m"])
-                    if px != ref_x or pz != ref_z:
+                    # Misma tolerancia que QA al certificar (0,02 m, qa/s_mapa_eval.py).
+                    if abs(px - ref_x) > 0.02 or abs(pz - ref_z) > 0.02:
                         raise ValueError(
                             f"El punto {pid} en {fixture_path} ({px}, {pz}) no coincide con "
                             f"su referencia en certifying_capture.patches ({ref_x}, {ref_z})"

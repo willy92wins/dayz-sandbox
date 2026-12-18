@@ -12,7 +12,7 @@ if (!BASE || !HUMAN_KEY) {
 }
 
 const WORLD_M = 15360;
-const ROW_ORDER = ["MP1", "MP2", "MP3", "MP4", "MP5", "MP6", "MP7", "MP8", "MP9", "MP10"];
+const ROW_ORDER = ["MP1", "MP2", "MP3", "MP4", "MP5", "MP6", "MP7", "MP8", "MP9", "MP10", "MP11"];
 function resolveSelectedRows() {
   const raw = process.env.DSBX_ONLY;
   if (!raw || !raw.trim()) return ROW_ORDER.slice();
@@ -614,6 +614,66 @@ async function MP8(browser) {
   }
 }
 
+// --- MP11: con el primer dedo apoyado, retocar con el segundo no coloca (P1 de Sol, r2) ---
+async function MP11(browser) {
+  await clearScene();
+  assert((await cmd({ cmd: "map_write" })).ok, "map_write");
+  const { context, page } = await openStudio(browser);
+  try {
+    await waitMapReady(page);
+    await activatePanel(page, "anadir");
+    const btn = page.locator('[data-panel="anadir"] [data-cls="Barrel_Red"]').first();
+    if ((await btn.getAttribute("aria-pressed")) !== "true") await btn.click();
+    await page.waitForFunction(() => {
+      const el = document.querySelector('[data-panel="anadir"] [data-cls="Barrel_Red"]');
+      return !!el && el.getAttribute("aria-pressed") === "true";
+    }, null, { timeout: 3000 });
+    const wb = await worldBox(page);
+    assert(wb, "MP11: falta la caja del mapa");
+    const ptA = worldToClient(wb, 7600, 7700);
+    const ptB = worldToClient(wb, 7760, 7540);
+    const ops = countOps(page);
+    const pe = (type, id, primary, p, buttons) => ({
+      type, init: {
+        bubbles: true, cancelable: true, pointerId: id, pointerType: "touch", button: 0,
+        buttons, isPrimary: primary, clientX: p.x, clientY: p.y,
+      },
+    });
+    // Dedo 1 abajo, dedo 2 abajo (cancela), dedo 2 arriba, dedo 2 abajo y arriba otra vez,
+    // con el dedo 1 todavía apoyado; al final se levanta el dedo 1.
+    await page.evaluate(({ steps }) => {
+      const el = document.querySelector('[data-panel="mapa"] [data-map-viewport="1"]');
+      for (const s of steps) {
+        const target = s.type === "pointerdown" ? el : window;
+        target.dispatchEvent(new PointerEvent(s.type, s.init));
+      }
+    }, { steps: [
+      pe("pointerdown", 11, true, ptA, 1),
+      pe("pointerdown", 12, false, ptB, 1),
+      pe("pointerup", 12, false, ptB, 0),
+      pe("pointerdown", 12, false, ptB, 1),
+      pe("pointerup", 12, false, ptB, 0),
+      pe("pointerup", 11, true, ptA, 0),
+    ] });
+    await sleep(350);
+    ops.stop();
+    assert(ops.n === 0, "MP11: retocar con el primer dedo apoyado envió POST /api/scene/ops (" + ops.n + ")");
+    const snap = await cmd({ cmd: "snapshot" });
+    assert(snap.doc.entities.length === 0, "MP11: creó una entidad");
+    // Anti-vacuidad: un toque limpio de un solo dedo sí coloca.
+    await page.evaluate(({ steps }) => {
+      const el = document.querySelector('[data-panel="mapa"] [data-map-viewport="1"]');
+      for (const s of steps) {
+        const target = s.type === "pointerdown" ? el : window;
+        target.dispatchEvent(new PointerEvent(s.type, s.init));
+      }
+    }, { steps: [pe("pointerdown", 21, true, ptA, 1), pe("pointerup", 21, true, ptA, 0)] });
+    await waitForSnap((s) => s.doc.entities.length === 1, "MP11: toque limpio coloca");
+  } finally {
+    await context.close().catch(() => {});
+  }
+}
+
 // --- MP9: soltar fuera del visor ampliado (< 3 px) no crea entidad (P1 b) ----------
 async function MP9(browser) {
   await clearScene();
@@ -824,7 +884,7 @@ async function MP10(browser) {
   }
 }
 
-const RUNNERS = { MP1, MP2, MP3, MP4, MP5, MP6, MP7, MP8, MP9, MP10 };
+const RUNNERS = { MP1, MP2, MP3, MP4, MP5, MP6, MP7, MP8, MP9, MP10, MP11 };
 
 async function main() {
   const rows = resolveSelectedRows();

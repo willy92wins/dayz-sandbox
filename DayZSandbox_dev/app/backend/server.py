@@ -95,11 +95,8 @@ def _if_none_match_matches(header_values, current_etag):
         if i >= n:
             break
         if combined[i] == "*":
-            j = i + 1
-            while j < n and combined[j] in " \t":
-                j += 1
-            if j >= n or combined[j] == ",":
-                return True
+            # RFC 9110 §13.1.2: "*" solo vale como valor completo de la cabecera (arriba);
+            # dentro de una lista no es un entity-tag y no coincide con nada.
             while i < n and combined[i] != ",":
                 i += 1
             continue

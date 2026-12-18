@@ -207,6 +207,8 @@ class TestMapApi(ts.Base):
             f'W/ {etag}',
             f'"prefijo,{raw_hex}"',
             "",
+            '"otro", *',
+            '*, "otro"',
         ):
             st, _rh_n, body_n = raw_bytes(
                 self.env, "GET", "/api/map/image", headers={**hdrs, "If-None-Match": inm}
