@@ -239,8 +239,7 @@ export function setFlash(message: string | null) {
 
 export function resetStudioState() {
   resetCommitQueue();
-  pendingCreatedEntityId = null;
-  pendingCreatedKeepArmed = false;
+  pendingCreated.clear();
   state = {
     view: 'studio',
     loginMessage: null,
@@ -587,8 +586,43 @@ export async function loadInitialStudioData(): Promise<void> {
   }
 }
 
-let pendingCreatedEntityId: string | null = null;
-let pendingCreatedKeepArmed = false;
+const pendingCreated = new Map<string, { keepArmed: boolean; rev: number | null }>();
+
+function consumePendingCreated(
+  doc: SceneDoc,
+  docRev: number | null,
+  prevMode: ModeName,
+  patch: Partial<StudioState>
+): void {
+  if (pendingCreated.size === 0) return;
+  const entityIds = new Set(doc.entities.map((e) => e.id));
+  const cameraIds = new Set((doc.cameras ?? []).map((c) => c.id));
+  let lastMatchedId: string | null = null;
+  let focusEntityId: string | null = null;
+  for (const [createdId, meta] of Array.from(pendingCreated.entries())) {
+    if (entityIds.has(createdId)) {
+      pendingCreated.delete(createdId);
+      lastMatchedId = createdId;
+      if (!meta.keepArmed) {
+        focusEntityId = createdId;
+      }
+    } else if (cameraIds.has(createdId)) {
+      pendingCreated.delete(createdId);
+      lastMatchedId = createdId;
+    } else if (meta.rev !== null && docRev !== null && docRev >= meta.rev) {
+      pendingCreated.delete(createdId);
+    }
+  }
+  if (lastMatchedId !== null) {
+    patch.selectedIds = [lastMatchedId];
+  }
+  if (focusEntityId !== null) {
+    patch.pendingFocusField = { targetId: lastMatchedId ?? focusEntityId, field: 'x' };
+    if (dockApiRef) {
+      openOrFocusPanel(dockApiRef, prevMode, 'propiedades');
+    }
+  }
+}
 
 function isUsableSceneDoc(doc: unknown): doc is SceneDoc {
   return (
@@ -643,24 +677,8 @@ export function applyIncomingSceneDoc(
     if (isCommitEvent) {
       patch.lastCommitPerfMs = performance.now();
     }
-    if (usable && pendingCreatedEntityId) {
-      const createdId = pendingCreatedEntityId;
-      if (doc.entities.some((e) => e.id === createdId)) {
-        const keepArmed = pendingCreatedKeepArmed;
-        pendingCreatedEntityId = null;
-        pendingCreatedKeepArmed = false;
-        patch.selectedIds = [createdId];
-        if (!keepArmed) {
-          patch.pendingFocusField = { targetId: createdId, field: 'x' };
-          if (dockApiRef) {
-            openOrFocusPanel(dockApiRef, prev.mode, 'propiedades');
-          }
-        }
-      } else if ((doc.cameras ?? []).some((c) => c.id === createdId)) {
-        pendingCreatedEntityId = null;
-        pendingCreatedKeepArmed = false;
-        patch.selectedIds = [createdId];
-      }
+    if (usable && pendingCreated.size > 0) {
+      consumePendingCreated(doc, rev, prev.mode, patch);
     }
     return patch;
   });
@@ -1268,7 +1286,7 @@ let resyncNeeded = false;
 // nunca, ni toca el estado al volver de una espera (revisión de Sol, SEG-01).
 let sessionGen = 0;
 
-type OpsContext = { targetId?: string; field?: string; rawValue?: string };
+type OpsContext = { targetId?: string; field?: string; rawValue?: string; keepArmed?: boolean };
 
 // Una tanda que se quedó sin respuesta en el plazo: el backend pudo aplicarla o no, y una lectura de
 // la escena no lo demuestra (puede llegar antes que ella). Antes de la tanda siguiente se vuelve a
@@ -1558,13 +1576,28 @@ async function handleOpsResponse(
       }
     }
     if (Array.isArray(data.created) && data.created.length > 0) {
-      pendingCreatedEntityId = data.created[0];
+      // Cada entidad creada conserva su propia opción keepArmed en el mapa: varias confirmaciones
+      // pendientes (p. ej. tras un 503 intermedio) no se pisan entre sí.
+      const keepArmed = Boolean(context?.keepArmed);
+      const ackRev = typeof data.rev === 'number' ? data.rev : null;
+      for (const createdId of data.created) {
+        pendingCreated.set(createdId, { keepArmed, rev: ackRev });
+      }
     }
     // Un borrador posterior al envío (otra tecla, otro valor) no se borra con este éxito.
     if (context?.targetId && context?.field && fieldKey && (draftGen[fieldKey] ?? 0) === genAtSend) {
       clearFieldErrorAndDraft(context.targetId, context.field);
     }
-    await fetchAuthoritativeScene(true);
+    const fetched = await fetchAuthoritativeScene(true);
+    if (!fetched && pendingCreated.size > 0) {
+      // Si la escena ya llegó antes por SSE y esta lectura falló, aplicar los pendientes ya presentes.
+      setState((prev) => {
+        if (!prev.doc) return {};
+        const patch: Partial<StudioState> = {};
+        consumePendingCreated(prev.doc, prev.docInfo?.rev ?? null, prev.mode, patch);
+        return patch;
+      });
+    }
     return true;
   }
 
@@ -1888,16 +1921,19 @@ export async function placeSelectedCatalogItem(opts?: PlaceItemOptions): Promise
     args.marks = [];
     args.gestures = [];
   }
-  pendingCreatedKeepArmed = Boolean(opts?.keepArmed);
   if (!opts?.keepArmed) {
     setState({ placingItem: null });
   }
-  await commitSceneOps(`Colocar ${cls}`, [
-    {
-      name: 'entity.add',
-      args,
-    },
-  ]);
+  await commitSceneOps(
+    `Colocar ${cls}`,
+    [
+      {
+        name: 'entity.add',
+        args,
+      },
+    ],
+    { keepArmed: Boolean(opts?.keepArmed) }
+  );
 }
 
 export async function deleteSelectedEntities(): Promise<void> {

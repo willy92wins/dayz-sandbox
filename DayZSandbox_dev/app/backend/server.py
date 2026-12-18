@@ -4,6 +4,7 @@ Uso, desde DayZSandbox_dev/:  python app/backend/server.py --config backend.json
 Solo biblioteca estándar. Brief: plans/2026-11-11-m1-f1a-brief.md §5.
 """
 import argparse
+import hashlib
 import hmac
 import json
 import os
@@ -61,6 +62,67 @@ def now_ms():
 
 def fail(code, msg, pointer=""):
     return {"ok": False, "code": code, "pointer": pointer, "msg": msg}
+
+
+def _strip_weak_etag(tag):
+    """Devuelve el opaque-tag entre comillas si es un entity-tag RFC 9110 válido, o None."""
+    t = tag.strip()
+    if t.startswith("W/"):
+        t = t[2:]
+    if len(t) >= 2 and t[0] == '"' and t[-1] == '"':
+        return t
+    return None
+
+
+def _if_none_match_matches(header_values, current_etag):
+    """Evalúa If-None-Match para GET/HEAD según RFC 9110 §13.1.2 (lista, W/ débil y *)."""
+    if not header_values:
+        return False
+    target = _strip_weak_etag(current_etag)
+    if target is None:
+        return False
+    values = [header_values] if isinstance(header_values, str) else list(header_values)
+    combined = ",".join(values).strip()
+    if not combined:
+        return False
+    if combined == "*":
+        return True
+    i = 0
+    n = len(combined)
+    while i < n:
+        while i < n and combined[i] in " \t,":
+            i += 1
+        if i >= n:
+            break
+        if combined[i] == "*":
+            # RFC 9110 §13.1.2: "*" solo vale como valor completo de la cabecera (arriba);
+            # dentro de una lista no es un entity-tag y no coincide con nada.
+            while i < n and combined[i] != ",":
+                i += 1
+            continue
+        start = i
+        if combined.startswith("W/", i):
+            i += 2
+        if i < n and combined[i] == '"':
+            i += 1
+            while i < n and combined[i] != '"':
+                i += 1
+            if i >= n:
+                break
+            i += 1
+            token = combined[start:i]
+            while i < n and combined[i] in " \t":
+                i += 1
+            if i < n and combined[i] != ",":
+                while i < n and combined[i] != ",":
+                    i += 1
+                continue
+            if _strip_weak_etag(token) == target:
+                return True
+        else:
+            while i < n and combined[i] != ",":
+                i += 1
+    return False
 
 
 class Backend:
@@ -776,10 +838,19 @@ class Handler(BaseHTTPRequestHandler):
                 except OSError:
                     self.send_json(404, fail("map_missing", "Falta la imagen del mapa: python tools/mapa_satelite.py"))
                     return
+                etag = '"' + hashlib.sha256(body).hexdigest() + '"'
+                if _if_none_match_matches(self.headers.get_all("If-None-Match"), etag):
+                    self.send_response(304)
+                    self.send_header("ETag", etag)
+                    self.send_header("Cache-Control", "private, no-cache")
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.end_headers()
+                    return
                 self.send_response(200)
                 self.send_header("Content-Type", "image/png")
                 self.send_header("X-Content-Type-Options", "nosniff")
-                self.send_header("Cache-Control", "private, max-age=3600")
+                self.send_header("Cache-Control", "private, no-cache")
+                self.send_header("ETag", etag)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
