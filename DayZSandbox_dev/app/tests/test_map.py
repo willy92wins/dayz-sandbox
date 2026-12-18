@@ -5,6 +5,7 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+import hashlib
 
 from app.backend.server import load_config
 from tools.mapa_satelite import encode_png
@@ -116,7 +117,7 @@ class TestMapApi(ts.Base):
         st, hdrs, body = raw_bytes(self.env, "GET", "/api/map/image", headers=cookie_hdrs)
         self.assertEqual(st, 200)
         self.assertEqual(hdrs.get("Content-Type"), "image/png")
-        self.assertEqual(hdrs.get("Cache-Control"), "private, max-age=3600")
+        self.assertEqual(hdrs.get("Cache-Control"), "private, no-cache")
         self.assertEqual(hdrs.get("X-Content-Type-Options"), "nosniff")
         self.assertEqual(body, png_bytes)
 
@@ -126,6 +127,37 @@ class TestMapApi(ts.Base):
         )
         self.assertEqual(st, 200)
         self.assertEqual(body_bearer, png_bytes)
+
+    def test_png_versionado_por_etag_y_revalida_tras_regenerar(self):
+        d, _meta, png_bytes = self.make_map_dir()
+        _, _, _, sid, _ = login(self.env)
+        hdrs = {"Cookie": cookie_header(self.env, sid)}
+
+        st, rh, body = raw_bytes(self.env, "GET", "/api/map/image", headers=hdrs)
+        self.assertEqual(st, 200)
+        etag = rh.get("ETag")
+        self.assertEqual(etag, '"' + hashlib.sha256(png_bytes).hexdigest() + '"')
+        self.assertEqual(rh.get("Cache-Control"), "private, no-cache")
+        self.assertEqual(body, png_bytes)
+
+        # Con el ETag vigente, el navegador revalida y recibe 304 sin cuerpo
+        st, rh2, body2 = raw_bytes(
+            self.env, "GET", "/api/map/image", headers={**hdrs, "If-None-Match": etag}
+        )
+        self.assertEqual(st, 304)
+        self.assertEqual(rh2.get("ETag"), etag)
+        self.assertEqual(body2, b"")
+
+        # Al regenerar el mapa cambia el ETag y la revalidación devuelve el PNG nuevo
+        nuevo = encode_png(4, 4, bytes([10, 20, 30] * 16))
+        (d / "chernarus.png").write_bytes(nuevo)
+        st, rh3, body3 = raw_bytes(
+            self.env, "GET", "/api/map/image", headers={**hdrs, "If-None-Match": etag}
+        )
+        self.assertEqual(st, 200)
+        self.assertEqual(body3, nuevo)
+        self.assertNotEqual(rh3.get("ETag"), etag)
+        self.assertEqual(rh3.get("ETag"), '"' + hashlib.sha256(nuevo).hexdigest() + '"')
 
     def test_csp_de_raiz_no_cambia(self):
         self.make_map_dir()

@@ -50,6 +50,9 @@ SEARCH_REF_PX = 60
 LAND_THRESHOLD = 0.0  # tierra: mediana de B-R < 0
 SEA_THRESHOLD = 10.0  # mar: mediana de B-R > +10
 
+REQUIRED_POINT_IDS = ("C1", "C2", "C3", "V1", "V2", "V3")
+POINT_FIELDS = ("certified_x_m", "certified_z_m", "feature_kind", "cfg_name")
+
 
 def _paeth(a: int, b: int, c: int) -> int:
     p = a + b - c
@@ -63,15 +66,14 @@ def _paeth(a: int, b: int, c: int) -> int:
     return c
 
 
-def decode_png(path: str | Path) -> tuple[int, int, bytearray]:
-    """Decodifica un PNG 8 bits RGB o RGBA (sin entrelazar) a RGB.
+def decode_png_bytes(data: bytes, label: str = "<bytes>") -> tuple[int, int, bytearray]:
+    """Decodifica bytes de un PNG 8 bits RGB o RGBA (sin entrelazar) a RGB.
 
     Soporta los cinco filtros de fila de PNG (0..4); los PNG que escribe
     `mapa_satelite.encode_png` usan el filtro 0 (camino rápido).
     """
-    data = Path(path).read_bytes()
     if data[:8] != b"\x89PNG\r\n\x1a\n":
-        raise ValueError(f"No es un PNG: {path}")
+        raise ValueError(f"No es un PNG: {label}")
     pos = 8
     width = height = None
     bit_depth = color_type = interlace = None
@@ -153,23 +155,54 @@ def decode_png(path: str | Path) -> tuple[int, int, bytearray]:
     return width, height, rgb
 
 
+def decode_png(path: str | Path) -> tuple[int, int, bytearray]:
+    """Decodifica un PNG desde disco (lee el fichero una vez)."""
+    return decode_png_bytes(Path(path).read_bytes(), str(path))
+
+
 def load_points(fixture_path: str | Path = DEFAULT_FIXTURE) -> tuple[list[dict], float]:
-    """Carga los 6 puntos certificados (calibration_points + verification_points)."""
+    """Carga los 6 puntos certificados (calibration_points + verification_points).
+
+    Exige los seis (C1..C3 y V1..V3) completos: un fixture al que le falte
+    alguno o que tenga un registro incompleto es error, no una lista parcial.
+    """
     fixture = json.loads(Path(fixture_path).read_text(encoding="utf-8"))
     world_size_m = float(fixture.get("world_size_m", WORLD_SIZE_M))
     points: list[dict] = []
     seen: set[str] = set()
     for group in ("calibration_points", "verification_points"):
-        for point in fixture.get(group, []):
+        for idx, point in enumerate(fixture.get(group, [])):
+            if not isinstance(point, dict):
+                raise ValueError(
+                    f"Registro incompleto en {group}[{idx}] de {fixture_path}: no es un objeto"
+                )
             pid = point.get("point_id")
-            if not isinstance(pid, str) or pid in seen:
-                continue
-            if "certified_x_m" not in point or "certified_z_m" not in point:
-                continue
+            if not isinstance(pid, str) or not pid:
+                raise ValueError(
+                    f"Registro sin point_id en {group}[{idx}] de {fixture_path}"
+                )
+            if pid in seen:
+                raise ValueError(f"Punto duplicado en {fixture_path}: {pid}")
+            missing = [f for f in POINT_FIELDS if point.get(f) in (None, "")]
+            if missing:
+                raise ValueError(
+                    f"Punto incompleto en {fixture_path}: {pid} (falta {', '.join(missing)})"
+                )
+            try:
+                float(point["certified_x_m"])
+                float(point["certified_z_m"])
+            except (TypeError, ValueError):
+                raise ValueError(
+                    f"Punto incompleto en {fixture_path}: {pid} (coordenadas no numéricas)"
+                ) from None
             seen.add(pid)
             points.append(point)
-    if not points:
-        raise ValueError(f"El fixture no tiene puntos certificados: {fixture_path}")
+    missing_ids = [pid for pid in REQUIRED_POINT_IDS if pid not in seen]
+    if missing_ids:
+        raise ValueError(
+            f"El fixture no tiene los 6 puntos certificados: faltan {', '.join(missing_ids)} "
+            f"({fixture_path})"
+        )
     return points, world_size_m
 
 
@@ -337,8 +370,9 @@ def verify_map(
     """Verifica un PNG del mapa contra todos los puntos certificados del fixture."""
     png_path = Path(png_path)
     points, world_size_m = load_points(fixture_path)
-    width, height, rgb = decode_png(png_path)
-    png_sha256 = hashlib.sha256(png_path.read_bytes()).hexdigest()
+    png_bytes = png_path.read_bytes()
+    width, height, rgb = decode_png_bytes(png_bytes, str(png_path))
+    png_sha256 = hashlib.sha256(png_bytes).hexdigest()
     results = [
         verify_point(rgb, width, height, point, world_size_m=world_size_m) for point in points
     ]

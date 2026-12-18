@@ -12,7 +12,7 @@ if (!BASE || !HUMAN_KEY) {
 }
 
 const WORLD_M = 15360;
-const ROW_ORDER = ["MP1", "MP2", "MP3", "MP4", "MP5"];
+const ROW_ORDER = ["MP1", "MP2", "MP3", "MP4", "MP5", "MP6", "MP7"];
 function resolveSelectedRows() {
   const raw = process.env.DSBX_ONLY;
   if (!raw || !raw.trim()) return ROW_ORDER.slice();
@@ -413,7 +413,124 @@ async function MP5(browser) {
   }
 }
 
-const RUNNERS = { MP1, MP2, MP3, MP4, MP5 };
+// --- MP6: con objeto armado, arrastrar >3 px no crea entidad; clic quieto sí -------
+async function MP6(browser) {
+  await clearScene();
+  assert((await cmd({ cmd: "map_write" })).ok, "map_write");
+  const { context, page } = await openStudio(browser);
+  try {
+    await waitMapReady(page);
+    await activatePanel(page, "anadir");
+    await page.locator('[data-panel="anadir"] [data-cls="Barrel_Red"]').first().click();
+    await page.waitForFunction(() => {
+      const el = document.querySelector('[data-panel="anadir"] [data-cls="Barrel_Red"]');
+      return !!el && el.getAttribute("aria-pressed") === "true";
+    }, null, { timeout: 3000 });
+
+    const wb = await worldBox(page);
+    const vp = await viewportBox(page);
+    assert(wb && vp, "MP6: faltan cajas del mapa");
+    const start = worldToClient(wb, 7680, 7680);
+    assert(
+      start.x > vp.x + 4 && start.x < vp.x + vp.width - 4 &&
+        start.y > vp.y + 4 && start.y < vp.y + vp.height - 4,
+      "MP6: punto inicial fuera del visor: " + JSON.stringify({ start, vp })
+    );
+
+    const ops = countOps(page);
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move(start.x + 60, start.y + 40, { steps: 6 });
+    await page.mouse.up();
+    await sleep(400);
+    ops.stop();
+    assert(ops.n === 0, "MP6: arrastre con objeto armado envió POST /api/scene/ops (" + ops.n + ")");
+    const snap0 = await cmd({ cmd: "snapshot" });
+    assert(snap0.doc.entities.length === 0, "MP6: arrastre con objeto armado creó una entidad");
+
+    // Un clic sin moverse (> 3 px de tolerancia) sí coloca
+    const wb2 = await worldBox(page);
+    const clickPt = worldToClient(wb2, 7680, 7680);
+    assert(
+      clickPt.x > vp.x + 4 && clickPt.x < vp.x + vp.width - 4 &&
+        clickPt.y > vp.y + 4 && clickPt.y < vp.y + vp.height - 4,
+      "MP6: punto de clic fuera del visor: " + JSON.stringify({ clickPt, vp })
+    );
+    await page.mouse.click(clickPt.x, clickPt.y);
+    const snap1 = await waitForSnap((s) => s.doc.entities.length === 1, "MP6: clic quieto crea entidad");
+    assert(snap1.doc.entities[0].cls === "Barrel_Red", "MP6: clase inesperada " + snap1.doc.entities[0].cls);
+  } finally {
+    await context.close().catch(() => {});
+  }
+}
+
+// --- MP7: dos clics rapidos con keepArmed distinto no se pisan --------------------
+async function MP7(browser) {
+  await clearScene();
+  assert((await cmd({ cmd: "map_write" })).ok, "map_write");
+  const { context, page } = await openStudio(browser);
+  try {
+    await waitMapReady(page);
+    await activatePanel(page, "anadir");
+    await page.locator('[data-panel="anadir"] [data-cls="Barrel_Red"]').first().click();
+    await page.waitForFunction(() => {
+      const el = document.querySelector('[data-panel="anadir"] [data-cls="Barrel_Red"]');
+      return !!el && el.getAttribute("aria-pressed") === "true";
+    }, null, { timeout: 3000 });
+
+    const wb = await worldBox(page);
+    const vp = await viewportBox(page);
+    assert(wb && vp, "MP7: faltan cajas del mapa");
+    const ptA = worldToClient(wb, 7600, 7700);
+    const ptB = worldToClient(wb, 7720, 7540);
+    for (const p of [ptA, ptB]) {
+      assert(
+        p.x > vp.x + 4 && p.x < vp.x + vp.width - 4 &&
+          p.y > vp.y + 4 && p.y < vp.y + vp.height - 4,
+        "MP7: punto fuera del visor: " + JSON.stringify({ p, vp })
+      );
+    }
+
+    // Retrasar las respuestas de ops para que el segundo clic se encole antes de que confirme el primero
+    let opsCount = 0;
+    await page.route("**/api/scene/ops", async (route) => {
+      if (route.request().method() === "POST") {
+        opsCount += 1;
+        const n = opsCount;
+        await sleep(n === 1 ? 500 : 1500);
+      }
+      await route.continue();
+    });
+
+    // 1) Ctrl+clic (keepArmed=true), 2) clic normal inmediato (keepArmed=false)
+    await page.mouse.move(ptA.x, ptA.y);
+    await page.keyboard.down("Control");
+    await page.mouse.click(ptA.x, ptA.y);
+    await page.keyboard.up("Control");
+    await page.mouse.click(ptB.x, ptB.y);
+
+    await waitForSnap((s) => s.doc.entities.length === 1, "MP7: primer clic crea entidad", 8000);
+    await sleep(400);
+    const props = page.locator('[data-panel="propiedades"]').first();
+    const propsVisibleTrasPrimero = await props.isVisible().catch(() => false);
+    assert(
+      !propsVisibleTrasPrimero,
+      "MP7: el Ctrl+clic (keepArmed=true) abrió Propiedades: la opción del segundo clic pisó al primero"
+    );
+
+    const snap2 = await waitForSnap(
+      (s) => s.doc.entities.length === 2,
+      "MP7: segundo clic crea entidad",
+      10000
+    );
+    assert(snap2.doc.entities.every((e) => e.cls === "Barrel_Red"), "MP7: clase inesperada");
+    await props.waitFor({ state: "visible", timeout: 5000 });
+  } finally {
+    await context.close().catch(() => {});
+  }
+}
+
+const RUNNERS = { MP1, MP2, MP3, MP4, MP5, MP6, MP7 };
 
 async function main() {
   const rows = resolveSelectedRows();
