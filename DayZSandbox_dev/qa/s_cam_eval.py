@@ -172,7 +172,8 @@ es la varianza del Laplaciano 3x3 y ``mad`` la diferencia absoluta media.
 ----------------------------------
 Lo escribe este evaluador (§5.3): ``scripted_max_pos_err_m``,
 ``engine_max_pos_err_m``, ``scripted_max_over_median_step``,
-``engine_max_over_median_step``, ``engine_passes_b2_b``,
+``engine_max_over_median_step``, ``scripted_max_over_median_speed``,
+``engine_max_over_median_speed``, ``engine_passes_b2_b``,
 ``engine_supports_keyed_dof_b`` y ``selected_mode`` (``"scripted"`` o
 ``"engine_interp"``).
 
@@ -683,6 +684,10 @@ def _path_status(
             if dtsums[0] != 0.0:
                 return "fail", "first_dtsum_not_zero"
         else:
+            # dtsum_ms estrictamente creciente: un dtsum repetido no es la
+            # forma del hold (la sonda deja de emitir filas y el hold se
+            # acredita como salto de frame con hold_dtsums) y dejaria pasar
+            # congelaciones y derivas sin reloj (revision de Sol, #68).
             if dtsums[i] <= dtsums[i - 1]:
                 return "fail", "dtsum_not_increasing"
             frame_delta = frame - float(rows[i - 1]["frame"])
@@ -729,15 +734,24 @@ def _path_status(
                 return "fail", "cam_eng_mismatch"
         except (KeyError, TypeError, ValueError):
             return "missing", "bad_columns"
-    steps = [
-        _dist(_row_pos(rows[i], "eng_"), _row_pos(rows[i - 1], "eng_"))
-        for i in range(1, count)
-    ]
-    med = _median(steps)
+    # CAM-03 juzga la velocidad, no el paso bruto (issue #55, opcion 1): un
+    # frame recortado a 50 ms da un paso largo pero la velocidad normal que
+    # fija dtsum_ms; un salto que el tiempo no explica sigue dando FALLA.
+    # La vista de la fila i+1 (eng_*) es la pose ordenada en la fila i
+    # (hecho 2), asi que el avance entre las vistas de las filas i e i+1 es
+    # el ordenado en la fila i, y le corresponde el intervalo
+    # dtsums[i] - dtsums[i-1]. La vista de la fila 0 precede al recorrido y
+    # no se juzga (su paso no tiene intervalo). dt > 0 en todas las filas:
+    # el bucle anterior exige dtsum_ms estrictamente creciente.
+    speeds = []
+    for i in range(1, count - 1):
+        step = _dist(_row_pos(rows[i + 1], "eng_"), _row_pos(rows[i], "eng_"))
+        speeds.append(step / (dtsums[i] - dtsums[i - 1]))
+    med = _median(speeds)
     if med <= 0.0:
-        return "fail", "median_step_zero"
-    if max(steps) > 3.0 * med:
-        return "fail", f"step_over_median={max(steps) / med:.2f}"
+        return "fail", "median_speed_zero"
+    if max(speeds) > 3.0 * med:
+        return "fail", f"speed_over_median={max(speeds) / med:.2f}"
     return "pass", "ok"
 
 
@@ -1659,13 +1673,20 @@ def _check_cam_02(samples: dict) -> dict:
 
 # CAM-03: una muestra por frame en m_Probe.m_Frame, trayectoria a < 0.5 m de la
 # referencia analítica independiente (claves de la fixture; el origen
-# vertical se ancla con anchor_y) y ningún paso mayor que 3x la mediana.
+# vertical se ancla con anchor_y) y ninguna velocidad mayor que 3x la
+# mediana. La continuidad se juzga por VELOCIDAD (paso / avance de
+# dtsum_ms), no por paso bruto (issue #55, decisión del dueño del 18-dic):
+# la sonda coloca la cámara en el punto que corresponde a dtsum_ms y recorta
+# el dt del frame a 50 ms, así que un frame recortado da un paso largo con
+# velocidad normal; un salto que el tiempo no explica sigue dando FALLA.
+# dtsum_ms tiene que crecer en cada fila: el hold se acredita como salto de
+# frame con hold_dtsums, nunca con filas de dtsum repetido.
 # La cobertura se acredita por seq_n y frame contiguos y sin huecos de
 # dtsum_ms > 100 ms, sin mínimo fijo de filas (enmienda del 24-nov,
 # hecho 5); su ausencia da missing (INCONCLUSO). La vista de cada fila
 # se compara con la pose ordenada en la fila anterior (hecho 2). PASS
-# exige dtsum_ms creciente, vista y nodo anterior a < 0.01 m, error
-# < 0.5 m y paso <= 3x mediana. FAIL en caso contrario.
+# exige dtsum_ms creciente, vista y nodo anterior a < 0.01 m, error < 0.5 m y
+# velocidad <= 3x mediana. FAIL en caso contrario.
 def _check_cam_03(samples: dict) -> dict:
     fixtures = (samples.get("fixtures_paths") or {}).get("paths") or {}
     for dump in ("path_catmull_scripted", "path_linear_hud"):
@@ -1773,6 +1794,7 @@ def _path_stats(samples: dict, rows: list, keys: list[dict], pos_mode: str) -> d
         return None
     errors = []
     steps = []
+    speeds = []
     for i, row in enumerate(rows):
         try:
             if i and float(row["dtsum_ms"]) <= t_end * 1000.0 + 1e-6:
@@ -1782,14 +1804,24 @@ def _path_stats(samples: dict, rows: list, keys: list[dict], pos_mode: str) -> d
                 ref_rel = _ref_pos_rel(keys, t_prev, pos_mode)
                 ref = [ref_rel[0], y_datum + ref_rel[1], ref_rel[2]]
                 errors.append(_dist(_row_pos(row, "eng_"), ref))
-                steps.append(
-                    _dist(_row_pos(row, "eng_"), _row_pos(rows[i - 1], "eng_"))
-                )
+                step = _dist(_row_pos(row, "eng_"), _row_pos(rows[i - 1], "eng_"))
+                steps.append(step)
+                # Velocidad alineada como en CAM-03: el avance entre las
+                # vistas de las filas i-1 e i corresponde al intervalo
+                # dtsum_ms de i-2 a i-1.
+                if i >= 2:
+                    dt = float(rows[i - 1]["dtsum_ms"]) - float(rows[i - 2]["dtsum_ms"])
+                    if dt > 0.0:
+                        speeds.append(step / dt)
         except (KeyError, TypeError, ValueError):
             return None
     med = _median(steps)
+    med_speed = _median(speeds)
     return {
         "max_over_median_step": (max(steps) / med) if med > 0.0 else float("inf"),
+        "max_over_median_speed": (
+            (max(speeds) / med_speed) if speeds and med_speed > 0.0 else float("inf")
+        ),
         "max_pos_err_m": max(errors) if errors else float("inf"),
     }
 
@@ -1927,11 +1959,13 @@ def _check_cam_05(samples: dict) -> dict:
     engine_ok = _engine_b2_b(samples, engine_rows, keys)
     comparison = {
         "engine_max_over_median_step": engine_stats["max_over_median_step"],
+        "engine_max_over_median_speed": engine_stats["max_over_median_speed"],
         "engine_max_pos_err_m": engine_stats["max_pos_err_m"],
         "engine_passes_b2_b": bool(engine_ok),
         "engine_starts_from_origin": True,
         "engine_supports_keyed_dof_b": None,
         "scripted_max_over_median_step": scripted_stats["max_over_median_step"],
+        "scripted_max_over_median_speed": scripted_stats["max_over_median_speed"],
         "scripted_max_pos_err_m": scripted_stats["max_pos_err_m"],
         "selected_mode": "scripted",
     }

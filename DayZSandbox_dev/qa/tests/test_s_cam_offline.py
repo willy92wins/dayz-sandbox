@@ -4631,13 +4631,13 @@ class SCamOfflineTests(unittest.TestCase):
 
     def test_r5m_N21_fila_tras_el_fin_no_entra_en_el_error_de_referencia(self):
         """N21 (c_filas_tras_el_fin): la fila tras el fin no se juzga
-        contra la referencia; CAM-03 cae por el paso de su vista
-        (step_over_median), no por ref_err."""
+        contra la referencia; CAM-03 cae por la velocidad de su vista
+        (speed_over_median), no por ref_err."""
         v = self._r5("m_n21", lambda p: self._r5_append_after_end(p))
         checks = _checks_by_id(v)
         self.assertEqual(checks["CAM-03"]["status"], "fail", v)
         self.assertTrue(
-            checks["CAM-03"]["detail"].startswith("path_catmull_scripted_step_over_median="),
+            checks["CAM-03"]["detail"].startswith("path_catmull_scripted_speed_over_median="),
             v,
         )
 
@@ -4725,13 +4725,13 @@ class SCamOfflineTests(unittest.TestCase):
 
     def test_r5m_N22_fila_tras_el_fin_no_entra_en_cam_eng(self):
         """N22 (c_filas_tras_el_fin): la fila tras el fin tampoco se
-        juzga en la identidad cam/eng; CAM-03 cae por el paso de su
-        vista (step_over_median), no por cam_eng_mismatch."""
+        juzga en la identidad cam/eng; CAM-03 cae por la velocidad de su
+        vista (speed_over_median), no por cam_eng_mismatch."""
         v = self._r5("m_n22", lambda p: self._r5_append_after_end(p))
         checks = _checks_by_id(v)
         self.assertEqual(checks["CAM-03"]["status"], "fail", v)
         self.assertTrue(
-            checks["CAM-03"]["detail"].startswith("path_catmull_scripted_step_over_median="),
+            checks["CAM-03"]["detail"].startswith("path_catmull_scripted_speed_over_median="),
             v,
         )
 
