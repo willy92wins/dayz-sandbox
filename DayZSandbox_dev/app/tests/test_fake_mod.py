@@ -453,7 +453,7 @@ class BR10H5(FakeBase):
 
 class BR11PlazoAlLlegar(FakeBase):
     def test_orden_vencida_al_llegar_rejected_expired(self):
-        env = self.make_env(ttl_ms=500)
+        env = self.make_env(ttl_ms=500, lease_ms=5000)
         fake = self.start_fake(env)
         fake.server.poll_response_delay_ms = 700
         r = env.apply_direct()

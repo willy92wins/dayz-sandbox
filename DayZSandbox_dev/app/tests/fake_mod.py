@@ -702,15 +702,17 @@ class _Peer:
             status, obj, t_send, t_recv = self._http("GET", "/poll?" + q, route="poll")
         except (OSError, ValueError):
             return
-        if self.poll_response_delay_ms:
-            self._sleep(self.poll_response_delay_ms / 1000.0)
-            t_recv = time.monotonic()
         if status == 409:
             self.session = None
             self.conn = None
             return
         if status != 200 or not valid_poll_response(obj):
             return
+        # El retraso fabrica la llegada tardia de la orden, no la de los polls vacios:
+        # retrasar tambien los de mantenimiento bloquea el bucle de poll mas que el TTL.
+        if self.poll_response_delay_ms and deliver and obj["ops"]:
+            self._sleep(self.poll_response_delay_ms / 1000.0)
+            t_recv = time.monotonic()
         self.last_valid_poll_mono = time.monotonic()
         if deliver:
             self.delivering_polls += 1
