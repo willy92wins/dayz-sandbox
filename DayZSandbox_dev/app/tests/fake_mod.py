@@ -182,6 +182,10 @@ class _Peer:
         self._drop_next_result = False
         self._lose_next_ack = False
         self._cut_until = 0.0
+        # solo pruebas: barrera de entrega (sigue sondeando con deliver=0 para el lease)
+        self._deliver_cond = threading.Condition()
+        self._deliver_allowed = True
+        self._in_deliver_poll = False
         self._overrides = {"hello": [], "poll": [], "ack": [], "catalog": []}
         # estadisticas observables por las pruebas (sin secretos)
         self.delivering_polls = 0
@@ -238,6 +242,29 @@ class _Peer:
 
     def clear_poll_cut(self):
         self._cut_until = 0.0
+
+    def hold_deliveries(self, timeout=5.0):
+        """Barrera: bloquea nuevas entregas y espera a que acabe el poll en vuelo.
+
+        El poll en curso (si lo hay) se termina de procesar entero, incluido
+        `handle_order`; al volver, ninguna orden mas puede entregarse hasta
+        `release_deliveries()`. Mientras dura la barrera el peer sigue haciendo
+        polls de mantenimiento (`deliver=0`), que refrescan el lease.
+        """
+        deadline = time.monotonic() + timeout
+        with self._deliver_cond:
+            self._deliver_allowed = False
+            while self._in_deliver_poll:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                self._deliver_cond.wait(remaining)
+            return True
+
+    def release_deliveries(self):
+        with self._deliver_cond:
+            self._deliver_allowed = True
+            self._deliver_cond.notify_all()
 
     def lose_next_result(self):
         self._drop_next_result = True
@@ -695,30 +722,44 @@ class _Peer:
 
     # -- poll ------------------------------------------------------------------------
     def _poll_once(self, deliver):
-        q = self._qs() + "&conn=%s" % self.conn
-        if not deliver:
-            q += "&deliver=0"
-        try:
-            status, obj, t_send, t_recv = self._http("GET", "/poll?" + q, route="poll")
-        except (OSError, ValueError):
-            return
-        if self.poll_response_delay_ms:
-            self._sleep(self.poll_response_delay_ms / 1000.0)
-            t_recv = time.monotonic()
-        if status == 409:
-            self.session = None
-            self.conn = None
-            return
-        if status != 200 or not valid_poll_response(obj):
-            return
-        self.last_valid_poll_mono = time.monotonic()
+        claimed = False
         if deliver:
-            self.delivering_polls += 1
-        else:
-            self.maintenance_polls += 1
-        if deliver and obj["ops"]:
-            order = obj["ops"][0]
-            self.handle_order(order, t_send=t_send, t_recv=t_recv, now_ms=obj["now_ms"])
+            with self._deliver_cond:
+                if self._deliver_allowed:
+                    self._in_deliver_poll = True
+                    claimed = True
+                else:
+                    deliver = False
+        try:
+            q = self._qs() + "&conn=%s" % self.conn
+            if not deliver:
+                q += "&deliver=0"
+            try:
+                status, obj, t_send, t_recv = self._http("GET", "/poll?" + q, route="poll")
+            except (OSError, ValueError):
+                return
+            if self.poll_response_delay_ms:
+                self._sleep(self.poll_response_delay_ms / 1000.0)
+                t_recv = time.monotonic()
+            if status == 409:
+                self.session = None
+                self.conn = None
+                return
+            if status != 200 or not valid_poll_response(obj):
+                return
+            self.last_valid_poll_mono = time.monotonic()
+            if deliver:
+                self.delivering_polls += 1
+            else:
+                self.maintenance_polls += 1
+            if deliver and obj["ops"]:
+                order = obj["ops"][0]
+                self.handle_order(order, t_send=t_send, t_recv=t_recv, now_ms=obj["now_ms"])
+        finally:
+            if claimed:
+                with self._deliver_cond:
+                    self._in_deliver_poll = False
+                    self._deliver_cond.notify_all()
 
     def _poll_loop(self):
         while not self._stop.is_set():
@@ -735,6 +776,12 @@ class _Peer:
         if self.session is None:
             if not self._do_hello():
                 self._sleep(0.05)
+            return
+        with self._deliver_cond:
+            held = not self._deliver_allowed
+        if held:
+            self._poll_once(deliver=False)
+            self._sleep(self.fake.maintenance_ms / 1000.0)
             return
         with self._lock:
             cache_full = self._cache_full_live_locked(now)
