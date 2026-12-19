@@ -1075,12 +1075,14 @@ export function takeControls(st: StudioState) {
   const stopping = !!take && (take.state === 'parando' || take.take_id === st.stoppingTakeId);
   const live = take?.state === 'preparando' || take?.state === 'armada' || take?.state === 'rodando';
   const repeatRunning = st.repeatingTake || st.takeLive?.repeat?.estado === 'en_curso';
+  // Repetir resetea y reaplica la escena: la camara de la toma tiene que seguir en el documento.
+  const takeCam = take ? cameras.find((c) => c.id === take.cam_id) : undefined;
   return {
-    cameras, camera, stopping,
+    cameras, camera, stopping, takeCam,
     canPrepare: !!camera && !live && !stopping && !st.applying && !st.takeApplyOpId && !st.sinBackend && !repeatRunning,
     canGo: take?.state === 'armada' && !stopping && !st.sinBackend,
     canStop: live && !stopping && !st.sinBackend,
-    canRepeat: !!take && (take.state === 'terminada' || take.state === 'parada')
+    canRepeat: !!take && !!takeCam && (take.state === 'terminada' || take.state === 'parada')
       && !live && !stopping && !st.sinBackend && !repeatRunning,
   };
 }
@@ -1216,8 +1218,11 @@ function repeatErrorText(rep: RepeatState | undefined): string {
 }
 
 export async function repeatTake(camId: string): Promise<boolean> {
-  const docId = state.docInfo?.doc_id;
-  if (!docId || state.sinBackend) return false;
+  const doc = state.docInfo;
+  const docId = doc?.doc_id;
+  if (!doc || !docId || state.sinBackend) return false;
+  const rev = doc.rev;
+  const hash = doc.hash;
   setState({ repeatingTake: true, takeError: null });
   const started = await postTakePath('/api/take/repeat', { doc_id: docId });
   if (!started) {
@@ -1247,6 +1252,17 @@ export async function repeatTake(camId: string): Promise<boolean> {
     setState({
       repeatingTake: false,
       takeError: { code: 'checks', msg: repeatErrorText(state.takeLive?.repeat) },
+    });
+    await fetchTakeLive();
+    return false;
+  }
+  // El 'listo' es de la revision que se repitio: si el documento cambio entre medias,
+  // el prepare automatico armaria otra revision saltandose el resultado del juez.
+  const now = state.docInfo;
+  if (!now || now.doc_id !== docId || now.rev !== rev || now.hash !== hash) {
+    setState({
+      repeatingTake: false,
+      takeError: { code: 'checks', msg: 'El documento cambió durante la repetición' },
     });
     await fetchTakeLive();
     return false;

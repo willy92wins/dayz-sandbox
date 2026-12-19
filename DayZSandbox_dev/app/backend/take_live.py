@@ -24,10 +24,17 @@ _READY_KEYS = ("take_id", "cam_hash")
 _STATES = ("ninguna", "preparada", "armada", "rodando", "terminada", "parada")
 _ORIGINS = ("", "web", "juego", "hombre_muerto")
 _FAIL_VERBS = ("take.cam_load", "take.prepare", "take.arm", "take.go")
+_WARDROBE_TIPOS = frozenset(("conteo", "personaje", "vestuario", "muerto", "lectura"))
 
 
 def _is_int(val):
     return isinstance(val, int) and not isinstance(val, bool)
+
+
+def _wardrobe_failed(motivos):
+    """Un fallo del juez toca al vestuario salvo que sea exclusivamente de marca."""
+    tipos = {m.get("tipo") for m in (motivos or []) if isinstance(m, dict)}
+    return not tipos or bool(tipos & _WARDROBE_TIPOS)
 
 
 def _fail(code, msg, pointer=""):
@@ -167,13 +174,16 @@ class TakeLive:
                 self._reset_seen.add(op_id)
                 self._resets_observed += 1
 
-    def _fresh_observation_locked(self, not_before):
+    def _fresh_observation_locked(self, not_before, read_id=None):
         sl = self.backend.scene_live
         if sl is None:
             return None, None
         obs = getattr(sl, "_actor_observation", None)
         mono = getattr(sl, "_actor_observation_mono", None)
         if obs is None or mono is None or mono < not_before:
+            return None, None
+        # La lectura tiene que ser la de esta peticion (read_id), no otra en vuelo.
+        if read_id is not None and getattr(sl, "_actor_observation_read_id", None) != read_id:
             return None, None
         return copy.deepcopy(obs), mono
 
@@ -238,7 +248,7 @@ class TakeLive:
         motivos = copy.deepcopy(judge.get("motivos") or [])
         tipos = {m.get("tipo") for m in motivos if isinstance(m, dict)}
         bad = []
-        if tipos & {"conteo", "personaje", "vestuario", "muerto", "lectura"} or not tipos:
+        if _wardrobe_failed(motivos):
             bad.append("wardrobe")
         if "marca" in tipos:
             bad.append("marks")
@@ -255,9 +265,10 @@ class TakeLive:
         res["actores"] = copy.deepcopy(judge.get("actores") or {})
         return res
 
-    def _history_record_locked(self, take_id, seq, doc_id, rev, h):
+    def _history_record_locked(self, take_id, seq, doc_id, rev, h, cam_id):
         return {
             "take_id": take_id, "seq": seq, "doc_id": doc_id, "rev": rev, "hash": h,
+            "cam_id": cam_id,
             "veredicto": "INCONCLUSO", "motivos": [
                 {"tipo": "lectura", "detalle": "sin_lectura"}],
             "actores": {}, "obs_mono": None,
@@ -371,7 +382,8 @@ class TakeLive:
             run["phase"] = "observe"
             return
         if phase == "observe":
-            obs, mono = self._fresh_observation_locked(run["observe_not_before"])
+            obs, mono = self._fresh_observation_locked(run["observe_not_before"],
+                                                       run.get("observe_read_id"))
             terminal = self._order_terminal_locked(run.get("observe_read_id"))
             if obs is None and not terminal:
                 return
@@ -400,7 +412,8 @@ class TakeLive:
         doc_id, rev = snap["doc_id"], snap["rev"]
         h = snap["hash"]
         key = (doc_id, rev, h)
-        rec = self._history_record_locked(t["take_id"], t["seq"], doc_id, rev, h)
+        rec = self._history_record_locked(t["take_id"], t["seq"], doc_id, rev, h,
+                                          t.get("cam_id"))
         self._history.append(rec)
         expected = self._expected_actors_locked(snap["doc"])
         # Solo vale una lectura posterior al inicio de esta preparacion (nunca la del
@@ -424,6 +437,12 @@ class TakeLive:
         wait = self._judge_wait
         if wait is None:
             return
+        t = self._take
+        if t is None or t["take_id"] != wait["take_id"] \
+                or t["state"] not in TAKE_LIVE or t.get("rolled"):
+            # B6: la toma ya no esta en preparacion; una lectura posterior no la certifica.
+            self._judge_wait = None
+            return
         key = (wait["doc_id"], wait["rev"], wait["hash"])
         if wait["phase"] == "start":
             res = self._start_actor_observe_locked(wait["doc_id"])
@@ -439,10 +458,13 @@ class TakeLive:
             wait["phase"] = "observe"
             return
         if wait["phase"] == "observe":
-            obs, mono = self._fresh_observation_locked(wait["not_before"])
+            obs, mono = self._fresh_observation_locked(wait["not_before"], wait.get("read_id"))
             terminal = self._order_terminal_locked(wait.get("read_id"))
             if obs is None and not terminal:
                 return
+            if obs is not None and mono < self._stale_before:
+                # Lectura anterior a la ultima invalidacion (fin de toma o reset).
+                obs, mono = None, None
             judge = judge_repeat(wait["expected"], obs, self._first_obs.get(key))
             self._judge_into_record_locked(wait["rec"], judge, obs, mono)
             self._judge_wait = None
@@ -463,13 +485,15 @@ class TakeLive:
             if rec is not None and rec.get("obs_mono") is not None \
                     and rec["obs_mono"] >= self._stale_before:
                 v = rec.get("veredicto")
+                rec_mot = rec.get("motivos") or []
                 if v == "PASA":
                     w_state = "ok"
                 elif v == "FALLA":
-                    w_state = "bad"
+                    # Un fallo exclusivo de marca no es un fallo de vestuario.
+                    w_state = "bad" if _wardrobe_failed(rec_mot) else "ok"
                 else:
                     w_state = "pending"
-                w_mot = copy.deepcopy(rec.get("motivos") or [])
+                w_mot = copy.deepcopy(rec_mot)
         checks["wardrobe"] = w_state
         motivos["wardrobe"] = w_mot
         # env: ultima lectura de ambiente contra lo que pide el documento
@@ -504,13 +528,13 @@ class TakeLive:
 
     def _repetibilidad_locked(self, t):
         self._note_resets_locked()
-        if t is not None:
-            key = (t["doc_id"], t["rev"], t["hash"])
-        else:
-            snap = self.backend.store.snapshot()
-            key = (snap["doc_id"], snap["rev"], snap["hash"])
+        # La serie es la del documento vigente (editar cambia la revision) y de una
+        # sola camara: tomas de recorridos distintos no se mezclan.
+        snap = self.backend.store.snapshot()
+        key = (snap["doc_id"], snap["rev"], snap["hash"])
+        cam_id = t["cam_id"] if t is not None else ""
         recs = [r for r in self._history
-                if (r["doc_id"], r["rev"], r["hash"]) == key]
+                if (r["doc_id"], r["rev"], r["hash"], r.get("cam_id")) == key + (cam_id,)]
         recs.sort(key=lambda r: r["seq"])
         tomas = [{
             "take_id": r["take_id"], "veredicto": r["veredicto"],
@@ -535,7 +559,7 @@ class TakeLive:
         else:
             conjunto = "INCONCLUSO"
         return {
-            "doc_id": key[0], "rev": key[1], "hash": key[2],
+            "doc_id": key[0], "rev": key[1], "hash": key[2], "cam_id": cam_id,
             "tomas": tomas, "conjunto": conjunto,
             "veredicto_conjunto": conjunto, "min_tomas": 3,
         }
