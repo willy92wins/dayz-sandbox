@@ -20,9 +20,10 @@ function checkResult(
 ): CheckResult {
   if (id === 'scene' && (reason === 'scene_not_observed' || reason === 'doc_changed')) return 'bad';
   if (id === 'cam' && reason === 'cam_not_ready') return 'bad';
-  if (!take) return 'pending';
+  // La lectura de ambiente existe aunque todavia no haya toma.
   const measured = live?.checks?.[id];
   if (measured) return measured;
+  if (!take) return 'pending';
   if (take.checks && id in take.checks) {
     const legacy = take.checks[id as keyof typeof take.checks];
     if (legacy) return legacy;
