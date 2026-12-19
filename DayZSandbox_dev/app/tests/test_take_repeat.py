@@ -98,6 +98,16 @@ class J1JuezPuro(unittest.TestCase):
         self.assertIn("muerto", r["actores"]["act-01"]["motivos"])
         self.assertEqual(r["actores"]["act-01"]["veredicto"], "INCONCLUSO")
 
+    def test_actor_muerto_con_primera_lectura_no_es_falla_de_vestuario(self):
+        # P2: un actor muerto deja INCONCLUSO; su vestuario vacio no es una FALLA de
+        # vestuario al compararlo con la primera lectura.
+        first = _read([_row(items=ITEMS)])
+        dead = ["act-01", None, None, None, None, None, [], -1, "idle", 0]
+        r = judge_repeat(_exp(items=ITEMS), _read([dead]), first)
+        self.assertEqual(r["veredicto"], "INCONCLUSO", r)
+        self.assertIn("muerto", r["actores"]["act-01"]["motivos"])
+        self.assertFalse(any(m.get("tipo") == "vestuario" for m in r["motivos"]), r["motivos"])
+
     def test_primera_observacion_invalida_es_inconcluso(self):
         for first in ({}, {"actors": "roto"}, _read([["mal"]])):
             r = judge_repeat(_exp(items=ITEMS), _read([_row(items=ITEMS)]), first)
@@ -522,6 +532,176 @@ class R5ChecksWardrobeEnv(RepeatBase):
         self.assertTrue(wait_until(lambda: self.env_last_id() == body["op_id"], 10))
         b = self.live_until(lambda live: live["checks"]["env"] == "bad", "env bad")
         self.assertIn("lluvia", b["checks_motivos"]["env"], b["checks_motivos"])
+
+
+class R13CamarasEnLaClave(RepeatBase):
+    """P1: el veredicto conjunto no mezcla tomas de camaras distintas."""
+
+    def setUp(self):
+        self.env = self.make_env(bridge_kwargs={"enable_sweeper": True, "sweep_ms": 50})
+        self.fake = self.start(self.env, world=FakeWorld(), actor_engine=self.ACTOR_ENGINE)
+        self.assertTrue(wait_until(self.env.bridge.client_in_world, 10), "cliente fuera del mundo")
+        doc = _load(self.DOC)
+        doc["doc_id"] = self.env.snap()["doc_id"]
+        extra = copy.deepcopy(doc["cameras"][1])
+        extra["id"] = "cam-extra"
+        extra["name"] = "Otro recorrido"
+        doc["cameras"].append(extra)
+        self.env.set_doc(doc)
+        self.apply_and_observe()
+
+    def take_and_roll(self, cam_id):
+        status, body = self.prepare(cam_id)
+        self.assertEqual(status, 200, body)
+        tid = body["take_id"]
+        t = self.wait_state("armada")
+        self.assertEqual(t["take_id"], tid)
+        self.wait_record(tid, "PASA")
+        self.roll_take(tid)
+        self.stop_take(tid)
+        self.wait_desfase("medido")
+        return tid
+
+    def test_tomas_de_camaras_distintas_no_dan_pasa_conjunto(self):
+        t1 = self.take_and_roll("cam-02")
+        self.repeat("PASA")
+        t2 = self.take_and_roll("cam-extra")
+        self.repeat("PASA")
+        t3 = self.take_and_roll("cam-02")
+        rep = self.get_live()["repetibilidad"]
+        self.assertEqual(rep.get("cam_id"), "cam-02", rep)
+        self.assertEqual([r["take_id"] for r in rep["tomas"]], [t1, t3], rep)
+        self.assertEqual(rep["conjunto"], "INCONCLUSO", rep)
+        # Tres tomas de la misma camara con resets si dan PASA (la de cam-extra no cuenta).
+        self.repeat("PASA")
+        t4 = self.take_and_roll("cam-02")
+        b = self.live_until(
+            lambda live: live["repetibilidad"]["conjunto"] == "PASA", "conjunto PASA cam-02")
+        self.assertEqual([r["take_id"] for r in b["repetibilidad"]["tomas"]], [t1, t3, t4])
+        self.assertNotIn(t2, [r["take_id"] for r in b["repetibilidad"]["tomas"]])
+
+
+class R14RevisionVigente(RepeatBase):
+    """P2: editar el documento deja de mostrar el PASA de la revision anterior."""
+
+    def test_editar_el_documento_resetea_la_repetibilidad_mostrada(self):
+        for i in range(3):
+            if i > 0:
+                self.repeat("PASA")
+            tid = self.make_take()
+            self.wait_record(tid, "PASA")
+            self.roll_take(tid)
+            self.stop_take(tid)
+            self.wait_desfase("medido")
+        b = self.live_until(
+            lambda live: live["repetibilidad"]["conjunto"] == "PASA", "conjunto PASA")
+        self.assertEqual(len(b["repetibilidad"]["tomas"]), 3)
+        doc = copy.deepcopy(self.env.snap()["doc"])
+        doc["cameras"][1]["name"] = "Otro nombre"
+        self.env.set_doc(doc)
+        snap = self.env.snap()
+        rep = self.get_live()["repetibilidad"]
+        self.assertEqual((rep["doc_id"], rep["rev"], rep["hash"]),
+                         (snap["doc_id"], snap["rev"], snap["hash"]), rep)
+        self.assertEqual(rep["tomas"], [], rep)
+        self.assertEqual(rep["conjunto"], "INCONCLUSO", rep)
+
+
+class R15MarcaNoEsVestuario(RepeatBase):
+    """P2: un fallo exclusivo de marca no presenta el vestuario como fallido."""
+
+    def test_falla_solo_de_marca_deja_wardrobe_ok(self):
+        def move(read):
+            for row in read["actors"]:
+                if row[0] == "act-01":
+                    row[2] = int(row[2]) + 5000  # 5 m fuera de su marca
+            return read
+
+        self.patch_observe(move)
+        tid = self.make_take()
+        b = self.wait_record(tid, "FALLA")
+        rec = self.record_of(b, tid)
+        self.assertEqual(sorted({m.get("tipo") for m in rec["motivos"]}), ["marca"],
+                         rec["motivos"])
+        live = self.get_live()
+        self.assertEqual(live["checks"]["wardrobe"], "ok", live["checks"])
+        self.assertTrue(any(m.get("tipo") == "marca"
+                            for m in live["checks_motivos"]["wardrobe"]), live["checks_motivos"])
+
+
+class R16LecturaTardiaTrasParar(unittest.TestCase):
+    """P1: una lectura de actores que llega con la toma ya rodada no certifica su preparacion."""
+
+    def make_live(self, state="parada", rolled=True, read_id="op-2", mono=12.0):
+        from types import SimpleNamespace
+        from app.backend.take_live import TakeLive
+
+        sl = SimpleNamespace(_actor_observation=_read([_row(items=ITEMS)]),
+                             _actor_observation_mono=mono,
+                             _actor_observation_read_id=read_id)
+        bridge = SimpleNamespace(backend=SimpleNamespace(scene_live=sl),
+                                 session="s", orders={("s", "op-2"): {"bstate": "ejecutando"}})
+        tl = TakeLive(bridge)
+        tl._stale_before = 10.0
+        tl._take = {"take_id": "tk-1", "state": state, "rolled": rolled}
+        rec = {"take_id": "tk-1", "doc_id": "d-1", "rev": 2, "hash": "h",
+               "veredicto": "INCONCLUSO",
+               "motivos": [{"tipo": "lectura", "detalle": "sin_lectura"}],
+               "actores": {}, "obs_mono": None}
+        tl._history.append(rec)
+        tl._judge_wait = {"take_id": "tk-1", "rec": rec, "expected": _exp(items=ITEMS),
+                          "doc_id": "d-1", "rev": 2, "hash": "h", "phase": "observe",
+                          "not_before": 5.0, "read_id": "op-2"}
+        return tl, rec, sl
+
+    def test_lectura_tardia_con_la_toma_parada_no_da_pasa(self):
+        tl, rec, _sl = self.make_live()
+        tl._advance_judge_wait_locked()
+        self.assertIsNone(tl._judge_wait)
+        self.assertEqual(rec["veredicto"], "INCONCLUSO", rec)
+
+    def test_lectura_tardia_con_la_toma_rodando_no_da_pasa(self):
+        tl, rec, _sl = self.make_live(state="rodando", rolled=True)
+        tl._advance_judge_wait_locked()
+        self.assertIsNone(tl._judge_wait)
+        self.assertEqual(rec["veredicto"], "INCONCLUSO", rec)
+
+    def test_lectura_de_antes_de_la_invalidacion_no_da_pasa(self):
+        tl, rec, _sl = self.make_live(state="armada", rolled=False, mono=9.0)
+        tl._advance_judge_wait_locked()
+        self.assertIsNone(tl._judge_wait)
+        self.assertEqual(rec["veredicto"], "INCONCLUSO", rec)
+
+    def test_lectura_de_otro_read_id_no_da_pasa(self):
+        tl, rec, _sl = self.make_live(state="armada", rolled=False, read_id="op-viejo")
+        tl._advance_judge_wait_locked()
+        # Sigue esperando: la lectura no es de esta peticion.
+        self.assertIsNotNone(tl._judge_wait)
+        self.assertEqual(rec["veredicto"], "INCONCLUSO", rec)
+
+    def test_lectura_fresca_con_la_toma_armada_si_juzga(self):
+        tl, rec, _sl = self.make_live(state="armada", rolled=False)
+        tl._advance_judge_wait_locked()
+        self.assertIsNone(tl._judge_wait)
+        self.assertEqual(rec["veredicto"], "PASA", rec)
+
+
+class R17LecturaDeOtraPeticion(unittest.TestCase):
+    """P1: la frescura de la observacion se ata al read_id pedido."""
+
+    def test_observacion_de_otro_read_id_no_cuenta(self):
+        from types import SimpleNamespace
+        from app.backend.take_live import TakeLive
+
+        sl = SimpleNamespace(_actor_observation={"actors": [], "gestures": []},
+                             _actor_observation_mono=10.0,
+                             _actor_observation_read_id="op-1")
+        tl = TakeLive(SimpleNamespace(backend=SimpleNamespace(scene_live=sl)))
+        self.assertEqual(tl._fresh_observation_locked(5.0, "op-2"), (None, None))
+        obs, mono = tl._fresh_observation_locked(5.0, "op-1")
+        self.assertIsNotNone(obs)
+        self.assertEqual(mono, 10.0)
+        self.assertEqual(tl._fresh_observation_locked(11.0, "op-1"), (None, None))
 
 
 if __name__ == "__main__":

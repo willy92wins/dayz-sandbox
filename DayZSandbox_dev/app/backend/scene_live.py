@@ -262,6 +262,7 @@ class SceneLive:
         self._actor_observe_op_id = None
         self._actor_observation = None
         self._actor_observation_mono = None
+        self._actor_observation_read_id = None
 
     # --- D1 y D4: capacidades del peer servidor y catalogo ----------------
 
@@ -671,6 +672,7 @@ class SceneLive:
             if status == "done" and valid_actor_read(read, world_size=wsize):
                 self._actor_observation = copy.deepcopy(read)
                 self._actor_observation_mono = self.bridge._now()
+                self._actor_observation_read_id = order.get("op_id")
             return
 
         if verb == "scene.observe" and args.get("at") == "now":

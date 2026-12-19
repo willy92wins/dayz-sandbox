@@ -114,6 +114,7 @@ export interface Repetibilidad {
   doc_id: string;
   rev: number;
   hash: string;
+  cam_id?: string;
   tomas: RepetibilidadToma[];
   conjunto: 'PASA' | 'FALLA' | 'INCONCLUSO';
   veredicto_conjunto?: string;
