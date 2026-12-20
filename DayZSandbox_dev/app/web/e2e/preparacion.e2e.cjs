@@ -485,10 +485,68 @@ async function PR8(browser) {
   });
 }
 
+async function PR9(browser) {
+  // P2: antes de la primera toma ya hay lectura de ambiente y la fila se pinta.
+  await withFakeMod(browser, async (page) => {
+    const properties = await panel(page, "propiedades");
+    await properties.locator("#amb-apply").click();
+    await properties.getByText("Aplicado y comprobado", { exact: true }).waitFor();
+    await mode(page, "Rodaje");
+    const live = await (await page.request.get("/api/take")).json();
+    assert.equal(live.take, null, "PR9: no debe haber toma");
+    assert.equal(live.checks.env, "ok", "PR9: lectura de ambiente " + JSON.stringify(live.checks));
+    await prep(page).getByText(EMPTY, { exact: true }).waitFor({ state: "detached" });
+    await openChecks(page);
+    const envRow = prep(page).locator('details [data-check="env"][data-result="ok"]');
+    await envRow.waitFor();
+    await envRow.getByText("Hora y clima coinciden con el documento", { exact: true }).waitFor();
+  });
+}
+
+async function PR10(browser) {
+  // P1: el 'listo' del repeat de otra revision no dispara el prepare automatico.
+  await withFakeMod(browser, async (page) => {
+    await prepareFromPanel(page);
+    await state(page, "Armada");
+    let takes = await panel(page, "tomas");
+    await takes.locator("#take-stop").click();
+    await state(page, "Parada");
+    const scene = await page.evaluate(async () =>
+      (await fetch("/api/scene", { credentials: "same-origin" })).json());
+    await page.route("**/api/take/repeat", async (route) => {
+      await route.fulfill({
+        status: 200, contentType: "application/json",
+        body: JSON.stringify({ ok: true, op_id: "op-forzada", state: "reseteando",
+          doc_id: scene.doc_id, rev: scene.rev, hash: scene.hash }),
+      });
+    });
+    await page.route("**/api/take", async (route) => {
+      if (route.request().method() !== "GET") return route.continue();
+      const response = await route.fetch();
+      const live = await response.json();
+      live.repeat = {
+        estado: "listo", veredicto: "PASA", motivos: [],
+        doc_id: scene.doc_id, rev: scene.rev - 1, hash: scene.hash,
+      };
+      await route.fulfill({ response, json: live });
+    });
+    const prepares = [];
+    page.on("request", (r) => {
+      if (r.method() === "POST" && new URL(r.url()).pathname === "/api/take/prepare") prepares.push(r.url());
+    });
+    await takes.locator("#take-repeat").click();
+    await page.waitForTimeout(1000);
+    assert.equal(prepares.length, 0, "PR10: se llamó a prepare con repeat de otra revisión");
+    await takes.locator("[data-take-estado]")
+      .getByText(/documento cambió durante la repetición/i).waitFor();
+    assert(!(await takes.locator("#take-repeat").isDisabled()), "PR10: repeatingTake quedó activo");
+  });
+}
+
 module.exports = { testTakeShortcuts };
 
 async function main() {
-  const rows = { PR1, PR2, PR3, PR4, PR5: testTakeShortcuts, PR6, PR7, PR8 };
+  const rows = { PR1, PR2, PR3, PR4, PR5: testTakeShortcuts, PR6, PR7, PR8, PR9, PR10 };
   const selected = process.env.DSBX_ONLY?.toUpperCase().split(",").map((s) => s.trim()) ?? Object.keys(rows);
   const browser = await chromium.launch({ headless: true });
   const failed = [];
