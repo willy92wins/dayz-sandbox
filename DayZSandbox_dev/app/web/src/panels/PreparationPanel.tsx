@@ -61,6 +61,7 @@ export function PreparationPanel() {
   const differences = st.envLive?.diffs?.join(', ');
   const envDiffs = (st.takeLive?.checks_motivos?.env ?? []).join(', ') || differences;
   const wardrobeMotivos: RepeatMotivo[] = st.takeLive?.checks_motivos?.wardrobe ?? [];
+  const marksMotivos: RepeatMotivo[] = st.takeLive?.checks_motivos?.marks ?? [];
   const sceneFix = reason === 'scene_not_observed' || reason === 'doc_changed';
   const camName = st.doc?.cameras.find((c) => c.id === take?.cam_id)?.name;
   const scene = checkResult(take, 'scene', reason, st.takeLive);
@@ -90,7 +91,9 @@ export function PreparationPanel() {
       repair: 'Volver a preparar' },
     { id: 'wardrobe', title: 'Vestuario leído', result: wardrobe, text: wardrobeText },
     { id: 'marks', title: 'Actores en su marca inicial', result: marks,
-      text: marks === 'bad' ? 'Hay actores fuera de su marca inicial.' : undefined,
+      text: marks === 'bad'
+        ? `Hay actores fuera de su marca inicial.${marksMotivos.length ? ' ' + motivosTexto(marksMotivos) : ''}`
+        : undefined,
       repair: 'Reaplicar y preparar' },
     { id: 'env', title: 'Hora y clima del documento', result: envCheck, text: envText },
     { id: 'director', title: 'Sin HUD y tu personaje protegido', result: director,
@@ -100,6 +103,8 @@ export function PreparationPanel() {
   const failed = rows.filter((r) => r.result === 'bad');
   const rest = rows.filter((r) => r.result !== 'bad');
   const done = rows.filter((r) => r.result === 'ok' || r.result === 'bad').length;
+  // Antes de la primera toma ya puede haber lectura de ambiente: no la tapa el texto vacío.
+  const preTakeEmpty = !take && !rejected && envCheck === 'pending';
   const reading = take?.state === 'preparando' && !stopping;
   const summary = failed.length && !reading
     ? `${failed.length === 1 ? 'Falla 1' : 'Fallan ' + failed.length} de ${rows.length} comprobaciones`
@@ -135,7 +140,7 @@ export function PreparationPanel() {
       <div className="panel-body">
         {st.takeApplyOpId && <p className="worldline" role="status">Esperando la lectura de la escena…</p>}
         {st.takeError && <p className="worldline" role="status">{takeErrorText(st.takeError)}</p>}
-        {!take && !rejected ? (
+        {preTakeEmpty ? (
           <div className="empty"><p>Preparar lee el juego antes de armar: escena, tu juego, cámara, vestuario, marcas, ambiente y HUD. Solo se arma si todo cuadra.</p></div>
         ) : (
           <>

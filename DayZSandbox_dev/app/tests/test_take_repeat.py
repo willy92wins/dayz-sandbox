@@ -608,9 +608,9 @@ class R14RevisionVigente(RepeatBase):
 
 
 class R15MarcaNoEsVestuario(RepeatBase):
-    """P2: un fallo exclusivo de marca no presenta el vestuario como fallido."""
+    """P2: un fallo exclusivo de marca se refleja en marcas, no en vestuario."""
 
-    def test_falla_solo_de_marca_deja_wardrobe_ok(self):
+    def test_falla_solo_de_marca_marca_bad_y_wardrobe_ok(self):
         def move(read):
             for row in read["actors"]:
                 if row[0] == "act-01":
@@ -625,14 +625,17 @@ class R15MarcaNoEsVestuario(RepeatBase):
                          rec["motivos"])
         live = self.get_live()
         self.assertEqual(live["checks"]["wardrobe"], "ok", live["checks"])
+        self.assertEqual(live["checks"]["marks"], "bad", live["checks"])
+        self.assertEqual(live["checks_motivos"]["wardrobe"], [], live["checks_motivos"])
         self.assertTrue(any(m.get("tipo") == "marca"
-                            for m in live["checks_motivos"]["wardrobe"]), live["checks_motivos"])
+                            for m in live["checks_motivos"]["marks"]), live["checks_motivos"])
 
 
 class R16LecturaTardiaTrasParar(unittest.TestCase):
     """P1: una lectura de actores que llega con la toma ya rodada no certifica su preparacion."""
 
-    def make_live(self, state="parada", rolled=True, read_id="op-2", mono=12.0):
+    def make_live(self, state="parada", rolled=True, read_id="op-2", mono=12.0,
+                  rolled_mono=None):
         from types import SimpleNamespace
         from app.backend.take_live import TakeLive
 
@@ -643,7 +646,8 @@ class R16LecturaTardiaTrasParar(unittest.TestCase):
                                  session="s", orders={("s", "op-2"): {"bstate": "ejecutando"}})
         tl = TakeLive(bridge)
         tl._stale_before = 10.0
-        tl._take = {"take_id": "tk-1", "state": state, "rolled": rolled}
+        tl._take = {"take_id": "tk-1", "state": state, "rolled": rolled,
+                    "rolled_mono": rolled_mono}
         rec = {"take_id": "tk-1", "doc_id": "d-1", "rev": 2, "hash": "h",
                "veredicto": "INCONCLUSO",
                "motivos": [{"tipo": "lectura", "detalle": "sin_lectura"}],
@@ -685,6 +689,21 @@ class R16LecturaTardiaTrasParar(unittest.TestCase):
         self.assertIsNone(tl._judge_wait)
         self.assertEqual(rec["veredicto"], "PASA", rec)
 
+    def test_lectura_antes_de_rodar_con_barrido_posterior_si_juzga(self):
+        # P2: la lectura llego antes de rodar; el barrido corre tras el acuse de Go.
+        tl, rec, _sl = self.make_live(state="rodando", rolled=True, mono=11.0,
+                                      rolled_mono=12.0)
+        tl._advance_judge_wait_locked()
+        self.assertIsNone(tl._judge_wait)
+        self.assertEqual(rec["veredicto"], "PASA", rec)
+
+    def test_lectura_despues_de_rodar_no_certifica(self):
+        tl, rec, _sl = self.make_live(state="rodando", rolled=True, mono=13.0,
+                                      rolled_mono=12.0)
+        tl._advance_judge_wait_locked()
+        self.assertIsNone(tl._judge_wait)
+        self.assertEqual(rec["veredicto"], "INCONCLUSO", rec)
+
 
 class R17LecturaDeOtraPeticion(unittest.TestCase):
     """P1: la frescura de la observacion se ata al read_id pedido."""
@@ -702,6 +721,142 @@ class R17LecturaDeOtraPeticion(unittest.TestCase):
         self.assertIsNotNone(obs)
         self.assertEqual(mono, 10.0)
         self.assertEqual(tl._fresh_observation_locked(11.0, "op-1"), (None, None))
+
+
+class R18LecturasRealesAntesYDespuesDeRodar(RepeatBase):
+    """P2/P1-3: lecturas reales de actor.observe en el flujo de la toma, con barrido manual."""
+
+    def setUp(self):
+        self.env = self.make_env(bridge_kwargs={"enable_sweeper": False})
+        self.fake = self.start(self.env, world=FakeWorld(), actor_engine=self.ACTOR_ENGINE)
+        self.assertTrue(wait_until(self.env.bridge.client_in_world, 10), "cliente fuera del mundo")
+        doc = _load(self.DOC)
+        doc["doc_id"] = self.env.snap()["doc_id"]
+        self.env.set_doc(doc)
+        self.apply_and_observe()
+
+    def observation_read_id(self):
+        return getattr(self.env.backend.scene_live, "_actor_observation_read_id", None)
+
+    def test_lectura_valida_antes_de_rodar_no_se_pierde_si_el_barrido_corre_tras_go(self):
+        status, body = self.prepare()
+        self.assertEqual(status, 200, body)
+        tid = body["take_id"]
+        self.wait_state("armada")
+        self.assertIsNotNone(self.env.backend.take_live._judge_wait)
+        self.env.bridge.sweep()  # arranca actor.observe
+        self.assertTrue(wait_until(lambda: self.observation_read_id() is not None, 10),
+                        "no llego la lectura de actor.observe")
+        rec = self.record_of(self.get_live(), tid)
+        self.assertEqual(rec["veredicto"], "INCONCLUSO", rec)
+        status, body = self.post("/api/take/go", {"take_id": tid})
+        self.assertEqual(status, 200, body)
+        t = self.wait_state("rodando")
+        self.assertIsNotNone(t)
+        self.assertIsNotNone(self.env.backend.take_live._take.get("rolled_mono"))
+        self.env.bridge.sweep()  # el barrido corre despues del acuse de Go
+        rec = self.wait_record(tid, "PASA")
+        self.assertEqual(self.record_of(rec, tid)["veredicto"], "PASA")
+        self.assertIsNone(self.env.backend.take_live._judge_wait)
+
+    def test_lectura_tardia_real_tras_parar_no_certifica(self):
+        status, body = self.prepare()
+        self.assertEqual(status, 200, body)
+        tid = body["take_id"]
+        self.wait_state("armada")
+        # La tecla del juego para la toma. La lectura take.read va delante de actor.observe:
+        # el acuse de parada llega primero y la lectura de actores, valida, llega despues.
+        self.assertTrue(self.fake.take.press_stop_key())
+        ok, read_order = self.env.bridge.enqueue_order(
+            "take.read", {"f2": 1}, internal=True, role="server")
+        self.assertTrue(ok)
+        op_id = read_order["op_id"]
+        self.env.bridge.sweep()  # arranca actor.observe, detras del take.read
+        obs_orders = [o for o in self.env.bridge.orders.values()
+                      if o.get("verb") == "actor.observe"]
+        self.assertTrue(obs_orders, "no se encolo actor.observe")
+        obs_op = obs_orders[-1]["op_id"]
+        self.wait_state("parada")
+        stop_stale = self.env.backend.take_live._stale_before
+        self.assertTrue(wait_until(lambda: self.observation_read_id() == obs_op, 10),
+                        "la lectura tardia no llego a scene_live")
+        self.env.bridge.sweep()
+        live = self.get_live()
+        rec = self.record_of(live, tid)
+        self.assertIsNotNone(rec, live)
+        self.assertEqual(rec["veredicto"], "INCONCLUSO", rec)
+        self.assertNotIn("obs_mono", rec)
+        self.assertTrue(any(m.get("tipo") == "lectura" and m.get("detalle") == "sin_lectura"
+                            for m in rec["motivos"]), rec["motivos"])
+        self.assertEqual(live["checks"]["wardrobe"], "pending", live["checks"])
+        sl = self.env.backend.scene_live
+        self.assertNotEqual(obs_op, op_id)
+        self.assertGreaterEqual(sl._actor_observation_mono, stop_stale,
+                                (sl._actor_observation_mono, stop_stale,
+                                 self.env.backend.take_live._stale_before))
+
+
+class R19RevisionYResultadoAlPreparar(RepeatBase):
+    """P1: el servidor valida la revision y el resultado del repeat al preparar."""
+
+    def stamp(self):
+        snap = self.env.snap()
+        return {"doc_id": snap["doc_id"], "rev": snap["rev"], "hash": snap["hash"]}
+
+    def post_prepare(self, stamp, cam_id="cam-02", extra=None):
+        body = dict(stamp, cam_id=cam_id)
+        body.update(extra or {})
+        return self.post("/api/take/prepare", body)
+
+    def repeat_with(self, stamp):
+        status, body = self.post("/api/take/repeat", stamp)
+        self.assertEqual(status, 200, body)
+        return self.live_until(
+            lambda live: live.get("repeat", {}).get("estado") in ("listo", "falla"),
+            "repeat terminado", timeout=15.0)
+
+    def test_prepare_y_repeat_validan_revision_y_resultado(self):
+        tid = self.make_take()
+        self.wait_record(tid, "PASA")
+        self.stop_take(tid)
+        old = self.stamp()
+        b = self.repeat_with(old)
+        rep = b["repeat"]
+        self.assertEqual((rep["doc_id"], rep["rev"], rep["hash"]),
+                         (old["doc_id"], old["rev"], old["hash"]), rep)
+        # tipos del sello opcional
+        status, res = self.post_prepare(old, extra={"rev": "x"})
+        self.assertEqual((status, res.get("pointer")), (400, "/rev"), res)
+        status, res = self.post_prepare(old, extra={"hash": ""})
+        self.assertEqual((status, res.get("pointer")), (400, "/hash"), res)
+        # sello que no es el del snapshot vigente
+        status, res = self.post_prepare(dict(old, rev=old["rev"] - 1))
+        self.assertEqual((status, res.get("code")), (409, "doc_changed"), res)
+        status, res = self.post("/api/take/repeat", dict(old, hash="0" * 64))
+        self.assertEqual((status, res.get("code")), (409, "doc_changed"), res)
+        # el documento cambia despues del repeat listo y antes del prepare automatico
+        doc = copy.deepcopy(self.env.snap()["doc"])
+        doc["cameras"][1]["name"] = "Otro nombre"
+        self.env.set_doc(doc)
+        self.apply_and_observe()
+        new = self.stamp()
+        self.assertNotEqual(new["rev"], old["rev"])
+        # navegador con la revision vieja: el servidor lo rechaza
+        status, res = self.post_prepare(old)
+        self.assertEqual((status, res.get("code")), (409, "doc_changed"), res)
+        # navegador al dia: el resultado pendiente es de otra revision y tambien se rechaza
+        status, res = self.post_prepare(new)
+        self.assertEqual((status, res.get("code")), (409, "doc_changed"), res)
+        # repetir y preparar sobre la revision nueva si vale
+        b = self.repeat_with(new)
+        rep = b["repeat"]
+        self.assertEqual((rep["doc_id"], rep["rev"], rep["hash"]),
+                         (new["doc_id"], new["rev"], new["hash"]), rep)
+        self.assertEqual(rep.get("estado"), "listo", rep)
+        status, body = self.post_prepare(new)
+        self.assertEqual(status, 200, body)
+        t = self.wait_state("armada")
+        self.assertEqual(t["take_id"], body["take_id"])
 
 
 if __name__ == "__main__":

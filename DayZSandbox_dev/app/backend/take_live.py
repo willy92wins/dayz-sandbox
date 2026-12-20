@@ -315,7 +315,8 @@ class TakeLive:
                 "observation": None, "obs_mono": None, "judge": judge,
             }
         self._repeat_last = {"estado": "falla", "veredicto": "INCONCLUSO",
-                             "motivo": detalle, "motivos": copy.deepcopy(judge["motivos"])}
+                             "motivo": detalle, "motivos": copy.deepcopy(judge["motivos"]),
+                             "doc_id": run["doc_id"], "rev": run["rev"], "hash": run["hash"]}
         self._repeat_run = None
 
     def _advance_repeat_locked(self):
@@ -404,6 +405,7 @@ class TakeLive:
                 "estado": "listo" if judge.get("veredicto") == "PASA" else "falla",
                 "veredicto": judge.get("veredicto"),
                 "motivos": copy.deepcopy(judge.get("motivos") or []),
+                "doc_id": run["doc_id"], "rev": run["rev"], "hash": run["hash"],
             }
             self._repeat_run = None
             return
@@ -433,17 +435,32 @@ class TakeLive:
             "phase": "start", "not_before": None, "read_id": None,
         }
 
+    def _judge_wait_evidence_locked(self, wait, obs, mono):
+        key = (wait["doc_id"], wait["rev"], wait["hash"])
+        judge = judge_repeat(wait["expected"], obs, self._first_obs.get(key))
+        self._judge_into_record_locked(wait["rec"], judge, obs, mono)
+
     def _advance_judge_wait_locked(self):
         wait = self._judge_wait
         if wait is None:
             return
         t = self._take
-        if t is None or t["take_id"] != wait["take_id"] \
-                or t["state"] not in TAKE_LIVE or t.get("rolled"):
+        if t is None or t["take_id"] != wait["take_id"] or t["state"] not in TAKE_LIVE:
             # B6: la toma ya no esta en preparacion; una lectura posterior no la certifica.
             self._judge_wait = None
             return
-        key = (wait["doc_id"], wait["rev"], wait["hash"])
+        if t.get("rolled"):
+            # Si la lectura valida ya habia llegado antes de rodar, se aprovecha aunque el
+            # barrido corra despues del acuse de Go; si llega despues, no certifica nada.
+            if wait["phase"] == "observe":
+                obs, mono = self._fresh_observation_locked(
+                    wait["not_before"], wait.get("read_id"))
+                rolled_mono = t.get("rolled_mono")
+                if obs is not None and mono is not None and rolled_mono is not None \
+                        and mono <= rolled_mono and mono >= self._stale_before:
+                    self._judge_wait_evidence_locked(wait, obs, mono)
+            self._judge_wait = None
+            return
         if wait["phase"] == "start":
             res = self._start_actor_observe_locked(wait["doc_id"])
             if res.get("wait"):
@@ -465,8 +482,7 @@ class TakeLive:
             if obs is not None and mono < self._stale_before:
                 # Lectura anterior a la ultima invalidacion (fin de toma o reset).
                 obs, mono = None, None
-            judge = judge_repeat(wait["expected"], obs, self._first_obs.get(key))
-            self._judge_into_record_locked(wait["rec"], judge, obs, mono)
+            self._judge_wait_evidence_locked(wait, obs, mono)
             self._judge_wait = None
 
     def _extended_checks_locked(self, t):
@@ -475,7 +491,7 @@ class TakeLive:
         else:
             checks = {"scene": "pending", "marks": "pending",
                       "director": "pending", "cam": "pending"}
-        motivos = {}
+        motivos = {"marks": []}
         # wardrobe: veredicto del juez para esta toma, solo si la lectura es posterior
         # al ultimo reset o al final de la ultima toma
         w_state = "pending"
@@ -493,7 +509,14 @@ class TakeLive:
                     w_state = "bad" if _wardrobe_failed(rec_mot) else "ok"
                 else:
                     w_state = "pending"
-                w_mot = copy.deepcopy(rec_mot)
+                w_mot = [copy.deepcopy(m) for m in rec_mot
+                         if not (isinstance(m, dict) and m.get("tipo") == "marca")]
+                marca_mot = [copy.deepcopy(m) for m in rec_mot
+                             if isinstance(m, dict) and m.get("tipo") == "marca"]
+                if marca_mot:
+                    # P2: el motivo de marca se refleja en Actores en su marca inicial.
+                    checks["marks"] = "bad"
+                    motivos["marks"] = marca_mot
         checks["wardrobe"] = w_state
         motivos["wardrobe"] = w_mot
         # env: ultima lectura de ambiente contra lo que pide el documento
@@ -568,7 +591,8 @@ class TakeLive:
         run = self._repeat_run
         if run is not None:
             return {"estado": "en_curso", "fase": run.get("phase"),
-                    "doc_id": run.get("doc_id")}
+                    "doc_id": run.get("doc_id"), "rev": run.get("rev"),
+                    "hash": run.get("hash")}
         if self._repeat_last is not None:
             return copy.deepcopy(self._repeat_last)
         return {"estado": "inactivo"}
@@ -810,12 +834,16 @@ class TakeLive:
             return
         if verb == "take.go" and isinstance(rec, dict) and rec.get("state") == "rodando":
             t["state"] = "rodando"
-            t["rolled"] = True
+            if not t.get("rolled"):
+                t["rolled"] = True
+                t["rolled_mono"] = self.bridge._now()
             self._sync_locked()
             self._sync_record_take_locked(t)
             return
         if verb == "take.read" and isinstance(rec, dict) and rec.get("state") == "rodando":
-            t["rolled"] = True
+            if not t.get("rolled"):
+                t["rolled"] = True
+                t["rolled_mono"] = self.bridge._now()
             t["t_ms"] = rec.get("t_ms", t["t_ms"])
             t["dur_ms"] = rec.get("dur_ms", t["dur_ms"])
             self._sync_record_take_locked(t)
@@ -854,12 +882,16 @@ class TakeLive:
                     if ok:
                         t["last_read_mono"] = now
 
-    def request_prepare_locked(self, doc_id, cam_id):
+    def request_prepare_locked(self, doc_id, cam_id, rev=None, hash=None):
         self._note_resets_locked()
         prep_mono = self.bridge._now()
         snap = self.backend.store.snapshot()
         if doc_id != snap["doc_id"]:
             return _fail("doc_changed", "documento distinto", "/doc_id")
+        if rev is not None and rev != snap["rev"]:
+            return _fail("doc_changed", "El documento cambió tras la repetición", "/rev")
+        if hash is not None and hash != snap["hash"]:
+            return _fail("doc_changed", "El documento cambió tras la repetición", "/hash")
         cameras = snap["doc"].get("cameras") or []
         idx = None
         cam = None
@@ -884,12 +916,14 @@ class TakeLive:
                 or last.get("rev") != snap["rev"] or last.get("hash") != snap["hash"]:
             return _fail("scene_not_observed", "Aplica la escena antes de preparar")
         pending = self._repeat_pending
-        has_pending = pending is not None and (
-            pending.get("doc_id"), pending.get("rev"), pending.get("hash")) == \
-            (snap["doc_id"], snap["rev"], snap["hash"])
-        if has_pending and isinstance(pending, dict) \
-                and pending["judge"].get("veredicto") != "PASA":
-            return self._repeat_reject_locked(pending["judge"])
+        if isinstance(pending, dict):
+            if (pending.get("doc_id"), pending.get("rev"), pending.get("hash")) != \
+                    (snap["doc_id"], snap["rev"], snap["hash"]):
+                # P1: la repeticion fue de otra revision; no se prepara con su resultado.
+                return _fail("doc_changed", "El documento cambió tras la repetición", "/rev")
+            if pending["judge"].get("veredicto") != "PASA":
+                return self._repeat_reject_locked(pending["judge"])
+        has_pending = isinstance(pending, dict)
         all_keys = cam.get("keys") if isinstance(cam.get("keys"), list) else []
         if len(all_keys) < 2:
             return _fail("invalid", "Una camara con una sola clave no sirve",
@@ -928,7 +962,7 @@ class TakeLive:
             "stop_requested": False, "last_read_mono": None,
             "arm_retry_start_mono": None, "arm_retry_next_mono": None,
             "epoch": srv.get("epoch"),
-            "rolled": False, "skew_enqueued": False,
+            "rolled": False, "rolled_mono": None, "skew_enqueued": False,
             "desfase": None, "variacion": None,
         }
         if has_pending:
@@ -969,11 +1003,15 @@ class TakeLive:
         self._repeat_pending = None
         self._note_resets_locked()
 
-    def request_repeat_locked(self, doc_id):
+    def request_repeat_locked(self, doc_id, rev=None, hash=None):
         """B6: prepara la repeticion de una toma (reset, apply, actor.observe y juez)."""
         snap = self.backend.store.snapshot()
         if doc_id != snap["doc_id"]:
             return _fail("doc_changed", "documento distinto", "/doc_id")
+        if rev is not None and rev != snap["rev"]:
+            return _fail("doc_changed", "documento distinto", "/rev")
+        if hash is not None and hash != snap["hash"]:
+            return _fail("doc_changed", "documento distinto", "/hash")
         if not self.bridge.client_in_world():
             return _fail("no_director", "El cliente no esta en el mundo")
         if self._live() or self._repeat_run is not None:
@@ -995,4 +1033,5 @@ class TakeLive:
             "hash": snap["hash"], "reset_op_id": reset_op_id,
             "started_mono": self.bridge._now(),
         }
-        return {"ok": True, "op_id": reset_op_id, "state": "reseteando"}
+        return {"ok": True, "op_id": reset_op_id, "state": "reseteando",
+                "doc_id": snap["doc_id"], "rev": snap["rev"], "hash": snap["hash"]}

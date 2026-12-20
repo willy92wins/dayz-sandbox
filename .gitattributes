@@ -1,0 +1,3 @@
+# Las fuentes se guardan y se leen con LF (varios tests comparan .c/.py byte a byte).
+# Declararlo aqui evita que un checkout en Windows con core.autocrlf=true las pase a CRLF.
+* text=auto eol=lf
