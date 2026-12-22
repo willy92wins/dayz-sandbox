@@ -4775,9 +4775,9 @@ async function runS11(browser) {
 
       // Comprobacion DOM y ejecucion tras mostrar todo sin disparar peticiones nuevas en reposo
       const reqsAfterRender = [];
-      // La lectura periódica de /api/coedit (F6-web parte 2 §3) no la dispara el texto hostil.
+      // Las lecturas periódicas de /api/coedit (F6-web parte 2 §3) y /api/env (ambiente) no las dispara el texto hostil.
       const onIdleHostile = (req) => {
-        if (new URL(req.url()).pathname !== "/api/coedit") reqsAfterRender.push(req.url());
+        if (!["/api/coedit", "/api/env"].includes(new URL(req.url()).pathname)) reqsAfterRender.push(req.url());
       };
       page.on("request", onIdleHostile);
       await sleep(400);
