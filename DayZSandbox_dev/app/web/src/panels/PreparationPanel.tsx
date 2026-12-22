@@ -20,9 +20,12 @@ function checkResult(
 ): CheckResult {
   if (id === 'scene' && (reason === 'scene_not_observed' || reason === 'doc_changed')) return 'bad';
   if (id === 'cam' && reason === 'cam_not_ready') return 'bad';
-  // La lectura de ambiente existe aunque todavia no haya toma.
-  const measured = live?.checks?.[id];
-  if (measured) return measured;
+  // La lectura de ambiente existe aunque todavia no haya toma; las demas solo
+  // valen para la toma que las produjo (sin take no se hereda la de la anterior).
+  if (take || id === 'env') {
+    const measured = live?.checks?.[id];
+    if (measured) return measured;
+  }
   if (!take) return 'pending';
   if (take.checks && id in take.checks) {
     const legacy = take.checks[id as keyof typeof take.checks];
@@ -60,8 +63,9 @@ export function PreparationPanel() {
   const match = st.envLive?.match;
   const differences = st.envLive?.diffs?.join(', ');
   const envDiffs = (st.takeLive?.checks_motivos?.env ?? []).join(', ') || differences;
-  const wardrobeMotivos: RepeatMotivo[] = st.takeLive?.checks_motivos?.wardrobe ?? [];
-  const marksMotivos: RepeatMotivo[] = st.takeLive?.checks_motivos?.marks ?? [];
+  // Sin take (prepare rechazado) no se arrastran los motivos de la toma anterior.
+  const wardrobeMotivos: RepeatMotivo[] = (take ? st.takeLive?.checks_motivos?.wardrobe : []) ?? [];
+  const marksMotivos: RepeatMotivo[] = (take ? st.takeLive?.checks_motivos?.marks : []) ?? [];
   const sceneFix = reason === 'scene_not_observed' || reason === 'doc_changed';
   const camName = st.doc?.cameras.find((c) => c.id === take?.cam_id)?.name;
   const scene = checkResult(take, 'scene', reason, st.takeLive);

@@ -585,9 +585,12 @@ class TakeLive:
             "motivos": copy.deepcopy(r["motivos"]),
             "actores": copy.deepcopy(r.get("actores") or {}),
         } for r in recs]
-        # Solo cuentan las tomas rodadas de verdad y con desfase medido con muestras.
-        medidas = [r for r in recs
-                   if r.get("rolled") and _desfase_cuenta(r.get("desfase"))]
+        # Una FALLA se mira en todas las tomas que llegaron a rodar, aunque su desfase
+        # no sume para PASA: si no, desaparece y el conjunto certifica de mas.
+        rodadas = [r for r in recs if r.get("rolled")]
+        # Solo cuentan para llegar a PASA las tomas rodadas de verdad y con desfase
+        # medido con muestras.
+        medidas = [r for r in rodadas if _desfase_cuenta(r.get("desfase"))]
         # Y entre tomas consecutivas contadas tiene que haber un reset observado.
         encadenadas = []
         for r in medidas:
@@ -595,7 +598,7 @@ class TakeLive:
                 continue
             if not encadenadas or (r.get("resets") or 0) > (encadenadas[-1].get("resets") or 0):
                 encadenadas.append(r)
-        if any(r["veredicto"] == "FALLA" for r in medidas):
+        if any(r["veredicto"] == "FALLA" for r in rodadas):
             conjunto = "FALLA"
         elif len(encadenadas) >= 3:
             conjunto = "PASA"

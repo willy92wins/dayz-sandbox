@@ -976,5 +976,61 @@ class R22PendienteDeOtraRevisionNoBloquea(RepeatBase):
         self.assertEqual(t["cam_id"], "cam-extra")
 
 
+class R23FallaRodadaNoDesaparece(RepeatBase):
+    """P1: una toma rodada en FALLA cuenta para el conjunto aunque su desfase no sume."""
+
+    def test_falla_rodada_con_desfase_que_no_cuenta_da_conjunto_falla(self):
+        self.fake.take.skew_plan = [_skew(), _skew(q4_fto=2), _skew(), _skew()]
+        t1 = self.make_take()
+        self.wait_record(t1, "PASA")
+        self.roll_take(t1)
+        self.stop_take(t1)
+        self.wait_desfase("medido")
+        self.repeat("PASA")
+        self.fake.world.actors.wardrobe_drop("act-01", "GorkaPants_Flat")
+        t2 = self.make_take()
+        self.wait_record(t2, "FALLA")
+        self.roll_take(t2)
+        self.stop_take(t2)
+        self.wait_desfase("medido")
+        self.fake.world.actors.wardrobe_add("act-01", "GorkaPants_Flat")
+        for _ in range(2):
+            self.repeat("PASA")
+            t = self.make_take()
+            self.wait_record(t, "PASA")
+            self.roll_take(t)
+            self.stop_take(t)
+            self.wait_desfase("medido")
+        rep = self.get_live()["repetibilidad"]
+        self.assertEqual([r["veredicto"] for r in rep["tomas"]],
+                         ["PASA", "FALLA", "PASA", "PASA"], rep)
+        self.assertEqual(rep["conjunto"], "FALLA", rep)
+
+    def test_falla_sin_rodar_no_da_conjunto_falla(self):
+        self.fake.take.skew_plan = [_skew(), _skew(), _skew(), _skew()]
+        t1 = self.make_take()
+        self.wait_record(t1, "PASA")
+        self.roll_take(t1)
+        self.stop_take(t1)
+        self.wait_desfase("medido")
+        self.repeat("PASA")
+        self.fake.world.actors.wardrobe_drop("act-01", "GorkaPants_Flat")
+        t2 = self.make_take()
+        self.wait_record(t2, "FALLA")
+        self.stop_take(t2)
+        self.fake.world.actors.wardrobe_add("act-01", "GorkaPants_Flat")
+        for _ in range(2):
+            self.repeat("PASA")
+            t = self.make_take()
+            self.wait_record(t, "PASA")
+            self.roll_take(t)
+            self.stop_take(t)
+            self.wait_desfase("medido")
+        rep = self.get_live()["repetibilidad"]
+        self.assertEqual([r["veredicto"] for r in rep["tomas"]],
+                         ["PASA", "FALLA", "PASA", "PASA"], rep)
+        self.assertEqual(rep["conjunto"], "PASA", rep)
+
+
 if __name__ == "__main__":
     unittest.main()
