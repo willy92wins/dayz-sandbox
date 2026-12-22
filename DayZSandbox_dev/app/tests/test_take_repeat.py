@@ -27,6 +27,14 @@ def _exp(lid="act-01", cls="SurvivorM_Mirek", x=10.0, z=20.0, items=None):
 ITEMS = ["GorkaPants_Flat", "GorkaJacket_Flat"]
 
 
+def _skew(cam=(18, 31), a1=(88, 95), a2=(40, 41), q4_fto=0):
+    return {"cam_lo_ms": cam[0], "cam_hi_ms": cam[1],
+            "actors": [{"actor_id": "a1", "kind": "move", "lo_ms": a1[0], "hi_ms": a1[1]},
+                       {"actor_id": "a2", "kind": "gesture", "lo_ms": a2[0], "hi_ms": a2[1]}],
+            "q4": [{"actor_id": "a1", "awake": 1, "fto": q4_fto, "halt": 1},
+                   {"actor_id": "a2", "awake": 1, "fto": 0, "halt": 1}]}
+
+
 class J1JuezPuro(unittest.TestCase):
     def test_pasa_con_lectura_valida_en_marca(self):
         r = judge_repeat(_exp(items=ITEMS), _read([_row(items=ITEMS)]))
@@ -844,9 +852,13 @@ class R19RevisionYResultadoAlPreparar(RepeatBase):
         # navegador con la revision vieja: el servidor lo rechaza
         status, res = self.post_prepare(old)
         self.assertEqual((status, res.get("code")), (409, "doc_changed"), res)
-        # navegador al dia: el resultado pendiente es de otra revision y tambien se rechaza
-        status, res = self.post_prepare(new)
-        self.assertEqual((status, res.get("code")), (409, "doc_changed"), res)
+        # navegador al dia: el resultado pendiente es de otra revision; se descarta y
+        # el prepare manual con el sello vigente sigue (P2 de Sol r2).
+        status, body = self.post_prepare(new)
+        self.assertEqual(status, 200, body)
+        t = self.wait_state("armada")
+        self.assertEqual(t["take_id"], body["take_id"])
+        self.stop_take(t["take_id"])
         # repetir y preparar sobre la revision nueva si vale
         b = self.repeat_with(new)
         rep = b["repeat"]
@@ -857,6 +869,111 @@ class R19RevisionYResultadoAlPreparar(RepeatBase):
         self.assertEqual(status, 200, body)
         t = self.wait_state("armada")
         self.assertEqual(t["take_id"], body["take_id"])
+
+
+class R20DesfaseSinMuestras(RepeatBase):
+    """P1: un acuse valido con marcas -1 (o sin Q4) no cuenta como desfase medido."""
+
+    def tres_tomas(self, skews):
+        self.fake.take.skew_plan = list(skews)
+        for i in range(3):
+            if i > 0:
+                self.repeat("PASA")
+            tid = self.make_take()
+            self.wait_record(tid, "PASA")
+            self.roll_take(tid)
+            self.stop_take(tid)
+            self.wait_desfase("medido")
+        return self.live_until(
+            lambda live: len(live["repetibilidad"]["tomas"]) == 3,
+            "3 tomas", timeout=10.0)
+
+    def test_tres_tomas_con_camara_menos_uno_no_dan_pasa_conjunto(self):
+        sin = _skew(cam=(-1, -1))
+        b = self.tres_tomas([sin, sin, sin])
+        self.assertEqual(b["take"]["variacion"]["actores"][0]["veredicto"], "inconcluso",
+                         b["take"]["variacion"])
+        self.assertEqual(b["repetibilidad"]["conjunto"], "INCONCLUSO", b["repetibilidad"])
+
+    def test_tres_tomas_con_q4_sin_acreditar_no_dan_pasa_conjunto(self):
+        b = self.tres_tomas([_skew(), _skew(), _skew(q4_fto=2)])
+        self.assertEqual(b["take"]["variacion"]["actores"][0]["veredicto"], "inconcluso",
+                         b["take"]["variacion"])
+        self.assertEqual(b["repetibilidad"]["conjunto"], "INCONCLUSO", b["repetibilidad"])
+
+
+class R21FotoDeTomaNoSePisa(RepeatBase):
+    """P2: otra lectura manual de actores no borra la foto que espera el juez."""
+
+    def setUp(self):
+        self.env = self.make_env(bridge_kwargs={"enable_sweeper": False})
+        self.fake = self.start(self.env, world=FakeWorld(), actor_engine=self.ACTOR_ENGINE)
+        self.assertTrue(wait_until(self.env.bridge.client_in_world, 10), "cliente fuera del mundo")
+        doc = _load(self.DOC)
+        doc["doc_id"] = self.env.snap()["doc_id"]
+        self.env.set_doc(doc)
+        self.apply_and_observe()
+
+    def observation_read_id(self):
+        return getattr(self.env.backend.scene_live, "_actor_observation_read_id", None)
+
+    def test_segunda_lectura_manual_no_pierde_la_foto_de_la_toma(self):
+        status, body = self.prepare()
+        self.assertEqual(status, 200, body)
+        tid = body["take_id"]
+        self.wait_state("armada")
+        self.env.bridge.sweep()  # arranca el actor.observe de la toma
+        first_op = self.env.backend.take_live._judge_wait["read_id"]
+        self.assertTrue(wait_until(lambda: self.observation_read_id() == first_op, 10),
+                        "la primera lectura no llego")
+        # Antes del siguiente barrido, otra lectura manual pisa la "ultima" foto.
+        status, res = self.post("/api/actors/observe", {"doc_id": self.env.snap()["doc_id"]})
+        self.assertEqual(status, 200, res)
+        second_op = res.get("read_id")
+        self.assertNotEqual(second_op, first_op)
+        self.assertTrue(wait_until(lambda: self.observation_read_id() == second_op, 10),
+                        "la segunda lectura no llego")
+        self.env.bridge.sweep()  # el juez consume la foto de la toma (la primera)
+        rec = self.record_of(self.get_live(), tid)
+        self.assertIsNotNone(rec)
+        self.assertEqual(rec["veredicto"], "PASA", rec)
+        self.assertFalse(any(m.get("tipo") == "lectura" for m in rec["motivos"]), rec["motivos"])
+        self.assertIsNone(self.env.backend.take_live._judge_wait)
+
+
+class R22PendienteDeOtraRevisionNoBloquea(RepeatBase):
+    """P2: un 'listo' de otra revision no bloquea el prepare manual con sello vigente."""
+
+    def setUp(self):
+        self.env = self.make_env(bridge_kwargs={"enable_sweeper": True, "sweep_ms": 50})
+        self.fake = self.start(self.env, world=FakeWorld(), actor_engine=self.ACTOR_ENGINE)
+        self.assertTrue(wait_until(self.env.bridge.client_in_world, 10), "cliente fuera del mundo")
+        doc = _load(self.DOC)
+        doc["doc_id"] = self.env.snap()["doc_id"]
+        extra = copy.deepcopy(doc["cameras"][1])
+        extra["id"] = "cam-extra"
+        extra["name"] = "Otro recorrido"
+        doc["cameras"].append(extra)
+        self.env.set_doc(doc)
+        self.apply_and_observe()
+
+    def test_prepare_manual_con_otra_camara_tras_borrar_la_anterior(self):
+        tid = self.make_take()
+        self.wait_record(tid, "PASA")
+        self.stop_take(tid)
+        self.repeat("PASA")  # deja un 'listo' de la revision vieja sin consumir
+        doc = copy.deepcopy(self.env.snap()["doc"])
+        doc["cameras"] = [c for c in doc["cameras"] if c["id"] != "cam-02"]
+        self.env.set_doc(doc)
+        self.apply_and_observe()
+        snap = self.env.snap()
+        status, body = self.post("/api/take/prepare", {
+            "doc_id": snap["doc_id"], "cam_id": "cam-extra",
+            "rev": snap["rev"], "hash": snap["hash"]})
+        self.assertEqual(status, 200, body)
+        t = self.wait_state("armada")
+        self.assertEqual(t["take_id"], body["take_id"])
+        self.assertEqual(t["cam_id"], "cam-extra")
 
 
 if __name__ == "__main__":
