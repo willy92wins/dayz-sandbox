@@ -5208,8 +5208,8 @@ async function runS12(browser) {
       assert(noDispRole === "alert" || noDispRole === "status", "S12(-): quitar-no-disponible sin role alert/status");
       const noDispTxt = await noDispAviso.first().innerText();
       assert(
-        /Quitar del juego llega con F2/.test(noDispTxt),
-        "S12(-): quitar-no-disponible no dice 'Quitar del juego llega con F2': " + noDispTxt
+        /Este servidor no permite quitar del juego/.test(noDispTxt),
+        "S12(-): quitar-no-disponible no dice 'Este servidor no permite quitar del juego': " + noDispTxt
       );
       await sleep(400);
       assert(
