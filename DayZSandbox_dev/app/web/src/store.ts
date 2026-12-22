@@ -1860,7 +1860,7 @@ export async function triggerResetScene(): Promise<void> {
       setState({
         notice: {
           kind: 'quitar-no-disponible',
-          message: 'Quitar del juego llega con F2',
+          message: 'Este servidor no permite quitar del juego',
         },
       });
       return;
