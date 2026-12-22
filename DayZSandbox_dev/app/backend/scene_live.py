@@ -111,6 +111,8 @@ F2_VERBS = F2_VERBS + ACTOR_VERBS
 _ACTOR_STAGE_REASON = {"no_cumple": "actor_no_cumple", "rechazado": "actor_rechazado",
                        "error": "actor_error"}
 _ACTOR_POS_TOL_MM = 500
+# Ultimas fotos de actores conservadas por read_id para que TakeLive consuma la suya.
+_ACTOR_OBSERVATIONS_KEEP = 8
 # §3.3 v1.3: `if_pending` va siempre (DP-2); vacio es un reset normal.
 EMPTY_IF_PENDING = {"session": "", "op_id": ""}
 
@@ -263,6 +265,9 @@ class SceneLive:
         self._actor_observation = None
         self._actor_observation_mono = None
         self._actor_observation_read_id = None
+        # Fotos por read_id: una lectura posterior puede pisar la ultima de arriba
+        # antes de que TakeLive consuma la suya.
+        self._actor_observations = {}
 
     # --- D1 y D4: capacidades del peer servidor y catalogo ----------------
 
@@ -521,6 +526,13 @@ class SceneLive:
         return {"ok": True, "observation": copy.deepcopy(self._actor_observation),
                 "age_ms": age_ms}
 
+    def actor_observation_by_read_locked(self, read_id):
+        """Foto de actores de una peticion (`read_id`) y su reloj, o (None, None)."""
+        entry = self._actor_observations.get(read_id)
+        if not isinstance(entry, dict):
+            return None, None
+        return copy.deepcopy(entry["observation"]), entry["mono"]
+
     def observation_locked(self):
         """Devuelve la ultima observacion `now` y su `age_ms` medido con el reloj del bridge (§4.2)."""
         if self._observation is None or self._observation_mono is None:
@@ -670,9 +682,17 @@ class SceneLive:
             if self._actor_observe_op_id == order.get("op_id"):
                 self._actor_observe_op_id = None
             if status == "done" and valid_actor_read(read, world_size=wsize):
+                op_id = order.get("op_id")
+                mono = self.bridge._now()
                 self._actor_observation = copy.deepcopy(read)
-                self._actor_observation_mono = self.bridge._now()
-                self._actor_observation_read_id = order.get("op_id")
+                self._actor_observation_mono = mono
+                self._actor_observation_read_id = op_id
+                if op_id is not None:
+                    self._actor_observations.pop(op_id, None)
+                    self._actor_observations[op_id] = {
+                        "observation": copy.deepcopy(read), "mono": mono}
+                    while len(self._actor_observations) > _ACTOR_OBSERVATIONS_KEEP:
+                        self._actor_observations.pop(next(iter(self._actor_observations)))
             return
 
         if verb == "scene.observe" and args.get("at") == "now":

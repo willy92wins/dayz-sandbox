@@ -37,6 +37,19 @@ def _wardrobe_failed(motivos):
     return not tipos or bool(tipos & _WARDROBE_TIPOS)
 
 
+def _desfase_cuenta(desfase):
+    """Cuenta en el conjunto solo un desfase con muestras reales y Q4 acreditado."""
+    if not isinstance(desfase, dict) or desfase.get("estado") != "medido":
+        return False
+    if desfase.get("q4_ok") is not True:
+        return False
+    actores = desfase.get("actores")
+    if not isinstance(actores, list) or not actores:
+        return False
+    return all(isinstance(a, dict) and a.get("lo_ms") is not None
+               and a.get("hi_ms") is not None for a in actores)
+
+
 def _fail(code, msg, pointer=""):
     return {"ok": False, "code": code, "pointer": pointer, "msg": msg}
 
@@ -178,6 +191,14 @@ class TakeLive:
         sl = self.backend.scene_live
         if sl is None:
             return None, None
+        # La foto de una peticion concreta se conserva aunque otra lectura posterior
+        # pise la "ultima" de SceneLive antes de que el juez la consuma.
+        by_read = getattr(sl, "actor_observation_by_read_locked", None)
+        if read_id is not None and callable(by_read):
+            obs, mono = by_read(read_id)
+            if obs is None or mono is None or mono < not_before:
+                return None, None
+            return copy.deepcopy(obs), mono
         obs = getattr(sl, "_actor_observation", None)
         mono = getattr(sl, "_actor_observation_mono", None)
         if obs is None or mono is None or mono < not_before:
@@ -564,10 +585,9 @@ class TakeLive:
             "motivos": copy.deepcopy(r["motivos"]),
             "actores": copy.deepcopy(r.get("actores") or {}),
         } for r in recs]
-        # Solo cuentan las tomas rodadas de verdad y con desfase medido.
+        # Solo cuentan las tomas rodadas de verdad y con desfase medido con muestras.
         medidas = [r for r in recs
-                   if r.get("rolled")
-                   and (r.get("desfase") or {}).get("estado") == "medido"]
+                   if r.get("rolled") and _desfase_cuenta(r.get("desfase"))]
         # Y entre tomas consecutivas contadas tiene que haber un reset observado.
         encadenadas = []
         for r in medidas:
@@ -916,13 +936,20 @@ class TakeLive:
                 or last.get("rev") != snap["rev"] or last.get("hash") != snap["hash"]:
             return _fail("scene_not_observed", "Aplica la escena antes de preparar")
         pending = self._repeat_pending
+        if isinstance(pending, dict) and \
+                (pending.get("doc_id"), pending.get("rev"), pending.get("hash")) != \
+                (snap["doc_id"], snap["rev"], snap["hash"]):
+            # P2: el resultado de una repeticion de otra revision ya no vale; se
+            # descarta para que el prepare manual con el sello vigente siga.
+            self._repeat_pending = None
+            pending = None
         if isinstance(pending, dict):
-            if (pending.get("doc_id"), pending.get("rev"), pending.get("hash")) != \
-                    (snap["doc_id"], snap["rev"], snap["hash"]):
-                # P1: la repeticion fue de otra revision; no se prepara con su resultado.
-                return _fail("doc_changed", "El documento cambió tras la repetición", "/rev")
-            if pending["judge"].get("veredicto") != "PASA":
-                return self._repeat_reject_locked(pending["judge"])
+            judge = pending.get("judge")
+            if not isinstance(judge, dict):
+                self._repeat_pending = None
+                pending = None
+            elif judge.get("veredicto") != "PASA":
+                return self._repeat_reject_locked(judge)
         has_pending = isinstance(pending, dict)
         all_keys = cam.get("keys") if isinstance(cam.get("keys"), list) else []
         if len(all_keys) < 2:
