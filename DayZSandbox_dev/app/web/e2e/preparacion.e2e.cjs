@@ -543,10 +543,51 @@ async function PR10(browser) {
   });
 }
 
+async function PR11(browser) {
+  // P1: tras un prepare rechazado no se heredan las comprobaciones de la toma anterior.
+  await withFakeMod(browser, async (page) => {
+    await prepareFromPanel(page);
+    await state(page, "Armada");
+    await openChecks(page);
+    for (const id of ["scene", "cam", "marks", "director"]) {
+      await prep(page).locator('[data-check="' + id + '"][data-result="ok"]').waitFor();
+    }
+    await wardrobe(page, "ok");
+    const takes = await panel(page, "tomas");
+    await takes.locator("#take-stop").click();
+    await state(page, "Parada");
+    // El servidor rechaza el siguiente prepare sin crear toma: la toma vieja sigue en /api/take.
+    await page.route("**/api/take/prepare", async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      await route.fulfill({
+        status: 409, contentType: "application/json",
+        body: JSON.stringify({ ok: false, code: "no_director", pointer: "", msg: "Tu juego no está conectado" }),
+      });
+    });
+    await prep(page).getByRole("button", { name: "Preparar", exact: true }).click();
+    await prep(page).getByText("Tu juego no está conectado", { exact: true }).waitFor();
+    await state(page, "No se puede armar");
+    const live = await (await page.request.get("/api/take")).json();
+    assert.equal(live.take.state, "parada", "PR11: la toma vieja sigue en el servidor");
+    assert.equal(live.checks.cam, "ok", "PR11: el servidor sigue sirviendo las lecturas viejas");
+    await openChecks(page);
+    for (const id of ["scene", "cam", "marks", "director"]) {
+      const row = prep(page).locator('[data-check="' + id + '"][data-result="pending"]');
+      await row.waitFor();
+      await row.getByText("Pendiente", { exact: true }).waitFor();
+    }
+    await wardrobe(page, "pending");
+    await prep(page).locator('details [data-check="env"][data-result="pending"]')
+      .getByText("Pendiente de lectura de ambiente", { exact: true }).waitFor();
+    assert.equal(await prep(page).locator('[data-result="ok"]').count(), 1, "PR11: solo tu juego conectado");
+    assert.equal(await prep(page).locator('[data-result="bad"]').count(), 0, "PR11: sin bad heredados");
+  });
+}
+
 module.exports = { testTakeShortcuts };
 
 async function main() {
-  const rows = { PR1, PR2, PR3, PR4, PR5: testTakeShortcuts, PR6, PR7, PR8, PR9, PR10 };
+  const rows = { PR1, PR2, PR3, PR4, PR5: testTakeShortcuts, PR6, PR7, PR8, PR9, PR10, PR11 };
   const selected = process.env.DSBX_ONLY?.toUpperCase().split(",").map((s) => s.trim()) ?? Object.keys(rows);
   const browser = await chromium.launch({ headless: true });
   const failed = [];
