@@ -1261,17 +1261,17 @@ export async function repeatTake(camId: string): Promise<boolean> {
     await fetchTakeLive();
     return false;
   }
-  // El 'listo' es de la revision que se repitio: si no es la capturada, no se prepara.
-  const repStamp = rep && rep.doc_id !== undefined
+  // El 'listo' es de la revision que se repitio: el prepare va atado al sello que
+  // devolvio el servidor, no a la copia del navegador. Si falta o no es el capturado,
+  // no se prepara; el servidor ademas valida rev/hash contra su snapshot.
+  const repStamp = rep && rep.doc_id !== undefined && rep.rev !== undefined
+    && rep.hash !== undefined
     ? { doc_id: rep.doc_id, rev: rep.rev, hash: rep.hash }
     : null;
-  const repMismatch = repStamp && (
-    repStamp.doc_id !== stamp.doc_id
-    || (repStamp.rev !== undefined && repStamp.rev !== stamp.rev)
-    || (repStamp.hash !== undefined && repStamp.hash !== stamp.hash)
-  );
   const now = state.docInfo;
-  if (repMismatch || !now || now.doc_id !== stamp.doc_id
+  if (!repStamp || repStamp.doc_id !== stamp.doc_id
+      || repStamp.rev !== stamp.rev || repStamp.hash !== stamp.hash
+      || !now || now.doc_id !== stamp.doc_id
       || now.rev !== stamp.rev || now.hash !== stamp.hash) {
     setState({
       repeatingTake: false,
@@ -1280,7 +1280,7 @@ export async function repeatTake(camId: string): Promise<boolean> {
     await fetchTakeLive();
     return false;
   }
-  const ok = await prepareTake(camId, stamp);
+  const ok = await prepareTake(camId, repStamp);
   setState({ repeatingTake: false });
   await fetchTakeLive();
   return ok;
