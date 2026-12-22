@@ -8269,6 +8269,29 @@ class SMapaOracleOfflineTests(unittest.TestCase):
             self.assertNotEqual(v.get("verdict"), "PASA", v)
             self.assertIn("invalid_sea_classification", v.get("reasons") or [], v)
 
+    def _synthetic_recert_inputs(self, mod, base: Path, proc: dict) -> None:
+        """Regla y muestras sinteticas para recert_r18: las de la sonda no estan en el repo.
+
+        Cada parche C2/V3 lleva sus 256 puntos con un corte tierra/mar unico en k=8;
+        reescribe en ``proc`` el sha256 de cada samples.json generado.
+        """
+        regla = base / "REGLA_COSTAS_r7.md"
+        regla.write_text("regla sintetica\n", encoding="utf-8")
+        mod.REGLA = regla
+        mod.EXPECTED_REGLA_SHA = mod.sha256_file(regla)
+        mod.SONDA = base / "sonda"
+        points = []
+        for spec in mod.CANDIDATES.values():
+            along_row = spec["feature_kind"] == "coast_ns"
+            for r, c, x, z in mod.patch_grid(spec["roi_px"]):
+                y = 1.5 if (r if along_row else c) < 8 else 0.5
+                points.append({"status": "done", "x": x, "y": y, "z": z})
+        for ses in proc["sesiones"]:
+            path = mod.SONDA / ses["samples_json"]
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"samples": points}), encoding="utf-8")
+            ses["sha256"] = mod.sha256_file(path)
+
     def test_r23_recert_bad_sha_exit_nonzero(self) -> None:
         import importlib.util
         import os
@@ -8281,11 +8304,15 @@ class SMapaOracleOfflineTests(unittest.TestCase):
         orig_proc = proc_src.read_text(encoding="utf-8")
         orig_here = mod.HERE
         orig_env = os.environ.get("DSBX_QA_PROCEDENCIA_R18")
+        inputs = tempfile.TemporaryDirectory()
+        self.addCleanup(inputs.cleanup)
+        good_proc = json.loads(orig_proc)
+        self._synthetic_recert_inputs(mod, Path(inputs.name), good_proc)
         try:
             with tempfile.TemporaryDirectory() as tmp_bad:
                 mod.HERE = Path(tmp_bad)
                 shutil.copy2(recert_py, Path(tmp_bad) / "recert_C2V3_r18.py")
-                proc = json.loads(orig_proc)
+                proc = json.loads(json.dumps(good_proc))
                 hit = False
                 for ses in proc["sesiones"]:
                     if ses.get("run") == "run_20261129T012637Z":
@@ -8305,7 +8332,7 @@ class SMapaOracleOfflineTests(unittest.TestCase):
                 mod.HERE = Path(tmp_ok)
                 shutil.copy2(recert_py, Path(tmp_ok) / "recert_C2V3_r18.py")
                 isolated_ok = Path(tmp_ok) / "procedencia_r18.json"
-                isolated_ok.write_text(orig_proc, encoding="utf-8")
+                isolated_ok.write_text(json.dumps(good_proc), encoding="utf-8")
                 os.environ["DSBX_QA_PROCEDENCIA_R18"] = str(isolated_ok)
                 rc_ok = mod.main()
                 self.assertEqual(rc_ok, 0)
