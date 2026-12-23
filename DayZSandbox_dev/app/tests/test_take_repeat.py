@@ -870,6 +870,40 @@ class R19RevisionYResultadoAlPreparar(RepeatBase):
         t = self.wait_state("armada")
         self.assertEqual(t["take_id"], body["take_id"])
 
+    def test_documento_cambia_entre_el_listo_del_repeat_y_el_prepare(self):
+        # TOCTOU: el 'listo' del repeat es de la revision vieja; el documento cambia
+        # justo antes del POST de prepare y el servidor rechaza el sello viejo.
+        tid = self.make_take()
+        self.wait_record(tid, "PASA")
+        self.stop_take(tid)
+        old = self.stamp()
+        b = self.repeat_with(old)
+        rep = b["repeat"]
+        self.assertEqual(rep.get("estado"), "listo", rep)
+        self.assertEqual((rep["doc_id"], rep["rev"], rep["hash"]),
+                         (old["doc_id"], old["rev"], old["hash"]), rep)
+        # El documento cambia entre el 'listo' y el prepare, sin reaplicar todavia.
+        doc = copy.deepcopy(self.env.snap()["doc"])
+        doc["cameras"][1]["name"] = "Plano cambiado a mitad"
+        self.env.set_doc(doc)
+        new = self.stamp()
+        self.assertNotEqual(new["rev"], old["rev"])
+        # El navegador que aun no vio el cambio manda el sello del 'listo': 409.
+        status, res = self.post_prepare(old)
+        self.assertEqual((status, res.get("code"), res.get("pointer")),
+                         (409, "doc_changed", "/rev"), res)
+        live = self.get_live()
+        self.assertEqual((live["take"]["take_id"], live["take"]["state"]),
+                         (tid, "parada"), live["take"])
+        # Con el sello vigente tampoco se prepara: la revision nueva no se ha aplicado.
+        status, res = self.post_prepare(new)
+        self.assertEqual((status, res.get("code")), (409, "scene_not_observed"), res)
+        self.apply_and_observe()
+        status, body = self.post_prepare(new)
+        self.assertEqual(status, 200, body)
+        t = self.wait_state("armada")
+        self.assertEqual(t["take_id"], body["take_id"])
+
 
 class R20DesfaseSinMuestras(RepeatBase):
     """P1: un acuse valido con marcas -1 (o sin Q4) no cuenta como desfase medido."""
@@ -1030,6 +1064,68 @@ class R23FallaRodadaNoDesaparece(RepeatBase):
         self.assertEqual([r["veredicto"] for r in rep["tomas"]],
                          ["PASA", "FALLA", "PASA", "PASA"], rep)
         self.assertEqual(rep["conjunto"], "PASA", rep)
+
+
+class R24TomaTerminadaDeUnaPieza(unittest.TestCase):
+    """P2: una toma que termina sin lectura previa en 'rodando' cuenta como rodada."""
+
+    def make_live(self, state="armada"):
+        from types import SimpleNamespace
+        from app.backend.take_live import TakeLive
+
+        snap = {"doc_id": "d1", "rev": 1, "hash": "h1", "doc": {}}
+        bridge = SimpleNamespace(
+            backend=SimpleNamespace(ops={}, store=SimpleNamespace(snapshot=lambda: snap),
+                                    scene_live=None, take_state="armada"),
+            session="s", orders={}, peers={"server": {}}, _now=lambda: 10.0,
+            enqueue_order=lambda *a, **k: (True, {"op_id": "op-1"}))
+        tl = TakeLive(bridge)
+        tl._take = {"take_id": "tk-1", "seq": 1, "doc_id": "d1", "rev": 1, "hash": "h1",
+                    "cam_id": "c1", "state": state, "origin": None, "reason": None,
+                    "bad": [], "t_ms": 0, "dur_ms": 100, "rolled": False,
+                    "rolled_mono": None, "skew_enqueued": False, "desfase": None,
+                    "variacion": None}
+        rec = {"take_id": "tk-1", "seq": 1, "doc_id": "d1", "rev": 1, "hash": "h1",
+               "cam_id": "c1", "veredicto": "FALLA", "motivos": [{"tipo": "vestuario"}],
+               "actores": {}, "obs_mono": 9.0, "rolled": False, "desfase": None,
+               "resets": 0}
+        tl._history.append(rec)
+        return tl, rec
+
+    def test_terminada_sin_lectura_previa_en_rodando_cuenta_como_rodada(self):
+        tl, rec = self.make_live()
+        tl.on_result_locked(
+            {"verb": "take.read", "args": {"f2": 1}}, "done", None,
+            {"take": {"take_id": "tk-1", "state": "terminada", "origin": "",
+                      "t_ms": 100, "dur_ms": 100, "bad": []}})
+        self.assertTrue(tl._take["rolled"])
+        self.assertIsNotNone(tl._take["rolled_mono"])
+        self.assertTrue(rec["rolled"])
+        self.assertTrue(tl._take["skew_enqueued"])
+        rep = tl._repetibilidad_locked(tl._take)
+        self.assertEqual(rep["conjunto"], "FALLA", rep)
+
+    def test_parada_rodando_sin_lectura_previa_cuenta_como_rodada(self):
+        tl, rec = self.make_live(state="rodando")
+        tl.on_result_locked(
+            {"verb": "take.read", "args": {"f2": 1}}, "done", None,
+            {"take": {"take_id": "tk-1", "state": "parada", "origin": "juego",
+                      "t_ms": 100, "dur_ms": 100, "bad": []}})
+        self.assertTrue(tl._take["rolled"])
+        self.assertTrue(rec["rolled"])
+        rep = tl._repetibilidad_locked(tl._take)
+        self.assertEqual(rep["conjunto"], "FALLA", rep)
+
+    def test_parada_sin_rodar_no_cuenta_como_rodada(self):
+        tl, rec = self.make_live()
+        tl.on_result_locked(
+            {"verb": "take.read", "args": {"f2": 1}}, "done", None,
+            {"take": {"take_id": "tk-1", "state": "parada", "origin": "web",
+                      "t_ms": 0, "dur_ms": 100, "bad": []}})
+        self.assertFalse(tl._take["rolled"])
+        self.assertFalse(rec["rolled"])
+        rep = tl._repetibilidad_locked(tl._take)
+        self.assertEqual(rep["conjunto"], "INCONCLUSO", rep)
 
 
 if __name__ == "__main__":
