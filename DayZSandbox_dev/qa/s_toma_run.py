@@ -97,7 +97,7 @@ class STomaPartContext(f03_common.PartContext):
         params = manifest["identity"]["params"]
         params["adapter_ver_expected"] = "dsbx-qa-exp1+" + str(self.exp_stamp) if self.exp_stamp else ""
         params["fixture_sha256"] = self.fixture_sha256 or ""
-        params["take_prefix"] = self.take_prefix if getattr(self, "take_prefix", None) else ""
+        # El prefijo de toma es aleatorio por parte: fuera de la identidad comun (`mixed_parts`); esta en `run_meta`.
         gate_core.write_json(self.part_dir / "manifest.json", manifest)
         return manifest
 
