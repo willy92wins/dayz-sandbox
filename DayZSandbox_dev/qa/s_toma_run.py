@@ -52,6 +52,13 @@ MUTANT_TARGETS = {
 }
 
 
+# `qa_fault` ocupa 24 caracteres en el cable: con el nombre entero, `take_arm` ni se emitia.
+WIRE_FAULTS = {
+    "gesto_pendiente_no_cancelado": "gesto_pendiente",
+    "proteccion_retenida_al_salir": "proteccion_retenida",
+}
+
+
 def _fault_for_take(ctx, stage, rep):
     fault = getattr(ctx, "fault", None)
     if not fault:
@@ -97,7 +104,7 @@ class STomaPartContext(f03_common.PartContext):
         params = manifest["identity"]["params"]
         params["adapter_ver_expected"] = "dsbx-qa-exp1+" + str(self.exp_stamp) if self.exp_stamp else ""
         params["fixture_sha256"] = self.fixture_sha256 or ""
-        params["take_prefix"] = self.take_prefix if getattr(self, "take_prefix", None) else ""
+        # El prefijo de toma es aleatorio por parte: fuera de la identidad comun (`mixed_parts`); esta en `run_meta`.
         gate_core.write_json(self.part_dir / "manifest.json", manifest)
         return manifest
 
@@ -433,7 +440,7 @@ def _arm(ctx, fx, take_id, mode, sched_srv=1.0, sched_cli=1.0, stop_inject="none
         strs["expect_err"] = expect_err
     nums = {"arm_delay_ms": float(arm_delay_ms), "sched_srv_tick_ms": float(sched_srv),
             "sched_cli_tick_ms": float(sched_cli), "post_stop_watch_ms": float(post_stop_watch_ms)}
-    return _try_call(ctx, "server", "take_arm", strs, nums, fault=fault)
+    return _try_call(ctx, "server", "take_arm", strs, nums, fault=WIRE_FAULTS.get(fault, fault))
 
 
 def _arm_with_fallback(ctx, fx, take_id, mode, **kwargs):
@@ -898,7 +905,25 @@ def _planned_parts(part_arg):
     return [part_arg]
 
 
+FRAME_CLOCK_ENV = "DSBX_FAKE_PEER_FRAME_CLOCK"
+
+
 def run_part(args, base_dir, argv, part_name):
+    if getattr(args, "build", "") == "offline":
+        import fake_peer
+        fake_peer.favor_timing()
+    prev = os.environ.get(FRAME_CLOCK_ENV)
+    os.environ[FRAME_CLOCK_ENV] = "1"  # lo heredan los peers falsos (fake_peer.py); en partida no lo lee nadie
+    try:
+        return _run_part(args, base_dir, argv, part_name)
+    finally:
+        if prev is None:
+            os.environ.pop(FRAME_CLOCK_ENV, None)
+        else:
+            os.environ[FRAME_CLOCK_ENV] = prev
+
+
+def _run_part(args, base_dir, argv, part_name):
     fx = _fixture()
     with STomaPartContext(base_dir=base_dir, part_name=part_name, spike_id=SPIKE_ID, args=args,
                           argv=argv) as ctx:

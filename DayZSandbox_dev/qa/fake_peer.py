@@ -47,6 +47,30 @@ def fixed_step_requested() -> bool:
     return raw in ("1", "si", "sí", "true", "yes", "on")
 
 
+# Reloj por frames. La sonda de S-toma sella cada muestra con el reloj del peer y su
+# oraculo no admite huecos de mas de dos frames: una pausa del host (45-80 ms, medidos)
+# dejaba INCONCLUSO una corrida sana. Con este modo el reloj local no pasa de medio
+# frame tras el frame en curso, los atrasados se corren seguidos y no se atienden
+# ordenes ni RPC hasta estar al dia (asi un ping nunca lleva un tick atrasado).
+FRAME_CLOCK_ENV = "DSBX_FAKE_PEER_FRAME_CLOCK"
+
+
+def frame_clock_requested() -> bool:
+    raw = str(os.environ.get(FRAME_CLOCK_ENV, "") or "").strip().lower()
+    return raw in ("1", "si", "sí", "true", "yes", "on")
+
+
+def favor_timing() -> None:
+    """Prioridad algo mayor para este proceso: gasta menos de un nucleo, pero tiene que llegar a tiempo a 60 Hz."""
+    if os.name == "nt":
+        import ctypes
+
+        kernel = ctypes.WinDLL("kernel32")
+        kernel.GetCurrentProcess.restype = ctypes.c_void_p
+        kernel.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        kernel.SetPriorityClass(kernel.GetCurrentProcess(), 0x00008000)  # ABOVE_NORMAL_PRIORITY_CLASS
+
+
 JOB_MAX_LIVE = 8
 JOB_MAX_ROWS = 4096
 JOB_MAX_DURATION_MS = 900000.0
@@ -490,6 +514,8 @@ class Peer:
         self._probe_ver_override = probe_ver
         self._probe_ver_cached = None
         self._clock_ms_fn = clock_ms_fn
+        self._clock_cap_mono = None
+        self._clock_frame_origin = None
         self.log_path = Path(log_path) if log_path else None
         self.inst = secrets.token_hex(16)
         self.frame = 0
@@ -538,10 +564,23 @@ class Peer:
             ext.init(self, self.job_mgr)
             self.exts.append(ext)
 
+    def _clock_now_mono(self):
+        """Reloj continuo en el dominio de ``monotonic``: con frame_clock sale de ``perf_counter`` para no
+        heredar los saltos de 15,625 ms de ``GetTickCount64`` (mismo tope y misma comparacion de frame)."""
+        origin = self._clock_frame_origin
+        if origin is None:
+            return time.monotonic()
+        pc0, mono0 = origin
+        return mono0 + (time.perf_counter() - pc0)
+
     def local_ms(self):
         if self._clock_ms_fn is not None:
             return float(self._clock_ms_fn())
-        return self.clock_offset_ms + (time.monotonic() - self.t0) * 1000.0
+        now = self._clock_now_mono()
+        cap = self._clock_cap_mono
+        if cap is not None and now > cap:
+            now = cap
+        return self.clock_offset_ms + (now - self.t0) * 1000.0
 
     def is_transport_connected(self):
         return bool(self.hello_ok)
@@ -675,13 +714,25 @@ class Peer:
 
     def _frame_loop(self):
         period = 1.0 / self.frame_hz
-        fixed_step = fixed_step_requested()
+        frame_clock = frame_clock_requested()
+        if frame_clock and __name__ == "__main__":
+            favor_timing()
+        fixed_step = fixed_step_requested() or frame_clock
         nxt = time.perf_counter()
         prev_mono = time.monotonic()
+        frame_mono = prev_mono
+        if frame_clock:
+            # El tope del reloj y la comparacion de frame salen del mismo origen (perf_counter).
+            self._clock_frame_origin = (nxt, prev_mono)
         while self.alive:
             now = time.perf_counter()
             if now < nxt:
-                time.sleep(min(0.005, nxt - now))
+                if frame_clock and self._only_page_reads_waiting():
+                    # Al dia: las lecturas de pagina (~20.000 por parte, a dos frames cada una) no esperan al
+                    # frame siguiente. Las demas ordenes si: el oraculo cuenta con una por frame.
+                    self._clock_cap_mono = max(frame_mono, self._clock_now_mono()) if self.frame else None
+                    self._pump()
+                time.sleep(max(0.0, min(0.002 if frame_clock else 0.005, nxt - time.perf_counter())))
                 continue
             if fixed_step:
                 # Paso fijo: el frame vale 1/frame_hz aunque el hilo llegue tarde
@@ -689,6 +740,9 @@ class Peer:
                 # alcanzar al reloj, para que el tiempo de juego no se despegue.
                 nxt += period
                 dt_s = period
+                if frame_clock:
+                    self._clock_cap_mono = frame_mono + period * 0.5
+                    frame_mono += period
             else:
                 nxt += period
                 if nxt < time.perf_counter() - period:
@@ -698,9 +752,11 @@ class Peer:
                 prev_mono = cur_mono
             self.frame += 1
             self._apply()
-            self._drain_rpc()
+            if not frame_clock or self._clock_now_mono() <= self._clock_cap_mono:
+                self._drain_rpc()
             self._step_extensions_and_jobs(dt_s)
-            self._pump()
+            if not frame_clock or self._clock_now_mono() <= self._clock_cap_mono:
+                self._pump()
 
     def _blocking_loop(self):
         period = 1.0 / self.frame_hz
@@ -746,6 +802,13 @@ class Peer:
                 self._send_results(cfg, bucket)
             elif not self.budget_exhausted:
                 self._on_http_error()
+
+    def _only_page_reads_waiting(self):
+        if self._batch is not None or self.jobs or self.burst is not None:
+            return False
+        with self.inbox.mutex:
+            ops = list(self.inbox.queue[0][0]) if self.inbox.queue else []
+        return bool(ops) and all(op.get("verb") == "job_read" for op in ops)
 
     def _pump(self):
         if self._reconnected_poll:
