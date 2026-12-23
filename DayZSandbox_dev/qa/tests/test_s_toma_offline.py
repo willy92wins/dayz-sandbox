@@ -4369,8 +4369,8 @@ class TestSTomaOracleOffline(unittest.TestCase):
         `bridge.jsonl` de cada parte salga de ordenes encoladas de verdad, de HTTP servido por socket y de la traza de los
         procesos peer. Con el esqueleto falla antes, en rc == 2.
 
-        Las partes son independientes y van en tiempo real (~15 min cada una): cada una corre en su proceso, con su
-        testigo y su registro (`_e2e_gate_part`), `DSBX_E2E_JOBS` a la vez (todas por defecto). Aqui se juntan y se
+        Las partes son independientes y van en tiempo real (~8 min cada una): cada una corre en su proceso, con su
+        testigo y su registro (`_e2e_gate_part`), `DSBX_E2E_JOBS` a la vez (5 por defecto). Aqui se juntan y se
         agregan con el mismo `aggregate_spike` del gate. `DSBX_E2E_KEEP=<carpeta nueva>` conserva la evidencia."""
         import contextlib
         import os
@@ -4379,7 +4379,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
         from concurrent.futures import ThreadPoolExecutor
 
         parts = ["run"] + [f"mut-{m}" for m in s_toma_mutants.EXPECTED_MUTANTS]
-        jobs = max(1, int(os.environ.get("DSBX_E2E_JOBS", str(len(parts)))))
+        jobs = max(1, int(os.environ.get("DSBX_E2E_JOBS", "5")))
         keep = os.environ.get("DSBX_E2E_KEEP", "")
         with contextlib.nullcontext(keep) if keep else tempfile.TemporaryDirectory() as tmp:
             out_dir = Path(tmp) / "s_toma_e2e"

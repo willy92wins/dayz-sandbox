@@ -220,7 +220,8 @@ class TakeFakeExt(FakeExt):
                   aux=0.0, req_tid="", req_state="", req_origin="", resp_class="",
                   cur_tid="", cur_state="", cur_origin="", frame=None):
         frame = self.peer.frame if frame is None else int(frame)
-        go_del = float(t.get("go_deliver_tick") or 0.0)
+        # El reloj de toma arranca con la camara; con el mutante de fase, antes que el GO.
+        go_del = float(t.get("cam_start_tick") or t.get("go_deliver_tick") or 0.0)
         dtsum = float(tick)
         take_dt = (tick - go_del) if go_del else 0.0
         pos = pos or [7500.0, 17.4, 7500.0]
@@ -744,6 +745,8 @@ class TakeFakeExt(FakeExt):
                 continue
             if t.get("terminal_emitted"):
                 continue  # parada antes del GO: lo pendiente se cancela, no se despacha
+            if t["cam_advance"] and not t["go_emitted"] and now >= t["disp_tick"]:
+                t["disp_tick"] = now  # el origen del reloj de toma es el despacho real, no el previsto
             if (t["mode"] == "common_time" or t["cam_advance"]) and not t["go_emitted"] and now >= t["go_send_tick"] and now >= t["disp_tick"]:
                 self._emit_go(t, arm_jid, now)
             if not t["disp_emitted"] and now >= t["disp_tick"]:
@@ -820,7 +823,7 @@ class TakeFakeExt(FakeExt):
                              v1=1.0, v2=1.0, v3=allow, v4=0.0, frame=frame)
             t["did_dir_pre"] = True
         # Q4: despierto con FTO 2, bajada a 0, HALT con waypoints y ONCE tras el GO.
-        if armed and not t.get("q4_done"):
+        if armed and not t.get("q4_done") and (not t["cam_advance"] or tick >= disp + 6.0):
             for off, vals in ((-45.0, (0.0, 2.0, 0.0, 0.0)), (-35.0, (0.0, 0.0, 0.0, 0.0)),
                               (-25.0, (0.0, 0.0, 0.0, 2.0)), (6.0, (0.0, 0.0, 3.0, 2.0))):
                 if tick >= disp + off:
@@ -847,8 +850,7 @@ class TakeFakeExt(FakeExt):
     def _emit_cli_frame_at(self, t, jid, tick, active, frame):
         go_del = float(t.get("go_deliver_tick") or 0.0)
         stop = float(t.get("stop_tick") or 0.0)
-        if not go_del and active:
-            go_del = tick  # mutante: camara activa en el arranque del recorrido, antes del GO
+        go_del = float(t.get("cam_start_tick") or go_del)
         if not go_del:
             self._append_cli(jid, t, tick, "frame_sample", detail="pre_go", sandbox=0.0,
                              hud=0.0, quick=0.0, widget=1.0, yaw=PLAYER_YAW, frame=frame)
@@ -904,6 +906,7 @@ class TakeFakeExt(FakeExt):
             active = bool(go_del) and now >= go_del and (not t.get("stop_tick") or now < t["stop_tick"])
             if t.get("cam_early") and not go_del:
                 active = True
+                t.setdefault("cam_start_tick", now)
             self._emit_cli_frame(t, jid, now, active=active and not t.get("lease_term"))
 
     def on_rpc(self, rpc_type, payload):
