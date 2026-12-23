@@ -22,6 +22,7 @@ PREFIX = "take_"
 RPC_BASE = 26102850
 RPC_GO = RPC_BASE
 RPC_STOP = RPC_BASE + 1
+RPC_CAM_EARLY = RPC_BASE + 2  # solo el mutante fase_muestreo_desplazada
 
 FIX_DIR = Path(__file__).resolve().parent / "fixtures"
 try:
@@ -471,13 +472,13 @@ class TakeFakeExt(FakeExt):
             t["actor1_lag"] = 160.0
         elif fault == "fase_muestreo_desplazada":
             t["cam_advance"] = 150.0
-        elif fault == "proteccion_retenida_al_salir":
+        elif fault == "proteccion_retenida":
             t["no_restore"] = True
         elif fault == "traza_cam_incompleta":
             t["drop_cam_window"] = (1000.0, 2000.0)
         elif fault == "cam_desviada_b6":
             t["cam_dev"] = (0.85, 1050.0)
-        elif fault == "gesto_pendiente_no_cancelado":
+        elif fault == "gesto_pendiente":
             t["pending_not_cancelled"] = True
         jid = op["op_id"]
         err = self.jobs.start_job(self, jid, "take:arm", list(SRV_NCOL), list(SRV_SCOL),
@@ -492,9 +493,14 @@ class TakeFakeExt(FakeExt):
             t["disp_tick"] = t["sched_srv"]
         else:
             t["disp_tick"] = now if mode != "common_time" else max(now, t["sched_srv"])
-            self._emit_go(t, jid, now)
-            if mode != "common_time":
-                self._emit_dispatch(t, jid, now)
+            if t["cam_advance"]:
+                # La camara se activa ya; el GO y el despacho salen juntos `cam_advance` ms despues.
+                t["disp_tick"] = t["go_send_tick"] = now + t["cam_advance"]
+                self._send_rpc(RPC_CAM_EARLY, {"take_id": take_id})
+            else:
+                self._emit_go(t, jid, now)
+                if mode != "common_time":
+                    self._emit_dispatch(t, jid, now)
         self._append_srv(jid, t, now - 30.0, "arm_ready", subj=take_id, so="armada",
                          v1=t["allow_pre"], v2=1.0, v3=2.0, v4=0.0,
                          v5=t["sched_srv"], v6=t["sched_cli"], v7=0.0)
@@ -513,6 +519,8 @@ class TakeFakeExt(FakeExt):
             "go_send_tick": t["go_send_tick"], "disp_tick": t["disp_tick"],
             "allow_pre": t["allow_pre"], "epoch": self.epoch, "go_delay_ms": t["go_delay_ms"],
             "origin": "rpc",
+            # Los mutantes de camara se inyectan en `take_arm` (servidor) y actuan en el cliente, que es otro proceso.
+            "drop_cam_window": t["drop_cam_window"], "cam_dev": t["cam_dev"],
         })
         t["rpc_go_sent"] = True
 
@@ -736,7 +744,7 @@ class TakeFakeExt(FakeExt):
                 continue
             if t.get("terminal_emitted"):
                 continue  # parada antes del GO: lo pendiente se cancela, no se despacha
-            if t["mode"] == "common_time" and not t["go_emitted"] and now >= t["go_send_tick"] and now >= t["disp_tick"]:
+            if (t["mode"] == "common_time" or t["cam_advance"]) and not t["go_emitted"] and now >= t["go_send_tick"] and now >= t["disp_tick"]:
                 self._emit_go(t, arm_jid, now)
             if not t["disp_emitted"] and now >= t["disp_tick"]:
                 self._emit_dispatch(t, arm_jid, now)
@@ -839,6 +847,8 @@ class TakeFakeExt(FakeExt):
     def _emit_cli_frame_at(self, t, jid, tick, active, frame):
         go_del = float(t.get("go_deliver_tick") or 0.0)
         stop = float(t.get("stop_tick") or 0.0)
+        if not go_del and active:
+            go_del = tick  # mutante: camara activa en el arranque del recorrido, antes del GO
         if not go_del:
             self._append_cli(jid, t, tick, "frame_sample", detail="pre_go", sandbox=0.0,
                              hud=0.0, quick=0.0, widget=1.0, yaw=PLAYER_YAW, frame=frame)
@@ -892,9 +902,8 @@ class TakeFakeExt(FakeExt):
                 # El GO se programa al recibir la RPC; sin RPC no se activa.
                 pass
             active = bool(go_del) and now >= go_del and (not t.get("stop_tick") or now < t["stop_tick"])
-            if t.get("cam_advance"):
-                active = bool(go_del) and now >= go_del - t["cam_advance"] and (
-                    not t.get("stop_tick") or now < t["stop_tick"])
+            if t.get("cam_early") and not go_del:
+                active = True
             self._emit_cli_frame(t, jid, now, active=active and not t.get("lease_term"))
 
     def on_rpc(self, rpc_type, payload):
@@ -905,7 +914,11 @@ class TakeFakeExt(FakeExt):
         if t is None:
             return
         now = self._tick()
-        if rpc_type == RPC_GO:
+        if rpc_type == RPC_CAM_EARLY:
+            t["cam_early"] = True
+        elif rpc_type == RPC_GO:
+            t["drop_cam_window"] = payload.get("drop_cam_window")
+            t["cam_dev"] = payload.get("cam_dev")
             t["mode"] = payload.get("mode", "rpc")
             t["sched_cli"] = float(payload.get("sched_cli", 1.0) or 1.0)
             t["go_send_tick"] = float(payload.get("go_send_tick", now) or now)

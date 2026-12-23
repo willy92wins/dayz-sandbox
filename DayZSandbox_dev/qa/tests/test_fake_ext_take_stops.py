@@ -2,11 +2,15 @@
 
 El oraculo exige estas reglas en las filas crudas; sin ellas el gate offline no podia dar PASA."""
 
+import json
 import types
 import unittest
 from unittest import mock
 
 import fake_ext_take
+import s_toma_mutants
+import s_toma_run
+import wire
 from fake_ext_take import TakeFakeExt
 
 
@@ -19,7 +23,7 @@ class _Take(TakeFakeExt):
             frame=0, role=role, lease_ms=3000.0, local_ms=lambda: self.now,
             lease_valid=lambda: self.lease, lease_age_ms=lambda: 3050.0)
         self.role, self.epoch, self.takes, self.arms = role, 1, {}, {}
-        self.srv_obs, self.cli_watch = {}, {}
+        self.srv_obs, self.cli_watch, self.state_seq = {}, {}, 0
         self.jobs = types.SimpleNamespace(get_state=lambda jid: "running")
 
     def _append_srv(self, jid, t, tick, kind, subj="", so="", frame=None, **v):
@@ -78,6 +82,50 @@ class TakeStopTests(unittest.TestCase):
             t = _take(ext, stop_tick=1600.0, terminal_emitted=False)
             ext._emit_stop_rows(t, origin, 1.0)
             self.assertEqual([r["v4"] for r in ext.rows if r["kind"] == "take_terminal"], [age])
+
+    def test_every_take_mutant_fits_the_wire_and_changes_the_take(self):
+        def armed(fault):
+            srv = _Take("server")
+            srv.jobs.start_job = lambda *_a: ""
+            srv.jobs.fill_start_read = lambda *_a: {}
+            raw = wire.parse_qa_fault(wire.format_qa_fault(fault)) if fault else ""
+            srv._arm({"op_id": "arm", "qa_fault": raw}, {"mode": "rpc", "take_id": "toma"}, {})
+            return {k: v for k, v in srv.takes["toma"].items() if k != "fault"}
+
+        healthy = armed("")
+        # Estos dos no van en `take_arm`: uno reinicia el epoch y el otro va en `take_key_op`.
+        elsewhere = {"peer_reiniciado_en_toma", "conflicto_tecla_ignorado"}
+        for name in set(s_toma_mutants.EXPECTED_MUTANTS) - elsewhere:
+            with self.subTest(name):
+                self.assertNotEqual(armed(s_toma_run.WIRE_FAULTS.get(name, name)), healthy)
+
+    def test_camera_mutants_armed_in_the_server_reach_the_client(self):
+        """Se inyectan en `take_arm` (servidor); sin viajar en el RPC, el cliente no hacia nada y el mutante daba PASA."""
+        seen = {}
+        for fault in ("", "fase_muestreo_desplazada", "traza_cam_incompleta", "cam_desviada_b6"):
+            srv, cli = _Take("server"), _Take("client")
+            srv.jobs.start_job = lambda *_a: ""
+            srv.jobs.fill_start_read = lambda *_a: {}
+            tc = cli._new_take("toma")
+            tc["cli_jid"] = "cli"
+            cli.cli_watch["cli"] = ("toma", tc)
+            cam = []
+            cli._append_cli = lambda _j, _t, tick, kind, **v: cam.append((tick, v)) if kind == "frame_sample" else None
+            srv._send_rpc = lambda kind, payload: cli.on_rpc(kind, json.loads(json.dumps(payload)))
+            srv.now = cli.now = 1000.0
+            srv._arm({"op_id": "arm", "qa_fault": fault}, {"mode": "rpc", "take_id": "toma"}, {})
+            for frame in range(1, 151):
+                srv.now = cli.now = 1000.0 + frame * 20.0
+                srv.peer.frame = cli.peer.frame = frame
+                srv.on_tick(0.02)
+                cli._emit_cli_tick(cli.now)
+            on = [(tick, v) for tick, v in cam if v["sandbox"] == 1.0]
+            seen[fault] = (round(tc["go_recv_tick"] - on[0][0]), len(cam), round(on[-1][1]["pos"][0], 2))
+        healthy = seen[""]
+        self.assertLessEqual(healthy[0], 0)
+        self.assertGreaterEqual(seen["fase_muestreo_desplazada"][0], 120)
+        self.assertEqual(healthy[1] - seen["traza_cam_incompleta"][1], 50)
+        self.assertAlmostEqual(seen["cam_desviada_b6"][2] - healthy[2], 0.85, places=1)
 
     def test_client_dates_the_stop_with_its_own_clock(self):
         ext = _Take("client")
