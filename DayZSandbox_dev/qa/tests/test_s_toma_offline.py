@@ -4075,7 +4075,8 @@ class TestSTomaOracleOffline(unittest.TestCase):
         self.assertIn("no_pulse_shift", chk["detail"], v)
 
     # ---------------------------------------------------------------- 11 mutantes y agregado
-    def _check_vector(self, mname, verdict, spec):
+    def _check_vector(self, mname, verdict, spec, tom07="pass"):
+        """`tom07`: estado de TOM-07 en la parte sana. Es diagnostico y no decide (N20); el mutante no lo cambia."""
         self.assertEqual(verdict["exit_code"], 1, f"{mname}: {verdict}")
         self.assertEqual(verdict["verdict"], "FALLA")
         checks_by_id = {cid: c["status"] for cid, c in _verdict_checks(verdict).items()}
@@ -4088,7 +4089,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
             elif cid in allowed_non_pass:
                 self.assertIn(st, ["pass"] + list(allowed_non_pass[cid]), f"{mname} {cid}: {verdict}")
             else:
-                self.assertEqual(st, "pass", f"{mname} contamino {cid}={st}: {verdict}")
+                self.assertEqual(st, tom07 if cid == "TOM-07" else "pass", f"{mname} contamino {cid}={st}: {verdict}")
 
     def test_all_9_mutants_and_aggregate_spike(self):
         # N10 (brief:467): salen `retraso_lectura_tecla_gt_1s` y `go_tardio_reactiva_cam`.
@@ -4271,7 +4272,7 @@ class TestSTomaOracleOffline(unittest.TestCase):
         verdicts = {}
         for mname, spec in s_toma_mutants.EXPECTED_MUTANTS.items():
             v = evaluate_fn(ev / f"mut-{mname}")
-            self._check_vector(mname, v, spec)
+            self._check_vector(mname, v, spec, tom07=_verdict_checks(v_run)["TOM-07"]["status"])
             verdicts[mname] = v
         return v_run, verdicts
 
