@@ -2596,12 +2596,20 @@ class TestSTomaOracleOffline(unittest.TestCase):
         verdict = _eval_with(swap_both)
         self.assertEqual(verdict["exit_code"], 2, verdict)
         self.assertIn("params_unverified", verdict["reasons"])
-        # sin fuentes de la expansion en el commit (S3 aun sin integrar): INCONCLUSO, nunca PASA
         with tempfile.TemporaryDirectory() as tmp:
             pdir = build_healthy_part(Path(tmp) / "run")
+            # con las fuentes reales de la expansion (S3 integrado), el sello sintetico de la fixture no casa
             v_default = s_toma_eval.evaluate(pdir)
             self.assertEqual(v_default["exit_code"], 2, v_default)
-            self.assertIn("stamp_source_unavailable", v_default["reasons"])
+            self.assertEqual(v_default["reasons"], ["params_unverified"], v_default)
+            # sin fuentes de la expansion en el commit: INCONCLUSO, nunca PASA
+            import s3_eval
+            from unittest import mock
+
+            with mock.patch.object(s3_eval, "EXP_PROBE_REL", "DayZSandbox_dev/sin_expansion"):
+                v_missing = s_toma_eval.evaluate(pdir)
+            self.assertEqual(v_missing["exit_code"], 2, v_missing)
+            self.assertEqual(v_missing["reasons"], ["stamp_source_unavailable"], v_missing)
 
     def test_neg_sol12_the_fixture_consumed_is_the_one_whose_hash_was_verified(self):
         fixture_path = QA_DIR / "fixtures" / "s_toma_fixture.json"
@@ -4359,31 +4367,46 @@ class TestSTomaOracleOffline(unittest.TestCase):
 
         Ademas, el testigo comun (`tests/e2e_witness.py`, instalado durante toda la corrida) exige que cada fila de
         `bridge.jsonl` de cada parte salga de ordenes encoladas de verdad, de HTTP servido por socket y de la traza de los
-        procesos peer. Con el esqueleto falla antes, en rc == 2."""
-        from unittest import mock
+        procesos peer. Con el esqueleto falla antes, en rc == 2.
 
-        registry: list = []
-        tee = self._tee_bridge_registry(registry)
-        # El testigo entra ANTES que el registro Tee: parchea la clase QABridge real, de la que el Tee hereda.
-        with tempfile.TemporaryDirectory() as tmp, e2e_witness.Witness() as witness, mock.patch.object(f03_common, "QABridge", tee):
+        Las partes son independientes y van en tiempo real (~15 min cada una): cada una corre en su proceso, con su
+        testigo y su registro (`_e2e_gate_part`), `DSBX_E2E_JOBS` a la vez (5 por defecto). Aqui se juntan y se agregan
+        con el mismo `aggregate_spike` del gate."""
+        import os
+        import shutil
+        import subprocess
+        from concurrent.futures import ThreadPoolExecutor
+
+        parts = ["run"] + [f"mut-{m}" for m in s_toma_mutants.EXPECTED_MUTANTS]
+        jobs = max(1, int(os.environ.get("DSBX_E2E_JOBS", "5")))
+        with tempfile.TemporaryDirectory() as tmp:
             out_dir = Path(tmp) / "s_toma_e2e"
-            rc = m1_gate.main(["spike", "S-toma", "--both", "--build", "offline", "--evidence", str(out_dir)])
-            self.assertEqual(rc, 0, "m1_gate spike S-toma offline debe terminar en PASA (exit 0)")
+            out_dir.mkdir()
+
+            def launch(part):
+                res = Path(tmp) / f"{part}.json"
+                proc = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--e2e-part", part, str(Path(tmp) / f"w-{part}"), str(res)],
+                                      cwd=QA_DIR.parent, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+                return part, res, proc
+
+            with ThreadPoolExecutor(jobs) as pool:
+                done = list(pool.map(launch, parts))
+            for part, res, proc in done:
+                self.assertTrue(res.is_file(), f"{part}: la parte no termino (rc {proc.returncode}): {proc.stderr[-1500:]}")
+                out = gate_core.read_json(res)
+                # las trazas son el trafico que el nucleo vio, no un fichero escrito aparte
+                self.assertGreater(out["registry_n"], 1000, part)
+                self.assertEqual(out["unseen_rows_n"], 0, f"{part}: filas de bridge.jsonl que el nucleo nunca vio")
+                # testigo comun: las filas salen de ordenes encoladas, HTTP por socket y trazas de los peers
+                self.assertEqual(out["problems"], [], f"{part}: testigo comun de los e2e")
+                shutil.move(str(Path(tmp) / f"w-{part}" / part), str(out_dir / part))
+            rc = f03_common.aggregate_spike(out_dir, "S-toma")["exit_code"]
             verdict = gate_core.read_json(out_dir / "verdict.json")
+            self.assertEqual(rc, 0, f"m1_gate spike S-toma offline debe terminar en PASA (exit 0): {verdict['reasons']}")
             self.assertEqual(verdict["verdict"], "PASA")
             self.assertEqual(verdict["exit_code"], 0)
             # lo que dice el runner no cuenta: se reevaluan las evidencias de la sana y de cada mutante
             self._reevaluate_gate_evidence(out_dir, s_toma_eval.evaluate)
-            # y las trazas son el trafico que el nucleo vio, no un fichero escrito aparte
-            self.assertGreater(len(registry), 1000)
-            for part in [out_dir / "run"] + [out_dir / f"mut-{m}" for m in s_toma_mutants.EXPECTED_MUTANTS]:
-                written = f03_common.read_jsonl(part / "samples" / "bridge.jsonl")
-                keys = {json.dumps(r, sort_keys=True) for r in written}
-                reg_keys = {json.dumps(r, sort_keys=True) for r in registry}
-                self.assertTrue(keys <= reg_keys, f"{part}: filas de bridge.jsonl que el nucleo nunca vio")
-            # testigo comun: las filas de cada parte salen de ordenes encoladas, HTTP por socket y trazas de los peers
-            problems = witness.verify(out_dir)
-            self.assertEqual(problems, [], f"testigo comun de los e2e ({len(problems)}): {problems[:5]!r}")
 
     # ---------------------------------------------------------------- testigo comun por m1_gate (NO e2e: deben pasar)
     def _gate_with_stand_in_runner(self, runner, out_dir, registry):
@@ -6461,6 +6484,26 @@ def tearDownModule():
         _PATCHED.clear()
 
 
+def _e2e_gate_part(part, out_dir, result_path):
+    """Una parte del e2e por `m1_gate`, con el testigo comun y el registro del nucleo puestos en este proceso."""
+    from unittest import mock
+
+    registry: list = []
+    tee = TestSTomaOracleOffline._tee_bridge_registry(registry)
+    # El testigo entra ANTES que el registro Tee: parchea la clase QABridge real, de la que el Tee hereda.
+    with e2e_witness.Witness() as witness, mock.patch.object(f03_common, "QABridge", tee):
+        m1_gate.main(["spike", "S-toma", "--both", "--build", "offline", "--part", part, "--evidence", str(out_dir)])
+        reg_keys = {json.dumps(r, sort_keys=True) for r in registry}
+        written = f03_common.read_jsonl(Path(out_dir) / part / "samples" / "bridge.jsonl")
+        unseen = sum(1 for r in written if json.dumps(r, sort_keys=True) not in reg_keys)
+        problems = witness.verify(out_dir)
+    gate_core.write_json(result_path, {"registry_n": len(registry), "unseen_rows_n": unseen,
+                                       "problems": [repr(p) for p in problems[:20]]})
+
+
 if __name__ == "__main__":
-    unittest.main()
+    if len(sys.argv) == 5 and sys.argv[1] == "--e2e-part":
+        _e2e_gate_part(sys.argv[2], sys.argv[3], sys.argv[4])
+    else:
+        unittest.main()
 

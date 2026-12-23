@@ -898,7 +898,22 @@ def _planned_parts(part_arg):
     return [part_arg]
 
 
+FRAME_CLOCK_ENV = "DSBX_FAKE_PEER_FRAME_CLOCK"
+
+
 def run_part(args, base_dir, argv, part_name):
+    prev = os.environ.get(FRAME_CLOCK_ENV)
+    os.environ[FRAME_CLOCK_ENV] = "1"  # lo heredan los peers falsos (fake_peer.py); en partida no lo lee nadie
+    try:
+        return _run_part(args, base_dir, argv, part_name)
+    finally:
+        if prev is None:
+            os.environ.pop(FRAME_CLOCK_ENV, None)
+        else:
+            os.environ[FRAME_CLOCK_ENV] = prev
+
+
+def _run_part(args, base_dir, argv, part_name):
     fx = _fixture()
     with STomaPartContext(base_dir=base_dir, part_name=part_name, spike_id=SPIKE_ID, args=args,
                           argv=argv) as ctx:
