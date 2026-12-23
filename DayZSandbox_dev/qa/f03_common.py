@@ -700,18 +700,18 @@ class PartContext:
                 "verb": verb,
             }
         )
-        self._write_part_json()
+        self._write_part_json(every_s=5.0)
 
-    def _write_part_json(self) -> None:
-        gate_core.write_json(
-            self.part_dir / "part.json",
-            {
-                "op_map": list(self.op_map),
-                "op_nonce": self.op_nonce,
-                "part": self.part_name,
-                "spike_id": self.spike_id,
-            },
-        )
+    def _write_part_json(self, every_s: float = 0.0) -> None:
+        # Reescribe el op_map entero: con una escritura por orden el coste era cuadratico (~28.000 ordenes en S-toma).
+        # Durante la corrida, como mucho una cada `every_s`; finalize_manifest() escribe siempre el completo.
+        now = time.monotonic()
+        if every_s and now - getattr(self, "_part_json_at", float("-inf")) < every_s:
+            return
+        self._part_json_at = now
+        body = {"op_map": list(self.op_map), "op_nonce": self.op_nonce}
+        body.update(part=self.part_name, spike_id=self.spike_id)
+        gate_core.write_json(self.part_dir / "part.json", body)
 
     def record_scenario(self, row: dict) -> None:
         payload = dict(row)

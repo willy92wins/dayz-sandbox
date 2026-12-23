@@ -47,6 +47,19 @@ def fixed_step_requested() -> bool:
     return raw in ("1", "si", "sí", "true", "yes", "on")
 
 
+# Reloj por frames. La sonda de S-toma sella cada muestra con el reloj del peer y su
+# oraculo no admite huecos de mas de dos frames: una pausa del host (45-80 ms, medidos)
+# dejaba INCONCLUSO una corrida sana. Con este modo el reloj local no pasa de medio
+# frame tras el frame en curso, los atrasados se corren seguidos y no se atienden
+# ordenes ni RPC hasta estar al dia (asi un ping nunca lleva un tick atrasado).
+FRAME_CLOCK_ENV = "DSBX_FAKE_PEER_FRAME_CLOCK"
+
+
+def frame_clock_requested() -> bool:
+    raw = str(os.environ.get(FRAME_CLOCK_ENV, "") or "").strip().lower()
+    return raw in ("1", "si", "sí", "true", "yes", "on")
+
+
 JOB_MAX_LIVE = 8
 JOB_MAX_ROWS = 4096
 JOB_MAX_DURATION_MS = 900000.0
@@ -490,6 +503,7 @@ class Peer:
         self._probe_ver_override = probe_ver
         self._probe_ver_cached = None
         self._clock_ms_fn = clock_ms_fn
+        self._clock_cap_mono = None
         self.log_path = Path(log_path) if log_path else None
         self.inst = secrets.token_hex(16)
         self.frame = 0
@@ -541,7 +555,11 @@ class Peer:
     def local_ms(self):
         if self._clock_ms_fn is not None:
             return float(self._clock_ms_fn())
-        return self.clock_offset_ms + (time.monotonic() - self.t0) * 1000.0
+        now = time.monotonic()
+        cap = self._clock_cap_mono
+        if cap is not None and now > cap:
+            now = cap
+        return self.clock_offset_ms + (now - self.t0) * 1000.0
 
     def is_transport_connected(self):
         return bool(self.hello_ok)
@@ -675,9 +693,11 @@ class Peer:
 
     def _frame_loop(self):
         period = 1.0 / self.frame_hz
-        fixed_step = fixed_step_requested()
+        frame_clock = frame_clock_requested()
+        fixed_step = fixed_step_requested() or frame_clock
         nxt = time.perf_counter()
         prev_mono = time.monotonic()
+        frame_mono = prev_mono
         while self.alive:
             now = time.perf_counter()
             if now < nxt:
@@ -689,6 +709,9 @@ class Peer:
                 # alcanzar al reloj, para que el tiempo de juego no se despegue.
                 nxt += period
                 dt_s = period
+                if frame_clock:
+                    self._clock_cap_mono = frame_mono + period * 0.5
+                    frame_mono += period
             else:
                 nxt += period
                 if nxt < time.perf_counter() - period:
@@ -698,9 +721,11 @@ class Peer:
                 prev_mono = cur_mono
             self.frame += 1
             self._apply()
-            self._drain_rpc()
+            if not frame_clock or time.monotonic() <= self._clock_cap_mono:
+                self._drain_rpc()
             self._step_extensions_and_jobs(dt_s)
-            self._pump()
+            if not frame_clock or time.monotonic() <= self._clock_cap_mono:
+                self._pump()
 
     def _blocking_loop(self):
         period = 1.0 / self.frame_hz

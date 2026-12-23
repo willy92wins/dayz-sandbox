@@ -653,7 +653,8 @@ class TakeFakeExt(FakeExt):
                              v11=1.0 if key_stop else 0.0)
         if srv_jid:
             self._append_srv(srv_jid, t, stop, "take_terminal", subj=t["take_id"], so=so,
-                             v1=float(stop_frame), v2=stop, v3=stop_dt, v4=120.0,
+                             v1=float(stop_frame), v2=stop, v3=stop_dt,
+                             v4=float(self.peer.lease_age_ms()) if origin == "hombre_muerto" else 120.0,
                              v5=float(stop_frame), v6=1.0, v7=1.0, v8=allow_post,
                              v9=0.0, v10=0.0, v11=0.0, frame=stop_frame)
             self._append_srv(srv_jid, t, stop + 16.0, "cleanup_done", subj=t["take_id"], so=so,
@@ -733,6 +734,8 @@ class TakeFakeExt(FakeExt):
                     t["lease_term"] = True
                     self._emit_stop_rows(t, "hombre_muerto", t["allow_pre"])
                 continue
+            if t.get("terminal_emitted"):
+                continue  # parada antes del GO: lo pendiente se cancela, no se despacha
             if t["mode"] == "common_time" and not t["go_emitted"] and now >= t["go_send_tick"] and now >= t["disp_tick"]:
                 self._emit_go(t, arm_jid, now)
             if not t["disp_emitted"] and now >= t["disp_tick"]:
@@ -759,7 +762,7 @@ class TakeFakeExt(FakeExt):
     def _emit_srv_observer_at(self, t, jid, tick, frame):
         disp = float(t.get("disp_tick") or 0.0)
         stop = float(t.get("stop_tick") or 0.0)
-        armed = bool(t.get("arm_jid")) and disp > 0.0
+        armed = bool(t.get("arm_jid")) and disp > 0.0 and not (stop and stop < disp)
         a1_lag = float(t.get("actor1_lag") or 0.0)
         a2_lag = float(t.get("actor2_lag") or 0.0)
         # actor_1: en reposo antes del despacho; avanza hacia el destino hasta la parada.
@@ -783,8 +786,14 @@ class TakeFakeExt(FakeExt):
             a2 = dict(v1=mark2[0], v2=mark2[1], v3=mark2[2], v5=0.0, v6=0.0, v7=0.0,
                       v8=10.0, v9=0.0, v10=2.0, v11=0.0)
         else:
-            pending = (not stop or tick < stop) and tick >= disp + 2600.0
-            a2 = dict(v1=mark2[0], v2=mark2[1], v3=mark2[2], v5=1.0, v6=1051.0, v7=13.0,
+            stopped = bool(stop) and tick >= stop
+            kept = bool(t.get("pending_not_cancelled"))  # mutante: la peticion sobrevive a la parada
+            pending = tick >= disp + 2600.0 and (not stopped or (kept and tick < disp + 3200.0))
+            state, cmd, emote = 1.0, 1051.0, 13.0
+            if stopped and not pending:
+                # La parada interrumpe el gesto en bucle; el mutante arranca ademas el pendiente (gesto 1).
+                state, cmd, emote = (1.0, 1000.0, 1.0) if kept else (0.0, 0.0, 0.0)
+            a2 = dict(v1=mark2[0], v2=mark2[1], v3=mark2[2], v5=state, v6=cmd, v7=emote,
                       v8=11.0, v9=1.0 if pending else 0.0, v10=1.0 if pending else 0.0, v11=0.0)
         t["last_actor2"] = [a2["v1"], a2["v2"], a2["v3"]]
         self._append_srv(jid, t, tick, "act_sample", subj="actor_2",
@@ -871,6 +880,10 @@ class TakeFakeExt(FakeExt):
             if not self.peer.lease_valid():
                 if not t.get("lease_term"):
                     t["lease_term"] = True
+                    # La salida de seguridad es terminal para el cliente: al reconectar no reactiva la camara
+                    # y el jugador recupera la mirada, aunque la parada del servidor no llegue.
+                    if float(t.get("go_deliver_tick") or 0.0) and not t.get("stop_tick"):
+                        t["stop_tick"] = now
                     self._append_cli(jid, t, now, "cli_safety_exit", detail="lease_expired", aux=0)
                 self._emit_cli_frame(t, jid, now, active=False)
                 continue
@@ -882,7 +895,7 @@ class TakeFakeExt(FakeExt):
             if t.get("cam_advance"):
                 active = bool(go_del) and now >= go_del - t["cam_advance"] and (
                     not t.get("stop_tick") or now < t["stop_tick"])
-            self._emit_cli_frame(t, jid, now, active=active)
+            self._emit_cli_frame(t, jid, now, active=active and not t.get("lease_term"))
 
     def on_rpc(self, rpc_type, payload):
         if not isinstance(payload, dict):

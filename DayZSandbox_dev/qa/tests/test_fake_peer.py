@@ -164,6 +164,35 @@ class FakePeerTests(unittest.TestCase):
         self.assertGreaterEqual(dts_real[10], 0.08 - 1e-9)
         self.assertLess(peer_real.frame, peer_fixed.frame)
 
+    def test_frame_clock_fills_a_host_pause_without_gaps_or_stale_orders(self):
+        """Una pausa de 80 ms deja huecos de mas de dos frames en el reloj real y ninguno con el reloj por frames."""
+        def ticks(on):
+            peer = _peer()
+            self.addCleanup(peer.udp.close)
+            clock = _VirtualClock(peer)
+            peer.t0 = clock.monotonic()
+            rows, pumped = [], []
+
+            def step(_dt):
+                rows.append(peer.local_ms())
+                if peer.frame == 10:
+                    clock.t += 0.08
+
+            peer._apply = peer._drain_rpc = lambda: None
+            peer._pump = lambda: pumped.append(peer.local_ms() - (clock.monotonic() - peer.t0) * 1000.0)
+            peer._step_extensions_and_jobs = step
+            with mock.patch.dict(os.environ, {"DSBX_FAKE_PEER_FRAME_CLOCK": "1" if on else ""}), \
+                    mock.patch.object(fake_peer, "time", clock):
+                peer._frame_loop()
+            return [b - a for a, b in zip(rows, rows[1:])], pumped
+
+        gaps, pumped = ticks(True)
+        self.assertLess(max(gaps), 2000.0 / 60.0)
+        self.assertGreaterEqual(min(gaps), 0.0)
+        self.assertTrue(pumped)
+        self.assertGreater(min(pumped), -1.0, "se atendio una orden con el tick atrasado")
+        self.assertGreater(max(ticks(False)[0]), 79.0)
+
     def _batch(self, ops, ttl_b):
         fog_before = self.peer.fog
         bucket = []
