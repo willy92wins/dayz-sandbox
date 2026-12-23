@@ -902,6 +902,9 @@ FRAME_CLOCK_ENV = "DSBX_FAKE_PEER_FRAME_CLOCK"
 
 
 def run_part(args, base_dir, argv, part_name):
+    if getattr(args, "build", "") == "offline":
+        import fake_peer
+        fake_peer.favor_timing()
     prev = os.environ.get(FRAME_CLOCK_ENV)
     os.environ[FRAME_CLOCK_ENV] = "1"  # lo heredan los peers falsos (fake_peer.py); en partida no lo lee nadie
     try:

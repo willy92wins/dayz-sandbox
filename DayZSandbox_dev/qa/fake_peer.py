@@ -60,6 +60,17 @@ def frame_clock_requested() -> bool:
     return raw in ("1", "si", "sí", "true", "yes", "on")
 
 
+def favor_timing() -> None:
+    """Prioridad algo mayor para este proceso: gasta menos de un nucleo, pero tiene que llegar a tiempo a 60 Hz."""
+    if os.name == "nt":
+        import ctypes
+
+        kernel = ctypes.WinDLL("kernel32")
+        kernel.GetCurrentProcess.restype = ctypes.c_void_p
+        kernel.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        kernel.SetPriorityClass(kernel.GetCurrentProcess(), 0x00008000)  # ABOVE_NORMAL_PRIORITY_CLASS
+
+
 JOB_MAX_LIVE = 8
 JOB_MAX_ROWS = 4096
 JOB_MAX_DURATION_MS = 900000.0
@@ -694,6 +705,8 @@ class Peer:
     def _frame_loop(self):
         period = 1.0 / self.frame_hz
         frame_clock = frame_clock_requested()
+        if frame_clock and __name__ == "__main__":
+            favor_timing()
         fixed_step = fixed_step_requested() or frame_clock
         nxt = time.perf_counter()
         prev_mono = time.monotonic()
@@ -701,7 +714,12 @@ class Peer:
         while self.alive:
             now = time.perf_counter()
             if now < nxt:
-                time.sleep(min(0.005, nxt - now))
+                if frame_clock and self._only_page_reads_waiting():
+                    # Al dia: las lecturas de pagina (~20.000 por parte, a dos frames cada una) no esperan al
+                    # frame siguiente. Las demas ordenes si: el oraculo cuenta con una por frame.
+                    self._clock_cap_mono = max(frame_mono, time.monotonic()) if self.frame else None
+                    self._pump()
+                time.sleep(max(0.0, min(0.002 if frame_clock else 0.005, nxt - time.perf_counter())))
                 continue
             if fixed_step:
                 # Paso fijo: el frame vale 1/frame_hz aunque el hilo llegue tarde
@@ -771,6 +789,13 @@ class Peer:
                 self._send_results(cfg, bucket)
             elif not self.budget_exhausted:
                 self._on_http_error()
+
+    def _only_page_reads_waiting(self):
+        if self._batch is not None or self.jobs or self.burst is not None:
+            return False
+        with self.inbox.mutex:
+            ops = list(self.inbox.queue[0][0]) if self.inbox.queue else []
+        return bool(ops) and all(op.get("verb") == "job_read" for op in ops)
 
     def _pump(self):
         if self._reconnected_poll:

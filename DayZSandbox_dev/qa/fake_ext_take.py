@@ -931,7 +931,9 @@ class TakeFakeExt(FakeExt):
                                  aux=t["seq_rod"])
         elif rpc_type == RPC_STOP:
             t["term_origin"] = payload.get("origin", "web")
-            t["stop_tick"] = float(payload.get("stop_tick", now) or now)
+            # El `stop_tick` del RPC es del reloj del servidor; el cliente fecha la parada con el suyo.
+            if not (t.get("lease_term") and t.get("stop_tick")):
+                t["stop_tick"] = now
             t["state"] = "parada"
             t["seq_par"] = int(payload.get("seq_par", 0) or 0)
             t["seq_rod"] = int(payload.get("seq_rod", t.get("seq_rod", 0)) or 0)
