@@ -657,6 +657,12 @@ class TakeLive:
             return
         t = self._take
         was_rolling = t.get("rolled") or t["state"] == "rodando" or state == "terminada"
+        if was_rolling and not t.get("rolled"):
+            # Si la toma termina de una pieza (sin lectura previa en 'rodando') llego a
+            # rodar igualmente: su registro cuenta en la serie de repetibilidad.
+            t["rolled"] = True
+            if t.get("rolled_mono") is None:
+                t["rolled_mono"] = self.bridge._now()
         t["state"] = state
         t["origin"] = origin if state == "parada" else None
         t["reason"] = reason if state == "fallida" else None

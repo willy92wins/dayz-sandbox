@@ -49,7 +49,8 @@ export function PreparationPanel() {
   const { camera, canPrepare, stopping } = takeControls(st);
   const last = st.takeLive?.take ?? null;
   // Un rechazo del POST puede no crear una toma. No mezclarlo con la lectura anterior.
-  const rejected = st.takeError && ['no_director', 'scene_not_observed', 'doc_changed'].includes(st.takeError.code)
+  // 'checks' es el rechazo del prepare por repetibilidad y el fallo de repeatTake.
+  const rejected = st.takeError && ['no_director', 'scene_not_observed', 'doc_changed', 'checks'].includes(st.takeError.code)
     && (!last || ['terminada', 'parada', 'fallida'].includes(last.state));
   const take = rejected ? null : last;
   const reason = (rejected ? st.takeError?.code : take?.reason) ?? null;
