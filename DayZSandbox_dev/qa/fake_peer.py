@@ -515,6 +515,7 @@ class Peer:
         self._probe_ver_cached = None
         self._clock_ms_fn = clock_ms_fn
         self._clock_cap_mono = None
+        self._clock_frame_origin = None
         self.log_path = Path(log_path) if log_path else None
         self.inst = secrets.token_hex(16)
         self.frame = 0
@@ -563,10 +564,19 @@ class Peer:
             ext.init(self, self.job_mgr)
             self.exts.append(ext)
 
+    def _clock_now_mono(self):
+        """Reloj continuo en el dominio de ``monotonic``: con frame_clock sale de ``perf_counter`` para no
+        heredar los saltos de 15,625 ms de ``GetTickCount64`` (mismo tope y misma comparacion de frame)."""
+        origin = self._clock_frame_origin
+        if origin is None:
+            return time.monotonic()
+        pc0, mono0 = origin
+        return mono0 + (time.perf_counter() - pc0)
+
     def local_ms(self):
         if self._clock_ms_fn is not None:
             return float(self._clock_ms_fn())
-        now = time.monotonic()
+        now = self._clock_now_mono()
         cap = self._clock_cap_mono
         if cap is not None and now > cap:
             now = cap
@@ -711,13 +721,16 @@ class Peer:
         nxt = time.perf_counter()
         prev_mono = time.monotonic()
         frame_mono = prev_mono
+        if frame_clock:
+            # El tope del reloj y la comparacion de frame salen del mismo origen (perf_counter).
+            self._clock_frame_origin = (nxt, prev_mono)
         while self.alive:
             now = time.perf_counter()
             if now < nxt:
                 if frame_clock and self._only_page_reads_waiting():
                     # Al dia: las lecturas de pagina (~20.000 por parte, a dos frames cada una) no esperan al
                     # frame siguiente. Las demas ordenes si: el oraculo cuenta con una por frame.
-                    self._clock_cap_mono = max(frame_mono, time.monotonic()) if self.frame else None
+                    self._clock_cap_mono = max(frame_mono, self._clock_now_mono()) if self.frame else None
                     self._pump()
                 time.sleep(max(0.0, min(0.002 if frame_clock else 0.005, nxt - time.perf_counter())))
                 continue
@@ -739,10 +752,10 @@ class Peer:
                 prev_mono = cur_mono
             self.frame += 1
             self._apply()
-            if not frame_clock or time.monotonic() <= self._clock_cap_mono:
+            if not frame_clock or self._clock_now_mono() <= self._clock_cap_mono:
                 self._drain_rpc()
             self._step_extensions_and_jobs(dt_s)
-            if not frame_clock or time.monotonic() <= self._clock_cap_mono:
+            if not frame_clock or self._clock_now_mono() <= self._clock_cap_mono:
                 self._pump()
 
     def _blocking_loop(self):
