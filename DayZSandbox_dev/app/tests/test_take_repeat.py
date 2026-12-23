@@ -1128,5 +1128,176 @@ class R24TomaTerminadaDeUnaPieza(unittest.TestCase):
         self.assertEqual(rep["conjunto"], "INCONCLUSO", rep)
 
 
+class R25LecturaTrasGoNoCertifica(unittest.TestCase):
+    """P1/P2: la espera del juez se cierra por causalidad y no pierde la foto previa a Go."""
+
+    def make_live(self):
+        from types import SimpleNamespace
+        from app.backend.take_live import TakeLive
+
+        clock = [10.0]
+        orders = {}
+        enq = []
+        observations = {}
+
+        def enqueue(verb, args, internal=False, role="server", op_id=None):
+            order = {"op_id": "op-%d" % (len(enq) + 1), "verb": verb,
+                     "args": copy.deepcopy(args or {}), "bstate": "pendiente",
+                     "_seq": len(enq), "internal": bool(internal)}
+            enq.append(verb)
+            orders[("s", order["op_id"])] = order
+            return True, order
+
+        def request_observe(doc_id):
+            ok, order = bridge.enqueue_order(
+                "actor.observe", {"f2": 1, "doc_id": doc_id}, internal=True)
+            return {"ok": True, "read_id": order["op_id"]}
+
+        sl = SimpleNamespace(
+            _actor_engine_locked=lambda: "expansion",
+            request_actor_observe_locked=request_observe,
+            actor_observation_by_read_locked=lambda rid: (
+                observations[rid] if rid in observations else (None, None)),
+            _actor_observe_op_id=None)
+        snap = {"doc_id": "d-1", "rev": 2, "hash": "h"}
+        backend = SimpleNamespace(
+            scene_live=sl, ops={}, take_state=None,
+            store=SimpleNamespace(snapshot=lambda: dict(snap)))
+        bridge = SimpleNamespace(
+            backend=backend, session="s", orders=orders, peers={"server": {}},
+            _now=lambda: clock[0], enqueue_order=enqueue)
+        tl = TakeLive(bridge)
+        tl._stale_before = 0.0
+        tl._take = {"take_id": "tk-1", "seq": 1, "doc_id": "d-1", "rev": 2,
+                    "hash": "h", "cam_id": "c1", "state": "armada", "origin": None,
+                    "reason": None, "bad": [], "t_ms": 0, "dur_ms": 100,
+                    "rolled": False, "rolled_mono": None, "skew_enqueued": False,
+                    "desfase": None, "variacion": None, "stop_requested": False}
+        rec = {"take_id": "tk-1", "seq": 1, "doc_id": "d-1", "rev": 2, "hash": "h",
+               "cam_id": "c1", "veredicto": "INCONCLUSO",
+               "motivos": [{"tipo": "lectura", "detalle": "sin_lectura"}],
+               "actores": {}, "obs_mono": None, "rolled": False, "desfase": None,
+               "resets": 0}
+        tl._history.append(rec)
+        tl._judge_wait = {"take_id": "tk-1", "rec": rec, "expected": _exp(items=ITEMS),
+                          "doc_id": "d-1", "rev": 2, "hash": "h", "phase": "start",
+                          "not_before": None, "read_id": None}
+        return tl, rec, {"clock": clock, "enq": enq, "observations": observations}
+
+    def go_ack(self, tl):
+        tl.on_result_locked(
+            {"verb": "take.go", "args": {"f2": 1, "take_id": "tk-1"}}, "done", None,
+            {"take": {"take_id": "tk-1", "state": "rodando", "origin": "",
+                      "t_ms": 0, "dur_ms": 100, "bad": []}})
+
+    def test_observacion_pedida_despues_de_go_no_certifica(self):
+        tl, rec, st = self.make_live()
+        self.assertEqual(tl.request_go_locked("tk-1"), {"ok": True})
+        tl._advance_judge_wait_locked()  # pide actor.observe, detras de take.go
+        self.assertEqual(st["enq"], ["take.go", "actor.observe"])
+        obs_op = tl._judge_wait["read_id"]
+        st["clock"][0] = 11.0
+        self.go_ack(tl)
+        st["observations"][obs_op] = (_read([_row(items=ITEMS)]), 11.0)
+        tl._advance_judge_wait_locked()
+        self.assertIsNone(tl._judge_wait)
+        self.assertEqual(rec["veredicto"], "INCONCLUSO", rec)
+
+    def test_observacion_pedida_antes_de_go_mismo_tick_certifica(self):
+        tl, rec, st = self.make_live()
+        tl._advance_judge_wait_locked()  # pide actor.observe antes de Go
+        self.assertEqual(st["enq"], ["actor.observe"])
+        obs_op = tl._judge_wait["read_id"]
+        st["clock"][0] = 11.0
+        st["observations"][obs_op] = (_read([_row(items=ITEMS)]), 11.0)
+        self.assertEqual(tl.request_go_locked("tk-1"), {"ok": True})
+        self.assertEqual(st["enq"], ["actor.observe", "take.go"])
+        self.go_ack(tl)
+        tl._advance_judge_wait_locked()
+        self.assertIsNone(tl._judge_wait)
+        self.assertEqual(rec["veredicto"], "PASA", rec)
+
+    def stop_before_sweep(self, tl, st, keep_reading):
+        tl._advance_judge_wait_locked()
+        obs_op = tl._judge_wait["read_id"]
+        st["clock"][0] = 10.0
+        rows = [_row(items=ITEMS)] if keep_reading else [_row(items=[ITEMS[0]])]
+        st["observations"][obs_op] = (_read(rows), 10.0)
+        self.assertEqual(tl.request_go_locked("tk-1"), {"ok": True})
+        st["clock"][0] = 11.0
+        self.go_ack(tl)
+        st["clock"][0] = 12.0
+        tl.on_result_locked(
+            {"verb": "take.read", "args": {"f2": 1}}, "done", None,
+            {"take": {"take_id": "tk-1", "state": "parada", "origin": "juego",
+                      "t_ms": 50, "dur_ms": 100, "bad": []}})
+
+    def test_lectura_pre_go_con_falla_no_se_pierde_si_la_toma_para_antes_del_barrido(self):
+        tl, rec, st = self.make_live()
+        self.stop_before_sweep(tl, st, keep_reading=False)
+        self.assertIsNone(tl._judge_wait)
+        self.assertEqual(rec["veredicto"], "FALLA", rec)
+
+    def test_lectura_pre_go_buena_no_se_pierde_si_la_toma_para_antes_del_barrido(self):
+        tl, rec, st = self.make_live()
+        self.stop_before_sweep(tl, st, keep_reading=True)
+        self.assertIsNone(tl._judge_wait)
+        self.assertEqual(rec["veredicto"], "PASA", rec)
+
+
+class R26ParadaConTmsSinAcuseRodando(unittest.TestCase):
+    """P2: una parada con t_ms > 0 cuenta como rodada aunque no llegase el acuse de Go."""
+
+    def make_live(self):
+        from types import SimpleNamespace
+        from app.backend.take_live import TakeLive
+
+        enq = []
+        snap = {"doc_id": "d1", "rev": 1, "hash": "h1", "doc": {}}
+        bridge = SimpleNamespace(
+            backend=SimpleNamespace(ops={}, store=SimpleNamespace(snapshot=lambda: snap),
+                                    scene_live=None, take_state="armada"),
+            session="s", orders={}, peers={"server": {}}, _now=lambda: 10.0,
+            enqueue_order=lambda verb, *a, **k: (enq.append(verb) or True, {"op_id": "op-1"}))
+        tl = TakeLive(bridge)
+        tl._take = {"take_id": "tk-1", "seq": 1, "doc_id": "d1", "rev": 1, "hash": "h1",
+                    "cam_id": "c1", "state": "armada", "origin": None, "reason": None,
+                    "bad": [], "t_ms": 0, "dur_ms": 100, "rolled": False,
+                    "rolled_mono": None, "skew_enqueued": False, "desfase": None,
+                    "variacion": None, "stop_requested": False}
+        rec = {"take_id": "tk-1", "seq": 1, "doc_id": "d1", "rev": 1, "hash": "h1",
+               "cam_id": "c1", "veredicto": "FALLA", "motivos": [{"tipo": "vestuario"}],
+               "actores": {}, "obs_mono": 9.0, "rolled": False, "desfase": None,
+               "resets": 0}
+        tl._history.append(rec)
+        return tl, rec, enq
+
+    def test_parada_con_tms_mayor_que_cero_cuenta_como_rodada(self):
+        tl, rec, enq = self.make_live()
+        tl.on_result_locked(
+            {"verb": "take.read", "args": {"f2": 1}}, "done", None,
+            {"take": {"take_id": "tk-1", "state": "parada", "origin": "juego",
+                      "t_ms": 50, "dur_ms": 100, "bad": []}})
+        self.assertTrue(tl._take["rolled"])
+        self.assertIsNotNone(tl._take["rolled_mono"])
+        self.assertTrue(rec["rolled"])
+        self.assertTrue(tl._take["skew_enqueued"])
+        self.assertIn("take.skew", enq)
+        rep = tl._repetibilidad_locked(tl._take)
+        self.assertEqual(rep["conjunto"], "FALLA", rep)
+
+    def test_parada_con_tms_cero_sigue_sin_contar_como_rodada(self):
+        tl, rec, enq = self.make_live()
+        tl.on_result_locked(
+            {"verb": "take.read", "args": {"f2": 1}}, "done", None,
+            {"take": {"take_id": "tk-1", "state": "parada", "origin": "web",
+                      "t_ms": 0, "dur_ms": 100, "bad": []}})
+        self.assertFalse(tl._take["rolled"])
+        self.assertFalse(rec["rolled"])
+        self.assertEqual(enq, [])
+        rep = tl._repetibilidad_locked(tl._take)
+        self.assertEqual(rep["conjunto"], "INCONCLUSO", rep)
+
+
 if __name__ == "__main__":
     unittest.main()

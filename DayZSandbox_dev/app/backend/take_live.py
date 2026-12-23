@@ -461,25 +461,84 @@ class TakeLive:
         judge = judge_repeat(wait["expected"], obs, self._first_obs.get(key))
         self._judge_into_record_locked(wait["rec"], judge, obs, mono)
 
+    def _order_for_op_locked(self, op_id):
+        if op_id is None:
+            return None
+        orders = getattr(self.bridge, "orders", None) or {}
+        session = getattr(self.bridge, "session", None)
+        order = orders.get((session, op_id))
+        return order if isinstance(order, dict) else None
+
+    def _take_go_order_locked(self, take_id):
+        orders = getattr(self.bridge, "orders", None) or {}
+        found = None
+        for order in orders.values():
+            if not isinstance(order, dict) or order.get("verb") != "take.go":
+                continue
+            if (order.get("args") or {}).get("take_id") != take_id:
+                continue
+            if found is None or order.get("_seq", 0) < found.get("_seq", 0):
+                found = order
+        return found
+
+    def _judge_wait_after_go_locked(self, wait, take_id):
+        """Causalidad exacta: la lectura no vale si se pidio despues de `take.go`."""
+        if wait.get("post_go"):
+            return True
+        obs_order = self._order_for_op_locked(wait.get("read_id"))
+        go_order = self._take_go_order_locked(take_id)
+        if obs_order is None or go_order is None:
+            return False
+        obs_seq = obs_order.get("_seq")
+        go_seq = go_order.get("_seq")
+        if obs_seq is None or go_seq is None:
+            return False
+        return obs_seq > go_seq
+
+    def _consume_pre_go_judge_locked(self, wait, t):
+        """Consume la foto de una lectura causalmente anterior a Go (una sola vez)."""
+        if wait["phase"] != "observe":
+            return False
+        if self._judge_wait_after_go_locked(wait, t["take_id"]):
+            return False
+        obs, mono = self._fresh_observation_locked(
+            wait["not_before"], wait.get("read_id"))
+        rolled_mono = t.get("rolled_mono")
+        if obs is None or mono is None or rolled_mono is None:
+            return False
+        if mono > rolled_mono or mono < self._stale_before:
+            return False
+        self._judge_wait_evidence_locked(wait, obs, mono)
+        return True
+
+    def _close_judge_wait_on_roll_locked(self, t):
+        """Al pasar `rolled` a True se cierra la espera en el acto, sin perder la foto previa."""
+        wait = self._judge_wait
+        if wait is None:
+            return
+        if t is None or wait["take_id"] != t["take_id"] or not t.get("rolled"):
+            return
+        self._consume_pre_go_judge_locked(wait, t)
+        self._judge_wait = None
+
     def _advance_judge_wait_locked(self):
         wait = self._judge_wait
         if wait is None:
             return
         t = self._take
-        if t is None or t["take_id"] != wait["take_id"] or t["state"] not in TAKE_LIVE:
-            # B6: la toma ya no esta en preparacion; una lectura posterior no la certifica.
+        if t is None or t["take_id"] != wait["take_id"]:
+            # B6: la toma ya no existe; una lectura posterior no certifica.
             self._judge_wait = None
             return
         if t.get("rolled"):
-            # Si la lectura valida ya habia llegado antes de rodar, se aprovecha aunque el
-            # barrido corra despues del acuse de Go; si llega despues, no certifica nada.
-            if wait["phase"] == "observe":
-                obs, mono = self._fresh_observation_locked(
-                    wait["not_before"], wait.get("read_id"))
-                rolled_mono = t.get("rolled_mono")
-                if obs is not None and mono is not None and rolled_mono is not None \
-                        and mono <= rolled_mono and mono >= self._stale_before:
-                    self._judge_wait_evidence_locked(wait, obs, mono)
+            # Si la lectura valida ya habia llegado (y se pidio) antes de rodar, se
+            # aprovecha aunque el barrido corra despues del acuse de Go; si llega
+            # despues o se pidio detras de take.go, no certifica nada.
+            self._consume_pre_go_judge_locked(wait, t)
+            self._judge_wait = None
+            return
+        if t["state"] not in TAKE_LIVE:
+            # B6: la toma ya no esta en preparacion; una lectura posterior no la certifica.
             self._judge_wait = None
             return
         if wait["phase"] == "start":
@@ -496,6 +555,15 @@ class TakeLive:
             wait["phase"] = "observe"
             return
         if wait["phase"] == "observe":
+            if wait.get("post_go"):
+                # Se pidio detras de take.go: cuando llegue, se cierra sin juzgar.
+                obs, mono = self._fresh_observation_locked(
+                    wait["not_before"], wait.get("read_id"))
+                terminal = self._order_terminal_locked(wait.get("read_id"))
+                if obs is None and not terminal:
+                    return
+                self._judge_wait = None
+                return
             obs, mono = self._fresh_observation_locked(wait["not_before"], wait.get("read_id"))
             terminal = self._order_terminal_locked(wait.get("read_id"))
             if obs is None and not terminal:
@@ -656,7 +724,8 @@ class TakeLive:
         if not self._live():
             return
         t = self._take
-        was_rolling = t.get("rolled") or t["state"] == "rodando" or state == "terminada"
+        was_rolling = t.get("rolled") or t["state"] == "rodando" \
+            or state == "terminada" or t.get("t_ms", 0) > 0
         if was_rolling and not t.get("rolled"):
             # Si la toma termina de una pieza (sin lectura previa en 'rodando') llego a
             # rodar igualmente: su registro cuenta en la serie de repetibilidad.
@@ -666,6 +735,9 @@ class TakeLive:
         t["state"] = state
         t["origin"] = origin if state == "parada" else None
         t["reason"] = reason if state == "fallida" else None
+        if was_rolling:
+            # Cierra la espera del juez con la foto previa a Go antes de invalidar lecturas.
+            self._close_judge_wait_on_roll_locked(t)
         if state in ("terminada", "parada", "fallida"):
             # B6: una lectura anterior a la ultima toma ya no cuenta como ok
             self._stale_before = self.bridge._now()
@@ -868,6 +940,7 @@ class TakeLive:
                 t["rolled_mono"] = self.bridge._now()
             self._sync_locked()
             self._sync_record_take_locked(t)
+            self._close_judge_wait_on_roll_locked(t)
             return
         if verb == "take.read" and isinstance(rec, dict) and rec.get("state") == "rodando":
             if not t.get("rolled"):
@@ -876,6 +949,7 @@ class TakeLive:
             t["t_ms"] = rec.get("t_ms", t["t_ms"])
             t["dur_ms"] = rec.get("dur_ms", t["dur_ms"])
             self._sync_record_take_locked(t)
+            self._close_judge_wait_on_roll_locked(t)
 
     def tick_locked(self):
         self._advance_repeat_locked()
@@ -1014,6 +1088,12 @@ class TakeLive:
         if t["state"] != "armada" or t.get("stop_requested") \
                 or self._order_live_locked("take.go", take_id) is not None:
             return _fail("take_state", "La toma no esta armada")
+        wait = self._judge_wait
+        if wait is not None and wait.get("take_id") == take_id:
+            # P1: si la lectura del juez aun no se habia pedido, cualquier observacion
+            # que se pida ahora quedara detras de take.go y no puede certificar la toma.
+            if wait.get("phase") == "start":
+                wait["post_go"] = True
         ok, _order = self.bridge.enqueue_order(
             "take.go", {"f2": 1, "take_id": take_id}, internal=True, role="server")
         if not ok:
