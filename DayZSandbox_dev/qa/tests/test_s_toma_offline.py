@@ -4370,18 +4370,20 @@ class TestSTomaOracleOffline(unittest.TestCase):
         procesos peer. Con el esqueleto falla antes, en rc == 2.
 
         Las partes son independientes y van en tiempo real (~15 min cada una): cada una corre en su proceso, con su
-        testigo y su registro (`_e2e_gate_part`), `DSBX_E2E_JOBS` a la vez (5 por defecto). Aqui se juntan y se agregan
-        con el mismo `aggregate_spike` del gate."""
+        testigo y su registro (`_e2e_gate_part`), `DSBX_E2E_JOBS` a la vez (todas por defecto). Aqui se juntan y se
+        agregan con el mismo `aggregate_spike` del gate. `DSBX_E2E_KEEP=<carpeta nueva>` conserva la evidencia."""
+        import contextlib
         import os
         import shutil
         import subprocess
         from concurrent.futures import ThreadPoolExecutor
 
         parts = ["run"] + [f"mut-{m}" for m in s_toma_mutants.EXPECTED_MUTANTS]
-        jobs = max(1, int(os.environ.get("DSBX_E2E_JOBS", "5")))
-        with tempfile.TemporaryDirectory() as tmp:
+        jobs = max(1, int(os.environ.get("DSBX_E2E_JOBS", str(len(parts)))))
+        keep = os.environ.get("DSBX_E2E_KEEP", "")
+        with contextlib.nullcontext(keep) if keep else tempfile.TemporaryDirectory() as tmp:
             out_dir = Path(tmp) / "s_toma_e2e"
-            out_dir.mkdir()
+            out_dir.mkdir(parents=True)
 
             def launch(part):
                 res = Path(tmp) / f"{part}.json"
@@ -4489,6 +4491,21 @@ class TestSTomaOracleOffline(unittest.TestCase):
             problems = witness.verify(out_dir, min_resolved_ops=3)
             self.assertEqual(problems, [], f"testigo comun sobre trafico honesto: {problems[:5]!r}")
 
+    def test_random_take_prefix_stays_out_of_the_common_identity(self):
+        """Con el prefijo aleatorio en `params`, dos partes sanas daban siempre `mixed_parts`."""
+        from unittest import mock
+
+        import s_toma_run
+
+        seen = []
+        for prefix in ("aaaaaaaa-", "bbbbbbbb-"):
+            with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+                    f03_common.PartContext, "finalize_manifest", lambda _self: {"identity": {"params": {"seed": 1}}}):
+                ctx = object.__new__(s_toma_run.STomaPartContext)
+                ctx.exp_stamp, ctx.fixture_sha256, ctx.take_prefix, ctx.part_dir = EXP_STAMP, "f" * 64, prefix, Path(tmp)
+                seen.append(ctx.finalize_manifest()["identity"]["params"])
+        self.assertEqual(seen[0], seen[1])
+
     # ---------------------------------------------------------------- T13 contra el peer falso (BLOQ 9)
     def test_e2e_t13_expired_lease_on_fake_peers_blocks_every_take_effect(self):
         """E1.7/T13 con los DOS peers falsos reales, lease propio de 3000 ms y la emision medida en SU reloj.
@@ -4551,6 +4568,10 @@ class TestSTomaOracleOffline(unittest.TestCase):
                 cuts = {e["peer"]: e["t_ms"] for e in ctx.bridge.events if e.get("ev") == "cut_start"}
                 for peer, rows, tick_key in (("server", rows_s, "srv_tick_ms"), ("client", rows_c, "cli_tick_ms")):
                     last_ok = [e for e in polls[peer] if e["t_ms"] <= cuts[peer]][-1]["tick_s"] * 1000.0
+                    # `tick_s` es el envio del poll; el lease se renueva al recibir la respuesta, que el peer sella
+                    # en `recv_ms` de la orden entregada (~35 ms despues en reposo, mas de 50 con carga).
+                    last_ok = max([last_ok] + [float((e.get("result") or {}).get("recv_ms") or 0.0) for e in ctx.bridge.events
+                                               if e.get("peer") == peer and e.get("ev") == "result" and e["t_ms"] <= cuts[peer]])
                     expire = last_ok + 3000.0
                     after = [r for r in rows if r[tick_key] > expire]
                     self.assertTrue(after, f"el observador `continue` del {peer} dejo de observar al vencer el lease")
