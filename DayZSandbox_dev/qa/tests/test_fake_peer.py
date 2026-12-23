@@ -1,6 +1,7 @@
 """Peer falso: orden P5, rafaga sin bloquear el frame y el contador de fallos."""
 
 import os
+import queue
 import socket
 import threading
 import time
@@ -192,6 +193,14 @@ class FakePeerTests(unittest.TestCase):
         self.assertTrue(pumped)
         self.assertGreater(min(pumped), -1.0, "se atendio una orden con el tick atrasado")
         self.assertGreater(max(ticks(False)[0]), 79.0)
+
+    def test_only_page_reads_are_served_between_frames(self):
+        peer = self.peer = _peer()
+        self.assertFalse(peer._only_page_reads_waiting())
+        for verb, expected in (("job_read", True), ("take_clock_ping", False)):
+            peer.inbox = queue.Queue()
+            peer.inbox.put(([dict(_op("A", peer.inst), verb=verb)], 0, [], threading.Event()))
+            self.assertEqual(peer._only_page_reads_waiting(), expected, verb)
 
     def _batch(self, ops, ttl_b):
         fog_before = self.peer.fog

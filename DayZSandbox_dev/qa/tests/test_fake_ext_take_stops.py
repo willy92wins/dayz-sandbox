@@ -6,6 +6,7 @@ import types
 import unittest
 from unittest import mock
 
+import fake_ext_take
 from fake_ext_take import TakeFakeExt
 
 
@@ -77,6 +78,13 @@ class TakeStopTests(unittest.TestCase):
             t = _take(ext, stop_tick=1600.0, terminal_emitted=False)
             ext._emit_stop_rows(t, origin, 1.0)
             self.assertEqual([r["v4"] for r in ext.rows if r["kind"] == "take_terminal"], [age])
+
+    def test_client_dates_the_stop_with_its_own_clock(self):
+        ext = _Take("client")
+        t = _take(ext, go_deliver_tick=1000.0)
+        ext.now = 4343.0
+        ext.on_rpc(fake_ext_take.RPC_STOP, {"take_id": "toma", "origin": "web", "stop_tick": 4000.0})
+        self.assertEqual(t["stop_tick"], 4343.0)
 
     def test_client_safety_exit_is_terminal_after_reconnecting(self):
         ext = _Take("client")
