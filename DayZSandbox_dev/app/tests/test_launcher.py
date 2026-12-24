@@ -273,7 +273,9 @@ class ApiCall(unittest.TestCase):
         self.addCleanup(srv.shutdown)
         cfg = {"port": srv.server_address[1], "human_key": "k-test"}
         proxy = "http://127.0.0.1:9"
-        env = {"HTTP_PROXY": proxy, "http_proxy": proxy, "HTTPS_PROXY": proxy, "https_proxy": proxy}
+        # Se conserva el resto del entorno: sin SYSTEMROOT, Windows no puede iniciar SSL.
+        env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
+        env.update({"HTTP_PROXY": proxy, "HTTPS_PROXY": proxy})
         with mock.patch.dict(os.environ, env, clear=True):
             got = studio.Api(cfg).call("GET", "/api/status")
         self.assertEqual(got, {"ok": True, "path": "/api/status", "auth": "Bearer k-test"})
