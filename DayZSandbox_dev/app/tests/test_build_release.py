@@ -188,6 +188,21 @@ class BuildRelease(unittest.TestCase):
         self.assertNotIn("carpeta", r.stderr)
         self.assertNotEqual(r.returncode, 9009)
 
+    @unittest.skipUnless(sys.platform == "win32", "cmd.exe")
+    def test_cmd_files_ignore_a_python_alias_that_does_not_answer(self):
+        z = self.build()
+        base = self.tmp / "carpeta con espacios" / TOP
+        z.extractall(base.parent)
+        cmd = 'cmd /d /s /c ""%s""' % (base / "Check setup.cmd")
+        system = os.path.join(os.environ["SystemRoot"], "System32")
+        for name in ("py.cmd", "python.cmd"):
+            stubs = self.tmp / ("stub-" + name)
+            put(stubs / name, "@echo off\r\nexit /b 9009\r\n")
+            r = subprocess.run(cmd, cwd=base, input="\n", capture_output=True, text=True, errors="replace",
+                               timeout=60, env=dict(os.environ, PATH=system + os.pathsep + str(stubs)))
+            self.assertEqual(r.returncode, 9, (name, r.stdout, r.stderr))
+            self.assertIn("Python 3 was not found", r.stdout, name)
+
     def test_license_text_must_exist(self):
         (self.dev / "app/web/node_modules/bueno/LICENSE").unlink()
         self.assertIn("bueno", self.refused())
@@ -215,6 +230,18 @@ class BuildRelease(unittest.TestCase):
         z = self.build("--python-embed", str(embed))
         self.assertEqual(z.read(TOP + "python/python.exe"), b"MZ")
         self.assertIn(TOP + "python/LICENSE.txt", z.namelist())
+
+    def test_embedded_python_with_directory_entries_is_added(self):
+        embed = self.tmp / "python-embed.zip"
+        with zipfile.ZipFile(embed, "w") as z:
+            z.writestr("python.exe", b"MZ")
+            z.writestr("Lib/", b"")
+            z.writestr("Lib/os.py", b"# os\n")
+        z = self.build("--python-embed", str(embed))
+        names = z.namelist()
+        self.assertIn(TOP + "python/python.exe", names)
+        self.assertIn(TOP + "python/Lib/os.py", names)
+        self.assertNotIn(TOP + "python/Lib/", names)
 
     def test_embedded_python_cannot_escape_its_folder(self):
         for bad in ("../fuera.txt", "/abs.txt", "C:/x.txt", "a/../../b.txt"):
