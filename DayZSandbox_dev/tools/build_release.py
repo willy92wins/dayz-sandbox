@@ -217,11 +217,11 @@ def collect_python_embed(embed_path):
     try:
         with zipfile.ZipFile(embed) as z:
             for info in z.infolist():
+                if info.is_dir():
+                    continue  # las entradas de directorio acaban en "/" y no viajan
                 name = info.filename
                 if unsafe_zip_name(name):
                     raise ReleaseError(f"ruta no permitida en --python-embed: {name}")
-                if info.is_dir():
-                    continue
                 entries["python/" + name] = z.read(info)
     except zipfile.BadZipFile as exc:
         raise ReleaseError(f"ZIP de Python embebido invalido: {embed} ({exc})") from exc
@@ -297,9 +297,15 @@ def make_cmd(arg, siempre_pause):
         'set "HERE=%~dp0"',
         'if exist "%HERE%python\\python.exe" goto use_embedded',
         "where py >nul 2>nul",
+        "if errorlevel 1 goto check_python",
+        'call py -3 -c "import sys; sys.exit(0 if sys.version_info[0]==3 else 1)" >nul 2>nul',
         "if not errorlevel 1 goto use_py",
+        ":check_python",
         "where python >nul 2>nul",
+        "if errorlevel 1 goto no_python",
+        'call python -c "import sys; sys.exit(0 if sys.version_info[0]==3 else 1)" >nul 2>nul',
         "if not errorlevel 1 goto use_python",
+        ":no_python",
         "echo Python 3 was not found. Install Python 3 from python.org or use a release with embedded Python.",
         "echo No se encontro Python 3. Instala Python 3 desde python.org o usa una release con Python incluido.",
         "pause",

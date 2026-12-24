@@ -1,12 +1,15 @@
 """Lanzador (app/launcher/studio.py): diagnóstico, preparación y arranque con un Steam falso."""
 import argparse
 import contextlib
+import http.server
 import io
 import json
+import os
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import urllib.error
@@ -247,6 +250,94 @@ class Commands(Base):
         self.assertEqual(studio.start(p, self.args(dry_run=True), say=out.append), 0)
         self.assertEqual(len(out), 2)
         self.assertNotIn(password, "\n".join(out))
+
+
+class ApiCall(unittest.TestCase):
+    def test_call_ignores_proxy_environment(self):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = json.dumps({"ok": True, "path": self.path,
+                                   "auth": self.headers.get("Authorization")}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, _format, *_args):
+                pass
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        cfg = {"port": srv.server_address[1], "human_key": "k-test"}
+        proxy = "http://127.0.0.1:9"
+        env = {"HTTP_PROXY": proxy, "http_proxy": proxy, "HTTPS_PROXY": proxy, "https_proxy": proxy}
+        with mock.patch.dict(os.environ, env, clear=True):
+            got = studio.Api(cfg).call("GET", "/api/status")
+        self.assertEqual(got, {"ok": True, "path": "/api/status", "auth": "Bearer k-test"})
+
+
+class FakeProc:
+    def __init__(self, pid=4242, done=False):
+        self.pid = pid
+        self.done = done
+
+    def poll(self):
+        return 0 if self.done else None
+
+    def terminate(self):
+        self.done = True
+
+    def wait(self, timeout=None):
+        if not self.done:
+            raise subprocess.TimeoutExpired("fake", timeout or 0)
+        return 0
+
+
+class CleanUp(Base):
+    def test_close_politely_resends_wm_close_until_timeout(self):
+        proc = FakeProc()
+        calls, said = [], []
+        with mock.patch.object(studio, "LANG", 0), \
+                mock.patch.object(studio, "close_windows", side_effect=calls.append):
+            studio.close_politely(proc, "X", said.append, seconds=1)
+        self.assertGreaterEqual(len(calls), 2, calls)
+        self.assertEqual(set(calls), {proc.pid})
+        self.assertEqual(said, [studio.t("still_open", "X")])
+
+    def test_start_cleanup_survives_a_second_ctrl_c(self):
+        p = self.paths()
+        touch(p.config, json.dumps({"port": free_port(), "bridge_port": free_port()}))
+        studio.setup(p, say=lambda _m: None)
+        backend, server, client = FakeProc(1), FakeProc(2, done=True), FakeProc(3)
+        closed = []
+        interrupted = []
+
+        def fake_close(proc, name, say, seconds=60):
+            closed.append((proc, name))
+            if not interrupted:
+                interrupted.append(True)
+                raise KeyboardInterrupt
+
+        class FakeApi:
+            def __init__(self, cfg):
+                self.base = "http://127.0.0.1:%d" % cfg["port"]
+
+            def status(self):
+                return {"server": True}
+
+        with mock.patch.object(studio, "LANG", 0), \
+                mock.patch.object(studio, "Api", FakeApi), \
+                mock.patch.object(studio, "server_command", return_value=["fake-server"]), \
+                mock.patch.object(studio, "client_command", return_value=["fake-client"]), \
+                mock.patch.object(studio.subprocess, "Popen", side_effect=[backend, server, client]), \
+                mock.patch.object(studio, "close_politely", side_effect=fake_close):
+            rc = studio.start(p, self.args(), say=lambda _m: None)
+        self.assertEqual(rc, 1)
+        self.assertIn((server, "DayZ Server"), closed)
+        self.assertTrue(backend.done)
 
 
 class StartEndToEnd(Base):

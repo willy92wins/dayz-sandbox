@@ -473,12 +473,14 @@ class Api:
     def __init__(self, cfg):
         self.base = "http://127.0.0.1:%d" % cfg["port"]
         self._key = cfg["human_key"]
+        # Sin proxies: la clave nunca debe salir hacia un proxy del sistema o del entorno.
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     def call(self, method, path, body=None):
         data = None if body is None else json.dumps(body).encode("utf-8")
         req = urllib.request.Request(self.base + path, data=data, method=method, headers={
             "Authorization": "Bearer " + self._key, "Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=5) as r:
+        with self._opener.open(req, timeout=5) as r:
             return json.loads(r.read().decode("utf-8"))
 
     def status(self):
@@ -525,14 +527,31 @@ def close_windows(pid):
 
 
 def close_politely(proc, name, say, seconds=60):
-    """Pide el cierre y espera. El PID sigue siendo nuestro mientras guardemos su handle."""
+    """Pide el cierre y espera, reenviando WM_CLOSE por si la ventana aparece tarde."""
     if proc is None or proc.poll() is not None:
         return
-    close_windows(proc.pid)
-    try:
-        proc.wait(timeout=seconds)
-    except subprocess.TimeoutExpired:
-        say(t("still_open", name))
+    end = time.monotonic() + seconds
+    step = min(5.0, max(seconds / 2.0, 0.1))
+    while True:
+        close_windows(proc.pid)
+        left = end - time.monotonic()
+        if left <= 0:
+            say(t("still_open", name))
+            return
+        try:
+            proc.wait(timeout=min(step, left))
+            return
+        except subprocess.TimeoutExpired:
+            continue
+
+
+def finish_cleanup(step):
+    """Ejecuta un paso de limpieza aunque llegue un segundo Ctrl+C mientras tanto."""
+    while True:
+        try:
+            return step()
+        except KeyboardInterrupt:
+            continue
 
 
 def start(p, args, say=print):
@@ -578,14 +597,14 @@ def start(p, args, say=print):
             return 0
         finally:
             if client is not None and p.build == "retail":
-                say(t("client_note"))
+                finish_cleanup(lambda: say(t("client_note")))
             elif client is not None:
-                close_politely(client, "DayZ", say)
-            close_politely(server, "DayZ Server", say)
-            if backend.poll() is None:
-                backend.terminate()  # es nuestro, sin ventana, y guarda la escena en cada cambio
-                backend.wait(timeout=10)
-            say(t("stopped"))
+                finish_cleanup(lambda: close_politely(client, "DayZ", say))
+            finish_cleanup(lambda: close_politely(server, "DayZ Server", say))
+            if finish_cleanup(backend.poll) is None:
+                finish_cleanup(backend.terminate)  # es nuestro, sin ventana, y guarda la escena en cada cambio
+                finish_cleanup(lambda: backend.wait(timeout=10))
+            finish_cleanup(lambda: say(t("stopped")))
 
 
 def main(argv=None):
