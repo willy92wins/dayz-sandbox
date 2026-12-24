@@ -27,6 +27,7 @@ from pathlib import Path
 
 AB_DEFAULT = r"C:\Program Files (x86)\Steam\steamapps\common\DayZ Tools\Bin\AddonBuilder\AddonBuilder.exe"
 MOD = "DayZSandbox"
+MODS = ("DayZSandbox", "DayZSandbox_Expansion")
 PRODUCT = 0x56657273  # metodo de la entrada de producto ("Vers")
 REPO = Path(__file__).resolve().parents[2]
 
@@ -178,7 +179,10 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="Construye y comprueba el PBO de DayZSandbox/.")
     ap.add_argument("--out", required=True)
     ap.add_argument("--addon-builder", default=AB_DEFAULT)
+    ap.add_argument("--mod", choices=MODS, default=MODS[0])
     args = ap.parse_args(argv)
+    global MOD
+    MOD = args.mod
     out = Path(args.out)
     try:
         log = build(out, args.addon_builder)

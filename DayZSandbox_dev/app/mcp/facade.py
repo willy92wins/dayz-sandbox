@@ -194,7 +194,7 @@ def main(argv=None):
         return 2
     sys.stdin.reconfigure(encoding="utf-8")
     sys.stdout.reconfigure(encoding="utf-8", newline="\n")
-    serve(Facade(Backend(int(cfg.get("port", 8765)), key)), sys.stdin, sys.stdout)
+    serve(Facade(Backend(int(cfg.get("port", 8785)), key)), sys.stdin, sys.stdout)
     return 0
 
 

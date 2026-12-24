@@ -28,12 +28,14 @@ from app.backend.scene_live import SceneLive  # noqa: E402
 from app.backend.camera_live import CameraLive  # noqa: E402
 from app.backend.env_live import EnvLive  # noqa: E402
 from app.backend.take_live import TakeLive  # noqa: E402
+from app.version import VERSION  # noqa: E402
 
 MAX_BODY = 1024 * 1024
 CLIENT_QUEUE = 1000
 PING_S = 15
 TAKE_LOCKED = ("armada", "rodando")
 WAIT_MAX = 30
+TICKET_TTL_S = 60.0  # vida de un tique de entrada (un solo uso)
 DRAIN_S = 2.0  # tope total para descartar el cuerpo de un POST rechazado (C-02)
 HUMAN = {"role": "human", "id": "web"}
 AI = {"role": "ai", "id": "mcp"}
@@ -144,6 +146,7 @@ class Backend:
         self.map_dir = map_dir
         self.sessions = {}
         self._sessions_lock = threading.Lock()
+        self._tickets = {}  # tique de entrada -> caducidad en clock()
         self.op_mono = {}
         self.drain_s = DRAIN_S
         self._keys = ((human_key, HUMAN), (ai_key, AI))
@@ -549,6 +552,29 @@ class Backend:
             self.sessions[sid] = {"csrf": csrf}
         return sid, csrf
 
+    def create_ticket(self):
+        """Tique de un solo uso para que el lanzador abra la web sin poner la clave en la URL."""
+        now = self.clock()
+        ticket = secrets.token_urlsafe(32)
+        with self._sessions_lock:
+            self._tickets = {t: end for t, end in self._tickets.items() if end > now}
+            self._tickets[ticket] = now + TICKET_TTL_S
+        return ticket
+
+    def redeem_ticket(self, ticket):
+        if not isinstance(ticket, str):
+            return False
+        with self._sessions_lock:
+            end = self._tickets.pop(ticket, None)
+        return end is not None and self.clock() < end
+
+    def status(self):
+        """Lo que mira el lanzador: versión y si el servidor y el cliente del juego hablan."""
+        peer = self.bridge.peer("server") if self.bridge is not None else None
+        return {"ok": True, "version": VERSION,
+                "server": bool(peer and not peer.get("lost")),
+                "client": bool(self.bridge is not None and self.bridge.client_in_world())}
+
     def session_for(self, cookie_header, port):
         if not cookie_header:
             return None
@@ -780,6 +806,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path == "/api/scene":
             self.send_json(200, self.backend.store.snapshot())
+        elif self.path == "/api/status":
+            self.send_json(200, self.backend.status())
         elif self.path == "/api/schema":
             self.send_json(*self.backend.profile.get_schema())
         elif self.path == "/api/catalog":
@@ -867,7 +895,11 @@ class Handler(BaseHTTPRequestHandler):
             body = self.read_body(None)
             if body is None:
                 return
-            if not self.backend.human_key_matches(body.get("key")):
+            # Una credencial o la otra: con las dos a la vez no entra nadie.
+            valid = "key" in body and self.backend.human_key_matches(body["key"])
+            if "ticket" in body:
+                valid = "key" not in body and self.backend.redeem_ticket(body["ticket"])
+            if not valid:
                 self.send_json(401, fail("unauthorized", "Credencial no válida"))
                 return
             sid, csrf = self.backend.create_session()
@@ -970,6 +1002,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_result(self.backend.lease_release(parts[3]))
             else:
                 self.send_json(404, fail("not_found", "Ruta desconocida"))
+        elif path == "/api/session/ticket":
+            if not human:
+                self.send_json(403, fail("forbidden", "Solo la persona abre sesión"))
+                return
+            self.send_json(200, {"ok": True, "ticket": self.backend.create_ticket()})
         elif path == "/api/apply":
             if not human:
                 self.send_json(403, fail("forbidden", "Solo la persona aplica"))
@@ -1134,7 +1171,8 @@ def load_config(path, persist_peer_key=False):
     if os.path.exists(path):
         with open(path, encoding="utf-8") as f:
             cfg = json.load(f)
-    defaults = {"port": 8765, "bridge_port": 8766, "scene": "data/scene.json", "catalog": "fixtures/catalog-m1.json",
+    # 8765 es de dayz-mcp: con ese valor, la fachada podría mandar su clave a otro programa.
+    defaults = {"port": 8785, "bridge_port": 8766, "scene": "data/scene.json", "catalog": "fixtures/catalog-m1.json",
                 "web": "app/web/dist", "map_dir": "data/mapa"}
     changed = not os.path.exists(path)
     for k, v in defaults.items():
