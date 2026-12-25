@@ -11,7 +11,7 @@ if (!BASE || !HUMAN_KEY) {
   process.exit(2);
 }
 
-const ALL_ROWS = ["S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9", "S10", "S11", "S12"];
+const ALL_ROWS = ["S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9", "S10", "S11", "S12", "S13"];
 function resolveSelectedRows() {
   const raw = process.env.DSBX_ONLY;
   if (!raw || !raw.trim()) return ALL_ROWS.slice();
@@ -5237,6 +5237,57 @@ async function runS12(browser) {
   }
 }
 
+// S13: entrada por el tique del lanzador (App.tsx, rama «if (ticket)» de la entrada §3.2).
+async function newTicketForS13() {
+  const r = await fetch(BASE + "/api/session/ticket", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer " + HUMAN_KEY },
+    body: "{}",
+  });
+  assert(r.status === 200, "S13: POST /api/session/ticket respondio " + r.status);
+  const body = await r.json();
+  assert(body && body.ok === true && typeof body.ticket === "string" && body.ticket.length >= 20,
+    "S13: tique mal formado");
+  return body.ticket;
+}
+
+async function runS13(browser) {
+  const ticket = await newTicketForS13();
+  const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, colorScheme: "dark" });
+  const page = await context.newPage();
+  track(page);
+  try {
+    // La web quita el tique de la barra y lo canjea una sola vez por la sesion.
+    await page.goto(BASE + "/#ticket=" + ticket);
+    await page.locator('[data-testid="barra-superior"]').waitFor({ state: "visible", timeout: 15000 });
+    await page.getByText("Conectado", { exact: true }).waitFor({ state: "visible", timeout: 15000 });
+    await rememberSecrets(context, page);
+    assert(page.url() === BASE + "/", "S13(+): el tique se queda en la URL: " + page.url());
+    assert(!(await page.locator("body").innerText()).includes(ticket), "S13(-): el tique aparece en la pagina");
+    const csrf = await page.evaluate(() => localStorage.getItem("csrf"));
+    assert(csrf && csrf !== ticket && csrf !== HUMAN_KEY, "S13(+): localStorage.csrf vacio, o igual al tique o a la clave");
+
+    // El tique es de un solo uso: gastado, otro contexto cae en la entrada sin sesion.
+    const context2 = await browser.newContext({ viewport: { width: 1280, height: 720 }, colorScheme: "dark" });
+    const page2 = await context2.newPage();
+    track(page2);
+    try {
+      await page2.goto(BASE + "/#ticket=" + ticket);
+      await page2.locator("#human-key").waitFor({ state: "visible", timeout: 10000 });
+      assert(page2.url() === BASE + "/", "S13(-): el tique gastado se queda en la URL: " + page2.url());
+      assert((await page2.evaluate(() => localStorage.getItem("csrf"))) === null, "S13(-): un tique gastado dejo csrf");
+      assert((await page2.locator('[data-testid="barra-superior"]').count()) === 0,
+        "S13(-): un tique gastado abrio el estudio");
+      assert(!(await page2.locator("body").innerText()).includes(ticket), "S13(-): el tique gastado aparece en la pagina");
+    } finally {
+      await context2.close();
+    }
+    console.log("S13 OK");
+  } finally {
+    await context.close();
+  }
+}
+
 const ROW_RUNNERS = {
   S1: runS1,
   S2: runS2,
@@ -5250,6 +5301,7 @@ const ROW_RUNNERS = {
   S10: runS10,
   S11: runS11,
   S12: runS12,
+  S13: runS13,
 };
 
 async function main() {

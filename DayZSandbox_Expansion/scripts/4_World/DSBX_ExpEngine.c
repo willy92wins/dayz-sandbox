@@ -27,6 +27,9 @@ class DSBX_ExpConst
 	static const float REACH_M = 1.5;
 	static const float SETTLE_M = 0.05;
 	static const int SETTLE_MS = 500;
+	// Plazo para la quietud: si el actor no acaba de quedarse quieto, el gesto sale igual (no se queda en cola).
+	// Holgado: recorrer el ultimo 1,5 m, frenar y los 500 ms de quietud ya rondan los 2 s, y salir antes lo corta.
+	static const int SETTLE_MAX_MS = 5000;
 	static const float STUCK_M = 0.25;
 	static const int STUCK_MS = 5000;
 	static const int ROAM_PAUSE_MS = 1500;
@@ -46,6 +49,7 @@ class DSBX_ExpGesture : Managed
 	int m_BoundInst;
 	float m_RequestedMs;
 	float m_PlayingMs;
+	float m_WaitMs;
 }
 
 class DSBX_ExpEvent : Managed
@@ -319,6 +323,16 @@ class DSBX_ExpansionEngine : DSBX_ActorEngine
 				// Solo se para en la marca final de ONCE; en las de paso no hay quietud que esperar.
 				if (rec.m_Behaviour == "ONCE" && g.m_AtMark == rec.m_Marks.Count() - 1)
 				{
+					// Con plazo: si el actor no logra quedarse quieto (empujones, temblor del idle), el gesto
+					// no puede quedarse en cola para siempre.
+					if (g.m_WaitMs < 0.0)
+					{
+						g.m_WaitMs = NowMs();
+					}
+					if (NowMs() - g.m_WaitMs >= DSBX_ExpConst.SETTLE_MAX_MS)
+					{
+						return true;
+					}
 					return Settled(rec);
 				}
 				return true;
@@ -552,6 +566,7 @@ class DSBX_ExpansionEngine : DSBX_ActorEngine
 		g.m_St = "queued";
 		g.m_CbSnap = 0;
 		g.m_BoundInst = 0;
+		g.m_WaitMs = -1.0;
 		rec.m_Gestures.Insert(g);
 		return "";
 	}
