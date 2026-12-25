@@ -461,15 +461,16 @@ def write_peer_config(p):
 
 
 def setup(p, say=print):
-    cfg = {"port": WEB_PORT, "bridge_port": BRIDGE_PORT, **read_config(p.config)}  # antes de tocar nada
+    # Los dos JSON que se reescriben se leen antes de tocar nada: uno roto es un error, no un {}.
+    cfg = {"port": WEB_PORT, "bridge_port": BRIDGE_PORT, **read_config(p.config)}
+    state_path = p.home / "studio.json"
+    state = read_config(state_path)  # si está roto, no se regenera server_password a escondidas
     p.home.mkdir(parents=True, exist_ok=True)
     cfg.update({"scene": str(p.home / "data" / "scene.json"), "web": str(p.web), "map_dir": str(p.map_dir),
                 "catalog": str(ROOT / "fixtures" / "catalog-m1.json")})
     write_text(p.config, json.dumps(cfg, ensure_ascii=False, indent=2) + "\n")
     load_config(str(p.config), persist_peer_key=True)  # genera las claves que falten
     write_peer_config(p)
-    state_path = p.home / "studio.json"
-    state = read_json(state_path)
     state.setdefault("server_password", secrets.token_hex(12))
     state["build"] = p.build
     write_text(state_path, json.dumps(state, indent=2) + "\n")
