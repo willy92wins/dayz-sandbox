@@ -175,6 +175,16 @@ class Setup(Base):
         self.run_setup()
         self.assertFalse((self.home / "data/scene.json").exists())
 
+    def test_expansion_patrols_start_off_and_the_choice_is_kept(self):
+        rel = "expansion/settings/AIPatrolSettings.json"
+        self.assertFalse((self.run_setup().mission / rel).exists())  # sin Expansion no pinta nada
+        self.add_expansion()
+        f = self.run_setup().mission / rel
+        self.assertEqual(json.loads(f.read_text(encoding="utf-8"))["Enabled"], 0)
+        touch(f, '{"Enabled": 1}')
+        self.run_setup()
+        self.assertEqual(json.loads(f.read_text(encoding="utf-8"))["Enabled"], 1)
+
     def test_mission_is_refreshed_only_after_a_server_update(self):
         p = self.run_setup()
         touch(p.mission / "storage_1/mio.db")

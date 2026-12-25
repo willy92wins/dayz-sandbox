@@ -411,6 +411,16 @@ def copy_mission(p):
     return True
 
 
+def quiet_expansion(p):
+    """Sin patrullas de Expansion: por defecto llena el mapa de NPC que se cuelan en el rodaje.
+
+    Si el fichero ya existe no se toca: quien quiera patrullas pone Enabled a 1.
+    """
+    path = p.mission / "expansion" / "settings" / "AIPatrolSettings.json"
+    if p.actors and not path.exists():
+        write_text(path, json.dumps({"m_Version": 32, "Enabled": 0}, indent=4) + "\n")
+
+
 def build_map(p):
     pbo = p.client / "Addons" / "worlds_chernarusplus_data.pbo"
     run = subprocess.run([sys.executable, str(ROOT / "tools" / "mapa_satelite.py"), "--pbo", str(pbo),
@@ -447,6 +457,7 @@ def setup(p, say=print):
         doc = read_json(ROOT / "fixtures" / "escena-sin-actores.json")
         write_text(scene, json.dumps({"rev": 1, "doc": doc}, ensure_ascii=False) + "\n")
     say(t("setup_mission") if copy_mission(p) else t("setup_mission_kept"))
+    quiet_expansion(p)
     if not (p.map_dir / "chernarus.png").is_file():
         say(t("setup_map") if build_map(p) else t("setup_map_bad"))
     say(t("setup_done", p.home))
