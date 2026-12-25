@@ -137,7 +137,7 @@ async function forceSnapshot(page) {
 async function main() {
   const browser = await chromium.launch({ headless: true });
   try {
-    const context = await browser.newContext();
+    const context = await browser.newContext({ locale: "es-ES" });
     const page = await context.newPage();
     track(page);
 
@@ -188,7 +188,7 @@ async function main() {
     console.log("P2 OK");
 
     // P2b reloj que retrocede (contexto propio)
-    const ctx2 = await browser.newContext();
+    const ctx2 = await browser.newContext({ locale: "es-ES" });
     const page2 = await ctx2.newPage();
     track(page2);
     await page2.clock.install();

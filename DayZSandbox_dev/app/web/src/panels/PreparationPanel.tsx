@@ -1,3 +1,4 @@
+import { tr } from '../i18n';
 import { useEffect } from 'react';
 import { formatAgo } from '../coedit';
 import { StatusStateIcon } from '../icons';
@@ -6,8 +7,8 @@ import type { CheckResult, RepeatMotivo, TakeCheckAll, TakeLiveSnapshot, TakeLiv
 import { motivosTexto, takeErrorText } from './TakesPanel';
 
 const HEAD: Record<TakeLiveState, string> = {
-  preparando: 'Leyendo el juego…', armada: 'Armada', rodando: 'Rodando', parando: 'Parando…',
-  terminada: 'Terminada', parada: 'Parada', fallida: 'Fallida',
+  preparando: tr('Leyendo el juego…'), armada: tr('Armada'), rodando: tr('Rodando'), parando: tr('Parando…'),
+  terminada: tr('Terminada'), parada: tr('Parada'), fallida: tr('Fallida'),
 };
 const BLOCKED = ['checks', 'cam_not_ready', 'scene_not_observed', 'doc_changed', 'no_director'];
 const ICON = { ok: 'observado', bad: 'fallido', pending: 'pendiente', neutral: 'pendiente' };
@@ -35,12 +36,18 @@ function checkResult(
   return 'pending';
 }
 
+const REPAIR = {
+  aplicar: tr('Aplicar y preparar'),
+  reaplicar: tr('Reaplicar y preparar'),
+  preparar: tr('Volver a preparar'),
+};
+
 interface CheckRow {
   id: string;
   title: string;
   result: CheckResult | 'neutral';
   text?: string;
-  repair?: 'Aplicar y preparar' | 'Reaplicar y preparar' | 'Volver a preparar';
+  repair?: keyof typeof REPAIR;
 }
 
 export function PreparationPanel() {
@@ -56,14 +63,14 @@ export function PreparationPanel() {
   const reason = (rejected ? st.takeError?.code : take?.reason) ?? null;
   const lastNumber = Number(last?.take_id.match(/-(\d+)$/)?.[1] ?? 0);
   const number = Math.max(1, lastNumber + (rejected ? 1 : 0));
-  let head = take ? HEAD[take.state] : 'Lista para preparar';
-  if (rejected || (take?.state === 'fallida' && BLOCKED.includes(reason ?? ''))) head = 'No se puede armar';
+  let head = take ? HEAD[take.state] : tr('Lista para preparar');
+  if (rejected || (take?.state === 'fallida' && BLOCKED.includes(reason ?? ''))) head = tr('No se puede armar');
   if (stopping) head = HEAD.parando;
 
   const inWorld = st.takeLive?.in_world;
   const match = st.envLive?.match;
-  const differences = st.envLive?.diffs?.join(', ');
-  const envDiffs = (st.takeLive?.checks_motivos?.env ?? []).join(', ') || differences;
+  const differences = st.envLive?.diffs?.map((d) => tr(d)).join(', ');
+  const envDiffs = (st.takeLive?.checks_motivos?.env ?? []).map((d) => tr(d)).join(', ') || differences;
   // Sin take (prepare rechazado) no se arrastran los motivos de la toma anterior.
   const wardrobeMotivos: RepeatMotivo[] = (take ? st.takeLive?.checks_motivos?.wardrobe : []) ?? [];
   const marksMotivos: RepeatMotivo[] = (take ? st.takeLive?.checks_motivos?.marks : []) ?? [];
@@ -76,34 +83,34 @@ export function PreparationPanel() {
   const envCheck = checkResult(take, 'env', reason, st.takeLive);
   const director = checkResult(take, 'director', reason, st.takeLive);
   const connection = inWorld === true ? 'ok' : inWorld === false || reason === 'no_director' ? 'bad' : 'pending';
-  const wardrobeText = wardrobe === 'ok' ? 'El vestuario coincide con el documento'
-    : wardrobe === 'bad' ? `Vestuario distinto${wardrobeMotivos.length ? ': ' + motivosTexto(wardrobeMotivos) : ''}`
-      : 'Pendiente de lectura de actores';
-  const envText = envCheck === 'ok' ? 'Hora y clima coinciden con el documento'
-    : envCheck === 'bad' ? `${envDiffs ? 'Diferencias: ' + envDiffs : 'No coinciden con el documento'}`
-      : 'Pendiente de lectura de ambiente';
+  const wardrobeText = wardrobe === 'ok' ? tr('El vestuario coincide con el documento')
+    : wardrobe === 'bad' ? tr('Vestuario distinto{0}', wardrobeMotivos.length ? ': ' + motivosTexto(wardrobeMotivos) : '')
+      : tr('Pendiente de lectura de actores');
+  const envText = envCheck === 'ok' ? tr('Hora y clima coinciden con el documento')
+    : envCheck === 'bad' ? `${envDiffs ? tr('Diferencias: ') + envDiffs : tr('No coinciden con el documento')}`
+      : tr('Pendiente de lectura de ambiente');
   const rows: CheckRow[] = [
-    { id: 'scene', title: 'Escena aplicada y leída', result: scene,
-      text: scene === 'bad' ? 'Aplica la escena del documento antes de rodar.' : undefined,
-      repair: sceneFix ? 'Aplicar y preparar' : 'Reaplicar y preparar' },
-    { id: 'in_world', title: 'Tu juego conectado', result: connection,
-      text: connection === 'ok' ? 'Estás en el servidor local con el mod' : connection === 'bad'
-        ? 'Tu juego no está en el servidor. Entra al servidor local con el mod cargado.' : undefined,
-      repair: 'Volver a preparar' },
-    { id: 'cam', title: 'Cámara cargada en tu juego', result: cam,
-      text: cam === 'bad' ? 'Tu juego no confirmó la carga de la cámara.'
-        : camName && cam === 'ok' ? `«${camName}» cargada` : undefined,
-      repair: 'Volver a preparar' },
-    { id: 'wardrobe', title: 'Vestuario leído', result: wardrobe, text: wardrobeText },
-    { id: 'marks', title: 'Actores en su marca inicial', result: marks,
+    { id: 'scene', title: tr('Escena aplicada y leída'), result: scene,
+      text: scene === 'bad' ? tr('Aplica la escena del documento antes de rodar.') : undefined,
+      repair: sceneFix ? 'aplicar' : 'reaplicar' },
+    { id: 'in_world', title: tr('Tu juego conectado'), result: connection,
+      text: connection === 'ok' ? tr('Estás en el servidor local con el mod') : connection === 'bad'
+        ? tr('Tu juego no está en el servidor. Entra al servidor local con el mod cargado.') : undefined,
+      repair: 'preparar' },
+    { id: 'cam', title: tr('Cámara cargada en tu juego'), result: cam,
+      text: cam === 'bad' ? tr('Tu juego no confirmó la carga de la cámara.')
+        : camName && cam === 'ok' ? tr('«{0}» cargada', camName) : undefined,
+      repair: 'preparar' },
+    { id: 'wardrobe', title: tr('Vestuario leído'), result: wardrobe, text: wardrobeText },
+    { id: 'marks', title: tr('Actores en su marca inicial'), result: marks,
       text: marks === 'bad'
-        ? `Hay actores fuera de su marca inicial.${marksMotivos.length ? ' ' + motivosTexto(marksMotivos) : ''}`
+        ? tr('Hay actores fuera de su marca inicial.{0}', marksMotivos.length ? ' ' + motivosTexto(marksMotivos) : '')
         : undefined,
-      repair: 'Reaplicar y preparar' },
-    { id: 'env', title: 'Hora y clima del documento', result: envCheck, text: envText },
-    { id: 'director', title: 'Sin HUD y tu personaje protegido', result: director,
-      text: director === 'ok' ? 'Barra rápida oculta y tu personaje sin daño durante la toma' : undefined,
-      repair: 'Volver a preparar' },
+      repair: 'reaplicar' },
+    { id: 'env', title: tr('Hora y clima del documento'), result: envCheck, text: envText },
+    { id: 'director', title: tr('Sin HUD y tu personaje protegido'), result: director,
+      text: director === 'ok' ? tr('Barra rápida oculta y tu personaje sin daño durante la toma') : undefined,
+      repair: 'preparar' },
   ];
   const failed = rows.filter((r) => r.result === 'bad');
   const rest = rows.filter((r) => r.result !== 'bad');
@@ -112,8 +119,8 @@ export function PreparationPanel() {
   const preTakeEmpty = !take && !rejected && envCheck === 'pending';
   const reading = take?.state === 'preparando' && !stopping;
   const summary = failed.length && !reading
-    ? `${failed.length === 1 ? 'Falla 1' : 'Fallan ' + failed.length} de ${rows.length} comprobaciones`
-    : `${reading ? 'Leyendo el juego: ' : ''}${done} de ${rows.length} comprobaciones`;
+    ? tr('{0} de {1} comprobaciones', failed.length === 1 ? tr('Falla 1') : tr('Fallan {0}', failed.length), rows.length)
+    : tr('{0}{1} de {2} comprobaciones', reading ? tr('Leyendo el juego: ') : '', done, rows.length);
 
   function row(r: CheckRow) {
     return (
@@ -121,13 +128,13 @@ export function PreparationPanel() {
         <StatusStateIcon state={ICON[r.result]} />
         <div>
           <strong>{r.title}</strong>
-          <small>{r.text ?? (r.result === 'ok' ? 'Comprobado' : r.result === 'bad' ? 'Falla' : 'Pendiente')}</small>
+          <small>{r.text ?? (r.result === 'ok' ? tr('Comprobado') : r.result === 'bad' ? tr('Falla') : tr('Pendiente'))}</small>
           {r.result === 'bad' && r.repair && (
             <button type="button" className="btn sm" disabled={!canPrepare} onClick={() => {
               if (!camera) return;
-              if (r.repair === 'Volver a preparar') void prepareTake(camera.id);
+              if (r.repair === 'preparar') void prepareTake(camera.id);
               else void applyAndPrepareTake(camera.id);
-            }}>{r.repair}</button>
+            }}>{REPAIR[r.repair]}</button>
           )}
         </div>
       </div>
@@ -137,16 +144,16 @@ export function PreparationPanel() {
   return (
     <div className="panel" data-panel="preparacion">
       <div className="panel-header">
-        <span>Preparación · Toma {String(number).padStart(2, '0')} · {head}</span>
+        <span>{tr('Preparación · Toma')} {String(number).padStart(2, '0')} · {head}</span>
         <button type="button" className="btn sm" disabled={!canPrepare}
-          title={camera ? `Preparar «${camera.name}»` : 'Elige una cámara con un camino en Tomas'}
-          onClick={() => camera && void prepareTake(camera.id)}>Preparar</button>
+          title={camera ? tr('Preparar «{0}»', camera.name) : tr('Elige una cámara con un camino en Tomas')}
+          onClick={() => camera && void prepareTake(camera.id)}>{tr('Preparar')}</button>
       </div>
       <div className="panel-body">
-        {st.takeApplyOpId && <p className="worldline" role="status">Esperando la lectura de la escena…</p>}
+        {st.takeApplyOpId && <p className="worldline" role="status">{tr('Esperando la lectura de la escena…')}</p>}
         {st.takeError && <p className="worldline" role="status">{takeErrorText(st.takeError)}</p>}
         {preTakeEmpty ? (
-          <div className="empty"><p>Preparar lee el juego antes de armar: escena, tu juego, cámara, vestuario, marcas, ambiente y HUD. Solo se arma si todo cuadra.</p></div>
+          <div className="empty"><p>{tr('Preparar lee el juego antes de armar: escena, tu juego, cámara, vestuario, marcas, ambiente y HUD. Solo se arma si todo cuadra.')}</p></div>
         ) : (
           <>
             <div className="prep-summary" data-failed={failed.length > 0}>
@@ -155,7 +162,7 @@ export function PreparationPanel() {
             </div>
             {failed.map(row)}
             <details className="prep-details" open={reading || undefined}>
-              <summary>{failed.length ? 'Las otras comprobaciones' : 'Ver las comprobaciones'}</summary>
+              <summary>{failed.length ? tr('Las otras comprobaciones') : tr('Ver las comprobaciones')}</summary>
               {rest.map(row)}
             </details>
           </>

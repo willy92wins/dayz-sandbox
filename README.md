@@ -24,14 +24,14 @@ What works, proven in real game sessions:
 - **Scene budgets** with an adaptive guard, measured against a server frame-rate floor.
 - **A 2D map of Chernarus** in the web UI: the scene's entities on the game's own satellite imagery, click to place, drag to move, wheel to zoom. The image is generated locally from your DayZ install and is never distributed. Its georeferencing is checked against certified points; aligning placed objects with the ground is still pending in-game measurement.
 - **Live co-editing, person + AI.** Both edit the same draft; the AI never overwrites a human change. It cannot touch the game unless you turn on a permission that lasts for that session and that you can cut at any moment. It connects over MCP: see the [AI guide](docs/ai-guide.md).
+- **English and Spanish.** The web UI follows the browser's language; change it under Tools > Language. Texts live in the code in Spanish, with their English in `DayZSandbox_dev/app/web/src/en.ts`.
 - **Fully local.** The backend and the in-game bridge listen only on `127.0.0.1` and require a credential.
 
 What is not done yet:
 
-- **No published download.** The installer and launcher exist, but they have not yet been tested in a real game session or on a clean PC.
-- **Retail game client.** The launcher uses DayZ's diagnostic executable by default. `--build retail` exists and is still untested through the launcher.
+- **No published download.** The installer and launcher exist, but they have not yet been tested on a clean PC.
+- **Retail game client.** The launcher uses DayZ's diagnostic executable by default. `--build retail` has been tried in a single game session.
 - **Reset between takes with the same character (B6)** has not been proven in a game session.
-- The web UI is in Spanish only.
 - Known bugs: [`DayZSandbox_dev/bugs.md`](DayZSandbox_dev/bugs.md).
 
 The acceptance criteria and their state are in [`product-spec.md`](product-spec.md).
@@ -112,7 +112,7 @@ If the keys are missing, the server generates them, writes them to the file, and
 ## Roadmap
 
 - **M1 (closed)** — Cinema MVP on Chernarus, with Expansion AI as the optional NPC adapter.
-- **1.0 (in progress)** — Installer, signed mod on the Steam Workshop, and English and Spanish UI. The optional per-session permission that lets an AI apply and shoot is in.
+- **1.0 (in progress)** — Installer, and signed mod on the Steam Workshop. The English and Spanish UI and the optional per-session permission that lets an AI apply and shoot are in.
 - **M2** — A first-party cinema AI (a repeatable path puppet) and map changes with a session restart, with no third-party mod dependencies.
 - **M3** — An AI that proposes and coordinates scenes, always with human approval.
 

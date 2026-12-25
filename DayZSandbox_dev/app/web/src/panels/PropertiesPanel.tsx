@@ -1,3 +1,4 @@
+import { tr, trMsg } from '../i18n';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   CameraKey,
@@ -35,22 +36,22 @@ import { keyLabel } from '../shortcuts';
 
 const FIELD_LABELS: Record<string, string> = {
   id: 'Id',
-  kind: 'Tipo',
-  cls: 'Clase',
-  name: 'Nombre',
+  kind: tr('Tipo'),
+  cls: tr('Clase'),
+  name: tr('Nombre'),
   x: 'X (m)',
   z: 'Z (m)',
   yaw: 'Rumbo (°)',
-  fecha: 'Fecha',
-  hora: 'Hora',
-  nubes: 'Nubes',
-  niebla: 'Niebla',
-  lluvia: 'Lluvia',
+  fecha: tr('Fecha'),
+  hora: tr('Hora'),
+  nubes: tr('Nubes'),
+  niebla: tr('Niebla'),
+  lluvia: tr('Lluvia'),
   viento: 'Viento (m/s)',
-  nieve: 'Nieve',
-  wardrobe: 'Vestuario',
-  behaviour: 'Comportamiento',
-  roam: 'Radio',
+  nieve: tr('Nieve'),
+  wardrobe: tr('Vestuario'),
+  behaviour: tr('Comportamiento'),
+  roam: tr('Radio'),
 };
 
 const EDITABLE_ENTITY_FIELDS = new Set([
@@ -127,8 +128,8 @@ function getAmbientProperties(
 
 function formatSchemaValue(val: unknown): string {
   if (val === undefined || val === null) return '';
-  if (Array.isArray(val)) return `${val.length} elementos`;
-  if (typeof val === 'object') return `${Object.keys(val as object).length} elementos`;
+  if (Array.isArray(val)) return tr('{0} elementos', val.length);
+  if (typeof val === 'object') return tr('{0} elementos', Object.keys(val as object).length);
   return String(val);
 }
 
@@ -203,21 +204,21 @@ function envJuegoLabel(
   } | null
 ): string {
   if (error) {
-    if (error.code === 'server_not_ready') return 'El servidor no está conectado';
-    if (error.code === 'env_busy') return 'Hay una orden de ambiente en curso';
-    return `No se pudo: ${error.msg}`;
+    if (error.code === 'server_not_ready') return tr('El servidor no está conectado');
+    if (error.code === 'env_busy') return tr('Hay una orden de ambiente en curso');
+    return tr('No se pudo: {0}', trMsg(error.msg));
   }
   const last = live?.last;
   if (last && (last.status === 'rejected' || last.status === 'error')) {
-    return `El juego no lo aceptó (${last.reason})`;
+    return tr('El juego no lo aceptó ({0})', last.reason);
   }
-  if (last && last.status === 'dropped') return 'La orden no llegó al juego';
-  if (live?.match === true) return 'Aplicado y comprobado';
+  if (last && last.status === 'dropped') return tr('La orden no llegó al juego');
+  if (live?.match === true) return tr('Aplicado y comprobado');
   if (live?.match === false) {
-    return `Aplicado, pero no coincide: ${(live.diffs ?? []).join(', ')}`;
+    return tr('Aplicado, pero no coincide: {0}', (live.diffs ?? []).map((d) => tr(d)).join(', '));
   }
-  if (!live?.env) return 'Sin aplicar';
-  return 'Sin aplicar';
+  if (!live?.env) return tr('Sin aplicar');
+  return tr('Sin aplicar');
 }
 
 function rejectLocalField(targetId: string, field: string, rawValue: string): void {
@@ -231,7 +232,7 @@ function rejectLocalField(targetId: string, field: string, rawValue: string): vo
         field,
         rawValue,
         code: 'invalid',
-        msg: 'Valor no válido',
+        msg: tr('Valor no válido'),
         pointer: '',
       },
     },
@@ -240,10 +241,10 @@ function rejectLocalField(targetId: string, field: string, rawValue: string): vo
 
 function buildRangeHelp(propSchema: JsonSchemaProperty): string | null {
   const parts: string[] = [];
-  if (propSchema.minimum !== undefined) parts.push(`mín. ${propSchema.minimum}`);
+  if (propSchema.minimum !== undefined) parts.push(tr('mín. {0}', propSchema.minimum));
   if (propSchema.exclusiveMinimum !== undefined)
     parts.push(`> ${propSchema.exclusiveMinimum}`);
-  if (propSchema.maximum !== undefined) parts.push(`máx. ${propSchema.maximum}`);
+  if (propSchema.maximum !== undefined) parts.push(tr('máx. {0}', propSchema.maximum));
   if (propSchema.exclusiveMaximum !== undefined)
     parts.push(`< ${propSchema.exclusiveMaximum}`);
   return parts.length > 0 ? parts.join(' · ') : null;
@@ -280,7 +281,7 @@ export async function confirmFieldValue(
 
   if (isAmbient) {
     return commitSceneOps(
-      'Cambiar el ambiente',
+      tr('Cambiar el ambiente'),
       () => {
         const amb = getState().doc?.ambiente;
         if (!amb) return null;
@@ -305,7 +306,7 @@ export async function confirmFieldValue(
   if (field === 'x' || field === 'z') {
     // La otra coordenada se lee cuando la tanda sale de la fila, ya con el documento releído tras
     // la tanda anterior: si no, X y luego Z perdían X (revisión de Sol, F01).
-    label = `Mover ${entity.name}`;
+    label = tr('Mover {0}', entity.name);
     makeOps = (cur) => [
       {
         name: 'entity.move',
@@ -314,21 +315,21 @@ export async function confirmFieldValue(
       },
     ];
   } else if (field === 'cls') {
-    label = `Cambiar la clase de ${entity.name}`;
+    label = tr('Cambiar la clase de {0}', entity.name);
     makeOps = () => [{ name: 'entity.set', target: entity.id, args: { cls: parsedValue } }];
   } else if (field === 'name') {
-    label = `Cambiar el nombre de ${entity.name}`;
+    label = tr('Cambiar el nombre de {0}', entity.name);
     makeOps = () => [{ name: 'entity.set', target: entity.id, args: { name: parsedValue } }];
   } else if (field === 'yaw') {
-    label = `Girar ${entity.name}`;
+    label = tr('Girar {0}', entity.name);
     makeOps = () => [{ name: 'entity.set', target: entity.id, args: { yaw: parsedValue } }];
   } else if (field === 'wardrobe') {
-    label = `Cambiar el vestuario de ${entity.name}`;
+    label = tr('Cambiar el vestuario de {0}', entity.name);
     makeOps = () => [
       { name: 'entity.set', target: entity.id, args: { wardrobe: parsedValue } },
     ];
   } else if (field === 'behaviour') {
-    label = `Cambiar el comportamiento de ${entity.name}`;
+    label = tr('Cambiar el comportamiento de {0}', entity.name);
     makeOps = () => [
       { name: 'entity.set', target: entity.id, args: { behaviour: parsedValue } },
     ];
@@ -337,7 +338,7 @@ export async function confirmFieldValue(
       rejectLocalField(targetId, field, rawDraft);
       return false;
     }
-    label = `Cambiar el radio de ${entity.name}`;
+    label = tr('Cambiar el radio de {0}', entity.name);
     makeOps = () => [
       { name: 'entity.set', target: entity.id, args: { roam: parsedValue } },
     ];
@@ -448,7 +449,7 @@ export function PropertiesPanel() {
         return;
       }
       void commitSceneOps(
-        `Editar marca ${k}`,
+        tr('Editar marca {0}', k),
         () => {
           const cur = getState().doc?.entities.find((e) => e.id === ent.id);
           if (!cur) return NO_CHANGE;
@@ -467,7 +468,7 @@ export function PropertiesPanel() {
 
     const addMark = () => {
       if (sinBackend) return;
-      void commitSceneOps(`Añadir marca`, () => {
+      void commitSceneOps(tr('Añadir marca'), () => {
         const cur = getState().doc?.entities.find((e) => e.id === ent.id);
         if (!cur) return NO_CHANGE;
         const list: MarkItem[] = (cur.marks ?? []).map((m) => ({ x: m.x, z: m.z }));
@@ -480,7 +481,7 @@ export function PropertiesPanel() {
       if (sinBackend) return;
       const usedBy = gestures.findIndex((g) => g.at === k);
       if (usedBy >= 0) return;
-      void commitSceneOps(`Quitar marca ${k}`, () => {
+      void commitSceneOps(tr('Quitar marca {0}', k), () => {
         const cur = getState().doc?.entities.find((e) => e.id === ent.id);
         if (!cur) return NO_CHANGE;
         const list: MarkItem[] = (cur.marks ?? []).map((m) => ({ x: m.x, z: m.z }));
@@ -532,7 +533,7 @@ export function PropertiesPanel() {
     const addGesture = () => {
       if (sinBackend || noEmotes) return;
       const first = emotes[0];
-      void commitSceneOps(`Añadir gesto`, () => {
+      void commitSceneOps(tr('Añadir gesto'), () => {
         const cur = getState().doc?.entities.find((e) => e.id === ent.id);
         if (!cur) return NO_CHANGE;
         const list = (cur.gestures ?? []).map(gestureWire);
@@ -543,7 +544,7 @@ export function PropertiesPanel() {
 
     const removeGesture = (gIdx: number) => {
       if (sinBackend) return;
-      void commitSceneOps(`Quitar gesto ${gIdx}`, () => {
+      void commitSceneOps(tr('Quitar gesto {0}', gIdx), () => {
         const cur = getState().doc?.entities.find((e) => e.id === ent.id);
         if (!cur) return NO_CHANGE;
         const list = (cur.gestures ?? []).map(gestureWire);
@@ -559,7 +560,7 @@ export function PropertiesPanel() {
       const idx = gIdx - 1;
       if (!curList[idx]) return;
       curList[idx] = { ...gestureWire(curList[idx]), emote };
-      commitGestures(`Cambiar gesto ${gIdx}`, `gesture-${gIdx}-emote`, emote, curList);
+      commitGestures(tr('Cambiar gesto {0}', gIdx), `gesture-${gIdx}-emote`, emote, curList);
     };
 
     const changeGestureWhen = (gIdx: number, when: 'at' | 't') => {
@@ -573,7 +574,7 @@ export function PropertiesPanel() {
       } else {
         curList[idx] = { emote: g.emote, t: 0 };
       }
-      commitGestures(`Cambiar gesto ${gIdx}`, `gesture-${gIdx}-when`, when, curList);
+      commitGestures(tr('Cambiar gesto {0}', gIdx), `gesture-${gIdx}-when`, when, curList);
     };
 
     const confirmGestureValue = (gIdx: number, raw: string) => {
@@ -597,7 +598,7 @@ export function PropertiesPanel() {
       } else {
         curList[gIdx - 1] = { emote: g.emote, t: num as number };
       }
-      commitGestures(`Cambiar gesto ${gIdx}`, field, raw, curList);
+      commitGestures(tr('Cambiar gesto {0}', gIdx), field, raw, curList);
     };
 
     const markField = (k: number, axis: 'x' | 'z') => {
@@ -609,7 +610,7 @@ export function PropertiesPanel() {
       const rejected = rejectedDrafts[key];
       return (
         <>
-          <label htmlFor={`f-${field}`}>{`Marca ${k} · ${axis.toUpperCase()}`}</label>
+          <label htmlFor={`f-${field}`}>{tr('Marca {0} · {1}', k, axis.toUpperCase())}</label>
           <input
             id={`f-${field}`}
             type="text"
@@ -661,15 +662,15 @@ export function PropertiesPanel() {
       <>
         <div className="psec" data-section="marcas">
           <div className="psec-h">
-            <span>Marcas</span>
+            <span>{tr('Marcas')}</span>
           </div>
           <div className="pgrid">
-            {marks.length === 0 ? <span>Sin marcas</span> : null}
+            {marks.length === 0 ? <span>{tr('Sin marcas')}</span> : null}
             {marks.map((_, i) => {
               const k = i + 1;
               const usedBy = gestures.findIndex((g) => g.at === k);
               const blocked = usedBy >= 0;
-              const note = blocked ? `La usa el gesto ${usedBy + 1}` : null;
+              const note = blocked ? tr('La usa el gesto {0}', usedBy + 1) : null;
               return (
                 <React.Fragment key={k}>
                   <div data-mark={k} className="pgrid" style={{ display: 'contents' }}>
@@ -691,7 +692,7 @@ export function PropertiesPanel() {
                         }
                       }}
                     >
-                      {`Quitar marca ${k}`}
+                      {tr('Quitar marca {0}', k)}
                     </button>
                     {note ? <span>{note}</span> : null}
                   </div>
@@ -706,17 +707,17 @@ export function PropertiesPanel() {
               disabled={sinBackend}
               onClick={() => addMark()}
             >
-              Añadir marca
+              {tr('Añadir marca')}
             </button>
           </div>
         </div>
 
         <div className="psec" data-section="gestos">
           <div className="psec-h">
-            <span>Gestos</span>
+            <span>{tr('Gestos')}</span>
           </div>
           <div className="pgrid">
-            {gestures.length === 0 ? <span>Sin gestos</span> : null}
+            {gestures.length === 0 ? <span>{tr('Sin gestos')}</span> : null}
             {gestures.map((g, i) => {
               const gIdx = i + 1;
               const when: 'at' | 't' = typeof g.at === 'number' ? 'at' : 't';
@@ -771,9 +772,9 @@ export function PropertiesPanel() {
                     }}
                   >
                     <option value="at" disabled={marks.length === 0}>
-                      En la marca
+                      {tr('En la marca')}
                     </option>
-                    <option value="t">A los segundos</option>
+                    <option value="t">{tr('A los segundos')}</option>
                   </select>
                   <input
                     id={`f-gesture-${gIdx}-value`}
@@ -826,7 +827,7 @@ export function PropertiesPanel() {
                     disabled={sinBackend}
                     onClick={() => removeGesture(gIdx)}
                   >
-                    {`Quitar gesto ${gIdx}`}
+                    {tr('Quitar gesto {0}', gIdx)}
                   </button>
                 </div>
               );
@@ -848,7 +849,7 @@ export function PropertiesPanel() {
                 }
               }}
             >
-              Añadir gesto
+              {tr('Añadir gesto')}
             </button>
           </div>
         </div>
@@ -860,9 +861,9 @@ export function PropertiesPanel() {
     return (
       <div className="panel" data-panel="propiedades">
         <div className="panel-header">
-          <span>Propiedades</span>
+          <span>{tr('Propiedades')}</span>
         </div>
-        <div className="panel-body">Cargando…</div>
+        <div className="panel-body">{tr('Cargando…')}</div>
       </div>
     );
   }
@@ -984,7 +985,7 @@ export function PropertiesPanel() {
           }}
         >
           {!inCatalog && curVal ? (
-            <option value={curVal}>{curVal} · no está en el catálogo</option>
+            <option value={curVal}>{curVal} {tr('· no está en el catálogo')}</option>
           ) : null}
           {catList.map((c) => (
             <option key={c} value={c}>
@@ -1020,7 +1021,7 @@ export function PropertiesPanel() {
           }}
         >
           {!inCatalog && curCls ? (
-            <option value={curCls}>{curCls} · no está en el catálogo</option>
+            <option value={curCls}>{curCls} {tr('· no está en el catálogo')}</option>
           ) : null}
           {catList.map((c) => (
             <option key={c} value={c}>
@@ -1116,7 +1117,7 @@ export function PropertiesPanel() {
         {wardrobeItems ? (
           <ul data-wardrobe-items>
             {wardrobeItems.length === 0 ? (
-              <li>Sin prendas en el catálogo</li>
+              <li>{tr('Sin prendas en el catálogo')}</li>
             ) : (
               wardrobeItems.map((clsName) => <li key={clsName}>{clsName}</li>)
             )}
@@ -1134,7 +1135,7 @@ export function PropertiesPanel() {
         ) : null}
         {rejected ? (
           <div className="err-msg" role="alert">
-            {rejected.msg} ({rejected.code} · {rejected.pointer})
+            {trMsg(rejected.msg)} ({rejected.code} · {rejected.pointer})
           </div>
         ) : null}
       </React.Fragment>
@@ -1164,7 +1165,7 @@ export function PropertiesPanel() {
         return;
       }
       void commitSceneOps(
-        `Cambiar el nombre de ${cam.name}`,
+        tr('Cambiar el nombre de {0}', cam.name),
         () => {
           const cur = (getState().doc?.cameras ?? []).find((c) => c.id === cam.id);
           if (!cur) return NO_CHANGE;
@@ -1184,7 +1185,7 @@ export function PropertiesPanel() {
         return;
       }
       void commitSceneOps(
-        `Editar clave ${k}`,
+        tr('Editar clave {0}', k),
         () => {
           const cur = (getState().doc?.cameras ?? []).find((c) => c.id === cam.id);
           if (!cur) return NO_CHANGE;
@@ -1200,7 +1201,7 @@ export function PropertiesPanel() {
 
     const addKey = () => {
       if (sinBackend) return;
-      void commitSceneOps('Añadir clave', () => {
+      void commitSceneOps(tr('Añadir clave'), () => {
         const cur = (getState().doc?.cameras ?? []).find((c) => c.id === cam.id);
         if (!cur || !cur.keys.length) return NO_CHANGE;
         const list = cur.keys.map(copyCameraKey);
@@ -1231,11 +1232,11 @@ export function PropertiesPanel() {
       void (async () => {
         const gameCam = await waitGameCam();
         if (!gameCam) {
-          setFromGameMsg('Activa la cámara libre primero');
+          setFromGameMsg(tr('Activa la cámara libre primero'));
           return;
         }
         setFromGameMsg('');
-        void commitSceneOps('Añadir clave con la pose del juego', () => {
+        void commitSceneOps(tr('Añadir clave con la pose del juego'), () => {
           const cur = (getState().doc?.cameras ?? []).find((c) => c.id === cam.id);
           if (!cur || !cur.keys.length) return NO_CHANGE;
           const list = cur.keys.map(copyCameraKey);
@@ -1251,11 +1252,11 @@ export function PropertiesPanel() {
       void (async () => {
         const gameCam = await waitGameCam();
         if (!gameCam) {
-          setFromGameMsg('Activa la cámara libre primero');
+          setFromGameMsg(tr('Activa la cámara libre primero'));
           return;
         }
         setFromGameMsg('');
-        void commitSceneOps('Usar la pose del juego', () => {
+        void commitSceneOps(tr('Usar la pose del juego'), () => {
           const cur = (getState().doc?.cameras ?? []).find((c) => c.id === camId);
           if (!cur || !cur.keys.length) return NO_CHANGE;
           const list = cur.keys.map(copyCameraKey);
@@ -1269,7 +1270,7 @@ export function PropertiesPanel() {
 
     const removeKey = (k: number) => {
       if (sinBackend || keys.length <= 1) return;
-      void commitSceneOps(`Quitar clave ${k}`, () => {
+      void commitSceneOps(tr('Quitar clave {0}', k), () => {
         const cur = (getState().doc?.cameras ?? []).find((c) => c.id === cam.id);
         if (!cur || cur.keys.length <= 1) return NO_CHANGE;
         const idx = k - 1;
@@ -1297,7 +1298,7 @@ export function PropertiesPanel() {
       const tLocked = field === 't' && k === 1;
       return (
         <React.Fragment key={draftField}>
-          <label htmlFor={`f-key-${k}-${field}`}>{`Clave ${k} · ${label}`}</label>
+          <label htmlFor={`f-key-${k}-${field}`}>{tr('Clave {0} · {1}', k, label)}</label>
           <input
             id={`f-key-${k}-${field}`}
             type="text"
@@ -1349,12 +1350,12 @@ export function PropertiesPanel() {
     return (
       <div className="panel" data-panel="propiedades">
         <div className="panel-header">
-          <span>Propiedades · {cam.name}</span>
+          <span>{tr('Propiedades ·')} {cam.name}</span>
         </div>
         <div className="panel-body">
           {sinBackend ? (
             <div className="lock-banner">
-              Sin conexión con el backend: no se puede editar
+              {tr('Sin conexión con el backend: no se puede editar')}
             </div>
           ) : null}
           <div className="psec">
@@ -1362,7 +1363,7 @@ export function PropertiesPanel() {
               <span>{cam.name}</span>
             </div>
             <div className="pgrid">
-              <label htmlFor="f-cam-name">Nombre</label>
+              <label htmlFor="f-cam-name">{tr('Nombre')}</label>
               <input
                 id="f-cam-name"
                 type="text"
@@ -1414,19 +1415,19 @@ export function PropertiesPanel() {
                 disabled={sinBackend}
                 onClick={() => {
                   setState({ selectedIds: [] });
-                  void commitSceneOps(`Borrar ${cam.name}`, [
+                  void commitSceneOps(tr('Borrar {0}', cam.name), [
                     { name: 'camera.delete', target: cam.id, args: {} },
                   ]);
                 }}
               >
-                Borrar cámara
+                {tr('Borrar cámara')}
               </button>
             </div>
           </div>
 
           <div className="psec" data-section="claves">
             <div className="psec-h">
-              <span>Claves</span>
+              <span>{tr('Claves')}</span>
             </div>
             {keys.map((_, i) => {
               const k = i + 1;
@@ -1445,7 +1446,7 @@ export function PropertiesPanel() {
                         void playCamera(cam.id, k - 1);
                       }}
                     >
-                      Ir a esta pose
+                      {tr('Ir a esta pose')}
                     </button>
                     <button
                       type="button"
@@ -1456,7 +1457,7 @@ export function PropertiesPanel() {
                         void takePoseFromGame(cam.id, k - 1);
                       }}
                     >
-                      Usar la pose del juego
+                      {tr('Usar la pose del juego')}
                     </button>
                     <button
                       type="button"
@@ -1465,7 +1466,7 @@ export function PropertiesPanel() {
                       disabled={sinBackend || keys.length <= 1}
                       onClick={() => removeKey(k)}
                     >
-                      {`Quitar clave ${k}`}
+                      {tr('Quitar clave {0}', k)}
                     </button>
                   </div>
                 </div>
@@ -1479,7 +1480,7 @@ export function PropertiesPanel() {
                 disabled={sinBackend}
                 onClick={addKey}
               >
-                Añadir clave
+                {tr('Añadir clave')}
               </button>
               <button
                 type="button"
@@ -1488,7 +1489,7 @@ export function PropertiesPanel() {
                 disabled={sinBackend}
                 onClick={addKeyFromGame}
               >
-                Añadir clave con la pose del juego
+                {tr('Añadir clave con la pose del juego')}
               </button>
             </div>
             {fromGameMsg ? <div className="meta">{fromGameMsg}</div> : null}
@@ -1512,26 +1513,26 @@ export function PropertiesPanel() {
     return (
       <div className="panel" data-panel="propiedades">
         <div className="panel-header">
-          <span>Propiedades · {selectedEntities.length} seleccionadas</span>
+          <span>{tr('Propiedades ·')} {selectedEntities.length} {tr('seleccionadas')}</span>
         </div>
         <div className="panel-body">
           {sinBackend ? (
             <div className="lock-banner">
-              Sin conexión con el backend: no se puede editar
+              {tr('Sin conexión con el backend: no se puede editar')}
             </div>
           ) : null}
           <div className="psec">
             <div className="psec-h">
-              <span>{selectedEntities.length} seleccionadas</span>
+              <span>{selectedEntities.length} {tr('seleccionadas')}</span>
             </div>
             <div className="pgrid">
-              <span>Objetos</span>
+              <span>{tr('Objetos')}</span>
               <span>{countsByKind.objeto}</span>
-              <span>Infectados</span>
+              <span>{tr('Infectados')}</span>
               <span>{countsByKind.infectado}</span>
-              <span>Animales</span>
+              <span>{tr('Animales')}</span>
               <span>{countsByKind.animal}</span>
-              <span>Actores</span>
+              <span>{tr('Actores')}</span>
               <span>{countsByKind.actor}</span>
             </div>
             <div className="prop-actions">
@@ -1541,7 +1542,7 @@ export function PropertiesPanel() {
                 disabled={sinBackend}
                 onClick={() => void deleteSelectedEntities()}
               >
-                Borrar <kbd>{keyLabel(keymap.borrar)}</kbd>
+                {tr('Borrar')} <kbd>{keyLabel(keymap.borrar)}</kbd>
               </button>
             </div>
           </div>
@@ -1563,13 +1564,13 @@ export function PropertiesPanel() {
         <div className="panel-header">
           <span className="psec-h-title">
             <KindGlyph kind={ent.kind} cls={ent.cls} />
-            <span>Propiedades · {ent.name}</span>
+            <span>{tr('Propiedades ·')} {ent.name}</span>
           </span>
         </div>
         <div className="panel-body">
           {sinBackend ? (
             <div className="lock-banner">
-              Sin conexión con el backend: no se puede editar
+              {tr('Sin conexión con el backend: no se puede editar')}
             </div>
           ) : null}
           <div className="psec">
@@ -1591,14 +1592,14 @@ export function PropertiesPanel() {
                 disabled={sinBackend || ent.kind === 'actor'}
                 onClick={() => void duplicateSelectedEntity()}
               >
-                Duplicar <kbd>{keyLabel(keymap.duplicar)}</kbd>
+                {tr('Duplicar')} <kbd>{keyLabel(keymap.duplicar)}</kbd>
               </button>
               <button
                 type="button"
                 className="btn sm"
                 onClick={() => copySelectedCoordinates()}
               >
-                Copiar coordenadas <kbd>{keyLabel(keymap['copiar-coordenadas'])}</kbd>
+                {tr('Copiar coordenadas')} <kbd>{keyLabel(keymap['copiar-coordenadas'])}</kbd>
               </button>
               <button
                 type="button"
@@ -1606,7 +1607,7 @@ export function PropertiesPanel() {
                 disabled={sinBackend}
                 onClick={() => void deleteSelectedEntities()}
               >
-                Borrar <kbd>{keyLabel(keymap.borrar)}</kbd>
+                {tr('Borrar')} <kbd>{keyLabel(keymap.borrar)}</kbd>
               </button>
             </div>
           </div>
@@ -1616,7 +1617,7 @@ export function PropertiesPanel() {
             : null}
 
           <details className="tech">
-            <summary>Detalles técnicos</summary>
+            <summary>{tr('Detalles técnicos')}</summary>
             <div className="tech-id">
               <label htmlFor="f-id">Id</label>
               <input
@@ -1658,22 +1659,22 @@ export function PropertiesPanel() {
       <div className="panel-header">
         <span className="psec-h-title">
           <KindGlyph kind="ambiente" />
-          <span>Propiedades · Escena y Ambiente</span>
+          <span>{tr('Propiedades · Escena y Ambiente')}</span>
         </span>
       </div>
       <div className="panel-body">
         {sinBackend ? (
           <div className="lock-banner">
-            Sin conexión con el backend: no se puede editar
+            {tr('Sin conexión con el backend: no se puede editar')}
           </div>
         ) : null}
 
         <div className="psec">
           <div className="psec-h">
-            <span>Escena</span>
+            <span>{tr('Escena')}</span>
           </div>
           <div className="pgrid">
-            <label htmlFor="f-scene-name">Nombre</label>
+            <label htmlFor="f-scene-name">{tr('Nombre')}</label>
             <input
               id="f-scene-name"
               type="text"
@@ -1682,10 +1683,10 @@ export function PropertiesPanel() {
               readOnly
               disabled={sinBackend}
             />
-            <span>Contenido</span>
+            <span>{tr('Contenido')}</span>
             <span>
-              {counts.objeto} objetos · {counts.infectado} infectados · {counts.animal}{' '}
-              animales · {counts.actor} actores
+              {counts.objeto} {tr('objetos ·')} {counts.infectado} {tr('infectados ·')} {counts.animal}{' '}
+              {tr('animales ·')} {counts.actor} {tr('actores')}
             </span>
           </div>
         </div>
@@ -1694,7 +1695,7 @@ export function PropertiesPanel() {
           <div className="psec-h">
             <span className="psec-h-title">
               <KindGlyph kind="ambiente" />
-              <span>Ambiente</span>
+              <span>{tr('Ambiente')}</span>
             </span>
           </div>
           <div className="pgrid">
@@ -1703,7 +1704,7 @@ export function PropertiesPanel() {
               .map(([prop, propSchema]) =>
                 renderSchemaField('ambiente', prop, propSchema, doc.ambiente[prop])
               )}
-            <label htmlFor="f-amb-nieve-on">Controlar la nieve</label>
+            <label htmlFor="f-amb-nieve-on">{tr('Controlar la nieve')}</label>
             <input
               id="f-amb-nieve-on"
               type="checkbox"
@@ -1712,12 +1713,12 @@ export function PropertiesPanel() {
               onChange={(e) => {
                 const on = e.target.checked;
                 void commitSceneOps(
-                  on ? 'Controlar la nieve' : 'Sin nieve',
+                  on ? tr('Controlar la nieve') : tr('Sin nieve'),
                   [{ name: 'ambient.set', args: { nieve: on ? 0 : null } }]
                 );
               }}
             />
-            <label htmlFor="f-amb-nieve">Nieve</label>
+            <label htmlFor="f-amb-nieve">{tr('Nieve')}</label>
             <input
               id="f-amb-nieve"
               type="number"
@@ -1753,7 +1754,7 @@ export function PropertiesPanel() {
                 void applyEnv();
               }}
             >
-              Llevar el ambiente al juego
+              {tr('Llevar el ambiente al juego')}
             </button>
           </div>
           <div className="worldline" data-env-juego>
@@ -1762,7 +1763,7 @@ export function PropertiesPanel() {
         </div>
 
         <details className="tech">
-          <summary>Detalles técnicos</summary>
+          <summary>{tr('Detalles técnicos')}</summary>
           <div className="kv">
             <span>doc_id</span>
             <span>{docInfo.doc_id}</span>
