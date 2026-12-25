@@ -39,8 +39,11 @@ class Base(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)
-        # Con espacios y tilde, como en un Windows real.
+        # Con espacios y tilde, como en un Windows real. La raíz se resuelve como las rutas del
+        # lanzador: en la CI TEMP es un nombre corto 8.3 (RUNNER~1) y studio.Paths devuelve el largo.
         self.tmp = Path(tmp.name) / "Mi usuario ñ"
+        self.tmp.mkdir(parents=True, exist_ok=True)
+        self.tmp = self.tmp.resolve()
         self.steam = self.tmp / "Steam"
         self.lib = self.tmp / "Otra biblioteca"
         self.home = self.tmp / "estudio"
@@ -191,6 +194,21 @@ class Setup(Base):
             self.assertIn(str(p.config), str(ctx.exception))
             self.assertEqual(p.config.read_bytes(), broken)  # ni pisado ni rotado
             p.config.write_bytes(good)
+        self.assertEqual({f: f.read_bytes() for f in self.home.rglob("*") if f.is_file()}, before)
+
+    def test_a_broken_studio_json_is_refused_and_never_overwritten(self):
+        # Mismo defecto que backend.json: un studio.json roto no debe regenerar server_password en silencio.
+        p = self.run_setup()
+        state = p.home / "studio.json"
+        before = {f: f.read_bytes() for f in self.home.rglob("*") if f.is_file()}
+        good = state.read_bytes()
+        for broken in (good.rstrip()[:-1] + b",}\n", b"[]\n", b""):
+            state.write_bytes(broken)
+            with self.assertRaises(studio.StudioError) as ctx:
+                studio.setup(p, say=lambda _m: None)
+            self.assertIn(str(state), str(ctx.exception))
+            self.assertEqual(state.read_bytes(), broken)  # ni pisado ni con otra clave
+            state.write_bytes(good)
         self.assertEqual({f: f.read_bytes() for f in self.home.rglob("*") if f.is_file()}, before)
 
     def test_sample_scene_matches_what_can_be_applied(self):
