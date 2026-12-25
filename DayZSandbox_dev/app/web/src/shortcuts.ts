@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 export type ShortcutContext = 'escena' | 'toma' | 'global';
 
 export interface ShortcutActionDef {
@@ -9,22 +10,22 @@ export interface ShortcutActionDef {
 }
 
 export const ACTIONS: readonly ShortcutActionDef[] = [
-  { id: 'colocar', name: 'Colocar lo elegido', def: 'Enter', ctx: 'escena', mandatory: true },
-  { id: 'aplicar', name: 'Aplicar la escena', def: 'Ctrl+Enter', ctx: 'global', mandatory: true },
-  { id: 'preparar', name: 'Preparar la toma', def: 'Shift+F9', ctx: 'toma', mandatory: true },
-  { id: 'rodar', name: 'Rodar la toma armada', def: 'Enter', ctx: 'toma', mandatory: true },
-  { id: 'parar', name: 'Parar la toma o desarmarla', def: 'Escape', ctx: 'toma', mandatory: true },
-  { id: 'parar-espacio', name: 'Parar la toma que rueda', def: 'Space', ctx: 'toma', mandatory: false },
-  { id: 'deshacer', name: 'Deshacer', def: 'Ctrl+Z', ctx: 'global', mandatory: false },
-  { id: 'rehacer', name: 'Rehacer', def: 'Ctrl+Y', ctx: 'global', mandatory: false },
-  { id: 'guardar', name: 'Guardar', def: 'Ctrl+S', ctx: 'global', mandatory: false },
-  { id: 'borrar', name: 'Borrar lo seleccionado', def: 'Delete', ctx: 'escena', mandatory: false },
-  { id: 'duplicar', name: 'Duplicar', def: 'Ctrl+J', ctx: 'escena', mandatory: false },
-  { id: 'seleccionar-todo', name: 'Seleccionar todo', def: 'Ctrl+A', ctx: 'escena', mandatory: false },
-  { id: 'ir-propiedades', name: 'Ir a las propiedades', def: 'Alt+Enter', ctx: 'escena', mandatory: false },
-  { id: 'copiar-coordenadas', name: 'Copiar coordenadas', def: 'P', ctx: 'escena', mandatory: false },
-  { id: 'modo-escena', name: 'Ir a Escena', def: '1', ctx: 'global', mandatory: false },
-  { id: 'modo-rodaje', name: 'Ir a Rodaje', def: '2', ctx: 'global', mandatory: false },
+  { id: 'colocar', name: tr('Colocar lo elegido'), def: 'Enter', ctx: 'escena', mandatory: true },
+  { id: 'aplicar', name: tr('Aplicar la escena'), def: 'Ctrl+Enter', ctx: 'global', mandatory: true },
+  { id: 'preparar', name: tr('Preparar la toma'), def: 'Shift+F9', ctx: 'toma', mandatory: true },
+  { id: 'rodar', name: tr('Rodar la toma armada'), def: 'Enter', ctx: 'toma', mandatory: true },
+  { id: 'parar', name: tr('Parar la toma o desarmarla'), def: 'Escape', ctx: 'toma', mandatory: true },
+  { id: 'parar-espacio', name: tr('Parar la toma que rueda'), def: 'Space', ctx: 'toma', mandatory: false },
+  { id: 'deshacer', name: tr('Deshacer'), def: 'Ctrl+Z', ctx: 'global', mandatory: false },
+  { id: 'rehacer', name: tr('Rehacer'), def: 'Ctrl+Y', ctx: 'global', mandatory: false },
+  { id: 'guardar', name: tr('Guardar'), def: 'Ctrl+S', ctx: 'global', mandatory: false },
+  { id: 'borrar', name: tr('Borrar lo seleccionado'), def: 'Delete', ctx: 'escena', mandatory: false },
+  { id: 'duplicar', name: tr('Duplicar'), def: 'Ctrl+J', ctx: 'escena', mandatory: false },
+  { id: 'seleccionar-todo', name: tr('Seleccionar todo'), def: 'Ctrl+A', ctx: 'escena', mandatory: false },
+  { id: 'ir-propiedades', name: tr('Ir a las propiedades'), def: 'Alt+Enter', ctx: 'escena', mandatory: false },
+  { id: 'copiar-coordenadas', name: tr('Copiar coordenadas'), def: 'P', ctx: 'escena', mandatory: false },
+  { id: 'modo-escena', name: tr('Ir a Escena'), def: '1', ctx: 'global', mandatory: false },
+  { id: 'modo-rodaje', name: tr('Ir a Rodaje'), def: '2', ctx: 'global', mandatory: false },
 ];
 
 export const BROWSER_RESERVED_COMBOS = new Set<string>([
@@ -74,15 +75,15 @@ export function getDefaultKeymap(): Record<string, string | null> {
 }
 
 export function keyLabel(k: string | null | undefined): string {
-  if (!k) return 'Sin tecla';
+  if (!k) return tr('Sin tecla');
   return k
     .split('+')
     .map((part) => {
-      if (part === 'Shift') return 'Mayús';
-      if (part === 'Enter') return 'Intro';
-      if (part === 'Escape') return 'Esc';
-      if (part === 'Delete') return 'Supr';
-      if (part === 'Space') return 'Espacio';
+      if (part === 'Shift') return tr('Mayús');
+      if (part === 'Enter') return tr('Intro');
+      if (part === 'Escape') return tr('Esc');
+      if (part === 'Delete') return tr('Supr');
+      if (part === 'Space') return tr('Espacio');
       return part;
     })
     .join('+');

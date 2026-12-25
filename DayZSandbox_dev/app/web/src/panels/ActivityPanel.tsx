@@ -1,3 +1,4 @@
+import { tr } from '../i18n';
 import React from 'react';
 import { StatusStateIcon } from '../icons';
 import {
@@ -28,7 +29,7 @@ export function ActivityPanel() {
     <div className="panel" data-panel="actividad">
       <div className="panel-subbar">
         <span className="meta">
-          {sinBackend ? 'Actividad · lo último que se supo' : 'Actividad'}
+          {sinBackend ? tr('Actividad · lo último que se supo') : tr('Actividad')}
         </span>
         <div className="spacer" />
         <button
@@ -37,7 +38,7 @@ export function ActivityPanel() {
           aria-pressed={activityFilter === 'todas'}
           onClick={() => setState({ activityFilter: 'todas' })}
         >
-          Todas
+          {tr('Todas')}
         </button>
         <button
           type="button"
@@ -45,7 +46,7 @@ export function ActivityPanel() {
           aria-pressed={activityFilter === 'en-curso'}
           onClick={() => setState({ activityFilter: 'en-curso' })}
         >
-          En curso
+          {tr('En curso')}
         </button>
         <button
           type="button"
@@ -53,20 +54,20 @@ export function ActivityPanel() {
           aria-pressed={activityFilter === 'fallos'}
           onClick={() => setState({ activityFilter: 'fallos' })}
         >
-          Fallos
+          {tr('Fallos')}
         </button>
       </div>
       <div className="act-wrap">
-        <table className="act-table" aria-label="Cola de operaciones">
+        <table className="act-table" aria-label={tr('Cola de operaciones')}>
           <thead>
             <tr>
-              <th style={{ width: '78px' }}>Orden</th>
-              <th style={{ width: '108px' }}>Revisión</th>
-              <th style={{ width: '116px' }}>Estado</th>
-              <th style={{ width: '110px' }}>Edad</th>
-              <th style={{ width: '76px' }}>Origen</th>
-              <th>Motivo</th>
-              <th>Operación</th>
+              <th style={{ width: '78px' }}>{tr('Orden')}</th>
+              <th style={{ width: '108px' }}>{tr('Revisión')}</th>
+              <th style={{ width: '116px' }}>{tr('Estado')}</th>
+              <th style={{ width: '110px' }}>{tr('Edad')}</th>
+              <th style={{ width: '76px' }}>{tr('Origen')}</th>
+              <th>{tr('Motivo')}</th>
+              <th>{tr('Operación')}</th>
             </tr>
           </thead>
           <tbody>
@@ -75,9 +76,9 @@ export function ActivityPanel() {
               const chipClass = known ? `chip ${row.state}` : 'chip';
               const operation = row.verb
                 ? row.verb === 'scene.reset'
-                  ? 'Quitar del juego'
+                  ? tr('Quitar del juego')
                   : row.verb
-                : 'Aplicar';
+                : tr('Aplicar');
               return (
                 <tr key={row.op_id} data-op-id={row.op_id}>
                   <td>{row.op_id}</td>

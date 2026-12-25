@@ -1,3 +1,4 @@
+import { LANG, tr } from '../i18n';
 import { useEffect, useState } from 'react';
 import { KindGlyph } from '../icons';
 import { takeControls, useStudioStore } from '../store';
@@ -6,9 +7,9 @@ import { fmt1 } from './CamerasPanel';
 
 const WALK_SPEED = 2.8; // Estimación del prototipo, en metros por segundo.
 const percent = (t: number, span: number) => `${100 * t / span}%`;
-const weatherNumber = new Intl.NumberFormat('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const weatherNumber = new Intl.NumberFormat(LANG === 'en' ? 'en-GB' : 'es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const behaviours: Record<string, string> = {
-  HOLD: 'Quieto', ONCE: 'Recorrer una vez', LOOP: 'Repetir recorrido', ROAM: 'Deambular',
+  HOLD: tr('Quieto'), ONCE: tr('Recorrer una vez'), LOOP: tr('Repetir recorrido'), ROAM: tr('Deambular'),
 };
 
 function timecode(t: number) {
@@ -22,7 +23,7 @@ function actorSummary(actor: SceneEntity) {
   const marks = actor.marks?.length ?? 0;
   const gestures = actor.gestures?.length ?? 0;
   const behaviour = behaviours[actor.behaviour ?? 'HOLD'] ?? actor.behaviour;
-  return `${behaviour} · ${marks} ${marks === 1 ? 'marca' : 'marcas'} · ${gestures} ${gestures === 1 ? 'gesto' : 'gestos'}`;
+  return `${behaviour} · ${marks} ${marks === 1 ? tr('marca') : tr('marcas')} · ${gestures} ${gestures === 1 ? tr('gesto') : tr('gestos')}`;
 }
 
 function ActorTrack({ actor, span }: { actor: SceneEntity; span: number }) {
@@ -38,13 +39,13 @@ function ActorTrack({ actor, span }: { actor: SceneEntity; span: number }) {
     <div className="preview-lane" aria-label={actor.name}>
       {moving ? marks.map((_, i) => arrivals[i] < span && arrivals[i + 1] > arrivals[i] && (
         <span key={i} className="preview-segment estimated"
-          title={`M${i + 1} · ${fmt1(arrivals[i + 1])} s a 2,8 m/s (estimado)`}
+          title={tr('M{0} · {1} s a 2,8 m/s (estimado)', i + 1, fmt1(arrivals[i + 1]))}
           style={{ left: percent(arrivals[i], span), width: percent(Math.min(arrivals[i + 1], span) - arrivals[i], span) }}>
           → M{i + 1}
         </span>
-      )) : <span className="preview-segment">{actor.behaviour === 'ROAM' ? `Deambula en ${actor.roam ?? 15} m` : 'Quieto'}</span>}
+      )) : <span className="preview-segment">{actor.behaviour === 'ROAM' ? tr('Deambula en {0} m', actor.roam ?? 15) : tr('Quieto')}</span>}
       {moving && actor.behaviour === 'LOOP' && end < span &&
-        <span className="preview-segment estimated" style={{ left: percent(end, span) }}>en bucle</span>}
+        <span className="preview-segment estimated" style={{ left: percent(end, span) }}>{tr('en bucle')}</span>}
       {(actor.gestures ?? []).map((g, i) => {
         const time = g.at === undefined ? g.t : arrivals[g.at];
         if (time === undefined || time > span) return null;
@@ -66,7 +67,7 @@ function Timeline({ camera, doc, blocked }: { camera: SceneCamera; doc: SceneDoc
   const ticks = Array.from({ length: Math.floor(span / step) + 1 }, (_, i) => i * step);
   const actors = doc.entities.filter((e) => e.kind === 'actor');
   const env = doc.ambiente;
-  const weather = `${env.hora} · nubes ${weatherNumber.format(env.nubes)} · niebla ${weatherNumber.format(env.niebla)} · lluvia ${weatherNumber.format(env.lluvia)}`;
+  const weather = tr('{0} · nubes {1} · niebla {2} · lluvia {3}', env.hora, weatherNumber.format(env.nubes), weatherNumber.format(env.niebla), weatherNumber.format(env.lluvia));
   const prev = keys.filter((k) => k.t < time).at(-1);
   const next = keys.find((k) => k.t > time);
 
@@ -91,9 +92,9 @@ function Timeline({ camera, doc, blocked }: { camera: SceneCamera; doc: SceneDoc
 
   return (
     <>
-      <div className="panel-subbar preview-transport" role="group" aria-label="Transporte de la vista previa">
-        <button type="button" className="btn sm" aria-label="Ir al principio" title="Ir al principio" onClick={() => seek(0)}>⏮</button>
-        <button type="button" className="btn sm" aria-label="Clave anterior" title="Clave anterior" disabled={!prev} onClick={() => prev && seek(prev.t)}>◂</button>
+      <div className="panel-subbar preview-transport" role="group" aria-label={tr('Transporte de la vista previa')}>
+        <button type="button" className="btn sm" aria-label={tr('Ir al principio')} title={tr('Ir al principio')} onClick={() => seek(0)}>⏮</button>
+        <button type="button" className="btn sm" aria-label={tr('Clave anterior')} title={tr('Clave anterior')} disabled={!prev} onClick={() => prev && seek(prev.t)}>◂</button>
         <button type="button" className="btn sm" disabled={blocked} aria-describedby="preview-note" onClick={() => {
           if (play) setPlay(null);
           else {
@@ -101,37 +102,37 @@ function Timeline({ camera, doc, blocked }: { camera: SceneCamera; doc: SceneDoc
             setCursor(from);
             setPlay({ from, at: performance.now() });
           }
-        }}>{play && !blocked ? 'Pausar' : 'Previsualizar'}</button>
-        <button type="button" className="btn sm" aria-label="Clave siguiente" title="Clave siguiente" disabled={!next} onClick={() => next && seek(next.t)}>▸</button>
-        <button type="button" className="btn sm" aria-label="Ir al final" title="Ir al final" onClick={() => seek(duration)}>⏭</button>
-        <span className="preview-time" aria-label="Tiempo del cursor">{timecode(time)}</span>
-        <small id="preview-note">No mueve el juego: cámara y actores estimados</small>
+        }}>{play && !blocked ? tr('Pausar') : tr('Previsualizar')}</button>
+        <button type="button" className="btn sm" aria-label={tr('Clave siguiente')} title={tr('Clave siguiente')} disabled={!next} onClick={() => next && seek(next.t)}>▸</button>
+        <button type="button" className="btn sm" aria-label={tr('Ir al final')} title={tr('Ir al final')} onClick={() => seek(duration)}>⏭</button>
+        <span className="preview-time" aria-label={tr('Tiempo del cursor')}>{timecode(time)}</span>
+        <small id="preview-note">{tr('No mueve el juego: cámara y actores estimados')}</small>
       </div>
       <div className="panel-body preview-scroll">
         <div className="preview-timeline">
           <div className="preview-labels">
-            <div className="preview-ruler">Pistas</div>
-            <div><KindGlyph kind="camara" /><span>{camera.name}<small>trayectoria prevista</small></span></div>
+            <div className="preview-ruler">{tr('Pistas')}</div>
+            <div><KindGlyph kind="camara" /><span>{camera.name}<small>{tr('trayectoria prevista')}</small></span></div>
             {actors.map((a) => {
               const summary = actorSummary(a);
               return <div key={a.id} title={summary}><KindGlyph kind="actor" />
                 <span>{a.name}<small>{summary}</small></span></div>;
             })}
-            <div><KindGlyph kind="ambiente" /><span>Ambiente<small>se pone al arrancar</small></span></div>
+            <div><KindGlyph kind="ambiente" /><span>{tr('Ambiente')}<small>{tr('se pone al arrancar')}</small></span></div>
           </div>
           <div className="preview-tracks">
             <div className="preview-ruler">
               {ticks.map((t) => <span key={t} style={{ left: percent(t, span) }}>{t} s</span>)}
-              <input type="range" min={0} max={span} step="0.05" value={time} aria-label="Cursor de la vista previa"
+              <input type="range" min={0} max={span} step="0.05" value={time} aria-label={tr('Cursor de la vista previa')}
                 aria-valuetext={`${fmt1(time)} s`} onChange={(e) => seek(e.target.valueAsNumber)} />
             </div>
             <div className="preview-lane camera" aria-label={camera.name}>
               <span className="preview-path" style={{ left: percent(keys[0].t, span), width: percent(duration - keys[0].t, span) }} />
               {keys.map((k, i) => <button key={i} type="button" className="preview-key" style={{ left: percent(k.t, span) }}
-                aria-label={`K${i + 1} a ${fmt1(k.t)} s`} onClick={() => seek(k.t)}>K{i + 1}</button>)}
+                aria-label={tr('K{0} a {1} s', i + 1, fmt1(k.t))} onClick={() => seek(k.t)}>K{i + 1}</button>)}
             </div>
             {actors.map((actor) => <ActorTrack key={actor.id} actor={actor} span={span} />)}
-            <div className="preview-lane" aria-label="Ambiente">
+            <div className="preview-lane" aria-label={tr('Ambiente')}>
               <span className="preview-segment" title={weather}>{weather}</span>
             </div>
             <span className="preview-end" aria-hidden="true" style={{ left: percent(duration, span) }} />
@@ -148,10 +149,10 @@ export function MapPreviewPanel() {
   const { camera, stopping } = takeControls(st);
   return (
     <div className="panel" data-panel="vista-previa">
-      <div className="panel-header">Vista previa del mapa</div>
+      <div className="panel-header">{tr('Vista previa del mapa')}</div>
       {camera && st.doc ? <Timeline key={`${st.doc.doc_id}/${camera.id}`} camera={camera} doc={st.doc}
         blocked={stopping || st.takeLive?.take?.state === 'rodando'} />
-        : <div className="empty"><p>Elige una cámara.</p></div>}
+        : <div className="empty"><p>{tr('Elige una cámara.')}</p></div>}
     </div>
   );
 }

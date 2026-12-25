@@ -106,7 +106,7 @@ async function waitForSnap(predicate, desc, timeoutMs = 6000) {
 }
 
 async function openStudio(browser) {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, colorScheme: "dark" });
+  const context = await browser.newContext({ locale: "es-ES", viewport: { width: 1280, height: 720 }, colorScheme: "dark" });
   const page = await context.newPage();
   track(page);
   await page.goto(BASE + "/");

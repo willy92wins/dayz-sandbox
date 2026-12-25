@@ -12,7 +12,7 @@ const prep = (page) => page.locator('[data-panel="preparacion"]');
 const postTo = (r, endpoint) => r.request().method() === "POST" && new URL(r.url()).pathname === endpoint;
 
 async function openStudio(browser, url, run, command) {
-  const context = await browser.newContext({ baseURL: url, viewport: { width: 1366, height: 800 }, colorScheme: "dark" });
+  const context = await browser.newContext({ locale: "es-ES", baseURL: url, viewport: { width: 1366, height: 800 }, colorScheme: "dark" });
   try {
     const page = await context.newPage();
     page.setDefaultTimeout(7500);

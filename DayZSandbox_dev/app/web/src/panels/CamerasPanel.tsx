@@ -1,3 +1,4 @@
+import { decimal, tr, trMsg } from '../i18n';
 import { useEffect, useRef } from 'react';
 import { CameraKey, CameraLiveCam, CameraLiveSnapshot, CameraPlayError, SceneCamera } from '../types';
 import {
@@ -26,14 +27,14 @@ const DEFAULT_KEY = {
 };
 
 export function fmt1(n: number): string {
-  return n.toFixed(1).replace('.', ',');
+  return decimal(n.toFixed(1));
 }
 
 function cameraSummary(cam: SceneCamera): string {
   const keys = cam.keys ?? [];
-  if (keys.length <= 1) return 'Fija';
+  if (keys.length <= 1) return tr('Fija');
   const lastT = keys[keys.length - 1]?.t ?? 0;
-  return `Camino · ${keys.length} claves · ${fmt1(lastT)} s`;
+  return tr('Camino · {0} claves · {1} s', keys.length, fmt1(lastT));
 }
 
 export function juegoLabel(
@@ -42,24 +43,24 @@ export function juegoLabel(
   cameras: SceneCamera[]
 ): string {
   if (error) {
-    if (error.code === 'client_not_in_game') return 'Tu juego no está conectado';
-    if (error.code === 'camera_busy') return 'Hay una orden de cámara en curso';
-    return `No se pudo: ${error.msg}`;
+    if (error.code === 'client_not_in_game') return tr('Tu juego no está conectado');
+    if (error.code === 'camera_busy') return tr('Hay una orden de cámara en curso');
+    return tr('No se pudo: {0}', trMsg(error.msg));
   }
   const last = live?.last;
   if (last && (last.status === 'rejected' || last.status === 'error')) {
-    return `El juego no la aceptó (${last.reason})`;
+    return tr('El juego no la aceptó ({0})', last.reason);
   }
-  if (last && last.status === 'dropped') return 'La orden no llegó al juego';
+  if (last && last.status === 'dropped') return tr('La orden no llegó al juego');
   const cam = live?.cam;
-  if (cam && cam.mode === 'free') return 'Cámara libre en el juego';
-  if (!cam || cam.active === 0) return 'Sin cámara del estudio en el juego';
+  if (cam && cam.mode === 'free') return tr('Cámara libre en el juego');
+  if (!cam || cam.active === 0) return tr('Sin cámara del estudio en el juego');
   const named = cameras.find((c) => c.id === cam.cam_id);
   const nombre = named ? named.name : cam.cam_id;
   if (cam.playing === 1) {
-    return `Reproduciendo ${nombre} · ${fmt1(cam.t_ms / 1000)} / ${fmt1(cam.dur_ms / 1000)} s`;
+    return tr('Reproduciendo {0} · {1} / {2} s', nombre, fmt1(cam.t_ms / 1000), fmt1(cam.dur_ms / 1000));
   }
-  return `Quieta en ${nombre}`;
+  return tr('Quieta en {0}', nombre);
 }
 
 export function keyFromGameCam(cam: CameraLiveCam, focus: number, t: number): CameraKey {
@@ -82,7 +83,7 @@ function markLabel(mark: number[]): string {
   const z = Math.round(mark[3] / 1000);
   const h = (mark[2] - mark[7]) / 1000;
   const fov = Math.round(mark[6] / 1000);
-  return `${x}, ${z} · altura ${fmt1(h)} m · FOV ${fov}°`;
+  return tr('{0}, {1} · altura {2} m · FOV {3}°', x, z, fmt1(h), fov);
 }
 
 export function CamerasPanel() {
@@ -110,7 +111,7 @@ export function CamerasPanel() {
   const addMarkToSelected = (mark: number[]) => {
     if (sinBackend || !selectedCam) return;
     const camId = selectedCam.id;
-    void commitSceneOps('Añadir clave desde el juego', () => {
+    void commitSceneOps(tr('Añadir clave desde el juego'), () => {
       const cur = (getState().doc?.cameras ?? []).find((c) => c.id === camId);
       if (!cur || !cur.keys.length) return NO_CHANGE;
       const list = cur.keys.map((k) => ({ ...k }));
@@ -138,10 +139,10 @@ export function CamerasPanel() {
   const addCamera = () => {
     if (sinBackend || !doc) return;
     const n = doc.next.cam;
-    void commitSceneOps('Nueva cámara', [
+    void commitSceneOps(tr('Nueva cámara'), [
       {
         name: 'camera.add',
-        args: { name: `Cámara ${n}`, keys: [{ ...DEFAULT_KEY }] },
+        args: { name: tr('Cámara {0}', n), keys: [{ ...DEFAULT_KEY }] },
       },
     ]);
   };
@@ -149,11 +150,11 @@ export function CamerasPanel() {
   return (
     <div className="panel" data-panel="camaras">
       <div className="panel-header">
-        <span>Cámaras</span>
+        <span>{tr('Cámaras')}</span>
       </div>
       <div className="panel-subbar">
         <button type="button" className="btn sm" id="cam-new" disabled={sinBackend} onClick={addCamera}>
-          Nueva cámara
+          {tr('Nueva cámara')}
         </button>
         <button
           type="button"
@@ -165,7 +166,7 @@ export function CamerasPanel() {
             void playCamera(selectedCam.id);
           }}
         >
-          Reproducir en el juego
+          {tr('Reproducir en el juego')}
         </button>
         <button
           type="button"
@@ -176,7 +177,7 @@ export function CamerasPanel() {
             void stopCamera();
           }}
         >
-          Parar la cámara
+          {tr('Parar la cámara')}
         </button>
         <button
           type="button"
@@ -187,7 +188,7 @@ export function CamerasPanel() {
             void freeCamera();
           }}
         >
-          Cámara libre en el juego
+          {tr('Cámara libre en el juego')}
         </button>
       </div>
       <div className="worldline" data-cam-juego>
@@ -196,7 +197,7 @@ export function CamerasPanel() {
       <div className="panel-body">
         {cameras.length === 0 ? (
           <div className="empty">
-            <p>Todavía no hay cámaras.</p>
+            <p>{tr('Todavía no hay cámaras.')}</p>
           </div>
         ) : (
           cameras.map((cam) => {
@@ -218,7 +219,7 @@ export function CamerasPanel() {
         )}
         <div className="psec" data-section="marcas">
           <div className="psec-h">
-            <span>Poses marcadas en el juego</span>
+            <span>{tr('Poses marcadas en el juego')}</span>
           </div>
           {marks.map((mark) => {
             const seq = mark[0];
@@ -238,7 +239,7 @@ export function CamerasPanel() {
                   disabled={sinBackend || !selectedCam}
                   onClick={() => addMarkToSelected(mark)}
                 >
-                  Añadir a la cámara seleccionada
+                  {tr('Añadir a la cámara seleccionada')}
                 </button>
               </div>
             );

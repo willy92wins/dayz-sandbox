@@ -36,11 +36,11 @@ codex mcp remove dayz-sandbox
 
 ## The session permission
 
-It is off every time the studio starts. In the **IA** tab, choose **Permitir aplicar y rodar** and confirm. The status bar then says the AI can apply and shoot.
+It is off every time the studio starts. In the **AI** tab, choose **Allow applying and rolling** and confirm. The status bar then says the AI can apply and shoot.
 
-- **Quitar permiso** takes effect at once: no new order from the AI gets in. An order the game already has will finish. If a take is rolling, stop it yourself from the takes panel or with the in-game key.
-- **Pausar IA** blocks edits and game orders until you resume. Resuming brings the permission back if you had not removed it.
-- **Desconectar** cancels the AI's key until the studio restarts.
+- **Remove permission** takes effect at once: no new order from the AI gets in. An order the game already has will finish. If a take is rolling, stop it yourself from the takes panel or with the in-game key.
+- **Pause AI** blocks edits and game orders until you resume. Resuming brings the permission back if you had not removed it.
+- **Disconnect** cancels the AI's key until the studio restarts.
 - With a take in progress, the AI can only shoot it or stop it.
 
 The AI's key is stored in `backend.json` in the studio's working folder. The permission limits what that key can do. It is not a barrier against an AI that you let read your files or run commands on your PC, because your own key is in the same file.

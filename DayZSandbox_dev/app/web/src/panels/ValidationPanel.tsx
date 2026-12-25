@@ -1,3 +1,4 @@
+import { tr, trMsg } from '../i18n';
 import React from 'react';
 import { openOrFocusPanel } from '../layout';
 import { getDockviewApi, setState, useStudioStore } from '../store';
@@ -63,14 +64,14 @@ export function ValidationPanel() {
     <div className="panel" data-panel="validacion">
       <div className="panel-subbar">
         <span className="meta">
-          Validación · {validationErrors.length}{' '}
-          {validationErrors.length === 1 ? 'aviso' : 'avisos'}
+          {tr('Validación ·')} {validationErrors.length}{' '}
+          {validationErrors.length === 1 ? tr('aviso') : tr('avisos')}
         </span>
       </div>
       <div className="panel-body">
         {validationErrors.length === 0 ? (
           <div className="empty-cta">
-            <span className="meta">Sin avisos de validación activos.</span>
+            <span className="meta">{tr('Sin avisos de validación activos.')}</span>
           </div>
         ) : (
           <ul className="val-list">
@@ -83,16 +84,16 @@ export function ValidationPanel() {
                   data-error-pointer={err.pointer}
                 >
                   <div className="val-item-head">
-                    <span className="val-msg">{err.msg}</span>
+                    <span className="val-msg">{trMsg(err.msg)}</span>
                     {hasEntityPointer && (
                       <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                        {!exists && <span className="meta">Ya no existe</span>}
+                        {!exists && <span className="meta">{tr('Ya no existe')}</span>}
                         <button
                           type="button"
                           className="btn"
                           onClick={() => handleVer(err)}
                         >
-                          Ver
+                          {tr('Ver')}
                         </button>
                       </div>
                     )}
