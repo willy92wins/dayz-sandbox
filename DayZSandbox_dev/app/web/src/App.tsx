@@ -1025,7 +1025,10 @@ export default function App() {
           }
         >
           {aiDot ? <span className="dot" /> : null}
-          <span>{aiText}</span>
+          <span>
+            {aiText}
+            {!st.sinBackend && co.view?.granted ? " · puede aplicar y rodar" : ""}
+          </span>
         </span>
         <span>Catálogo: {st.catalog?.source ?? "fixture"}</span>
         <span>{validationText}</span>

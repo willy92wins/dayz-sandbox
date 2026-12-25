@@ -8,6 +8,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from app.backend.scene_plan import validate_for_apply
 from .test_server import AK, HK, Env, Sse, doc_hash, fog, move
@@ -219,7 +220,10 @@ class FachadaMcp(Base):
         self.assertIn("tools", r["result"]["capabilities"])
         tools = mcp.rpc("tools/list")["result"]["tools"]
         self.assertEqual({t["name"] for t in tools},
-                         {"scene_get", "scene_ops", "scene_validate", "scene_wait_changes", "apply_request"})
+                         {"scene_reference", "scene_get", "scene_ops", "scene_validate", "scene_wait_changes",
+                          "apply_request", "game_status", "game_observe", "scene_apply", "scene_reset",
+                          "env_apply", "camera_play", "camera_stop", "camera_free", "take_prepare", "take_go",
+                          "take_stop", "take_repeat"})
         for t in tools:
             self.assertEqual(t["inputSchema"]["type"], "object")
         self.assertEqual(mcp.rpc("ping")["result"], {})
@@ -295,6 +299,47 @@ class FachadaMcp(Base):
         sse.close()
         self.assertEqual((ev["data"]["rev"], ev["data"]["author"]["role"]), (res["result"]["rev"], "ai"))
         self.assertEqual(self.env.backend.ops, {})
+
+    def test_sin_permiso_ninguna_herramienta_llega_al_juego_y_con_el_si(self):
+        from app.backend.server import GAME_PATHS
+        from app.mcp import facade
+        self.assertFalse(facade.READ_ONLY & (set(facade.ORDERS) | {"scene_ops", "apply_request"}))
+        self.assertLessEqual(facade.READ_ONLY | facade.DESTRUCTIVE, {t["name"] for t in facade.TOOLS})
+        self.assertEqual({o[0] for o in facade.ORDERS.values()}, set(GAME_PATHS))
+        mcp = self.start_mcp()
+        scene = mcp.call("scene_get")[0]["result"]
+        args = {"rev": scene["rev"], "hash": scene["hash"]}
+        for name in facade.ORDERS:
+            res, err = mcp.call(name, **(args if name == "scene_apply" else {}))
+            self.assertTrue(err, name)
+            self.assertEqual(res["result"]["code"], "forbidden", name)
+        self.assertEqual(self.env.backend.ops, {})
+        self.env.req("POST", "/api/ai/grant", {"granted": True})
+        res, err = mcp.call("scene_apply", **args)
+        self.assertFalse(err, res)
+        st, err = mcp.call("game_status")
+        self.assertFalse(err)
+        self.assertIs(st["result"]["ai"]["granted"], True)
+        self.assertEqual([op["op_id"] for op in st["result"]["ai"]["ops"]], [res["result"]["op_id"]])
+
+    def test_referencia_cubre_todas_las_operaciones(self):
+        import re
+        from app.backend import store
+        from app.mcp import facade
+        known = set(re.findall(r'"((?:entity|camera|ambient)\.\w+)"', Path(store.__file__).read_text("utf-8")))
+        self.assertEqual({k for k in facade.OPS_HELP if "." in k}, known)
+        self.assertEqual(set(facade.OPS["items"]["properties"]["name"]["enum"]), known)
+        self.assertEqual(set(facade.OPS_HELP["shape"]), set(facade.OPS["items"]["properties"]))
+        res, err = self.start_mcp().call("scene_reference")
+        self.assertFalse(err)
+        self.assertIn("SurvivorM_Mirek", json.dumps(res["result"]["catalog"]))
+        self.assertEqual(res["result"]["schema"]["title"], "DayZ Sandbox Scene Document v1")
+
+    def test_la_clave_no_pasa_por_un_proxy(self):
+        with mock.patch.dict(os.environ, {"HTTP_PROXY": "http://127.0.0.1:9", "http_proxy": "http://127.0.0.1:9",
+                                          "NO_PROXY": "", "no_proxy": ""}):
+            mcp = self.start_mcp()
+        self.assertFalse(mcp.call("scene_get")[1])
 
     def test_actores_validate_y_conflicto_mcp(self):
         mcp = self.start_mcp()

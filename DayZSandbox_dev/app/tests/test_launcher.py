@@ -441,6 +441,50 @@ fake.close()
 """
 
 
+class ConnectAi(Base):
+    def setUp(self):
+        super().setUp()
+        self.p = studio.Paths(self.args())
+        self.said = []
+
+    def connect(self, wanted=None, answers=(), found=("claude", "codex"), codes=(0,)):
+        answers = iter(answers)
+        codes = list(codes)
+        with mock.patch.object(studio.shutil, "which", side_effect=lambda n: n + ".exe" if n in found else None), \
+                mock.patch.object(studio.subprocess, "run", side_effect=lambda cmd, **kw: subprocess.CompletedProcess(
+                    cmd, codes.pop(0) if len(codes) > 1 else codes[0], "", "roto")) as run:
+            rc = studio.connect_ai(self.p, wanted, say=self.said.append, ask=lambda _q: next(answers))
+        return rc, [c.args[0] for c in run.call_args_list]
+
+    def prepare(self):
+        touch(self.p.config, json.dumps({"ai_key": "clave-ia-secreta", "human_key": "clave-persona-secreta"}))
+
+    def test_needs_a_prepared_studio(self):
+        with self.assertRaises(studio.StudioError):
+            self.connect()
+
+    def test_asks_and_changes_nothing_without_a_yes(self):
+        self.prepare()
+        self.assertEqual(self.connect(answers=("", "n")), (0, []))
+
+    def test_registers_only_what_was_accepted_and_never_shows_a_key(self):
+        self.prepare()
+        rc, calls = self.connect(answers=("y", "n"))
+        command = studio.facade_command(self.p)
+        self.assertEqual((rc, calls), (0, [
+            ["claude.exe", "mcp", "remove", "-s", "user", "dayz-sandbox"],
+            ["claude.exe", "mcp", "add", "-s", "user", "dayz-sandbox", "--", *command]]))
+        rc, calls = self.connect(wanted=["codex"])
+        self.assertEqual((rc, calls), (0, [["codex.exe", "mcp", "add", "dayz-sandbox", "--", *command]]))
+        self.assertNotIn("secreta", json.dumps(self.said) + json.dumps(calls))
+
+    def test_failure_and_missing_client_are_reported(self):
+        self.prepare()
+        self.assertEqual(self.connect(wanted=["codex"], codes=(1,))[0], 1)
+        self.assertTrue(any("roto" in line for line in self.said))
+        self.assertEqual(self.connect(wanted=["claude"], found=()), (1, []))
+
+
 class DefaultPort(unittest.TestCase):
     def test_backend_facade_and_launcher_share_it_and_it_is_not_dayz_mcp(self):
         from app.backend.server import load_config
