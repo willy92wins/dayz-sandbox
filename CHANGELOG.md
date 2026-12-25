@@ -9,6 +9,7 @@ First public release. In preparation; nothing has been published yet.
 - Launcher (`app/launcher/studio.py`) with `doctor`, `setup` and `start`: finds DayZ and DayZ Server, prepares a working folder without touching either install, and starts the backend, the server and the game.
 - One-time browser sign-in: the launcher opens the web UI with a ticket that works once and expires after 60 seconds, so no key has to be copied.
 - With Expansion AI installed, the studio's own mission starts with Expansion's random patrols turned off, so no stray NPCs walk into a scene. Set `Enabled` to 1 in the mission's `AIPatrolSettings.json` to bring them back.
+- The web UI is in English and Spanish. It follows the browser's language and can be changed under Tools > Language.
 - Per-session AI permission: off by default. You can let the AI apply and shoot from the web UI and take it back at any moment.
 - MCP: tools to apply, remove, set weather, run cameras and shoot takes, plus the scene reference, the state of the game and usage instructions for the AI.
 - `Connect AI.cmd` (`studio.py connect-ai`) registers the studio in Claude Code or Codex, asking first. [AI guide](docs/ai-guide.md) in English and Spanish.

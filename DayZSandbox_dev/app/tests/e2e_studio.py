@@ -56,7 +56,7 @@ elif GUION == "mapa":
     SCRIPT = "mapa.e2e.cjs"
 else:
     # S13: entrada por el tique del lanzador (/#ticket=…), con el backend real.
-    ALL_ROWS = ["S%d" % i for i in range(1, 14)]
+    ALL_ROWS = ["S%d" % i for i in range(1, 15)]
     SCRIPT = "studio.e2e.cjs"
 
 

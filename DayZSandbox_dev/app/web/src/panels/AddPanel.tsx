@@ -1,3 +1,4 @@
+import { tr } from '../i18n';
 import React, { useRef } from 'react';
 import { EntityKind } from '../types';
 import { KindGlyph, KNOWN_CLASS_NAMES } from '../icons';
@@ -8,10 +9,10 @@ const TABS: readonly {
   label: string;
   singular: string;
 }[] = [
-  { kind: 'objeto', label: 'Objetos', singular: 'Objeto' },
-  { kind: 'infectado', label: 'Infectados', singular: 'Infectado' },
-  { kind: 'animal', label: 'Animales', singular: 'Animal' },
-  { kind: 'actor', label: 'Actores', singular: 'Actor' },
+  { kind: 'objeto', label: tr('Objetos'), singular: tr('Objeto') },
+  { kind: 'infectado', label: tr('Infectados'), singular: tr('Infectado') },
+  { kind: 'animal', label: tr('Animales'), singular: tr('Animal') },
+  { kind: 'actor', label: tr('Actores'), singular: tr('Actor') },
 ];
 
 export function AddPanel() {
@@ -74,7 +75,7 @@ export function AddPanel() {
     if (sinBackend) return;
     if (noWardrobes) return;
     if (atCap) {
-      setFlash(`Tope de ${addCategory} alcanzado (${currentCount} / ${currentCap})`);
+      setFlash(tr('Tope de {0} alcanzado ({1} / {2})', tr(addCategory), currentCount, currentCap));
       return;
     }
     setState({
@@ -117,7 +118,7 @@ export function AddPanel() {
 
   return (
     <div className="panel" data-panel="anadir">
-      <div className="lib-tabs" role="tablist" aria-label="Tipo">
+      <div className="lib-tabs" role="tablist" aria-label={tr('Tipo')}>
         {TABS.map((t) => {
           const count = catalog?.classes?.[t.kind]?.length ?? 0;
           const isSelected = addCategory === t.kind;
@@ -141,8 +142,8 @@ export function AddPanel() {
           id="libq"
           type="search"
           className="search"
-          placeholder="Buscar por nombre o clase"
-          aria-label="Buscar en el catálogo"
+          placeholder={tr('Buscar por nombre o clase')}
+          aria-label={tr('Buscar en el catálogo')}
           value={addQuery}
           disabled={sinBackend}
           onChange={(e) => setState({ addQuery: e.target.value })}
@@ -160,13 +161,13 @@ export function AddPanel() {
 
       {placingItem ? (
         <div className="lib-placing-bar" role="status">
-          Colocando {placingItem.cls} · Intro para colocar, Esc para cancelar
+          {tr('Colocando')} {placingItem.cls} {tr('· Intro para colocar, Esc para cancelar')}
         </div>
       ) : null}
 
       {atCap ? (
         <div className="lib-cap-note" role="status">
-          Tope de {addCategory} alcanzado ({currentCount} / {currentCap})
+          {tr('Tope de {0} alcanzado ({1} / {2})', tr(addCategory), currentCount, currentCap)}
         </div>
       ) : null}
 
@@ -174,7 +175,7 @@ export function AddPanel() {
         {filteredClasses.length === 0 ? (
           <div className="empty">
             <p>
-              <strong>Nada con «{addQuery}»</strong>
+              <strong>{tr('Nada con «{0}»', addQuery)}</strong>
             </p>
             <button
               type="button"
@@ -184,7 +185,7 @@ export function AddPanel() {
                 document.getElementById('libq')?.focus();
               }}
             >
-              Limpiar búsqueda
+              {tr('Limpiar búsqueda')}
             </button>
           </div>
         ) : (
@@ -215,7 +216,7 @@ export function AddPanel() {
                     <KindGlyph kind={addCategory} cls={cls} />
                     <span>{friendly ? `${friendly} (${cls})` : cls}</span>
                     {noWardrobes ? (
-                      <span>El catálogo no tiene vestuarios</span>
+                      <span>{tr('El catálogo no tiene vestuarios')}</span>
                     ) : null}
                   </span>
                 </button>
@@ -237,18 +238,18 @@ export function AddPanel() {
               <span>· {previewMetaLabel}</span>
             </div>
             <div className="lib-preview-meta">
-              Sin captura del juego todavía · Sin tamaño en el catálogo
+              {tr('Sin captura del juego todavía · Sin tamaño en el catálogo')}
             </div>
           </>
         ) : (
           <div className="lib-preview-meta">
-            Sin captura del juego todavía · Sin tamaño en el catálogo
+            {tr('Sin captura del juego todavía · Sin tamaño en el catálogo')}
           </div>
         )}
       </div>
 
       <div className="budgets">
-        <div className="budgets-title">Presupuesto · provisional</div>
+        <div className="budgets-title">{tr('Presupuesto · provisional')}</div>
         <div className="budgets-grid">
           {TABS.map((t) => {
             const c = entities.filter((e) => e.kind === t.kind).length;
@@ -266,8 +267,7 @@ export function AddPanel() {
           })}
         </div>
         <div className="btotal">
-          {entities.length} {entities.length === 1 ? 'entidad' : 'entidades'} · Tope
-          total aún sin certificar
+          {entities.length} {entities.length === 1 ? tr('entidad') : tr('entidades')} {tr('· Tope total aún sin certificar')}
         </div>
       </div>
     </div>

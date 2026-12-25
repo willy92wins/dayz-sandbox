@@ -1,3 +1,4 @@
+import { tr } from '../i18n';
 import { useState } from 'react';
 import { batchLabel, formatAgo, undoneBatches, useCoedit } from '../coedit';
 
@@ -30,23 +31,23 @@ export function HistoryPanel() {
   return (
     <div className="panel" data-panel="historial">
       <div className="panel-subbar">
-        <span className="meta">Historial</span>
+        <span className="meta">{tr('Historial')}</span>
         <div className="spacer" />
-        <div role="group" aria-label="Autor" className="pills">
-          {pill('todas', 'Todas')}
-          {pill('tuyas', 'Tuyas')}
-          {pill('ia', 'IA')}
+        <div role="group" aria-label={tr('Autor')} className="pills">
+          {pill('todas', tr('Todas'))}
+          {pill('tuyas', tr('Tuyas'))}
+          {pill('ia', tr('IA'))}
         </div>
       </div>
       {co.historyGap ? (
         <div className="hist-note">
-          Las tandas de antes no están disponibles (el backend se reinició o quedan fuera del horizonte).
+          {tr('Las tandas de antes no están disponibles (el backend se reinició o quedan fuera del horizonte).')}
         </div>
       ) : null}
       <div className="hist-list">
         {rows.length === 0 ? (
           <div className="empty">
-            <p>Todavía no hay cambios en esta sesión del backend.</p>
+            <p>{tr('Todavía no hay cambios en esta sesión del backend.')}</p>
           </div>
         ) : (
           rows.map((b) => {
@@ -73,7 +74,7 @@ export function HistoryPanel() {
                 </span>
                 <span className={`who${ai ? ' ai' : ''}`}>
                   {ai ? <span className="ai-dot" aria-hidden="true" /> : null}
-                  {ai ? 'IA' : 'Tú'}
+                  {ai ? tr('IA') : tr('Tú')}
                 </span>
                 <span className="age">{formatAgo(wall - b.at_ms)}</span>
               </div>

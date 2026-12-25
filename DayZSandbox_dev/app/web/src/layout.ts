@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 import { DockviewApi, SerializedDockview } from 'dockview-react';
 import { EscenaPanelId, ModeName, RodajePanelId, StudioPanelId } from './types';
 
@@ -23,18 +24,18 @@ export const RODAJE_PANELS: readonly RodajePanelId[] = [
 ];
 
 export const PANEL_TITLES: Record<StudioPanelId, string> = {
-  jerarquia: 'Jerarquía',
-  mapa: 'Mapa',
-  propiedades: 'Propiedades',
-  anadir: 'Añadir',
-  actividad: 'Actividad',
-  validacion: 'Validación',
-  historial: 'Historial',
-  ia: 'IA',
-  camaras: 'Cámaras',
-  tomas: 'Tomas',
-  preparacion: 'Preparación',
-  'vista-previa': 'Vista previa del mapa',
+  jerarquia: tr('Jerarquía'),
+  mapa: tr('Mapa'),
+  propiedades: tr('Propiedades'),
+  anadir: tr('Añadir'),
+  actividad: tr('Actividad'),
+  validacion: tr('Validación'),
+  historial: tr('Historial'),
+  ia: tr('IA'),
+  camaras: tr('Cámaras'),
+  tomas: tr('Tomas'),
+  preparacion: tr('Preparación'),
+  'vista-previa': tr('Vista previa del mapa'),
 };
 
 export function getAllowedPanelsForMode(mode: ModeName): readonly StudioPanelId[] {

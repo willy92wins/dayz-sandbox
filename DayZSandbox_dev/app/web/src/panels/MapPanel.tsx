@@ -1,3 +1,4 @@
+import { decimal, tr } from '../i18n';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { EntityKind, SceneEntity } from '../types';
 import {
@@ -46,14 +47,14 @@ function clamp(v: number, lo: number, hi: number): number {
 }
 
 function fmtCoord(v: number): string {
-  return v.toFixed(1).replace('.', ',');
+  return decimal(v.toFixed(1));
 }
 
 function fmtScale(pxPerM: number): string {
   if (!Number.isFinite(pxPerM) || pxPerM <= 0) return '—';
   const mPerPx = 1 / pxPerM;
   if (mPerPx >= 10) return `${Math.round(mPerPx)} m/px`;
-  return `${mPerPx.toFixed(1).replace('.', ',')} m/px`;
+  return `${decimal(mPerPx.toFixed(1))} m/px`;
 }
 
 function computeMinPxPerM(vw: number, vh: number, worldM: number): number {
@@ -645,7 +646,7 @@ export function MapPanel() {
       const finalZ = latestZ;
       const entId = ent.id;
       const entName = ent.name;
-      void commitSceneOps(`Mover ${entName}`, () => {
+      void commitSceneOps(tr('Mover {0}', entName), () => {
         const cur = getState().doc?.entities.find((item) => item.id === entId);
         if (!cur) return NO_CHANGE;
         if (cur.x === finalX && cur.z === finalZ) return NO_CHANGE;
@@ -678,8 +679,7 @@ export function MapPanel() {
     >
       {mapStatus === 'grid' ? (
         <div className="map-notice" data-map-notice="missing" role="status">
-          Sin imagen del mapa. Genérala con <code>python tools/mapa_satelite.py</code> en
-          DayZSandbox_dev y recarga.
+          {tr('Sin imagen del mapa. Genérala con')} <code>python tools/mapa_satelite.py</code> {tr('en DayZSandbox_dev y recarga.')}
         </div>
       ) : null}
 
@@ -704,7 +704,7 @@ export function MapPanel() {
               ref={imgRef}
               className="map-img"
               src="/api/map/image"
-              alt="Mapa satélite de Chernarus"
+              alt={tr('Mapa satélite de Chernarus')}
               draggable={false}
               onLoad={() => setMapStatus('image-ready')}
               onError={() => setMapStatus('grid')}
@@ -770,7 +770,7 @@ export function MapPanel() {
                   key={`${ent.id}-mark-${idx}`}
                   className={`map-actor-mark${isSelected ? ' selected' : ''}`}
                   data-actor-mark={`${ent.id}:${idx + 1}`}
-                  title={`${ent.name} · Marca ${idx + 1} (${fmtCoord(mark.x)}, ${fmtCoord(mark.z)})`}
+                  title={tr('{0} · Marca {1} ({2}, {3})', ent.name, idx + 1, fmtCoord(mark.x), fmtCoord(mark.z))}
                   style={{ transform: `translate(${mx}px, ${my}px)` }}
                 />
               );

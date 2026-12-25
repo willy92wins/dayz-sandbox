@@ -1,3 +1,4 @@
+import { tr, trMsg } from './i18n';
 import { useSyncExternalStore } from 'react';
 import { DockviewApi } from 'dockview-react';
 import {
@@ -33,12 +34,12 @@ import {
 } from './layout';
 
 export const STATE_LABELS: Record<string, string> = {
-  pendiente: 'Pendiente',
-  ejecutando: 'Ejecutando',
-  aplicado: 'Aplicado',
-  observado: 'Observado',
-  fallido: 'Fallido',
-  parcial: 'Parcial',
+  pendiente: tr('Pendiente'),
+  ejecutando: tr('Ejecutando'),
+  aplicado: tr('Aplicado'),
+  observado: tr('Observado'),
+  fallido: tr('Fallido'),
+  parcial: tr('Parcial'),
 };
 
 export function isKnownState(state: string): boolean {
@@ -46,7 +47,7 @@ export function isKnownState(state: string): boolean {
 }
 
 export function stateLabel(state: string): string {
-  return isKnownState(state) ? STATE_LABELS[state] : `Desconocido (${state})`;
+  return isKnownState(state) ? STATE_LABELS[state] : tr('Desconocido ({0})', state);
 }
 
 function makeAnchor(op: OpData, source: 'snapshot' | 'op.state', existing?: QueueRow): Anchor {
@@ -95,11 +96,11 @@ export function displayedAgeMs(row: QueueRow): number | null {
 
 export function formatAge(row: QueueRow): string {
   const age = displayedAgeMs(row);
-  if (age === null) return 'Edad desconocida';
+  if (age === null) return tr('Edad desconocida');
   const totalSec = Math.floor(age / 1000);
   if (totalSec <= 59) return `${totalSec} s`;
   const totalMin = Math.floor(age / 60000);
-  if (totalMin <= 59) return `${totalMin} min`;
+  if (totalMin <= 59) return tr('{0} min', totalMin);
   return `${Math.floor(age / 3600000)} h`;
 }
 
@@ -337,7 +338,7 @@ export function applyLayoutToDockview(
           notice: {
             kind: 'layout-incompatible',
             message:
-              'El layout guardado no es compatible con esta versión: se ha cargado el de fábrica.',
+              tr('El layout guardado no es compatible con esta versión: se ha cargado el de fábrica.'),
           },
         });
       } else {
@@ -349,7 +350,7 @@ export function applyLayoutToDockview(
             notice: {
               kind: 'layout-incompatible',
               message:
-                'El layout guardado no es compatible con esta versión: se ha cargado el de fábrica.',
+                tr('El layout guardado no es compatible con esta versión: se ha cargado el de fábrica.'),
             },
           });
         }
@@ -447,18 +448,13 @@ async function flushProfileSave(): Promise<void> {
       setState({
         notice: {
           kind: 'perfil-no-guardado',
-          message: 'No se pudo guardar el perfil',
+          message: tr('No se pudo guardar el perfil'),
         },
       });
     }
   } catch {
+    // El aviso de «sin conexión» ya dice que no se guarda nada: otro encima lo taparía.
     markBackendDown();
-    setState({
-      notice: {
-        kind: 'perfil-no-guardado',
-        message: 'No se pudo guardar el perfil',
-      },
-    });
   } finally {
     profileInFlight = false;
     if (profileQueued && state.view === 'studio') {
@@ -475,7 +471,7 @@ export function handleSessionExpired() {
   setState({
     view: 'login',
     connected: false,
-    loginMessage: 'Sesión caducada: vuelve a entrar',
+    loginMessage: tr('Sesión caducada: vuelve a entrar'),
   });
 }
 
@@ -499,7 +495,7 @@ export function markBackendDown() {
       placingItem: null,
       notice: {
         kind: 'sin-backend',
-        message: 'Sin conexión con el backend: no se puede guardar ningún cambio.',
+        message: tr('Sin conexión con el backend: no se puede guardar ningún cambio.'),
       },
     });
   }
@@ -547,7 +543,7 @@ export async function loadInitialStudioData(): Promise<void> {
       nextNotice = {
         kind: 'perfil-corrupto',
         message:
-          'El perfil guardado está dañado: se han cargado el layout de fábrica y los atajos de serie.',
+          tr('El perfil guardado está dañado: se han cargado el layout de fábrica y los atajos de serie.'),
       };
     } else if (profileWrap?.profile) {
       const p = profileWrap.profile;
@@ -561,7 +557,7 @@ export async function loadInitialStudioData(): Promise<void> {
         nextNotice = {
           kind: 'atajos-corregidos',
           message:
-            'Algunos atajos guardados no eran válidos y han vuelto a sus teclas de serie.',
+            tr('Algunos atajos guardados no eran válidos y han vuelto a sus teclas de serie.'),
         };
       }
     }
@@ -867,7 +863,7 @@ export async function acquireFieldLease(targetId: string, field: string): Promis
                   field,
                   leaseId: null,
                   status: 'denied',
-                  reason: 'El préstamo de este campo caducó: sal del campo y vuelve a entrar.',
+                  reason: tr('El préstamo de este campo caducó: sal del campo y vuelve a entrar.'),
                 },
               });
             }
@@ -883,7 +879,7 @@ export async function acquireFieldLease(targetId: string, field: string): Promis
           field,
           leaseId: null,
           status: 'denied',
-          reason: data?.msg ?? data?.code ?? 'No se pudo obtener el préstamo',
+          reason: data?.msg ? trMsg(data.msg) : data?.code ?? tr('No se pudo obtener el préstamo'),
         },
       });
     }
@@ -896,7 +892,7 @@ export async function acquireFieldLease(targetId: string, field: string): Promis
           field,
           leaseId: null,
           status: 'denied',
-          reason: 'Sin conexión con el backend: no se puede editar',
+          reason: tr('Sin conexión con el backend: no se puede editar'),
         },
       });
     }
@@ -967,7 +963,7 @@ async function postCameraPath(
   } catch {
     markBackendDown();
     setState({
-      camPlayError: { code: 'internal', msg: 'Sin conexión con el backend' },
+      camPlayError: { code: 'internal', msg: tr('Sin conexión con el backend') },
     });
     return false;
   }
@@ -1062,7 +1058,7 @@ export async function applyEnv(): Promise<boolean> {
   } catch {
     markBackendDown();
     setState({
-      envApplyError: { code: 'internal', msg: 'Sin conexión con el backend' },
+      envApplyError: { code: 'internal', msg: tr('Sin conexión con el backend') },
     });
     return false;
   }
@@ -1151,7 +1147,7 @@ async function postTakePath(
   } catch {
     markBackendDown();
     setState({
-      takeError: { code: 'internal', msg: 'Sin conexión con el backend' },
+      takeError: { code: 'internal', msg: tr('Sin conexión con el backend') },
     });
     return false;
   }
@@ -1184,12 +1180,12 @@ export async function applyAndPrepareTake(camId: string) {
     finish();
     if (current && row?.state === 'observado' && row.rev === doc.rev && row.hash === doc.hash &&
         takeControls(state).canPrepare) void prepareTake(camId);
-    else if (current) setFlash('La escena no quedó observada. Revisa la orden en Actividad.');
+    else if (current) setFlash(tr('La escena no quedó observada. Revisa la orden en Actividad.'));
   };
   const unsubscribe = subscribeStore(check);
   const timeout = window.setTimeout(() => {
     finish();
-    setFlash('La lectura de la escena sigue pendiente. Revisa la orden en Actividad.');
+    setFlash(tr('La lectura de la escena sigue pendiente. Revisa la orden en Actividad.'));
   }, 120_000);
   function finish() {
     unsubscribe();
@@ -1206,16 +1202,16 @@ export function goTake(takeId: string): Promise<boolean> {
 function repeatErrorText(rep: RepeatState | undefined): string {
   const motivo = rep?.motivo;
   const base =
-    motivo === 'doc_changed' ? 'El documento cambió durante la repetición'
-    : motivo === 'apply_failed' ? 'No se pudo reaplicar la escena'
-    : motivo === 'reset_failed' ? 'No se pudo resetear la escena'
-    : motivo === 'expansion_unavailable' ? 'El servidor no tiene motor de actores'
-    : motivo ? `La repetición falló (${motivo})`
-    : 'La repetición falló';
+    motivo === 'doc_changed' ? tr('El documento cambió durante la repetición')
+    : motivo === 'apply_failed' ? tr('No se pudo reaplicar la escena')
+    : motivo === 'reset_failed' ? tr('No se pudo resetear la escena')
+    : motivo === 'expansion_unavailable' ? tr('El servidor no tiene motor de actores')
+    : motivo ? tr('La repetición falló ({0})', motivo)
+    : tr('La repetición falló');
   const seen: string[] = [];
   for (const m of rep?.motivos ?? []) {
     const detalle = m.detalle ? ` (${m.detalle})` : '';
-    const txt = `${m.actor ? m.actor + ': ' : ''}${String(m.tipo)}${detalle}`;
+    const txt = `${m.actor ? m.actor + ': ' : ''}${tr(String(m.tipo))}${detalle}`;
     if (!seen.includes(txt)) seen.push(txt);
   }
   return seen.length ? `${base}: ${seen.join(' · ')}` : base;
@@ -1247,7 +1243,7 @@ export async function repeatTake(camId: string): Promise<boolean> {
   if (!done) {
     setState({
       repeatingTake: false,
-      takeError: { code: 'repeat_timeout', msg: 'La repetición no terminó' },
+      takeError: { code: 'repeat_timeout', msg: tr('La repetición no terminó') },
     });
     return false;
   }
@@ -1275,7 +1271,7 @@ export async function repeatTake(camId: string): Promise<boolean> {
       || now.rev !== stamp.rev || now.hash !== stamp.hash) {
     setState({
       repeatingTake: false,
-      takeError: { code: 'checks', msg: 'El documento cambió durante la repetición' },
+      takeError: { code: 'checks', msg: tr('El documento cambió durante la repetición') },
     });
     await fetchTakeLive();
     return false;
@@ -1461,7 +1457,7 @@ function markUncertain(
     notice: {
       kind: 'sin-respuesta',
       message:
-        'El backend no respondió a tiempo: el cambio puede haberse aplicado o no. Se comprueba antes del siguiente.',
+        tr('El backend no respondió a tiempo: el cambio puede haberse aplicado o no. Se comprueba antes del siguiente.'),
     },
   });
 }
@@ -1517,7 +1513,7 @@ async function commitSceneOpsNow(
       notice: {
         kind: 'sin-respuesta',
         message:
-          'El backend sigue sin responder a un cambio anterior: este no se ha mandado y sigue en su campo.',
+          tr('El backend sigue sin responder a un cambio anterior: este no se ha mandado y sigue en su campo.'),
       },
     });
     return false;
@@ -1528,7 +1524,7 @@ async function commitSceneOpsNow(
     setState({
       notice: {
         kind: 'escena-sin-releer',
-        message: 'No se pudo releer la escena: el cambio no se ha mandado y sigue en su campo.',
+        message: tr('No se pudo releer la escena: el cambio no se ha mandado y sigue en su campo.'),
       },
     });
     return false;
@@ -1636,7 +1632,7 @@ async function handleOpsResponse(
       : {
           code: data?.code ?? String(res.status),
           pointer: data?.pointer ?? '',
-          msg: data?.msg ?? 'Error de validación',
+          msg: data?.msg ?? tr('Error de validación'),
         };
 
   if (context?.targetId && context?.field) {
@@ -1727,20 +1723,20 @@ export function setFieldDraft(targetId: string, field: string, value: string) {
 }
 
 export const FIELD_SPANISH_NAMES: Record<string, string> = {
-  cls: 'clase',
-  name: 'nombre',
+  cls: tr('clase'),
+  name: tr('nombre'),
   x: 'X',
   z: 'Z',
-  yaw: 'rumbo',
-  fecha: 'fecha',
-  hora: 'hora',
-  nubes: 'nubes',
-  niebla: 'niebla',
-  lluvia: 'lluvia',
-  viento: 'viento',
-  wardrobe: 'vestuario',
-  behaviour: 'comportamiento',
-  roam: 'radio',
+  yaw: tr('rumbo'),
+  fecha: tr('fecha'),
+  hora: tr('hora'),
+  nubes: tr('nubes'),
+  niebla: tr('niebla'),
+  lluvia: tr('lluvia'),
+  viento: tr('viento'),
+  wardrobe: tr('vestuario'),
+  behaviour: tr('comportamiento'),
+  roam: tr('radio'),
 };
 
 export async function triggerUndoRedo(redo: boolean): Promise<void> {
@@ -1748,7 +1744,7 @@ export async function triggerUndoRedo(redo: boolean): Promise<void> {
     setState({
       notice: {
         kind: 'sin-backend',
-        message: 'Sin conexión con el backend: no se puede deshacer ni rehacer.',
+        message: tr('Sin conexión con el backend: no se puede deshacer ni rehacer.'),
       },
     });
     return;
@@ -1781,7 +1777,7 @@ export async function triggerUndoRedo(redo: boolean): Promise<void> {
     }
 
     if (res.status === 409 && (data?.code === 'nothing_to_undo' || data?.code === 'nothing_to_redo')) {
-      setFlash(redo ? 'Nada que rehacer' : 'Nada que deshacer');
+      setFlash(redo ? tr('Nada que rehacer') : tr('Nada que deshacer'));
       return;
     }
 
@@ -1791,9 +1787,9 @@ export async function triggerUndoRedo(redo: boolean): Promise<void> {
         const parts = data.partial.map((p) => {
           const ent = state.doc?.entities.find((e) => e.id === p.target);
           const entName =
-            p.target === 'ambiente' ? 'Ambiente' : ent ? ent.name : p.target;
+            p.target === 'ambiente' ? tr('Ambiente') : ent ? ent.name : p.target;
           const fName = FIELD_SPANISH_NAMES[p.field] ?? p.field;
-          return `No se ${redo ? 'rehizo' : 'deshizo'} el ${fName} de «${entName}»: lo cambió después otra edición`;
+          return tr('No se {0} el {1} de «{2}»: lo cambió después otra edición', redo ? tr('rehizo') : tr('deshizo'), fName, entName);
         });
         setState({
           notice: {
@@ -1854,7 +1850,7 @@ export async function triggerApplyScene(): Promise<string | null> {
     });
   } catch {
     markBackendDown();
-    setState({ applyError: { code: 'network', pointer: '', msg: 'Error de red' } });
+    setState({ applyError: { code: 'network', pointer: '', msg: tr('Error de red') } });
   } finally {
     setState({ applying: false });
   }
@@ -1889,7 +1885,7 @@ export async function triggerResetScene(): Promise<void> {
       setState({
         notice: {
           kind: 'quitar-no-disponible',
-          message: 'Este servidor no permite quitar del juego',
+          message: tr('Este servidor no permite quitar del juego'),
         },
       });
       return;
@@ -1905,7 +1901,7 @@ export async function triggerResetScene(): Promise<void> {
     }
   } catch {
     markBackendDown();
-    setState({ applyError: { code: 'network', pointer: '', msg: 'Error de red' } });
+    setState({ applyError: { code: 'network', pointer: '', msg: tr('Error de red') } });
   } finally {
     setState({ removing: false });
   }
@@ -1925,7 +1921,7 @@ export async function placeSelectedCatalogItem(opts?: PlaceItemOptions): Promise
   const cap = state.catalog?.caps?.[kind];
   if (typeof cap === 'number' && count >= cap) {
     setState({ placingItem: null });
-    setFlash(`Tope de ${kind} alcanzado (${count} / ${cap})`);
+    setFlash(tr('Tope de {0} alcanzado ({1} / {2})', tr(kind), count, cap));
     return;
   }
   const x = typeof opts?.x === 'number' ? opts.x : 7680;
@@ -1954,7 +1950,7 @@ export async function placeSelectedCatalogItem(opts?: PlaceItemOptions): Promise
     setState({ placingItem: null });
   }
   await commitSceneOps(
-    `Colocar ${cls}`,
+    tr('Colocar {0}', cls),
     [
       {
         name: 'entity.add',
@@ -1977,8 +1973,8 @@ export async function deleteSelectedEntities(): Promise<void> {
 
   const label =
     entities.length === 1
-      ? `Borrar ${entities[0].name}`
-      : `Borrar ${entities.length} entidades`;
+      ? tr('Borrar {0}', entities[0].name)
+      : tr('Borrar {0} entidades', entities.length);
   const ops: SceneOp[] = entities.map((e) => ({
     name: 'entity.delete',
     target: e.id,
@@ -2016,17 +2012,17 @@ export async function duplicateSelectedEntity(): Promise<void> {
   const count = state.doc.entities.filter((e) => e.kind === ent.kind).length;
   const cap = state.catalog?.caps?.[ent.kind];
   if (typeof cap === 'number' && count >= cap) {
-    setFlash(`Tope de ${ent.kind} alcanzado (${count} / ${cap})`);
+    setFlash(tr('Tope de {0} alcanzado ({1} / {2})', tr(ent.kind), count, cap));
     return;
   }
   const newX = Math.min(15360, +(ent.x + 2).toFixed(1));
-  await commitSceneOps(`Duplicar ${ent.name}`, [
+  await commitSceneOps(tr('Duplicar {0}', ent.name), [
     {
       name: 'entity.add',
       args: {
         kind: ent.kind,
         cls: ent.cls,
-        name: `${ent.name} (copia)`,
+        name: tr('{0} (copia)', ent.name),
         x: newX,
         z: ent.z,
         yaw: ent.yaw,
@@ -2043,7 +2039,7 @@ export function copySelectedCoordinates(): void {
   if (navigator.clipboard && navigator.clipboard.writeText) {
     void navigator.clipboard.writeText(text).catch(() => {});
   }
-  setFlash(`Coordenadas copiadas: ${text}`);
+  setFlash(tr('Coordenadas copiadas: {0}', text));
 }
 
 export function switchStudioMode(nextMode: ModeName): void {
