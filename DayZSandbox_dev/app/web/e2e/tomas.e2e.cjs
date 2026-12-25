@@ -281,7 +281,8 @@ async function TM2(browser) {
     assert(!(await disabled(prep)) && (await disabled(go)) && (await disabled(stop)), "TM2: botones sin toma");
     await prep.click();
     await sleep(300);
-    assert(canon(fake.posts) === canon([{ path: "/api/take/prepare", body: { doc_id: snap.doc_id, cam_id: id } }]),
+    assert(canon(fake.posts) === canon([{ path: "/api/take/prepare",
+      body: { doc_id: snap.doc_id, cam_id: id, rev: snap.rev, hash: snap.hash } }]),
       "TM2(+): POST " + JSON.stringify(fake.posts));
     const want = {
       preparando: [true, true, false],

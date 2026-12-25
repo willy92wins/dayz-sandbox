@@ -1075,12 +1075,14 @@ export function takeControls(st: StudioState) {
   const stopping = !!take && (take.state === 'parando' || take.take_id === st.stoppingTakeId);
   const live = take?.state === 'preparando' || take?.state === 'armada' || take?.state === 'rodando';
   const repeatRunning = st.repeatingTake || st.takeLive?.repeat?.estado === 'en_curso';
+  // Repetir resetea y reaplica la escena: la camara de la toma tiene que seguir en el documento.
+  const takeCam = take ? cameras.find((c) => c.id === take.cam_id) : undefined;
   return {
-    cameras, camera, stopping,
+    cameras, camera, stopping, takeCam,
     canPrepare: !!camera && !live && !stopping && !st.applying && !st.takeApplyOpId && !st.sinBackend && !repeatRunning,
     canGo: take?.state === 'armada' && !stopping && !st.sinBackend,
     canStop: live && !stopping && !st.sinBackend,
-    canRepeat: !!take && (take.state === 'terminada' || take.state === 'parada')
+    canRepeat: !!take && !!takeCam && (take.state === 'terminada' || take.state === 'parada')
       && !live && !stopping && !st.sinBackend && !repeatRunning,
   };
 }
@@ -1155,10 +1157,14 @@ async function postTakePath(
   }
 }
 
-export function prepareTake(camId: string): Promise<boolean> {
-  const docId = state.docInfo?.doc_id;
-  if (!docId) return Promise.resolve(false);
-  return postTakePath('/api/take/prepare', { doc_id: docId, cam_id: camId });
+export function prepareTake(camId: string, at?: { doc_id: string; rev: number; hash: string }): Promise<boolean> {
+  const doc = at ?? (state.docInfo
+    ? { doc_id: state.docInfo.doc_id, rev: state.docInfo.rev, hash: state.docInfo.hash }
+    : null);
+  if (!doc) return Promise.resolve(false);
+  return postTakePath('/api/take/prepare', {
+    doc_id: doc.doc_id, cam_id: camId, rev: doc.rev, hash: doc.hash,
+  });
 }
 
 export async function applyAndPrepareTake(camId: string) {
@@ -1216,10 +1222,13 @@ function repeatErrorText(rep: RepeatState | undefined): string {
 }
 
 export async function repeatTake(camId: string): Promise<boolean> {
-  const docId = state.docInfo?.doc_id;
-  if (!docId || state.sinBackend) return false;
+  const doc = state.docInfo;
+  const docId = doc?.doc_id;
+  if (!doc || !docId || state.sinBackend) return false;
+  // La revision viaja con repeat y prepare: el servidor valida que no cambio entre medias.
+  const stamp = { doc_id: docId, rev: doc.rev, hash: doc.hash };
   setState({ repeatingTake: true, takeError: null });
-  const started = await postTakePath('/api/take/repeat', { doc_id: docId });
+  const started = await postTakePath('/api/take/repeat', stamp);
   if (!started) {
     setState({ repeatingTake: false });
     return false;
@@ -1242,16 +1251,36 @@ export async function repeatTake(camId: string): Promise<boolean> {
     });
     return false;
   }
-  if (state.takeLive?.repeat?.estado === 'falla') {
+  const rep = state.takeLive?.repeat;
+  if (rep?.estado === 'falla') {
     // No se prepara la siguiente toma si la repeticion fallo (p. ej. doc_changed).
     setState({
       repeatingTake: false,
-      takeError: { code: 'checks', msg: repeatErrorText(state.takeLive?.repeat) },
+      takeError: { code: 'checks', msg: repeatErrorText(rep) },
     });
     await fetchTakeLive();
     return false;
   }
-  const ok = await prepareTake(camId);
+  // El 'listo' es de la revision que se repitio: el prepare va atado al sello que
+  // devolvio el servidor, no a la copia del navegador. Si falta o no es el capturado,
+  // no se prepara; el servidor ademas valida rev/hash contra su snapshot.
+  const repStamp = rep && rep.doc_id !== undefined && rep.rev !== undefined
+    && rep.hash !== undefined
+    ? { doc_id: rep.doc_id, rev: rep.rev, hash: rep.hash }
+    : null;
+  const now = state.docInfo;
+  if (!repStamp || repStamp.doc_id !== stamp.doc_id
+      || repStamp.rev !== stamp.rev || repStamp.hash !== stamp.hash
+      || !now || now.doc_id !== stamp.doc_id
+      || now.rev !== stamp.rev || now.hash !== stamp.hash) {
+    setState({
+      repeatingTake: false,
+      takeError: { code: 'checks', msg: 'El documento cambió durante la repetición' },
+    });
+    await fetchTakeLive();
+    return false;
+  }
+  const ok = await prepareTake(camId, repStamp);
   setState({ repeatingTake: false });
   await fetchTakeLive();
   return ok;
