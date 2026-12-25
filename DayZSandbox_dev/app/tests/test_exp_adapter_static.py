@@ -926,6 +926,15 @@ class TestExpAdapterStatic(unittest.TestCase):
     def test_e14_partida_r3(self):
         self.assertEqual(check_e14(ADAPTER_DIR, CORE_DIR), [])
 
+    def test_final_mark_gesture_waits_until_the_actor_stands_still(self):
+        # En partida el gesto de la marca final salia cancelado: se pedia a 1,5 m, aun andando.
+        code = _read_stripped(ADAPTER_DIR / "scripts/4_World/DSBX_ExpEngine.c")
+        engine = _find_class_body(code, "DSBX_ExpansionEngine")
+        ready = re.sub(r"\s+", " ", _find_method_body(engine, "TriggerReady"))
+        self.assertRegex(ready, r'if \(rec\.m_Behaviour == "ONCE" && g\.m_AtMark == rec\.m_Marks\.Count\(\) - 1\) '
+                                r"\{ return Settled\(rec\); \}")
+        self.assertIn("SETTLE_MS", _find_method_body(engine, "Settled"))
+
 
 if __name__ == "__main__":
     unittest.main()
