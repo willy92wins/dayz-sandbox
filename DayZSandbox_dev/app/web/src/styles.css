@@ -1524,6 +1524,24 @@ details.tech summary {
   margin-left: auto;
 }
 
+.ai-grant {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 13px;
+  flex: none;
+}
+
+.ai-grant.on {
+  border-left: 3px solid var(--ai);
+  background: var(--surface-2);
+  color: var(--fg);
+}
+
 .ai-prop {
   display: flex;
   flex-wrap: wrap;

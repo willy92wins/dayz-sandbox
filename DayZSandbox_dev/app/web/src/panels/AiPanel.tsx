@@ -9,6 +9,7 @@ import {
   formatAgo,
   isInverse,
   revertBatch,
+  setAiGranted,
   setAiPaused,
   undoneBatches,
   useCoedit,
@@ -23,7 +24,9 @@ export function AiPanel() {
   const wall = Date.now();
   const paused = co.view?.paused === true;
   const revoked = co.view?.revoked === true;
+  const granted = co.view?.granted === true;
   const [confirming, setConfirming] = useState(false);
+  const [granting, setGranting] = useState(false);
   const busy = st.sinBackend || co.pausing || co.view === null;
   const stateText = aiLightText(st.sinBackend, co, now);
   const undone = undoneBatches(co.batches);
@@ -85,6 +88,56 @@ export function AiPanel() {
         )}
       </div>
 
+      {revoked ? null : (
+        <div className={`ai-grant${granted ? ' on' : ''}`} data-testid="permiso-ia">
+          <span>
+            {granted ? (
+              <>
+                <b>La IA puede aplicar y rodar en tu partida.</b> Vale hasta que lo quites o cierres el
+                estudio.
+              </>
+            ) : granting ? (
+              'La IA podrá aplicar y quitar la escena, mover la cámara y rodar tomas sin pedirte aprobación.'
+            ) : (
+              'La IA no puede tocar el juego: solo te propone aplicar.'
+            )}
+          </span>
+          <span className="ai-prop-actions">
+            {granted ? (
+              <button
+                type="button"
+                className="btn sm"
+                disabled={busy}
+                onClick={() => void setAiGranted(false)}
+              >
+                Quitar permiso
+              </button>
+            ) : granting ? (
+              <>
+                <button
+                  type="button"
+                  className="btn sm"
+                  disabled={busy}
+                  onClick={() => {
+                    setGranting(false);
+                    void setAiGranted(true);
+                  }}
+                >
+                  Sí, permitir
+                </button>
+                <button type="button" className="btn sm" onClick={() => setGranting(false)}>
+                  No permitir
+                </button>
+              </>
+            ) : (
+              <button type="button" className="btn sm" disabled={busy} onClick={() => setGranting(true)}>
+                Permitir aplicar y rodar
+              </button>
+            )}
+          </span>
+        </div>
+      )}
+
       {p ? (
         <div className="ai-prop" data-testid="propuesta-ia">
           <span>
@@ -123,6 +176,9 @@ export function AiPanel() {
         {aiBatches.length === 0 ? (
           <div className="empty">
             <p>La IA todavía no ha cambiado nada.</p>
+            {co.view?.aiAgeMs === null ? (
+              <p>Para conectar la tuya, abre «Connect AI.cmd» en la carpeta del estudio.</p>
+            ) : null}
           </div>
         ) : (
           aiBatches.map((b) => {
