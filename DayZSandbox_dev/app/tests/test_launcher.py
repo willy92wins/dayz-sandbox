@@ -233,14 +233,62 @@ class Setup(Base):
         self.run_setup()
         self.assertEqual(json.loads(f.read_text(encoding="utf-8"))["Enabled"], 1)
 
-    def test_mission_is_refreshed_only_after_a_server_update(self):
+    def test_a_server_update_refreshes_the_game_files_and_keeps_what_is_yours(self):
+        src = self.server / "mpmissions" / studio.MISSION
+        for rel in ("db/types.xml", "cfgweather.xml", "env/wolf_territories.xml"):
+            touch(src / rel, "v100")
+        self.add_expansion()
         p = self.run_setup()
-        touch(p.mission / "storage_1/mio.db")
-        self.run_setup()
-        self.assertTrue((p.mission / "storage_1/mio.db").exists())
+        mine = {"storage_1/players.db": "mi partida", "expansion/settings/AIPatrolSettings.json": '{"Enabled": 1}',
+                "otro_mod/ajustes.json": "mio"}
+        for rel, text in mine.items():
+            touch(p.mission / rel, text)
+        touch(src / "db/types.xml", "v101")
+        touch(src / "env/wolf_territories.xml", "v101")
+        (src / "cfgweather.xml").unlink()
+        self.run_setup()  # misma versión del servidor: no se rehace nada
+        self.assertEqual((p.mission / "db/types.xml").read_text(), "v100")
         self.build_id("101")
         self.run_setup()
-        self.assertFalse((p.mission / "storage_1").exists())
+        self.assertEqual((p.mission / "db/types.xml").read_text(), "v101")
+        self.assertEqual((p.mission / "env/wolf_territories.xml").read_text(), "v101")
+        self.assertFalse((p.mission / "cfgweather.xml").exists())  # DayZ ya no lo trae
+        self.assertEqual({rel: (p.mission / rel).read_text() for rel in mine}, mine)
+
+    def test_an_update_cut_halfway_loses_nothing_and_is_finished_the_next_time(self):
+        src = self.server / "mpmissions" / studio.MISSION
+        for rel in ("db/types.xml", "cfgweather.xml"):
+            touch(src / rel, "v100")
+        p = self.run_setup()
+        touch(p.mission / "storage_1/players.db", "mi partida")
+        for rel in ("db/types.xml", "cfgweather.xml"):
+            touch(src / rel, "v101")
+        self.build_id("101")
+        real, cuts = os.replace, 0
+        for allowed in range(20):
+            left = [allowed]
+
+            def cut(a, b):
+                if p.mission in Path(b).parents:
+                    if not left[0]:
+                        raise PermissionError("cortado")
+                    left[0] -= 1
+                real(a, b)
+
+            with mock.patch.object(studio.os, "replace", cut):
+                try:
+                    studio.copy_mission(p)
+                    break
+                except PermissionError:
+                    cuts += 1
+            self.assertEqual((p.mission / "storage_1/players.db").read_text(), "mi partida")
+            self.assertNotIn("101/", (p.mission / studio.MARKER).read_text())
+        self.assertGreaterEqual(cuts, 4)  # types, weather, init.c y la marca
+        self.assertEqual((p.mission / "db/types.xml").read_text(), "v101")
+        self.assertEqual((p.mission / "cfgweather.xml").read_text(), "v101")
+        self.assertEqual((p.mission / "init.c").read_text(encoding="utf-8"), studio.INIT_C)
+        self.assertEqual((p.mission / "storage_1/players.db").read_text(), "mi partida")
+        self.assertFalse(studio.copy_mission(p))
 
     def test_leftovers_of_other_mods_stay_out(self):
         src = self.server / "mpmissions" / studio.MISSION
