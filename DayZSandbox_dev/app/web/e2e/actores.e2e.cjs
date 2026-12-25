@@ -141,6 +141,12 @@ async function openStudio(browser, before) {
   return { context, page };
 }
 
+// Lo interceptado que siga en vuelo ya no prueba nada: sin esto, choca con el reinicio del backend y tumba el guion.
+async function closeQuiet(context) {
+  for (const p of context.pages()) await p.unrouteAll({ behavior: "ignoreErrors" });
+  await context.close();
+}
+
 // Cambia el catálogo que ve la web, no el del backend.
 function routeCatalog(target, edit) {
   return target.route("**/api/catalog", async (route) => {
@@ -257,7 +263,7 @@ async function AC1(browser) {
     await sleep(800);
     ops2.stop();
     assert(ops2.n === 0, "AC1(-): al tope se mandaron " + ops2.n + " POST");
-    await context.close();
+    await closeQuiet(context);
 
     // Negativa: catálogo sin vestuarios.
     await clearScene();
@@ -275,7 +281,7 @@ async function AC1(browser) {
     ops3.stop();
     assert(ops3.n === 0, "AC1(-): sin vestuarios se mandaron " + ops3.n + " POST");
   } finally {
-    await context.close().catch(() => {});
+    await closeQuiet(context);
   }
 }
 
@@ -310,7 +316,7 @@ async function AC2(browser) {
       "AC2(+): op enviada: " + JSON.stringify(sent));
     while (Date.now() < deadline + 5000 && JSON.stringify(await items()) !== JSON.stringify(cat.wardrobe_items.medica)) await sleep(100);
     assert(JSON.stringify(await items()) === JSON.stringify(cat.wardrobe_items.medica), "AC2(+): prendas de medica");
-    await context.close();
+    await closeQuiet(context);
 
     // Negativa: el vestuario sin prendas en el catálogo que ve la web.
     ({ context, page } = await openStudio(browser, (ctx) => routeCatalog(ctx, (b) => { b.wardrobe_items.medica = []; })));
@@ -318,7 +324,7 @@ async function AC2(browser) {
     const li = await props2.locator("[data-wardrobe-items] li").evaluateAll((els) => els.map((e) => e.textContent.trim()));
     assert(JSON.stringify(li) === JSON.stringify(["Sin prendas en el catálogo"]), "AC2(-): sin prendas: " + JSON.stringify(li));
   } finally {
-    await context.close().catch(() => {});
+    await closeQuiet(context);
   }
 }
 
@@ -349,7 +355,7 @@ async function AC3(browser) {
     const { ent } = await actorOf(id);
     assert(ent.roam === 30, "AC3(-): el radio cambió: " + ent.roam);
   } finally {
-    await context.close().catch(() => {});
+    await closeQuiet(context);
   }
 }
 
@@ -394,7 +400,7 @@ async function AC4(browser) {
     assert(inv, "AC4(-): z = 20000 sin aria-invalid");
     assert(ops3.n === 0, "AC4(-): z = 20000 mandó " + ops3.n + " POST");
   } finally {
-    await context.close().catch(() => {});
+    await closeQuiet(context);
   }
 }
 
@@ -435,7 +441,7 @@ async function AC5(browser) {
     const after = await cmd({ cmd: "snapshot" });
     assert(after.hash === before.hash, "AC5(-): el documento cambió");
   } finally {
-    await context.close().catch(() => {});
+    await closeQuiet(context);
   }
 }
 
@@ -497,7 +503,7 @@ async function AC6(browser) {
     ent = (await actorOf(id)).ent;
     assert(JSON.stringify(ent.gestures) === JSON.stringify([{ emote: "EmoteMove", at: 1 }]), "AC6(-): el gesto cambió: " + JSON.stringify(ent.gestures));
   } finally {
-    await context.close().catch(() => {});
+    await closeQuiet(context);
   }
 }
 
@@ -520,7 +526,7 @@ async function AC7(browser) {
     assert(JSON.stringify(snap.doc.entities.find((e) => e.id === id).gestures) === JSON.stringify(gestures), "AC7(+): gestos tras deshacer");
     assert(snap.hash === before.hash, "AC7(+): hash tras deshacer != antes");
   } finally {
-    await context.close().catch(() => {});
+    await closeQuiet(context);
   }
 }
 
@@ -548,7 +554,7 @@ async function AC8(browser) {
     assert(bad === 0, "AC8(-): elementos inyectados en Propiedades: " + bad);
     assert((await page.evaluate(() => typeof window.__x)) === "undefined", "AC8(-): window.__x definido");
   } finally {
-    await context.close().catch(() => {});
+    await closeQuiet(context);
   }
 }
 

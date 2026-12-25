@@ -23,7 +23,7 @@ What works, proven in real game sessions:
 - **Time and weather** applied with each take, including optional snow.
 - **Scene budgets** with an adaptive guard, measured against a server frame-rate floor.
 - **A 2D map of Chernarus** in the web UI: the scene's entities on the game's own satellite imagery, click to place, drag to move, wheel to zoom. The image is generated locally from your DayZ install and is never distributed. Its georeferencing is checked against certified points; aligning placed objects with the ground is still pending in-game measurement.
-- **Live co-editing, person + AI.** Both edit the same draft; the AI never overwrites a human change and cannot apply, shoot, stop or remove anything in the game. An optional MCP facade exposes the same API.
+- **Live co-editing, person + AI.** Both edit the same draft; the AI never overwrites a human change. It cannot touch the game unless you turn on a permission that lasts for that session and that you can cut at any moment. It connects over MCP: see the [AI guide](docs/ai-guide.md).
 - **Fully local.** The backend and the in-game bridge listen only on `127.0.0.1` and require a credential.
 
 What is not done yet:
@@ -51,6 +51,8 @@ The studio keeps its data in `%LOCALAPPDATA%\DayZSandbox` and never writes to yo
 It listens on ports 8785 and 8786, so it can run next to [dayz-mcp](https://github.com/willy92wins/dayz-mcp), which uses 8765. To change them, edit `port` and `bridge_port` in `backend.json` in that folder.
 
 From a checkout, the same launcher is `python app/launcher/studio.py doctor|setup|start --mods <folder with the built mods>`, run from `DayZSandbox_dev/`.
+
+To work with an AI, run `Connect AI.cmd`: it registers the studio in Claude Code or Codex. See the [AI guide](docs/ai-guide.md).
 
 ## Quick start (development)
 
@@ -110,7 +112,7 @@ If the keys are missing, the server generates them, writes them to the file, and
 ## Roadmap
 
 - **M1 (closed)** — Cinema MVP on Chernarus, with Expansion AI as the optional NPC adapter.
-- **1.0 (in progress)** — Installer, signed mod on the Steam Workshop, English and Spanish UI, and an optional per-session permission that lets an AI apply and shoot.
+- **1.0 (in progress)** — Installer, signed mod on the Steam Workshop, and English and Spanish UI. The optional per-session permission that lets an AI apply and shoot is in.
 - **M2** — A first-party cinema AI (a repeatable path puppet) and map changes with a session restart, with no third-party mod dependencies.
 - **M3** — An AI that proposes and coordinates scenes, always with human approval.
 
