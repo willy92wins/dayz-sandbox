@@ -417,7 +417,11 @@ def server_build_id(p):
 
 
 def copy_mission(p):
-    """Copia los ficheros vanilla de la misión, con init.c propio. True si la ha copiado."""
+    """Copia los ficheros vanilla de la misión, con init.c propio. True si la ha copiado.
+
+    Al cambiar la versión del servidor solo se sustituyen esos ficheros. Lo demás (la partida guardada
+    en storage_1, los ajustes de Expansion, carpetas de otros mods) es del usuario y no se toca.
+    """
     build = "%s/%s" % (server_build_id(p), MISSION_FORMAT)
     marker = p.mission / MARKER
     if p.mission.exists():
@@ -440,9 +444,19 @@ def copy_mission(p):
         core.write_bytes(re.sub(r"<ce\b[^>]*?(/>|>.*?</ce>)", "", text, flags=re.S).encode("utf-8", "surrogateescape"))
     write_text(tmp / "init.c", INIT_C)
     (tmp / MARKER).write_text(json.dumps({"server_build": build}), encoding="utf-8")
-    if p.mission.exists():
-        shutil.rmtree(p.mission)
-    os.replace(tmp, p.mission)
+    if not p.mission.exists():
+        os.replace(tmp, p.mission)
+        return True
+    new = {f.relative_to(tmp).as_posix() for f in tmp.rglob("*") if f.is_file()}
+    for old in [f for d in (p.mission, p.mission / "db", p.mission / "env") if d.is_dir() for f in d.iterdir()]:
+        rel = old.relative_to(p.mission).as_posix()
+        if old.is_file() and MISSION_FILES.fullmatch(rel) and rel not in new:
+            old.unlink()
+    # La marca va la última: si esto se corta, la próxima vez se repite entero.
+    for rel in sorted(new - {MARKER}) + [MARKER]:
+        (p.mission / rel).parent.mkdir(parents=True, exist_ok=True)
+        os.replace(tmp / rel, p.mission / rel)
+    shutil.rmtree(tmp)
     return True
 
 
