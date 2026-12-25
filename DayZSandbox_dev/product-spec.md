@@ -142,7 +142,7 @@ estás **obligado** a surfacearlo en el **Grill de plan (Modo B)** ANTES de impl
 | I3 | Deshacer por autor y «Deshacer tanda» de la IA, sin pérdida silenciosa de lo retocado después | CO-4 positiva y negativa | ❓ |
 | I4 | La credencial de la IA no puede aplicar, rodar, parar ni quitar del juego; «Pausar IA» corta al momento; con la toma armada no edita nadie | 403 y 0 órdenes en el bridge; `take_locked` (CO-5, CO-7, CO-8) | ❓ |
 | I5 | Permiso por sesión (1.0): apagado por defecto. La persona puede activar en la web «la IA puede aplicar y rodar» para esa sesión y cortarlo al momento; al reiniciar el backend vuelve a estar apagado, y la IA no puede activárselo | Apagado, I4 se cumple igual; activado, aplica; cortado, 403 y 0 órdenes nuevas; con ai_key, activar da 403 | ❓ |
-| I5 | Reconexión sin estado parcial: se repite lo que falta o llega una instantánea con aviso | Corte corto y corte más largo que el registro (CO-6) | ❓ |
+| I6 | Reconexión sin estado parcial: se repite lo que falta o llega una instantánea con aviso | Corte corto y corte más largo que el registro (CO-6) | ❓ |
 
 ## Fuera de alcance (explícito) — R25
 
