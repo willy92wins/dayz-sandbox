@@ -12,7 +12,7 @@ This repository (`dayz-sandbox`) holds the product's code and documentation. The
 
 ## Status
 
-**Milestone M1 (cinema MVP on Chernarus) closed on 4 December 2026** ([#37](https://github.com/willy92wins/dayz-sandbox/pull/37)). It is a personal-use build: there is no installer, and some of the workflow still runs from scripts rather than from the web UI.
+**Milestone M1 (cinema MVP on Chernarus) closed on 4 December 2026** ([#37](https://github.com/willy92wins/dayz-sandbox/pull/37)). **Version 1.0, the first public release, is in preparation:** nothing has been published yet, and what is still missing is listed below.
 
 What works, proven in real game sessions:
 
@@ -23,15 +23,36 @@ What works, proven in real game sessions:
 - **Time and weather** applied with each take, including optional snow.
 - **Scene budgets** with an adaptive guard, measured against a server frame-rate floor.
 - **A 2D map of Chernarus** in the web UI: the scene's entities on the game's own satellite imagery, click to place, drag to move, wheel to zoom. The image is generated locally from your DayZ install and is never distributed. Its georeferencing is checked against certified points; aligning placed objects with the ground is still pending in-game measurement.
-- **Live co-editing, person + AI.** Both edit the same draft; the AI never overwrites a human change and cannot apply, shoot, stop or remove anything in the game. An optional MCP facade exposes the same API.
+- **Live co-editing, person + AI.** Both edit the same draft; the AI never overwrites a human change. It cannot touch the game unless you turn on a permission that lasts for that session and that you can cut at any moment. It connects over MCP: see the [AI guide](docs/ai-guide.md).
 - **Fully local.** The backend and the in-game bridge listen only on `127.0.0.1` and require a credential.
 
 What is not done yet:
 
-- **No installer or launcher.** Running it end to end means building the mod, configuring a DayZ server and starting the backend by hand.
-- Open items: a camera-path check that fails on a single very long frame ([#55](https://github.com/willy92wins/dayz-sandbox/issues/55)), minor follow-ups of the performance guard ([#41](https://github.com/willy92wins/dayz-sandbox/issues/41)), and the known bugs in [`DayZSandbox_dev/bugs.md`](DayZSandbox_dev/bugs.md).
+- **No published download.** The installer and launcher exist, but they have not yet been tested in a real game session or on a clean PC.
+- **Retail game client.** The launcher uses DayZ's diagnostic executable by default. `--build retail` exists and is still untested through the launcher.
+- **Reset between takes with the same character (B6)** has not been proven in a game session.
+- The web UI is in Spanish only.
+- Known bugs: [`DayZSandbox_dev/bugs.md`](DayZSandbox_dev/bugs.md).
 
 The acceptance criteria and their state are in [`product-spec.md`](product-spec.md).
+
+## Install
+
+These steps describe the release ZIP; there is no download yet.
+
+You need Windows, DayZ, and **DayZ Server** (free, in Steam under Library > Tools). NPC actors also need five Workshop mods: CF, Dabs Framework, DayZ-Expansion-Core, DayZ-Expansion-Animations and DayZ-Expansion-AI. Everything else works without them.
+
+1. Extract the ZIP to a folder of its own.
+2. Run `Check setup.cmd`. It lists what is missing and how to fix it, and changes nothing.
+3. Run `Start DayZ Sandbox.cmd`. It prepares its working folder, opens the studio in your browser, starts a local server and joins it with the game.
+
+The studio keeps its data in `%LOCALAPPDATA%\DayZSandbox` and never writes to your DayZ or DayZ Server folders: it copies the standard Chernarus mission files into its own mission and leaves out what other mods added to it. The local server has a random password and is meant for your PC only. Press Ctrl+C in the launcher window to close everything.
+
+It listens on ports 8785 and 8786, so it can run next to [dayz-mcp](https://github.com/willy92wins/dayz-mcp), which uses 8765. To change them, edit `port` and `bridge_port` in `backend.json` in that folder.
+
+From a checkout, the same launcher is `python app/launcher/studio.py doctor|setup|start --mods <folder with the built mods>`, run from `DayZSandbox_dev/`.
+
+To work with an AI, run `Connect AI.cmd`: it registers the studio in Claude Code or Codex. See the [AI guide](docs/ai-guide.md).
 
 ## Quick start (development)
 
@@ -62,7 +83,7 @@ That config file is not in the repo (it holds credentials). The format is:
 
 ```json
 {
-  "port": 8765,
+  "port": 8785,
   "scene": "data/scene.json",
   "catalog": "fixtures/catalog-m1.json",
   "human_key": "",
@@ -91,7 +112,7 @@ If the keys are missing, the server generates them, writes them to the file, and
 ## Roadmap
 
 - **M1 (closed)** — Cinema MVP on Chernarus, with Expansion AI as the optional NPC adapter.
-- **Next** — Reset between takes (B6) and an installer, so M1 can be used without scripts.
+- **1.0 (in progress)** — Installer, signed mod on the Steam Workshop, and English and Spanish UI. The optional per-session permission that lets an AI apply and shoot is in.
 - **M2** — A first-party cinema AI (a repeatable path puppet) and map changes with a session restart, with no third-party mod dependencies.
 - **M3** — An AI that proposes and coordinates scenes, always with human approval.
 
@@ -117,4 +138,4 @@ DayZ is a trademark of Bohemia Interactive. This project is unofficial and is no
 
 ## License
 
-[PolyForm Noncommercial 1.0.0](LICENSE.md): free for non-commercial use. For commercial use, contact the author.
+[MIT](LICENSE). The release ZIP includes the notices of the third-party packages it ships.

@@ -922,6 +922,21 @@ class R20DesfaseSinMuestras(RepeatBase):
             lambda live: len(live["repetibilidad"]["tomas"]) == 3,
             "3 tomas", timeout=10.0)
 
+    def test_escena_quieta_sin_filas_de_desfase_da_pasa_y_con_movimiento_no(self):
+        # El mod solo manda filas de actores que andan o hacen un gesto (issue 75).
+        vacio = dict(_skew(), actors=[])
+        b = self.tres_tomas([vacio, vacio, vacio])
+        self.assertEqual(b["repetibilidad"]["conjunto"], "INCONCLUSO", b["repetibilidad"])
+        self.repeat("PASA")
+        doc = copy.deepcopy(self.env.snap()["doc"])
+        for ent in doc["entities"]:
+            if ent["kind"] == "actor":
+                ent.update(behaviour="HOLD", marks=[], gestures=[])
+        self.env.set_doc(doc)
+        self.apply_and_observe()
+        b = self.tres_tomas([vacio, vacio, vacio])
+        self.assertEqual(b["repetibilidad"]["conjunto"], "PASA", b["repetibilidad"])
+
     def test_tres_tomas_con_camara_menos_uno_no_dan_pasa_conjunto(self):
         sin = _skew(cam=(-1, -1))
         b = self.tres_tomas([sin, sin, sin])

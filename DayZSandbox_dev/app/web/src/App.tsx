@@ -181,6 +181,29 @@ export default function App() {
   // Entrada (§3.2, P1): csrf en localStorage y GET /api/session.
   useEffect(() => {
     let cancelled = false;
+    // El lanzador abre /#ticket=…: un solo uso, y se quita de la barra antes de canjearlo.
+    const ticket = /^#ticket=([A-Za-z0-9_-]+)$/.exec(window.location.hash)?.[1];
+    if (ticket) {
+      window.history.replaceState(null, "", window.location.pathname);
+      fetch("/api/session", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ticket }),
+      })
+        .then(async (res) => {
+          if (res.status === 200) {
+            const data = (await res.json()) as { csrf?: string };
+            if (data.csrf) localStorage.setItem("csrf", data.csrf);
+            resetStudioState();
+            void loadInitialStudioData();
+          } else {
+            setState({ view: "login" });
+          }
+        })
+        .catch(() => setState({ view: "login" }));
+      return;
+    }
     const csrf = localStorage.getItem("csrf");
     if (!csrf) {
       setState({ view: "login" });
@@ -1002,7 +1025,10 @@ export default function App() {
           }
         >
           {aiDot ? <span className="dot" /> : null}
-          <span>{aiText}</span>
+          <span>
+            {aiText}
+            {!st.sinBackend && co.view?.granted ? " · puede aplicar y rodar" : ""}
+          </span>
         </span>
         <span>Catálogo: {st.catalog?.source ?? "fixture"}</span>
         <span>{validationText}</span>

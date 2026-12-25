@@ -26,6 +26,7 @@ export interface BatchRecord {
 export interface CoeditView {
   paused: boolean;
   revoked: boolean;
+  granted: boolean; // permiso de sesión: la IA puede aplicar y rodar
   aiAgeMs: number | null;
   readAtPerf: number;
   canUndo: boolean;
@@ -131,6 +132,7 @@ export async function refreshCoedit(): Promise<void> {
     const d = (await res.json().catch(() => null)) as {
       paused?: boolean;
       ai_revoked?: boolean;
+      ai_granted?: boolean;
       ai_last_call_age_ms?: number | null;
       can_undo?: boolean;
       can_redo?: boolean;
@@ -142,6 +144,7 @@ export async function refreshCoedit(): Promise<void> {
       view: {
         paused: d.paused === true,
         revoked: d.ai_revoked === true,
+        granted: d.ai_granted === true,
         aiAgeMs: typeof d.ai_last_call_age_ms === 'number' ? d.ai_last_call_age_ms : null,
         readAtPerf: performance.now(),
         canUndo: d.can_undo === true,
@@ -331,6 +334,11 @@ export function formatAgo(ms: number): string {
 
 export function setAiPaused(paused: boolean): Promise<void> {
   return postAiState('/api/ai/pause', { paused });
+}
+
+// Permiso por sesión (I6): la IA puede aplicar y rodar. Se apaga solo al reiniciar el backend.
+export function setAiGranted(granted: boolean): Promise<void> {
+  return postAiState('/api/ai/grant', { granted });
 }
 
 // «Desconectar» (plan de coedición §2.3): la clave de la IA deja de valer hasta reiniciar el backend.

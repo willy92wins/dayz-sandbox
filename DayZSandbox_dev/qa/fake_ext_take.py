@@ -22,6 +22,7 @@ PREFIX = "take_"
 RPC_BASE = 26102850
 RPC_GO = RPC_BASE
 RPC_STOP = RPC_BASE + 1
+RPC_CAM_EARLY = RPC_BASE + 2  # solo el mutante fase_muestreo_desplazada
 
 FIX_DIR = Path(__file__).resolve().parent / "fixtures"
 try:
@@ -219,7 +220,8 @@ class TakeFakeExt(FakeExt):
                   aux=0.0, req_tid="", req_state="", req_origin="", resp_class="",
                   cur_tid="", cur_state="", cur_origin="", frame=None):
         frame = self.peer.frame if frame is None else int(frame)
-        go_del = float(t.get("go_deliver_tick") or 0.0)
+        # El reloj de toma arranca con la camara; con el mutante de fase, antes que el GO.
+        go_del = float(t.get("cam_start_tick") or t.get("go_deliver_tick") or 0.0)
         dtsum = float(tick)
         take_dt = (tick - go_del) if go_del else 0.0
         pos = pos or [7500.0, 17.4, 7500.0]
@@ -471,13 +473,13 @@ class TakeFakeExt(FakeExt):
             t["actor1_lag"] = 160.0
         elif fault == "fase_muestreo_desplazada":
             t["cam_advance"] = 150.0
-        elif fault == "proteccion_retenida_al_salir":
+        elif fault == "proteccion_retenida":
             t["no_restore"] = True
         elif fault == "traza_cam_incompleta":
             t["drop_cam_window"] = (1000.0, 2000.0)
         elif fault == "cam_desviada_b6":
             t["cam_dev"] = (0.85, 1050.0)
-        elif fault == "gesto_pendiente_no_cancelado":
+        elif fault == "gesto_pendiente":
             t["pending_not_cancelled"] = True
         jid = op["op_id"]
         err = self.jobs.start_job(self, jid, "take:arm", list(SRV_NCOL), list(SRV_SCOL),
@@ -492,9 +494,14 @@ class TakeFakeExt(FakeExt):
             t["disp_tick"] = t["sched_srv"]
         else:
             t["disp_tick"] = now if mode != "common_time" else max(now, t["sched_srv"])
-            self._emit_go(t, jid, now)
-            if mode != "common_time":
-                self._emit_dispatch(t, jid, now)
+            if t["cam_advance"]:
+                # La camara se activa ya; el GO y el despacho salen juntos `cam_advance` ms despues.
+                t["disp_tick"] = t["go_send_tick"] = now + t["cam_advance"]
+                self._send_rpc(RPC_CAM_EARLY, {"take_id": take_id})
+            else:
+                self._emit_go(t, jid, now)
+                if mode != "common_time":
+                    self._emit_dispatch(t, jid, now)
         self._append_srv(jid, t, now - 30.0, "arm_ready", subj=take_id, so="armada",
                          v1=t["allow_pre"], v2=1.0, v3=2.0, v4=0.0,
                          v5=t["sched_srv"], v6=t["sched_cli"], v7=0.0)
@@ -513,6 +520,8 @@ class TakeFakeExt(FakeExt):
             "go_send_tick": t["go_send_tick"], "disp_tick": t["disp_tick"],
             "allow_pre": t["allow_pre"], "epoch": self.epoch, "go_delay_ms": t["go_delay_ms"],
             "origin": "rpc",
+            # Los mutantes de camara se inyectan en `take_arm` (servidor) y actuan en el cliente, que es otro proceso.
+            "drop_cam_window": t["drop_cam_window"], "cam_dev": t["cam_dev"],
         })
         t["rpc_go_sent"] = True
 
@@ -653,7 +662,8 @@ class TakeFakeExt(FakeExt):
                              v11=1.0 if key_stop else 0.0)
         if srv_jid:
             self._append_srv(srv_jid, t, stop, "take_terminal", subj=t["take_id"], so=so,
-                             v1=float(stop_frame), v2=stop, v3=stop_dt, v4=120.0,
+                             v1=float(stop_frame), v2=stop, v3=stop_dt,
+                             v4=float(self.peer.lease_age_ms()) if origin == "hombre_muerto" else 120.0,
                              v5=float(stop_frame), v6=1.0, v7=1.0, v8=allow_post,
                              v9=0.0, v10=0.0, v11=0.0, frame=stop_frame)
             self._append_srv(srv_jid, t, stop + 16.0, "cleanup_done", subj=t["take_id"], so=so,
@@ -733,7 +743,11 @@ class TakeFakeExt(FakeExt):
                     t["lease_term"] = True
                     self._emit_stop_rows(t, "hombre_muerto", t["allow_pre"])
                 continue
-            if t["mode"] == "common_time" and not t["go_emitted"] and now >= t["go_send_tick"] and now >= t["disp_tick"]:
+            if t.get("terminal_emitted"):
+                continue  # parada antes del GO: lo pendiente se cancela, no se despacha
+            if t["cam_advance"] and not t["go_emitted"] and now >= t["disp_tick"]:
+                t["disp_tick"] = now  # el origen del reloj de toma es el despacho real, no el previsto
+            if (t["mode"] == "common_time" or t["cam_advance"]) and not t["go_emitted"] and now >= t["go_send_tick"] and now >= t["disp_tick"]:
                 self._emit_go(t, arm_jid, now)
             if not t["disp_emitted"] and now >= t["disp_tick"]:
                 self._emit_dispatch(t, arm_jid, now)
@@ -759,7 +773,7 @@ class TakeFakeExt(FakeExt):
     def _emit_srv_observer_at(self, t, jid, tick, frame):
         disp = float(t.get("disp_tick") or 0.0)
         stop = float(t.get("stop_tick") or 0.0)
-        armed = bool(t.get("arm_jid")) and disp > 0.0
+        armed = bool(t.get("arm_jid")) and disp > 0.0 and not (stop and stop < disp)
         a1_lag = float(t.get("actor1_lag") or 0.0)
         a2_lag = float(t.get("actor2_lag") or 0.0)
         # actor_1: en reposo antes del despacho; avanza hacia el destino hasta la parada.
@@ -783,8 +797,14 @@ class TakeFakeExt(FakeExt):
             a2 = dict(v1=mark2[0], v2=mark2[1], v3=mark2[2], v5=0.0, v6=0.0, v7=0.0,
                       v8=10.0, v9=0.0, v10=2.0, v11=0.0)
         else:
-            pending = (not stop or tick < stop) and tick >= disp + 2600.0
-            a2 = dict(v1=mark2[0], v2=mark2[1], v3=mark2[2], v5=1.0, v6=1051.0, v7=13.0,
+            stopped = bool(stop) and tick >= stop
+            kept = bool(t.get("pending_not_cancelled"))  # mutante: la peticion sobrevive a la parada
+            pending = tick >= disp + 2600.0 and (not stopped or (kept and tick < disp + 3200.0))
+            state, cmd, emote = 1.0, 1051.0, 13.0
+            if stopped and not pending:
+                # La parada interrumpe el gesto en bucle; el mutante arranca ademas el pendiente (gesto 1).
+                state, cmd, emote = (1.0, 1000.0, 1.0) if kept else (0.0, 0.0, 0.0)
+            a2 = dict(v1=mark2[0], v2=mark2[1], v3=mark2[2], v5=state, v6=cmd, v7=emote,
                       v8=11.0, v9=1.0 if pending else 0.0, v10=1.0 if pending else 0.0, v11=0.0)
         t["last_actor2"] = [a2["v1"], a2["v2"], a2["v3"]]
         self._append_srv(jid, t, tick, "act_sample", subj="actor_2",
@@ -803,7 +823,7 @@ class TakeFakeExt(FakeExt):
                              v1=1.0, v2=1.0, v3=allow, v4=0.0, frame=frame)
             t["did_dir_pre"] = True
         # Q4: despierto con FTO 2, bajada a 0, HALT con waypoints y ONCE tras el GO.
-        if armed and not t.get("q4_done"):
+        if armed and not t.get("q4_done") and (not t["cam_advance"] or tick >= disp + 6.0):
             for off, vals in ((-45.0, (0.0, 2.0, 0.0, 0.0)), (-35.0, (0.0, 0.0, 0.0, 0.0)),
                               (-25.0, (0.0, 0.0, 0.0, 2.0)), (6.0, (0.0, 0.0, 3.0, 2.0))):
                 if tick >= disp + off:
@@ -830,6 +850,7 @@ class TakeFakeExt(FakeExt):
     def _emit_cli_frame_at(self, t, jid, tick, active, frame):
         go_del = float(t.get("go_deliver_tick") or 0.0)
         stop = float(t.get("stop_tick") or 0.0)
+        go_del = float(t.get("cam_start_tick") or go_del)
         if not go_del:
             self._append_cli(jid, t, tick, "frame_sample", detail="pre_go", sandbox=0.0,
                              hud=0.0, quick=0.0, widget=1.0, yaw=PLAYER_YAW, frame=frame)
@@ -871,6 +892,10 @@ class TakeFakeExt(FakeExt):
             if not self.peer.lease_valid():
                 if not t.get("lease_term"):
                     t["lease_term"] = True
+                    # La salida de seguridad es terminal para el cliente: al reconectar no reactiva la camara
+                    # y el jugador recupera la mirada, aunque la parada del servidor no llegue.
+                    if float(t.get("go_deliver_tick") or 0.0) and not t.get("stop_tick"):
+                        t["stop_tick"] = now
                     self._append_cli(jid, t, now, "cli_safety_exit", detail="lease_expired", aux=0)
                 self._emit_cli_frame(t, jid, now, active=False)
                 continue
@@ -879,10 +904,10 @@ class TakeFakeExt(FakeExt):
                 # El GO se programa al recibir la RPC; sin RPC no se activa.
                 pass
             active = bool(go_del) and now >= go_del and (not t.get("stop_tick") or now < t["stop_tick"])
-            if t.get("cam_advance"):
-                active = bool(go_del) and now >= go_del - t["cam_advance"] and (
-                    not t.get("stop_tick") or now < t["stop_tick"])
-            self._emit_cli_frame(t, jid, now, active=active)
+            if t.get("cam_early") and not go_del:
+                active = True
+                t.setdefault("cam_start_tick", now)
+            self._emit_cli_frame(t, jid, now, active=active and not t.get("lease_term"))
 
     def on_rpc(self, rpc_type, payload):
         if not isinstance(payload, dict):
@@ -892,7 +917,11 @@ class TakeFakeExt(FakeExt):
         if t is None:
             return
         now = self._tick()
-        if rpc_type == RPC_GO:
+        if rpc_type == RPC_CAM_EARLY:
+            t["cam_early"] = True
+        elif rpc_type == RPC_GO:
+            t["drop_cam_window"] = payload.get("drop_cam_window")
+            t["cam_dev"] = payload.get("cam_dev")
             t["mode"] = payload.get("mode", "rpc")
             t["sched_cli"] = float(payload.get("sched_cli", 1.0) or 1.0)
             t["go_send_tick"] = float(payload.get("go_send_tick", now) or now)
@@ -918,7 +947,9 @@ class TakeFakeExt(FakeExt):
                                  aux=t["seq_rod"])
         elif rpc_type == RPC_STOP:
             t["term_origin"] = payload.get("origin", "web")
-            t["stop_tick"] = float(payload.get("stop_tick", now) or now)
+            # El `stop_tick` del RPC es del reloj del servidor; el cliente fecha la parada con el suyo.
+            if not (t.get("lease_term") and t.get("stop_tick")):
+                t["stop_tick"] = now
             t["state"] = "parada"
             t["seq_par"] = int(payload.get("seq_par", 0) or 0)
             t["seq_rod"] = int(payload.get("seq_rod", t.get("seq_rod", 0)) or 0)

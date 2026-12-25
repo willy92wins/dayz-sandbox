@@ -21,7 +21,7 @@ DayZ Sandbox es un estudio local de escenas para DayZ: desde el navegador, un cr
 - **M2 — Standalone:** IA propia de cine en lugar de Expansion: una "marioneta de ruta" (el actor recorre una ruta con tiempos, trazada en el mapa o grabada del pase del creador, igual en cada toma), más ir a marca y gesto, con las mismas escenas guardadas; cambio de mapa con reinicio de sesión entre los mapas instalados.
 - **M3 — IA opcional:** la IA que propone y coordina escenas enteras (H2), siempre con aprobación humana. La fachada MCP y la co-edición se adelantan a M1 (bloque I).
 
-Supuestos confirmados el 2026-10-24: M1 es para uso propio (sin instalador); las tomas se graban con OBS u otra herramienta externa; eventos/RP queda fuera de esta versión.
+Supuestos confirmados el 2026-10-24: M1 es para uso propio (sin instalador); las tomas se graban con OBS u otra herramienta externa; eventos/RP queda fuera de esta versión. **Desde el 2026-12-24 la versión 1.0 es pública** (ver Changelog de alcance): lleva instalador (F4) y ya no es solo para uso propio.
 
 ## Cláusula de desafío (el criterio sirve a la intención)
 
@@ -111,6 +111,8 @@ estás **obligado** a surfacearlo en el **Grill de plan (Modo B)** ANTES de impl
 | F1 | Expediente de licencias por componente; el núcleo no contiene código copiado de Expansion, COT, VPP, DayZ Editor ni de los scripts de BI | Auditoría de licencias y de procedencia del código | ❓ |
 | F2 | El producto final pasa A-E sin Expansion ni otros mods de terceros | Test con solo los mods propios | ❓ |
 | F3 | El mod se publica gratis y la app con su backend se instala aparte; Bohemia ha confirmado el modelo antes de cobrar `[intent: el EULA de DayZ Tools impide explotar comercialmente lo creado con ellas]` | Confirmación escrita de Bohemia archivada | ❓ |
+| F4 | Instalación pública: un ZIP trae app, web y mod; el lanzador detecta DayZ y DayZ Server, prepara su carpeta sin tocar ninguna instalación, dice qué falta y cómo se arregla, y arranca con un clic, también con dayz-mcp abierto | Instalación desde cero en un PC sin el repo y primera escena aplicada en partida | ❓ |
+| F5 | Distribución: mod firmado en Steam Workshop y app en GitHub Releases, bajo MIT, con los avisos de terceros | Firma comprobada con `verifySignatures=2`; ZIP reproducible con su sha256 | ❓ |
 
 ### G — Mapas (M2)
 
@@ -126,7 +128,7 @@ estás **obligado** a surfacearlo en el **Grill de plan (Modo B)** ANTES de impl
 
 | # | Criterio | Cómo se verifica | Estado |
 |---|----------|------------------|--------|
-| H1 | Fachada MCP sobre la misma API (validar, planificar, enviar, aplicar, estado); aplicar exige aprobación en la web ligada al hash del plan | Fixture negativa: una propuesta sin aprobar no llega al juego | ✓ |
+| H1 | Fachada MCP sobre la misma API (validar, planificar, enviar, aplicar, estado); aplicar exige aprobación en la web ligada al hash del plan, o el permiso de sesión de I6 | Fixture negativa: una propuesta sin aprobar no llega al juego | ✓ |
 | H2 | Primera IA útil: "prepara una escena con dos supervivientes y una cámara al amanecer" produce un borrador válido y editable, sin ejecutarlo | Test con el borrador validado por A1 | ❓ |
 
 ### I — Co-edición en vivo persona + IA (M1, decidido el 2026-11-10)
@@ -138,8 +140,9 @@ estás **obligado** a surfacearlo en el **Grill de plan (Modo B)** ANTES de impl
 | I1 | Los cambios de los dos autores llegan a todos los clientes en el mismo orden y con el mismo hash; del envío al evento en el otro cliente, p95 < 200 ms en local | 100 operaciones cruzadas; negativa: un cliente que pinta lo que mandó y no lo que llegó acaba con otro hash (CO-1) | ✓ |
 | I2 | La IA nunca pisa un cambio humano: conflicto por campo y entidad en uso por la persona → rechazo con el valor actual | Fixtures `conflict` y `busy_human` con 0 cambios (CO-2, CO-3) | ✓ |
 | I3 | Deshacer por autor y «Deshacer tanda» de la IA, sin pérdida silenciosa de lo retocado después | CO-4 positiva y negativa | ✓ |
-| I4 | La credencial de la IA no puede aplicar, rodar, parar ni quitar del juego; «Pausar IA» corta al momento; con la toma armada no edita nadie | 403 y 0 órdenes en el bridge; `take_locked` (CO-5, CO-7, CO-8) | ✓ |
+| I4 | Sin el permiso de I6, la credencial de la IA no puede aplicar, rodar, parar ni quitar del juego; «Pausar IA» corta al momento; con la toma armada no edita nadie | 403 y 0 órdenes en el bridge; `take_locked` (CO-5, CO-7, CO-8) | ✓ |
 | I5 | Reconexión sin estado parcial: se repite lo que falta o llega una instantánea con aviso | Corte corto y corte más largo que el registro (CO-6) | ✓ |
+| I6 | Permiso por sesión (1.0): apagado por defecto. La persona puede activar en la web «la IA puede aplicar y rodar» para esa sesión y cortarlo al momento; al reiniciar el backend vuelve a estar apagado, y la IA no puede activárselo | Apagado, I4 se cumple; activado, aplica; cortado, 403 y 0 órdenes nuevas; con ai_key, activar da 403 | ❓ |
 
 ## Fuera de alcance (explícito) — R25
 
@@ -179,3 +182,4 @@ estás **obligado** a surfacearlo en el **Grill de plan (Modo B)** ANTES de impl
 - 2026-11-14 — **A3: el reset deja el contenedor propio que guarda algo ajeno**, decisión de Guillermo al preparar F0.3 (pregunta: «if something of yours is inside a Sandbox container, does the reset take it out to the ground or leave the container?»; respuesta: «Leave the container»). El reset nunca mueve lo ajeno: ese contenedor no se borra, lo ajeno conserva su clase, pose e inventario y la operación termina `parcial` con su motivo. Sustituye la extracción al suelo de #10 del plan v2, que chocaba con conservar la pose (hallazgo H11 de la revisión de Sol del brief de F0.3). Cambian el texto de A3 y, en el plan v2, #10 y la fila A3 de §4. No entra ni sale ningún criterio.
 - 2026-11-15 — **S-cot pasa a ser un estudio de funciones, sin partida**, por decisión de Guillermo al preparar F0.3. Eligió «Sin partida, coger ideas (Recomendado)» y preguntó: «aparte de COT no puedes usar VPP?». COT y PCT dejan de ser referentes medidos en partida, y B1-B3 no exigen paridad en el juego: se aprueban con los números de Sandbox. COT, VPPAdminTools y PCT pasan a ser una fuente de ideas. Un estudio compara sus funciones de cámara con B1-B5, con una cita por fila y sin copiar código, y propone qué adoptar y en qué fase (F4, F6 o backlog). Cambian el texto de B2 (sale la prueba contra COT) y la referencia de paridad de la cámara. En el plan v2 cambian la fila de S-cot, la dependencia de F4 (ahora solo F1 y S-cam), la fila B2 de §4, Q8, la trazabilidad de CX-10 y GK-06 y la lista de lo pendiente de verificar. No entra ni sale ningún criterio.
 - 2026-12-02 — **B7 gana `nieve` opcional**, decisión de Guillermo (tarjeta del hilo del tráiler de NexoBases: «Mantenerla opcional»). El tráiler es el primer rodaje de uso real de M1; la nieve del suelo la pone el mapa de Chernarus de invierno y `nieve` regula la nevada por plano. Omitida, el Studio no toca la nevada. Esquema: `ambiente.nieve` opcional en [0, 1]. Decorado, actuación, segunda cuenta, captura y montaje siguen fuera del producto. Consolidado y revisión en `trailer-council/` (project files).
+- 2026-12-24 — **1.0 pública**, decisiones de Guillermo al preparar la release: licencia MIT para todo el repo (sustituye a PolyForm Noncommercial); el mod se publica firmado en Steam Workshop y la app con instalador en GitHub Releases (entran F4 y F5); la IA puede aplicar y rodar solo con un permiso que la persona activa por sesión (entra I6 y cambia H1; I4 sigue siendo lo que pasa por defecto). Los actores NPC siguen necesitando Expansion AI en 1.0. Nada de esto está hecho por estar escrito aquí: lo dice la columna Estado.
