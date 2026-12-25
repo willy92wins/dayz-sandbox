@@ -1,3 +1,4 @@
+import { LANG, LANGS, setLang, tr, trMsg } from './i18n';
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FunctionComponent } from "react";
 import {
@@ -129,20 +130,20 @@ interface ConflictState {
 }
 
 function formatSaveAge(lastCommitPerfMs: number | null, now: number): string {
-  if (lastCommitPerfMs === null) return "sin guardar";
+  if (lastCommitPerfMs === null) return tr('sin guardar');
   const sec = Math.max(0, Math.floor((now - lastCommitPerfMs) / 1000));
-  if (sec <= 59) return `hace ${sec} s`;
+  if (sec <= 59) return tr('hace {0} s', sec);
   const min = Math.floor(sec / 60);
-  if (min <= 59) return `hace ${min} min`;
-  return `hace ${Math.floor(min / 60)} h`;
+  if (min <= 59) return tr('hace {0} min', min);
+  return tr('hace {0} h', Math.floor(min / 60));
 }
 
 function formatEventAge(lastEventPerfMs: number, now: number): string {
   const sec = Math.max(0, Math.floor((now - lastEventPerfMs) / 1000));
-  if (sec <= 59) return `hace ${sec} s`;
+  if (sec <= 59) return tr('hace {0} s', sec);
   const min = Math.floor(sec / 60);
-  if (min <= 59) return `hace ${min} min`;
-  return `hace ${Math.floor(min / 60)} h`;
+  if (min <= 59) return tr('hace {0} min', min);
+  return tr('hace {0} h', Math.floor(min / 60));
 }
 
 function isTextField(el: EventTarget | null): boolean {
@@ -174,7 +175,7 @@ export default function App() {
     setState({
       view: "login",
       connected: false,
-      loginMessage: "Sesión caducada: vuelve a entrar",
+      loginMessage: tr('Sesión caducada: vuelve a entrar'),
     });
   }, []);
 
@@ -458,14 +459,14 @@ export default function App() {
           if (!combo) return;
           e.preventDefault();
           if (BROWSER_RESERVED_COMBOS.has(combo)) {
-            setCaptureMsg("La atiende el navegador. Elige otra.");
+            setCaptureMsg(tr('La atiende el navegador. Elige otra.'));
             return;
           }
           const other = findConflict(cur.keymap, capturing, combo);
           if (other) {
             if (other.mandatory) {
               setCaptureMsg(
-                `${keyLabel(combo)} ya es «${other.name}», que no puede quedarse sin tecla. Elige otra.`
+                tr('{0} ya es «{1}», que no puede quedarse sin tecla. Elige otra.', keyLabel(combo), other.name)
               );
             } else {
               setConflict({ actionId: capturing, combo, other });
@@ -583,8 +584,8 @@ export default function App() {
           e.preventDefault();
           setFlash(
             cur.sinBackend
-              ? "No se puede guardar: no hay backend"
-              : "Cada cambio se guarda al momento"
+              ? tr('No se puede guardar: no hay backend')
+              : tr('Cada cambio se guarda al momento')
           );
           return;
         case "borrar":
@@ -631,7 +632,7 @@ export default function App() {
   useEffect(() => {
     const panel = getDockviewApi()?.getPanel("actividad");
     if (!panel) return;
-    const title = activeOpsCount > 0 ? `Actividad · ${activeOpsCount}` : "Actividad";
+    const title = activeOpsCount > 0 ? tr('Actividad · {0}', activeOpsCount) : tr('Actividad');
     if (panel.title !== title) panel.api.setTitle(title);
   });
 
@@ -654,12 +655,12 @@ export default function App() {
           resetStudioState();
           void loadInitialStudioData();
         } else {
-          setState({ loginMessage: "Clave no válida" });
+          setState({ loginMessage: tr('Clave no válida') });
         }
       })
       .catch(() => {
         setLoginBusy(false);
-        setState({ loginMessage: "Clave no válida" });
+        setState({ loginMessage: tr('Clave no válida') });
       });
   };
 
@@ -697,8 +698,8 @@ export default function App() {
   if (st.view === "checking") {
     return (
       <main className="page">
-        <h1>Estudio · DayZ Sandbox</h1>
-        <p>Cargando…</p>
+        <h1>{tr('Estudio · DayZ Sandbox')}</h1>
+        <p>{tr('Cargando…')}</p>
       </main>
     );
   }
@@ -706,10 +707,10 @@ export default function App() {
   if (st.view === "login") {
     return (
       <main className="page">
-        <h1>Estudio · DayZ Sandbox</h1>
+        <h1>{tr('Estudio · DayZ Sandbox')}</h1>
         <form onSubmit={onLogin} className="login-form">
           <label htmlFor="human-key">
-            Clave de persona (<code>human_key</code> de <code>backend.json</code>)
+            {tr('Clave de persona (')}<code>human_key</code> {tr('de')} <code>backend.json</code>)
           </label>
           <input
             id="human-key"
@@ -719,10 +720,17 @@ export default function App() {
             autoComplete="current-password"
           />
           <button type="submit" disabled={loginBusy}>
-            Entrar
+            {tr('Entrar')}
           </button>
           {st.loginMessage ? <p role="alert">{st.loginMessage}</p> : null}
         </form>
+        <p>
+          {LANGS.filter(([id]) => id !== LANG).map(([id, name]) => (
+            <button key={id} type="button" className="btn sm" lang={id} onClick={() => setLang(id)}>
+              {name}
+            </button>
+          ))}
+        </p>
       </main>
     );
   }
@@ -730,10 +738,10 @@ export default function App() {
   const now = performance.now();
   const aiText = aiLightText(st.sinBackend, co, now);
   const aiAge = aiAgeNow(co.view, now);
-  const aiDot = aiText === "IA en pausa" || aiText === "IA editando" || aiText === "IA conectada";
+  const aiDot = aiText === tr('IA en pausa') || aiText === tr('IA editando') || aiText === tr('IA conectada');
   const canUndo = co.view ? co.view.canUndo : false;
   const canRedo = co.view ? co.view.canRedo : false;
-  const docName = st.doc?.name ?? (st.docInfo ? "Escena" : "Sin escena");
+  const docName = st.doc?.name ?? (st.docInfo ? tr('Escena') : tr('Sin escena'));
   const lastObservedRevs = st.rows
     .filter((r) => r.state === "observado" && typeof r.rev === "number")
     .map((r) => r.rev as number);
@@ -743,18 +751,18 @@ export default function App() {
     st.docInfo && lastObservedRev !== null ? st.docInfo.rev - lastObservedRev : 0;
   const pendingLabel =
     pendingChanges > 0
-      ? `${pendingChanges} ${pendingChanges === 1 ? "cambio sin aplicar" : "cambios sin aplicar"}`
-      : "Sin aplicar";
+      ? `${pendingChanges} ${pendingChanges === 1 ? tr('cambio sin aplicar') : tr('cambios sin aplicar')}`
+      : tr('Sin aplicar');
 
   const rejectedCount = Object.keys(st.rejectedDrafts).length;
   const applyDisabled =
     !st.docInfo || st.applying || st.sinBackend || rejectedCount > 0;
   const applyTitle = st.sinBackend
-    ? "Sin conexión con el backend: no se puede aplicar"
+    ? tr('Sin conexión con el backend: no se puede aplicar')
     : rejectedCount > 0
-    ? "Corrige o descarta (Esc) los campos con error antes de aplicar"
+    ? tr('Corrige o descarta (Esc) los campos con error antes de aplicar')
     : !st.docInfo
-    ? "Sin escena cargada"
+    ? tr('Sin escena cargada')
     : undefined;
 
   const failingRows = st.rows.filter(
@@ -762,10 +770,10 @@ export default function App() {
   ).length;
   const problemCount = st.validationErrors.length + failingRows;
   const validationText = st.sinBackend
-    ? "Sin validar"
+    ? tr('Sin validar')
     : problemCount === 0
-    ? "Escena sin errores"
-    : `${problemCount} ${problemCount === 1 ? "problema" : "problemas"}`;
+    ? tr('Escena sin errores')
+    : `${problemCount} ${problemCount === 1 ? tr('problema') : tr('problemas')}`;
 
   const mode = st.mode;
   const allowedPanels = getAllowedPanelsForMode(mode);
@@ -792,38 +800,38 @@ export default function App() {
           <button
             type="button"
             className="btn sm"
-            title={canUndo ? "Deshacer" : "Nada que deshacer"}
+            title={canUndo ? tr('Deshacer') : tr('Nada que deshacer')}
             disabled={st.sinBackend || !st.docInfo || !canUndo}
             onClick={() => void triggerUndoRedo(false)}
           >
-            Deshacer <kbd>{keyLabel(st.keymap["deshacer"])}</kbd>
+            {tr('Deshacer')} <kbd>{keyLabel(st.keymap["deshacer"])}</kbd>
           </button>
           <button
             type="button"
             className="btn sm"
-            title={canRedo ? "Rehacer" : "Nada que rehacer"}
+            title={canRedo ? tr('Rehacer') : tr('Nada que rehacer')}
             disabled={st.sinBackend || !st.docInfo || !canRedo}
             onClick={() => void triggerUndoRedo(true)}
           >
-            Rehacer <kbd>{keyLabel(st.keymap["rehacer"])}</kbd>
+            {tr('Rehacer')} <kbd>{keyLabel(st.keymap["rehacer"])}</kbd>
           </button>
         </div>
 
         <div className="topbar-center">
-          <div className="mode-switch" role="group" aria-label="Modo">
+          <div className="mode-switch" role="group" aria-label={tr('Modo')}>
             <button
               type="button"
               aria-pressed={mode === "escena"}
               onClick={() => switchStudioMode("escena")}
             >
-              Escena <kbd>{keyLabel(st.keymap["modo-escena"])}</kbd>
+              {tr('Escena')} <kbd>{keyLabel(st.keymap["modo-escena"])}</kbd>
             </button>
             <button
               type="button"
               aria-pressed={mode === "rodaje"}
               onClick={() => switchStudioMode("rodaje")}
             >
-              Rodaje <kbd>{keyLabel(st.keymap["modo-rodaje"])}</kbd>
+              {tr('Rodaje')} <kbd>{keyLabel(st.keymap["modo-rodaje"])}</kbd>
             </button>
           </div>
         </div>
@@ -838,13 +846,12 @@ export default function App() {
               aria-expanded={popoverOpen}
               onClick={() => setPopoverOpen((v) => !v)}
             >
-              Quitar del juego
+              {tr('Quitar del juego')}
             </button>
             {popoverOpen ? (
-              <div className="menu popover" role="dialog" aria-label="Quitar del juego">
+              <div className="menu popover" role="dialog" aria-label={tr('Quitar del juego')}>
                 <p className="popover-text">
-                  Quita del juego lo de esta escena. Lo que no sea de la escena no se
-                  toca, y el documento no cambia.
+                  {tr('Quita del juego lo de esta escena. Lo que no sea de la escena no se toca, y el documento no cambia.')}
                 </p>
                 <div className="popover-actions">
                   <button
@@ -855,14 +862,14 @@ export default function App() {
                       void triggerResetScene();
                     }}
                   >
-                    Quitar
+                    {tr('Quitar')}
                   </button>
                   <button
                     type="button"
                     className="btn sm"
                     onClick={() => setPopoverOpen(false)}
                   >
-                    Cancelar
+                    {tr('Cancelar')}
                   </button>
                 </div>
               </div>
@@ -877,7 +884,7 @@ export default function App() {
               disabled={applyDisabled}
               onClick={() => void triggerApplyScene()}
             >
-              Aplicar rev {st.docInfo ? st.docInfo.rev : "—"}
+              {tr('Aplicar rev')} {st.docInfo ? st.docInfo.rev : "—"}
             </button>
           </div>
 
@@ -889,11 +896,11 @@ export default function App() {
               aria-expanded={st.toolsMenuOpen}
               onClick={() => setState({ toolsMenuOpen: !st.toolsMenuOpen })}
             >
-              Herramientas
+              {tr('Herramientas')}
             </button>
             {st.toolsMenuOpen ? (
               <div className="menu" role="menu" data-keep-open>
-                <div className="menu-sec">Paneles</div>
+                <div className="menu-sec">{tr('Paneles')}</div>
                 {allowedPanels.map((id) => (
                   <button
                     key={id}
@@ -906,11 +913,11 @@ export default function App() {
                     }}
                   >
                     <span>{PANEL_TITLES[id]}</span>
-                    <span>{api?.getPanel(id) ? "Abierto" : "Cerrado"}</span>
+                    <span>{api?.getPanel(id) ? tr('Abierto') : tr('Cerrado')}</span>
                   </button>
                 ))}
                 <div className="menu-sep" />
-                <div className="menu-sec">Layouts</div>
+                <div className="menu-sec">{tr('Layouts')}</div>
                 <button
                   type="button"
                   role="menuitem"
@@ -920,7 +927,7 @@ export default function App() {
                     setState({ toolsMenuOpen: false });
                   }}
                 >
-                  De fábrica
+                  {tr('De fábrica')}
                 </button>
                 <button
                   type="button"
@@ -931,7 +938,7 @@ export default function App() {
                     setState({ toolsMenuOpen: false });
                   }}
                 >
-                  Propiedades a la izquierda
+                  {tr('Propiedades a la izquierda')}
                 </button>
                 <div className="menu-sep" />
                 <button
@@ -944,8 +951,24 @@ export default function App() {
                     setState({ shortcutsOpen: true, toolsMenuOpen: false });
                   }}
                 >
-                  Atajos de teclado…
+                  {tr('Atajos de teclado…')}
                 </button>
+                <div className="menu-sep" />
+                <div className="menu-sec">{tr('Idioma')}</div>
+                {LANGS.map(([id, name]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={LANG === id}
+                    lang={id}
+                    className="mi"
+                    onClick={() => (LANG === id ? setState({ toolsMenuOpen: false }) : setLang(id))}
+                  >
+                    <span>{name}</span>
+                    <span>{LANG === id ? '✓' : ''}</span>
+                  </button>
+                ))}
               </div>
             ) : null}
           </div>
@@ -961,7 +984,7 @@ export default function App() {
               className="btn sm"
               onClick={() => setState({ notice: null })}
             >
-              Cerrar
+              {tr('Cerrar')}
             </button>
           </div>
         ) : null}
@@ -969,7 +992,7 @@ export default function App() {
           <div className="notice-strip" role="alert" data-aviso={co.notice.kind}>
             <span>{co.notice.message}</span>
             <button type="button" className="btn sm" onClick={() => dismissCoeditNotice()}>
-              Cerrar
+              {tr('Cerrar')}
             </button>
           </div>
         ) : null}
@@ -983,14 +1006,14 @@ export default function App() {
             <span>
               {st.applyError.code}
               {st.applyError.pointer ? ` · ${st.applyError.pointer}` : ""}
-              {st.applyError.msg ? `: ${st.applyError.msg}` : ""}
+              {st.applyError.msg ? `: ${trMsg(st.applyError.msg)}` : ""}
             </span>
             <button
               type="button"
               className="btn sm"
               onClick={() => setState({ applyError: null })}
             >
-              Cerrar
+              {tr('Cerrar')}
             </button>
           </div>
         ) : null}
@@ -1010,33 +1033,33 @@ export default function App() {
         <span className="peer back-label">Backend</span>
         <span className={st.connected ? "peer ok" : "peer warn"}>
           <span className="dot" />
-          <span>{st.connected ? "Conectado" : "Reconectando…"}</span>
+          <span>{st.connected ? tr('Conectado') : tr('Reconectando…')}</span>
         </span>
         <span className="peer stale">{formatEventAge(st.lastEventPerfMs, now)}</span>
-        <span className="peer stale" title="Llega con el bridge">
+        <span className="peer stale" title={tr('Llega con el bridge')}>
           <span className="dot" />
-          Servidor · Sin datos
+          {tr('Servidor · Sin datos')}
         </span>
-        <span className="peer stale" title="Llega con el bridge">
+        <span className="peer stale" title={tr('Llega con el bridge')}>
           <span className="dot" />
-          Tu juego · Sin datos
+          {tr('Tu juego · Sin datos')}
         </span>
         <span
           className={aiDot ? "peer ai" : "peer stale"}
           data-testid="luz-ia"
           title={
             aiAge === null
-              ? "La IA no ha llamado desde que arrancó el backend"
-              : `Última llamada de la IA ${formatAgo(aiAge)}`
+              ? tr('La IA no ha llamado desde que arrancó el backend')
+              : tr('Última llamada de la IA {0}', formatAgo(aiAge))
           }
         >
           {aiDot ? <span className="dot" /> : null}
           <span>
             {aiText}
-            {!st.sinBackend && co.view?.granted ? " · puede aplicar y rodar" : ""}
+            {!st.sinBackend && co.view?.granted ? tr(' · puede aplicar y rodar') : ""}
           </span>
         </span>
-        <span>Catálogo: {st.catalog?.source ?? "fixture"}</span>
+        <span>{tr('Catálogo:')} {st.catalog?.source ?? "fixture"}</span>
         <span>{validationText}</span>
       </footer>
 
@@ -1046,15 +1069,15 @@ export default function App() {
             className="modal"
             role="dialog"
             aria-modal="true"
-            aria-label="Atajos de teclado"
+            aria-label={tr('Atajos de teclado')}
             tabIndex={-1}
             ref={dialogRef}
             onKeyDown={onDialogKeyDown}
           >
             <div className="modal-h">
-              <span>Atajos de teclado</span>
+              <span>{tr('Atajos de teclado')}</span>
               <button type="button" className="btn sm" onClick={closeShortcuts}>
-                Cerrar
+                {tr('Cerrar')}
               </button>
             </div>
             <div className="modal-b">
@@ -1078,14 +1101,14 @@ export default function App() {
                     <button
                       type="button"
                       className="btn sm"
-                      aria-label={`Cambiar la tecla de ${action.name}`}
+                      aria-label={tr('Cambiar la tecla de {0}', action.name)}
                       onClick={() => {
                         setConflict(null);
                         setCaptureMsg(null);
                         setCapturing(action.id);
                       }}
                     >
-                      Cambiar
+                      {tr('Cambiar')}
                     </button>
                   </div>
                 ))}
@@ -1094,7 +1117,7 @@ export default function App() {
                 {conflict ? (
                   <>
                     <span>
-                      {keyLabel(conflict.combo)} ya es «{conflict.other.name}»
+                      {tr('{0} ya es «{1}»', keyLabel(conflict.combo), conflict.other.name)}
                     </span>
                     <span className="kconf-actions">
                       <button
@@ -1109,20 +1132,20 @@ export default function App() {
                           setConflict(null);
                         }}
                       >
-                        Reemplazar
+                        {tr('Reemplazar')}
                       </button>
                       <button
                         type="button"
                         className="btn sm"
                         onClick={() => setConflict(null)}
                       >
-                        Cancelar
+                        {tr('Cancelar')}
                       </button>
                     </span>
                   </>
                 ) : (
                   <span>
-                    {captureMsg ?? "Pulsa una tecla…"}
+                    {captureMsg ?? tr('Pulsa una tecla…')}
                     {captureMsg && capturing
                       ? ""
                       : ""}
@@ -1138,7 +1161,7 @@ export default function App() {
                         setCaptureMsg(null);
                       }}
                     >
-                      Cancelar
+                      {tr('Cancelar')}
                     </button>
                   </span>
                 ) : null}
@@ -1155,9 +1178,9 @@ export default function App() {
                   setCaptureMsg(null);
                 }}
               >
-                Restaurar
+                {tr('Restaurar')}
               </button>
-              <span className="meta">Esc cierra el diálogo</span>
+              <span className="meta">{tr('Esc cierra el diálogo')}</span>
             </div>
           </div>
         </div>

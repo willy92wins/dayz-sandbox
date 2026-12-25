@@ -1,6 +1,7 @@
 // F6-web parte 2: la coedición en la web (brief §2-§4). La web pinta lo que dice el backend:
 // la vista de /api/coedit, las tandas de /api/scene/changes y de scene.commit, y la propuesta
 // del evento apply.request. Nunca la respuesta de un POST.
+import { tr, trMsg } from './i18n';
 import { useSyncExternalStore } from 'react';
 import {
   FIELD_SPANISH_NAMES,
@@ -304,7 +305,7 @@ export function changeCount(b: BatchRecord): number {
 }
 
 export function batchLabel(b: BatchRecord): string {
-  return typeof b.label === 'string' && b.label !== '' ? b.label : 'Sin nombre';
+  return typeof b.label === 'string' && b.label !== '' ? (b.label.startsWith('Revertir: ') ? trMsg(b.label) : b.label) : tr('Sin nombre');
 }
 
 export function aiAgeNow(view: CoeditView | null, now: number): number | null {
@@ -313,21 +314,21 @@ export function aiAgeNow(view: CoeditView | null, now: number): number | null {
 }
 
 export function aiLightText(sinBackend: boolean, c: CoeditState, now: number): string {
-  if (sinBackend || !c.view) return 'IA · sin datos';
-  if (c.view.revoked) return 'IA desconectada';
-  if (c.view.paused) return 'IA en pausa';
-  if (c.lastAiCommitPerf !== null && now - c.lastAiCommitPerf < AI_EDITING_MS) return 'IA editando';
+  if (sinBackend || !c.view) return tr('IA · sin datos');
+  if (c.view.revoked) return tr('IA desconectada');
+  if (c.view.paused) return tr('IA en pausa');
+  if (c.lastAiCommitPerf !== null && now - c.lastAiCommitPerf < AI_EDITING_MS) return tr('IA editando');
   const age = aiAgeNow(c.view, now);
-  if (age === null) return 'MCP apagado';
-  return age < AI_ACTIVE_MS ? 'IA conectada' : 'IA inactiva';
+  if (age === null) return tr('MCP apagado');
+  return age < AI_ACTIVE_MS ? tr('IA conectada') : tr('IA inactiva');
 }
 
 export function formatAgo(ms: number): string {
   const sec = Math.max(0, Math.floor(ms / 1000));
-  if (sec <= 59) return `hace ${sec} s`;
+  if (sec <= 59) return tr('hace {0} s', sec);
   const min = Math.floor(sec / 60);
-  if (min <= 59) return `hace ${min} min`;
-  return `hace ${Math.floor(min / 60)} h`;
+  if (min <= 59) return tr('hace {0} min', min);
+  return tr('hace {0} h', Math.floor(min / 60));
 }
 
 // --- acciones -----------------------------------------------------------------
@@ -372,7 +373,7 @@ async function postAiState(path: string, body: object): Promise<void> {
 }
 
 function entityName(id: string): string {
-  if (id === 'ambiente') return 'Ambiente';
+  if (id === 'ambiente') return tr('Ambiente');
   const ent = getState().doc?.entities.find((e) => e.id === id);
   return ent ? ent.name : id;
 }
@@ -402,7 +403,7 @@ export async function revertBatch(batch: string): Promise<void> {
     if (res.ok && data?.ok) {
       if (Array.isArray(data.partial) && data.partial.length > 0) {
         const parts = data.partial.map(
-          (p) => `Se conserva tu cambio en el ${FIELD_SPANISH_NAMES[p.field] ?? p.field} de «${entityName(p.target)}»`
+          (p) => tr('Se conserva tu cambio en el {0} de «{1}»', FIELD_SPANISH_NAMES[p.field] ?? p.field, entityName(p.target))
         );
         set({ notice: { kind: 'deshacer-tanda-parcial', message: parts.join(' · ') } });
       }
@@ -410,7 +411,7 @@ export async function revertBatch(batch: string): Promise<void> {
       set({
         notice: {
           kind: 'tanda-no-deshecha',
-          message: `No se deshizo la tanda (${data?.code ?? res.status})${data?.msg ? ': ' + data.msg : ''}`,
+          message: tr('No se deshizo la tanda ({0}){1}', data?.code ?? res.status, data?.msg ? ': ' + trMsg(data.msg) : ''),
         },
       });
     }

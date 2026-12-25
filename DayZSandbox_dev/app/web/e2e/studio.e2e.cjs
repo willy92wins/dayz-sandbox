@@ -11,7 +11,7 @@ if (!BASE || !HUMAN_KEY) {
   process.exit(2);
 }
 
-const ALL_ROWS = ["S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9", "S10", "S11", "S12", "S13"];
+const ALL_ROWS = ["S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9", "S10", "S11", "S12", "S13", "S14"];
 function resolveSelectedRows() {
   const raw = process.env.DSBX_ONLY;
   if (!raw || !raw.trim()) return ALL_ROWS.slice();
@@ -174,6 +174,7 @@ async function loginIfNeeded(context, page, timeoutMs = 15000) {
 
 async function openStudio(browser, opts = {}) {
   const context = await browser.newContext({
+    locale: "es-ES",
     viewport: opts.viewport || { width: 1280, height: 720 },
     colorScheme: opts.colorScheme || "dark",
   });
@@ -5253,7 +5254,7 @@ async function newTicketForS13() {
 
 async function runS13(browser) {
   const ticket = await newTicketForS13();
-  const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, colorScheme: "dark" });
+  const context = await browser.newContext({ locale: "es-ES", viewport: { width: 1280, height: 720 }, colorScheme: "dark" });
   const page = await context.newPage();
   track(page);
   try {
@@ -5268,7 +5269,7 @@ async function runS13(browser) {
     assert(csrf && csrf !== ticket && csrf !== HUMAN_KEY, "S13(+): localStorage.csrf vacio, o igual al tique o a la clave");
 
     // El tique es de un solo uso: gastado, otro contexto cae en la entrada sin sesion.
-    const context2 = await browser.newContext({ viewport: { width: 1280, height: 720 }, colorScheme: "dark" });
+    const context2 = await browser.newContext({ locale: "es-ES", viewport: { width: 1280, height: 720 }, colorScheme: "dark" });
     const page2 = await context2.newPage();
     track(page2);
     try {
@@ -5288,6 +5289,110 @@ async function runS13(browser) {
   }
 }
 
+// S14: la web en inglés con un navegador que no está en español, y el cambio de idioma a mano.
+const SPANISH_RE = /[áéíóúñ¿¡«»]|\b(el|la|los|las|sin|con|una|para|que|escena|toma|juego)\b/i;
+
+async function spanishLeft(page, saved = []) {
+  const texts = await page.evaluate(() => {
+    const out = document.body.innerText.split("\n");
+    for (const el of document.querySelectorAll("[title],[aria-label],[placeholder],[alt]")) {
+      for (const a of ["title", "aria-label", "placeholder", "alt"]) out.push(el.getAttribute(a) || "");
+    }
+    // Lo que escribe la persona no se traduce: el nombre de la escena y sus entidades.
+    return out.map((t) => t.trim()).filter((t) => t && t !== "Español");
+  });
+  const snap = await cmd({ cmd: "snapshot" });
+  const own = [...saved, snap.doc.name, ...snap.doc.entities.map((e) => e.name), ...snap.doc.cameras.map((c) => c.name)];
+  return [...new Set(texts)].filter((t) => SPANISH_RE.test(own.reduce((acc, n) => (n ? acc.split(n).join("") : acc), t)));
+}
+
+async function runS14(browser) {
+  await resetBackendState();
+  const add = await cmd({
+    cmd: "ai_ops",
+    label: "S14",
+    ops: [
+      { name: "entity.add", args: { kind: "objeto", cls: "Barrel_Red", name: "Barrel", x: 6000, z: 7000, yaw: 0 } },
+      { name: "entity.add", args: { kind: "actor", cls: "SurvivorM_Mirek", name: "Mirek", x: 6010, z: 7000, yaw: 0, wardrobe: "partisano", behaviour: "ONCE", roam: 15, marks: [{ x: 6015, z: 7000 }], gestures: [{ emote: "EmoteShake", at: 1 }] } },
+    ],
+  });
+  assert(add.ok, "S14: ai_ops fallo: " + JSON.stringify(add));
+  const context = await browser.newContext({ locale: "fr-FR", viewport: { width: 1280, height: 720 }, colorScheme: "dark" });
+  const page = await context.newPage();
+  track(page);
+  try {
+    await page.goto(BASE + "/");
+    await page.getByRole("button", { name: "Sign in" }).waitFor({ state: "visible", timeout: 15000 });
+    assert((await page.locator("html").getAttribute("lang")) === "en", "S14(+): <html lang> no es en");
+    let left = await spanishLeft(page);
+    assert(left.length === 0, "S14(-): español en la entrada: " + JSON.stringify(left));
+    await page.locator("#human-key").fill(HUMAN_KEY);
+    await page.getByRole("button", { name: "Sign in" }).click();
+    await page.getByText("Connected", { exact: true }).waitFor({ state: "visible", timeout: 15000 });
+    await rememberSecrets(context, page);
+    // Las etiquetas del historial se guardan en el idioma en que se hizo el cambio: fuera las de antes de abrir en inglés
+    const saved = await page.evaluate(async () => {
+      const found = [];
+      const floor = (await (await fetch("/api/coedit")).json()).history_since;
+      JSON.stringify(await (await fetch("/api/scene/changes?timeout_s=0&since_rev=" + floor)).json(), (k, v) => (k === "label" && typeof v === "string" && found.push(v), v));
+      return found;
+    });
+    assert(saved.includes("S14"), "S14(+): /api/scene/changes no trae las etiquetas: " + JSON.stringify(saved));
+
+    for (const entity of add.created) {
+      await page.locator('[data-panel="jerarquia"] [data-entity-id="' + entity + '"]').click();
+      await activatePanel(page, "propiedades");
+      left = await spanishLeft(page, saved);
+      assert(left.length === 0, "S14(-): español en Propiedades: " + JSON.stringify(left));
+    }
+    // Un rechazo del backend llega en español y se enseña en inglés
+    await page.locator("#f-x").focus();
+    await waitEditable(page, "#f-x");
+    await page.keyboard.press("Control+a");
+    await page.keyboard.type("99999");
+    await page.keyboard.press("Tab");
+    await activatePanel(page, "validacion");
+    await page.locator('[data-panel="validacion"] [data-error-pointer]').first().waitFor({ state: "visible", timeout: 5000 });
+    left = await spanishLeft(page, saved);
+    assert(left.length === 0, "S14(-): español en Validación: " + JSON.stringify(left));
+
+    for (const [key, panels] of [
+      ["1", ["mapa", "anadir", "actividad", "historial", "ia"]],
+      ["2", ["camaras", "tomas", "preparacion", "vista-previa"]],
+    ]) {
+      await page.locator('[data-testid="barra-superior"] .mode-switch button').nth(Number(key) - 1).click();
+      for (const id of panels) {
+        await page.locator('.dv-tab[data-tab-panel-id="' + id + '"], [data-panel="' + id + '"]').first().waitFor({ state: "attached", timeout: 5000 });
+        await activatePanel(page, id);
+        left = await spanishLeft(page, saved);
+        if (process.env.DSBX_SHOT_DIR) await page.screenshot({ path: path.join(process.env.DSBX_SHOT_DIR, "en-" + id + ".png") });
+        assert(left.length === 0, "S14(-): español en " + id + ": " + JSON.stringify(left));
+      }
+    }
+    const tools = page.locator('[data-testid="barra-superior"] button', { hasText: /^Tools\b/ }).first();
+    await tools.click();
+    if (process.env.DSBX_SHOT_DIR) await page.screenshot({ path: path.join(process.env.DSBX_SHOT_DIR, "en-menu.png") });
+    left = await spanishLeft(page, saved);
+    assert(left.length === 0, "S14(-): español en el menú: " + JSON.stringify(left));
+
+    // A mano: español, y se recuerda aunque el navegador siga en francés
+    await page.getByRole("menuitemradio", { name: "Español" }).click();
+    await page.getByText("Conectado", { exact: true }).waitFor({ state: "visible", timeout: 15000 });
+    await page.reload();
+    await page.getByText("Conectado", { exact: true }).waitFor({ state: "visible", timeout: 15000 });
+    assert((await page.locator("html").getAttribute("lang")) === "es", "S14(+): no recuerda el español");
+    for (const [n, title] of [[0, "Jerarquía"], [1, "Tomas"]]) {
+      await page.locator('[data-testid="barra-superior"] .mode-switch button').nth(n).click();
+      await page.locator(".dv-tab", { hasText: new RegExp("^" + title) }).first().waitFor({ state: "attached", timeout: 5000 });
+      const tabs = await page.locator(".dv-tab").allInnerTexts();
+      assert(!tabs.some((x) => /^(Hierarchy|Properties|Activity|Cameras|Takes)/.test(x)), "S14(-): pestañas en inglés: " + tabs.join(","));
+    }
+    console.log("S14 OK");
+  } finally {
+    await context.close();
+  }
+}
+
 const ROW_RUNNERS = {
   S1: runS1,
   S2: runS2,
@@ -5302,6 +5407,7 @@ const ROW_RUNNERS = {
   S11: runS11,
   S12: runS12,
   S13: runS13,
+  S14: runS14,
 };
 
 async function main() {

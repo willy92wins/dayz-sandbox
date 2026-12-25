@@ -83,7 +83,7 @@ async function freshBackend() {
 }
 
 async function openStudio(browser, before, noSse = false) {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, colorScheme: "dark" });
+  const context = await browser.newContext({ locale: "es-ES", viewport: { width: 1280, height: 720 }, colorScheme: "dark" });
   if (before) await before(context);
   const page = await context.newPage();
   track(page);

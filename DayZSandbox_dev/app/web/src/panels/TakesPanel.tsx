@@ -1,3 +1,4 @@
+import { tr, trMsg } from '../i18n';
 import { SceneCamera, RepeatMotivo, TakeError, TakeLiveSnapshot, TakeLiveTake, Repetibilidad } from '../types';
 import { goTake, prepareTake, repeatTake, setState, stopTake, takeControls, useStudioStore } from '../store';
 import { fmt1 } from './CamerasPanel';
@@ -31,25 +32,25 @@ type TakeWithSkew = TakeLiveTake & {
 };
 
 function desfaseFilaText(a: TakeDesfaseActor): string {
-  const kind = a.kind === 'gesture' ? 'gesto' : 'movimiento';
-  const span = a.lo_ms === null || a.hi_ms === null ? 'sin medir' : `${a.lo_ms}\u2013${a.hi_ms} ms`;
+  const kind = a.kind === 'gesture' ? tr('gesto') : tr('movimiento');
+  const span = a.lo_ms === null || a.hi_ms === null ? tr('sin medir') : `${a.lo_ms}\u2013${a.hi_ms} ms`;
   return `${a.actor_id} \u00b7 ${kind} \u00b7 ${span}`;
 }
 
 function variacionFilaText(a: TakeVariacionActor): string {
-  const span = a.lo_ms === null || a.hi_ms === null ? 'sin medir' : `${a.lo_ms}\u2013${a.hi_ms} ms`;
-  let ver = 'sin decidir';
-  if (a.veredicto === 'pasa') ver = 'cumple \u2264 100 ms';
-  else if (a.veredicto === 'falla') ver = 'no cumple';
+  const span = a.lo_ms === null || a.hi_ms === null ? tr('sin medir') : `${a.lo_ms}\u2013${a.hi_ms} ms`;
+  let ver = tr('sin decidir');
+  if (a.veredicto === 'pasa') ver = tr('cumple ≤ 100 ms');
+  else if (a.veredicto === 'falla') ver = tr('no cumple');
   return `${a.actor_id} \u00b7 ${span} \u00b7 ${ver}`;
 }
 
 const BAD_LABELS: Record<string, string> = {
-  scene: 'escena distinta',
-  marks: 'actores fuera de marca',
-  wardrobe: 'vestuario distinto',
-  env: 'hora o clima distintos',
-  director: 'sin director',
+  scene: tr('escena distinta'),
+  marks: tr('actores fuera de marca'),
+  wardrobe: tr('vestuario distinto'),
+  env: tr('hora o clima distintos'),
+  director: tr('sin director'),
 };
 
 function camName(cameras: SceneCamera[], camId: string): string {
@@ -60,18 +61,18 @@ function camName(cameras: SceneCamera[], camId: string): string {
 export function motivoTexto(m: RepeatMotivo): string {
   const actor = m.actor ? `${m.actor}: ` : '';
   if (m.tipo === 'conteo') {
-    if (m.actor) return `${m.actor}: ${m.detalle === 'falta' ? 'falta' : 'sobra'}`;
+    if (m.actor) return `${m.actor}: ${m.detalle === 'falta' ? tr('falta') : tr('sobra')}`;
     const faltan = (m.faltan ?? []).join(', ') || '-';
     const sobran = (m.sobran ?? []).join(', ') || '-';
-    return `conteo (faltan ${faltan}, sobran ${sobran})`;
+    return tr('conteo (faltan {0}, sobran {1})', faltan, sobran);
   }
-  if (m.tipo === 'personaje') return `${actor}personaje distinto`;
-  if (m.tipo === 'vestuario') return `${actor}vestuario distinto`;
+  if (m.tipo === 'personaje') return tr('{0}personaje distinto', actor);
+  if (m.tipo === 'vestuario') return tr('{0}vestuario distinto', actor);
   if (m.tipo === 'marca') {
     const d = typeof m.distancia_m === 'number' ? ` (${m.distancia_m.toFixed(2)} m)` : '';
-    return `${actor}fuera de marca${d}`;
+    return tr('{0}fuera de marca{1}', actor, d);
   }
-  if (m.tipo === 'lectura') return `lectura no válida${m.detalle ? ` (${m.detalle})` : ''}`;
+  if (m.tipo === 'lectura') return tr('lectura no válida{0}', m.detalle ? ` (${m.detalle})` : '');
   if (m.tipo === 'muerto') return `${actor}muerto`;
   return `${actor}${String(m.tipo)}`;
 }
@@ -90,26 +91,26 @@ function conjuntoTexto(rep: Repetibilidad | undefined): string {
   const tomas = rep?.tomas?.length ?? 0;
   const min = rep?.min_tomas ?? 3;
   const v = rep?.conjunto ?? 'INCONCLUSO';
-  if (v === 'PASA') return `Veredicto conjunto: PASA (${tomas} tomas)`;
-  if (v === 'FALLA') return `Veredicto conjunto: FALLA (${tomas} tomas)`;
-  if (tomas < min) return `Veredicto conjunto: INCONCLUSO (necesita ${min} tomas, hay ${tomas})`;
-  return `Veredicto conjunto: INCONCLUSO (${tomas} tomas)`;
+  if (v === 'PASA') return tr('Veredicto conjunto: PASA ({0} tomas)', tomas);
+  if (v === 'FALLA') return tr('Veredicto conjunto: FALLA ({0} tomas)', tomas);
+  if (tomas < min) return tr('Veredicto conjunto: INCONCLUSO (necesita {0} tomas, hay {1})', min, tomas);
+  return tr('Veredicto conjunto: INCONCLUSO ({0} tomas)', tomas);
 }
 
 export function takeErrorText(error: TakeError): string {
-  if (error.code === 'no_director') return 'Tu juego no está conectado';
-  if (error.code === 'scene_not_observed') return 'Aplica la escena antes de preparar';
-  if (error.code === 'take_busy') return 'Ya hay una toma en curso';
-  if (error.code === 'checks' || error.code === 'repeat_timeout') return error.msg;
-  return `No se pudo: ${error.msg}`;
+  if (error.code === 'no_director') return tr('Tu juego no está conectado');
+  if (error.code === 'scene_not_observed') return tr('Aplica la escena antes de preparar');
+  if (error.code === 'take_busy') return tr('Ya hay una toma en curso');
+  if (error.code === 'checks' || error.code === 'repeat_timeout') return trMsg(error.msg);
+  return tr('No se pudo: {0}', trMsg(error.msg));
 }
 
 function fallidaText(take: TakeLiveTake): string {
   if (take.reason === 'checks') {
     const parts = (take.bad ?? []).map((n) => BAD_LABELS[n] ?? n);
-    return `No está lista: ${parts.join(', ')}`;
+    return tr('No está lista: {0}', parts.join(', '));
   }
-  return `Falló (${take.reason ?? ''})`;
+  return tr('Falló ({0})', take.reason ?? '');
 }
 
 export function takeEstadoText(
@@ -119,28 +120,28 @@ export function takeEstadoText(
 ): string {
   if (error) return takeErrorText(error);
   const take = live?.take ?? null;
-  if (!take) return 'Sin tomas todavía';
+  if (!take) return tr('Sin tomas todavía');
   const nombre = camName(cameras, take.cam_id);
   switch (take.state) {
     case 'preparando':
-      return `Preparando ${nombre}`;
+      return tr('Preparando {0}', nombre);
     case 'armada':
-      return `Lista para rodar ${nombre}`;
+      return tr('Lista para rodar {0}', nombre);
     case 'rodando':
-      return `Rodando ${nombre} · ${fmt1(take.t_ms / 1000)} / ${fmt1(take.dur_ms / 1000)} s`;
+      return tr('Rodando {0} · {1} / {2} s', nombre, fmt1(take.t_ms / 1000), fmt1(take.dur_ms / 1000));
     case 'terminada':
-      return 'Terminada';
+      return tr('Terminada');
     case 'parando':
-      return 'Parando…';
+      return tr('Parando…');
     case 'parada':
-      if (take.origin === 'web') return 'Parada desde la web';
-      if (take.origin === 'juego') return 'Parada con la tecla del juego';
-      if (take.origin === 'hombre_muerto') return 'Parada por hombre muerto';
-      return 'Parada desde la web';
+      if (take.origin === 'web') return tr('Parada desde la web');
+      if (take.origin === 'juego') return tr('Parada con la tecla del juego');
+      if (take.origin === 'hombre_muerto') return tr('Parada por hombre muerto');
+      return tr('Parada desde la web');
     case 'fallida':
       return fallidaText(take);
     default:
-      return 'Sin tomas todavía';
+      return tr('Sin tomas todavía');
   }
 }
 
@@ -158,13 +159,13 @@ export function TakesPanel() {
   return (
     <div className="panel" data-panel="tomas">
       <div className="panel-header">
-        <span>Tomas</span>
+        <span>{tr('Tomas')}</span>
       </div>
       <div className="panel-subbar">
         <select
           id="take-cam"
           disabled={eligible.length === 0}
-          aria-label="Cámara de la toma"
+          aria-label={tr('Cámara de la toma')}
           value={camera?.id ?? ''}
           onChange={(e) => setState({ takeCamId: e.target.value })}
         >
@@ -181,7 +182,7 @@ export function TakesPanel() {
           disabled={!canPrepare}
           onClick={() => camera && void prepareTake(camera.id)}
         >
-          Preparar
+          {tr('Preparar')}
         </button>
         <button
           type="button"
@@ -193,7 +194,7 @@ export function TakesPanel() {
             void goTake(take.take_id);
           }}
         >
-          Rodar
+          {tr('Rodar')}
         </button>
         <button
           type="button"
@@ -205,7 +206,7 @@ export function TakesPanel() {
             void stopTake(take.take_id);
           }}
         >
-          Parar
+          {tr('Parar')}
         </button>
         <button
           type="button"
@@ -214,43 +215,43 @@ export function TakesPanel() {
           disabled={!canRepeat}
           title={take && (take.state === 'terminada' || take.state === 'parada')
             ? takeCam
-              ? 'Resetea la escena, la vuelve a aplicar y repite la toma'
-              : 'La cámara de esta toma ya no está en el documento'
-            : 'Solo se puede repetir con la toma anterior terminada o parada'}
+              ? tr('Resetea la escena, la vuelve a aplicar y repite la toma')
+              : tr('La cámara de esta toma ya no está en el documento')
+            : tr('Solo se puede repetir con la toma anterior terminada o parada')}
           onClick={() => {
             if (!takeCam) return;
             void repeatTake(takeCam.id);
           }}
         >
-          Repetir toma
+          {tr('Repetir toma')}
         </button>
       </div>
       {eligible.length === 0 ? (
-        <div data-take-vacio>Crea una cámara con un camino para rodar.</div>
+        <div data-take-vacio>{tr('Crea una cámara con un camino para rodar.')}</div>
       ) : null}
       <div className="worldline" data-take-estado>
-        {stopping || st.repeatingTake ? (st.repeatingTake ? 'Repitiendo…' : 'Parando…') : takeEstadoText(takeError, takeLive, cameras)}
+        {stopping || st.repeatingTake ? (st.repeatingTake ? tr('Repitiendo…') : tr('Parando…')) : takeEstadoText(takeError, takeLive, cameras)}
       </div>
       <div data-take-repetibilidad>
-        <div>Repetibilidad</div>
+        <div>{tr('Repetibilidad')}</div>
         <table>
           <thead>
             <tr>
-              <th>Toma</th>
-              <th>Veredicto</th>
-              <th>Motivos</th>
+              <th>{tr('Toma')}</th>
+              <th>{tr('Veredicto')}</th>
+              <th>{tr('Motivos')}</th>
             </tr>
           </thead>
           <tbody>
             {tomasRep.length === 0 ? (
               <tr data-take-repetibilidad-vacia>
-                <td colSpan={3}>Sin tomas para este documento</td>
+                <td colSpan={3}>{tr('Sin tomas para este documento')}</td>
               </tr>
             ) : (
               tomasRep.map((t) => (
                 <tr key={t.take_id} data-take-repetibilidad-fila data-veredicto={t.veredicto}>
                   <td>{t.take_id}</td>
-                  <td>{t.veredicto}</td>
+                  <td>{tr(t.veredicto)}</td>
                   <td>{motivosTexto(t.motivos) || '—'}</td>
                 </tr>
               ))
@@ -264,7 +265,7 @@ export function TakesPanel() {
       {desfase ? (
         <div data-take-desfase>
           {desfase.estado === 'sin_medir'
-            ? 'Desfase sin medir'
+            ? tr('Desfase sin medir')
             : desfase.actores.map((a) => (
                 <div key={a.actor_id} data-take-desfase-fila>
                   {desfaseFilaText(a)}
@@ -274,7 +275,7 @@ export function TakesPanel() {
       ) : null}
       {desfase && variacion ? (
         <div data-take-variacion>
-          <div>{`Variación en ${variacion.tomas} tomas`}</div>
+          <div>{tr('Variación en {0} tomas', variacion.tomas)}</div>
           {variacion.actores.map((a) => (
             <div key={a.actor_id} data-take-variacion-fila>
               {variacionFilaText(a)}

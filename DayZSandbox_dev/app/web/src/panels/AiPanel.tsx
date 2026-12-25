@@ -1,3 +1,4 @@
+import { tr, trMsg } from '../i18n';
 import { useState } from 'react';
 import {
   aiLightText,
@@ -43,19 +44,19 @@ export function AiPanel() {
       <div className={`ai-head${paused ? ' paused' : ''}`}>
         <span className="who">
           <span className="ai-dot" aria-hidden="true" />
-          IA co-editora <em>{stateText}</em>
+          {tr('IA co-editora')} <em>{stateText}</em>
         </span>
         <span className="desc">
           {revoked
-            ? 'La IA está desconectada: su clave no vale hasta que reinicies el backend.'
+            ? tr('La IA está desconectada: su clave no vale hasta que reinicies el backend.')
             : paused
-              ? 'La IA está en pausa: no cambia nada hasta que la reanudes.'
-              : 'La IA edita el mismo borrador que tú. Si tocáis lo mismo, se queda lo tuyo.'}
+              ? tr('La IA está en pausa: no cambia nada hasta que la reanudes.')
+              : tr('La IA edita el mismo borrador que tú. Si tocáis lo mismo, se queda lo tuyo.')}
         </span>
         <span className="grow" />
         {revoked ? null : confirming ? (
           <>
-            <span className="desc">¿Desconectar hasta reiniciar el backend?</span>
+            <span className="desc">{tr('¿Desconectar hasta reiniciar el backend?')}</span>
             <button
               type="button"
               className="btn sm"
@@ -65,10 +66,10 @@ export function AiPanel() {
                 void disconnectAi();
               }}
             >
-              Sí, desconectar
+              {tr('Sí, desconectar')}
             </button>
             <button type="button" className="btn sm" onClick={() => setConfirming(false)}>
-              Cancelar
+              {tr('Cancelar')}
             </button>
           </>
         ) : (
@@ -79,10 +80,10 @@ export function AiPanel() {
               disabled={busy}
               onClick={() => void setAiPaused(!paused)}
             >
-              {paused ? 'Reanudar IA' : 'Pausar IA'}
+              {paused ? tr('Reanudar IA') : tr('Pausar IA')}
             </button>
             <button type="button" className="btn sm" disabled={busy} onClick={() => setConfirming(true)}>
-              Desconectar
+              {tr('Desconectar')}
             </button>
           </>
         )}
@@ -93,13 +94,12 @@ export function AiPanel() {
           <span>
             {granted ? (
               <>
-                <b>La IA puede aplicar y rodar en tu partida.</b> Vale hasta que lo quites o cierres el
-                estudio.
+                <b>{tr('La IA puede aplicar y rodar en tu partida.')}</b> {tr('Vale hasta que lo quites o cierres el estudio.')}
               </>
             ) : granting ? (
-              'La IA podrá aplicar y quitar la escena, mover la cámara y rodar tomas sin pedirte aprobación.'
+              tr('La IA podrá aplicar y quitar la escena, mover la cámara y rodar tomas sin pedirte aprobación.')
             ) : (
-              'La IA no puede tocar el juego: solo te propone aplicar.'
+              tr('La IA no puede tocar el juego: solo te propone aplicar.')
             )}
           </span>
           <span className="ai-prop-actions">
@@ -110,7 +110,7 @@ export function AiPanel() {
                 disabled={busy}
                 onClick={() => void setAiGranted(false)}
               >
-                Quitar permiso
+                {tr('Quitar permiso')}
               </button>
             ) : granting ? (
               <>
@@ -123,15 +123,15 @@ export function AiPanel() {
                     void setAiGranted(true);
                   }}
                 >
-                  Sí, permitir
+                  {tr('Sí, permitir')}
                 </button>
                 <button type="button" className="btn sm" onClick={() => setGranting(false)}>
-                  No permitir
+                  {tr('No permitir')}
                 </button>
               </>
             ) : (
               <button type="button" className="btn sm" disabled={busy} onClick={() => setGranting(true)}>
-                Permitir aplicar y rodar
+                {tr('Permitir aplicar y rodar')}
               </button>
             )}
           </span>
@@ -141,19 +141,17 @@ export function AiPanel() {
       {p ? (
         <div className="ai-prop" data-testid="propuesta-ia">
           <span>
-            <b>La IA propone aplicar la revisión {p.rev}.</b> No se manda nada al juego hasta que lo
-            apruebes.
+            <b>{tr('La IA propone aplicar la revisión')} {p.rev}.</b> {tr('No se manda nada al juego hasta que lo apruebes.')}
           </span>
           {proposalStale ? (
             <span className="ai-stale">
-              La escena cambió desde la propuesta (rev {p.rev} → rev {curRev}). Revísala y aplica desde
-              arriba.
+              {tr('La escena cambió desde la propuesta (rev')} {p.rev} {tr('→ rev')} {curRev}{tr('). Revísala y aplica desde arriba.')}
             </span>
           ) : null}
           {co.proposalError ? (
             <span className="ai-err" role="alert">
               {co.proposalError.code}
-              {co.proposalError.msg ? `: ${co.proposalError.msg}` : ''}
+              {co.proposalError.msg ? `: ${trMsg(co.proposalError.msg)}` : ''}
             </span>
           ) : null}
           <span className="ai-prop-actions">
@@ -163,10 +161,10 @@ export function AiPanel() {
               disabled={proposalStale || st.sinBackend || co.approving}
               onClick={() => void approveProposal()}
             >
-              Aprobar y aplicar rev {p.rev}
+              {tr('Aprobar y aplicar rev')} {p.rev}
             </button>
             <button type="button" className="btn sm" onClick={() => dismissProposal()}>
-              Descartar
+              {tr('Descartar')}
             </button>
           </span>
         </div>
@@ -175,9 +173,9 @@ export function AiPanel() {
       <div className="ai-list" data-testid="tandas-ia">
         {aiBatches.length === 0 ? (
           <div className="empty">
-            <p>La IA todavía no ha cambiado nada.</p>
+            <p>{tr('La IA todavía no ha cambiado nada.')}</p>
             {co.view?.aiAgeMs === null ? (
-              <p>Para conectar la tuya, abre «Connect AI.cmd» en la carpeta del estudio.</p>
+              <p>{tr('Para conectar la tuya, abre «Connect AI.cmd» en la carpeta del estudio.')}</p>
             ) : null}
           </div>
         ) : (
@@ -191,7 +189,7 @@ export function AiPanel() {
                 <span className="op">
                   <b>{label}</b>
                   <small>
-                    {n === 1 ? '1 cambio' : `${n} cambios`}
+                    {n === 1 ? tr('1 cambio') : tr('{0} cambios', n)}
                     {isUndone ? ' · deshecha' : ''}
                   </small>
                 </span>
@@ -202,11 +200,11 @@ export function AiPanel() {
                   <button
                     type="button"
                     className="btn sm"
-                    aria-label={`Deshacer la tanda «${label}»`}
+                    aria-label={tr('Deshacer la tanda «{0}»', label)}
                     disabled={st.sinBackend || co.reverting !== null}
                     onClick={() => void revertBatch(b.batch)}
                   >
-                    Deshacer tanda
+                    {tr('Deshacer tanda')}
                   </button>
                 )}
               </div>
