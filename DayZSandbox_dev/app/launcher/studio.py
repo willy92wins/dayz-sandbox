@@ -102,6 +102,8 @@ TEXT = {
     "port_bad": ("Ports in use: {0}", "Puertos ocupados: {0}"),
     "port_fix": ("Close the program using them, or change the ports in {0}",
                  "Cierra el programa que los usa o cambia los puertos en {0}"),
+    "config_bad": ("Cannot read {0} ({1}). Fix it or delete it and try again.",
+                   "No puedo leer {0} ({1}). Arréglalo o bórralo y vuelve a intentarlo."),
     "home_ok": ("Set up in {0}", "Preparado en {0}"),
     "home_bad": ("Not set up yet.", "Todavía sin preparar."),
     "home_fix": ("Nothing to do: it is prepared the first time you start the studio.",
@@ -191,17 +193,18 @@ class Paths:
     """Todo lo que se ha encontrado; None es que no está."""
 
     def __init__(self, args):
-        libs = steam_libraries(Path(args.steam) if args.steam else steam_root())
+        # Absolutas: DayZ y el servidor arrancan con cwd en su propia carpeta, y -mod= es relativo a ella.
+        libs = steam_libraries(Path(args.steam).resolve() if args.steam else steam_root())
         self.build = args.build
         self.home = Path(args.home).resolve() if args.home else default_home()
-        self.client = Path(args.dayz) if args.dayz else first(
+        self.client = Path(args.dayz).resolve() if args.dayz else first(
             [lib / "steamapps/common/DayZ" for lib in libs], lambda p: (p / "DayZ_x64.exe").is_file())
         has_mission = lambda p: (p / "mpmissions" / MISSION / "init.c").is_file()  # noqa: E731
-        self.server = Path(args.server) if args.server else first(
+        self.server = Path(args.server).resolve() if args.server else first(
             [lib / "steamapps/common/DayZServer" for lib in libs], has_mission)
         if self.server is not None and not has_mission(self.server):
             self.server = None
-        self.mods = Path(args.mods) if args.mods else ROOT / "mod"
+        self.mods = Path(args.mods).resolve() if args.mods else ROOT / "mod"
         self.expansion = {}
         for wid, _name in EXPANSION:
             d = first([lib / "steamapps/workshop/content" / APP_CLIENT / wid for lib in libs],
@@ -304,6 +307,26 @@ def read_json(path):
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+def read_config(path):
+    """Como read_json, pero un fichero que existe y no se puede leer es un error, no un {}.
+
+    Se usa antes de reescribir un fichero: un JSON roto o ilegible no debe acabar pisado.
+    """
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    except OSError as e:
+        raise StudioError(t("config_bad", path, e)) from e
+    try:
+        data = json.loads(text)
+    except ValueError as e:
+        raise StudioError(t("config_bad", path, e)) from e
+    if not isinstance(data, dict):
+        raise StudioError(t("config_bad", path, type(data).__name__))
+    return data
 
 
 def ports(p, args):
@@ -450,15 +473,16 @@ def write_peer_config(p):
 
 
 def setup(p, say=print):
+    # Los dos JSON que se reescriben se leen antes de tocar nada: uno roto es un error, no un {}.
+    cfg = {"port": WEB_PORT, "bridge_port": BRIDGE_PORT, **read_config(p.config)}
+    state_path = p.home / "studio.json"
+    state = read_config(state_path)  # si está roto, no se regenera server_password a escondidas
     p.home.mkdir(parents=True, exist_ok=True)
-    cfg = {"port": WEB_PORT, "bridge_port": BRIDGE_PORT, **read_json(p.config)}
     cfg.update({"scene": str(p.home / "data" / "scene.json"), "web": str(p.web), "map_dir": str(p.map_dir),
                 "catalog": str(ROOT / "fixtures" / "catalog-m1.json")})
     write_text(p.config, json.dumps(cfg, ensure_ascii=False, indent=2) + "\n")
     load_config(str(p.config), persist_peer_key=True)  # genera las claves que falten
     write_peer_config(p)
-    state_path = p.home / "studio.json"
-    state = read_json(state_path)
     state.setdefault("server_password", secrets.token_hex(12))
     state["build"] = p.build
     write_text(state_path, json.dumps(state, indent=2) + "\n")
@@ -577,6 +601,12 @@ def finish_cleanup(step):
             continue
 
 
+def close_within(proc, name, say, seconds=60):
+    """Cierra con close_politely dentro de un solo plazo: un Ctrl+C durante la espera no lo reinicia."""
+    deadline = time.monotonic() + seconds
+    finish_cleanup(lambda: close_politely(proc, name, say, max(0.0, deadline - time.monotonic())))
+
+
 def start(p, args, say=print):
     cfg = read_json(p.config)
     password = read_json(p.home / "studio.json").get("server_password", "")
@@ -605,9 +635,9 @@ def start(p, args, say=print):
                 return 0
             say(t("wait_server"))
             server = subprocess.Popen(server_cmd, cwd=p.server_exe.parent)
-            if not wait_for(lambda: (api.status() or {}).get("server"), lambda: server.poll() is None,
-                            SERVER_WAIT_S, step=1):
-                say(t("server_down", p.profile_server))
+            if not wait_for(lambda: (api.status() or {}).get("server"),
+                            lambda: server.poll() is None and backend.poll() is None, SERVER_WAIT_S, step=1):
+                say(t("server_down", p.profile_server) if backend.poll() is None else t("backend_down", p.backend_log))
                 return 1
             say(t("server_up"))
             client = subprocess.Popen(client_cmd, cwd=p.client_exe.parent)
@@ -622,8 +652,8 @@ def start(p, args, say=print):
             if client is not None and p.build == "retail":
                 finish_cleanup(lambda: say(t("client_note")))
             elif client is not None:
-                finish_cleanup(lambda: close_politely(client, "DayZ", say))
-            finish_cleanup(lambda: close_politely(server, "DayZ Server", say))
+                close_within(client, "DayZ", say)
+            close_within(server, "DayZ Server", say)
             if finish_cleanup(backend.poll) is None:
                 finish_cleanup(backend.terminate)  # es nuestro, sin ventana, y guarda la escena en cada cambio
                 finish_cleanup(lambda: backend.wait(timeout=10))
@@ -657,7 +687,7 @@ def register(client, exe, command):
 
 
 def connect_ai(p, wanted=None, say=print, ask=input):
-    if not read_json(p.config).get("ai_key"):
+    if not read_config(p.config).get("ai_key"):
         raise StudioError(t("ai_no_home"))
     command, failed = facade_command(p), False
     for client, label in AI_CLIENTS.items():
@@ -726,7 +756,7 @@ def main(argv=None):
             setup(p)
             return 0
         first_time = any(r[0] == "home" and r[1] != "ok" for r in rows)
-        if first_time or not args.dry_run:  # tras actualizar el ZIP o el juego, las rutas cambian
+        if not args.dry_run:  # tras actualizar el ZIP o el juego, las rutas cambian; --dry-run no escribe nada
             setup(p, say=print if first_time else lambda _m: None)
         return start(p, args)
     except StudioError as e:

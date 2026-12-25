@@ -39,8 +39,11 @@ class Base(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)
-        # Con espacios y tilde, como en un Windows real.
+        # Con espacios y tilde, como en un Windows real. La raíz se resuelve como las rutas del
+        # lanzador: en la CI TEMP es un nombre corto 8.3 (RUNNER~1) y studio.Paths devuelve el largo.
         self.tmp = Path(tmp.name) / "Mi usuario ñ"
+        self.tmp.mkdir(parents=True, exist_ok=True)
+        self.tmp = self.tmp.resolve()
         self.steam = self.tmp / "Steam"
         self.lib = self.tmp / "Otra biblioteca"
         self.home = self.tmp / "estudio"
@@ -123,6 +126,23 @@ class Doctor(Base):
     def test_running_images_sees_this_process(self):
         self.assertIn(Path(sys._base_executable).name.lower(), studio.running_images())
 
+    def test_relative_paths_from_the_command_line_are_made_absolute(self):
+        # --mods ../mods y compañía: el juego arranca con cwd en su propia carpeta y -mod= es relativo a ella.
+        here = os.getcwd()
+        try:
+            os.chdir(self.tmp)
+            p = studio.Paths(self.args(steam="Steam", dayz="Otra biblioteca/steamapps/common/DayZ",
+                                       server="Steam/steamapps/common/DayZServer", mods="mod", home="estudio"))
+        finally:
+            os.chdir(here)
+        self.assertEqual(p.mods, (self.tmp / "mod").resolve())
+        self.assertEqual(p.client, (self.tmp / "Otra biblioteca/steamapps/common/DayZ").resolve())
+        self.assertEqual(p.server, (self.tmp / "Steam/steamapps/common/DayZServer").resolve())
+        self.assertEqual(p.home, (self.tmp / "estudio").resolve())
+        self.assertTrue(p.server_manifest.is_file())  # --steam relativo también
+        for mod in p.mod_list().split(";"):
+            self.assertTrue(Path(mod).is_absolute(), mod)
+
     def test_busy_port_is_detected(self):
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
@@ -162,6 +182,34 @@ class Setup(Base):
         self.assertEqual(p.config.read_bytes(), cfg)
         self.assertEqual((self.home / "data/scene.json").read_bytes(), scene)
         self.assertEqual(json.loads((self.home / "studio.json").read_text())["server_password"], password)
+
+    def test_a_broken_backend_json_is_refused_and_never_overwritten(self):
+        p = self.run_setup()
+        before = {f: f.read_bytes() for f in self.home.rglob("*") if f.is_file()}
+        good = p.config.read_bytes()
+        for broken in (good.rstrip()[:-1] + b",}\n", b"[]\n", b""):
+            p.config.write_bytes(broken)
+            with self.assertRaises(studio.StudioError) as ctx:
+                studio.setup(p, say=lambda _m: None)
+            self.assertIn(str(p.config), str(ctx.exception))
+            self.assertEqual(p.config.read_bytes(), broken)  # ni pisado ni rotado
+            p.config.write_bytes(good)
+        self.assertEqual({f: f.read_bytes() for f in self.home.rglob("*") if f.is_file()}, before)
+
+    def test_a_broken_studio_json_is_refused_and_never_overwritten(self):
+        # Mismo defecto que backend.json: un studio.json roto no debe regenerar server_password en silencio.
+        p = self.run_setup()
+        state = p.home / "studio.json"
+        before = {f: f.read_bytes() for f in self.home.rglob("*") if f.is_file()}
+        good = state.read_bytes()
+        for broken in (good.rstrip()[:-1] + b",}\n", b"[]\n", b""):
+            state.write_bytes(broken)
+            with self.assertRaises(studio.StudioError) as ctx:
+                studio.setup(p, say=lambda _m: None)
+            self.assertIn(str(state), str(ctx.exception))
+            self.assertEqual(state.read_bytes(), broken)  # ni pisado ni con otra clave
+            state.write_bytes(good)
+        self.assertEqual({f: f.read_bytes() for f in self.home.rglob("*") if f.is_file()}, before)
 
     def test_sample_scene_matches_what_can_be_applied(self):
         catalog = json.loads((ROOT / "fixtures/catalog-m1.json").read_text(encoding="utf-8"))
@@ -252,6 +300,16 @@ class Commands(Base):
             self.assertEqual(studio.main(["start", "--home", str(self.home), "--steam", str(self.steam)]), 0)
         self.assertIs(setup.call_args.kwargs["say"], print)
 
+    def test_dry_run_never_prepares_the_home(self):
+        rows = [("home", "warn", "m", "f")]  # --home sin preparar: first_time sería True
+        with mock.patch.object(studio, "check", return_value=rows), \
+                mock.patch.object(studio, "setup") as setup, mock.patch.object(studio, "start", return_value=0) as start:
+            rc = studio.main(["start", "--home", str(self.home), "--steam", str(self.steam), "--dry-run"])
+        self.assertEqual(rc, 0)
+        setup.assert_not_called()
+        start.assert_called_once()
+        self.assertFalse(self.home.exists())
+
     def test_dry_run_hides_the_password(self):
         p = self.paths()
         studio.setup(p, say=lambda _m: None)
@@ -308,6 +366,18 @@ class FakeProc:
         return 0
 
 
+class DiesAfter(FakeProc):
+    """FakeProc que sigue vivo unas cuantas consultas a poll() y luego termina."""
+
+    def __init__(self, polls, pid=1):
+        super().__init__(pid)
+        self.polls = polls
+
+    def poll(self):
+        self.polls -= 1
+        return 0 if self.polls <= 0 else None
+
+
 class CleanUp(Base):
     def test_close_politely_resends_wm_close_until_timeout(self):
         proc = FakeProc()
@@ -318,6 +388,49 @@ class CleanUp(Base):
         self.assertGreaterEqual(len(calls), 2, calls)
         self.assertEqual(set(calls), {proc.pid})
         self.assertEqual(said, [studio.t("still_open", "X")])
+
+    def test_start_reports_a_backend_that_dies_while_waiting_for_the_server(self):
+        p = self.paths()
+        touch(p.config, json.dumps({"port": free_port(), "bridge_port": free_port()}))
+        studio.setup(p, say=lambda _m: None)
+        backend, server = DiesAfter(4, 1), FakeProc(2)
+        said = []
+
+        class FlakyApi:
+            def __init__(self, cfg):
+                self.base = "http://127.0.0.1:%d" % cfg["port"]
+                self.calls = 0
+
+            def status(self):
+                self.calls += 1
+                return {"server": False} if self.calls == 1 else None  # el backend solo contesta al principio
+
+        with mock.patch.object(studio, "Api", FlakyApi), \
+                mock.patch.object(studio, "server_command", return_value=["fake-server"]), \
+                mock.patch.object(studio, "client_command", return_value=["fake-client"]), \
+                mock.patch.object(studio.subprocess, "Popen", side_effect=[backend, server]), \
+                mock.patch.object(studio, "close_politely"), mock.patch.object(studio.time, "sleep"):
+            t0 = time.monotonic()
+            rc = studio.start(p, self.args(), say=said.append)
+        self.assertEqual(rc, 1)
+        self.assertLess(time.monotonic() - t0, 10)  # sin esperar los 300 s del servidor
+        self.assertIn(studio.t("backend_down", p.backend_log), said)
+        self.assertNotIn(studio.t("server_down", p.profile_server), said)
+
+    def test_close_within_keeps_one_deadline_across_ctrl_c(self):
+        now = [0.0]
+        seen = []
+
+        def fake_close(proc, name, say, seconds=60):
+            seen.append(seconds)
+            if len(seen) == 1:
+                now[0] += 15
+                raise KeyboardInterrupt
+
+        with mock.patch.object(studio, "close_politely", side_effect=fake_close), \
+                mock.patch.object(studio.time, "monotonic", side_effect=lambda: now[0]):
+            studio.close_within(FakeProc(), "X", lambda _m: None, seconds=60)
+        self.assertEqual(seen, [60, 45])  # el segundo intento no vuelve a empezar la cuenta
 
     def test_start_cleanup_survives_a_second_ctrl_c(self):
         p = self.paths()
@@ -462,6 +575,13 @@ class ConnectAi(Base):
     def test_needs_a_prepared_studio(self):
         with self.assertRaises(studio.StudioError):
             self.connect()
+
+    def test_a_broken_backend_json_is_named_instead_of_asking_for_a_first_start(self):
+        touch(self.p.config, '{"ai_key": "clave-ia-secreta",}')
+        with self.assertRaises(studio.StudioError) as cm:
+            self.connect()
+        self.assertIn(str(self.p.config), str(cm.exception))
+        self.assertNotIn("secreta", str(cm.exception))
 
     def test_asks_and_changes_nothing_without_a_yes(self):
         self.prepare()

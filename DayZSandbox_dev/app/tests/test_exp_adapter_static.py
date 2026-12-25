@@ -932,8 +932,18 @@ class TestExpAdapterStatic(unittest.TestCase):
         engine = _find_class_body(code, "DSBX_ExpansionEngine")
         ready = re.sub(r"\s+", " ", _find_method_body(engine, "TriggerReady"))
         self.assertRegex(ready, r'if \(rec\.m_Behaviour == "ONCE" && g\.m_AtMark == rec\.m_Marks\.Count\(\) - 1\) '
-                                r"\{ return Settled\(rec\); \}")
+                                r"\{ if \(g\.m_WaitMs < 0\.0\) \{ g\.m_WaitMs = NowMs\(\); \} "
+                                r"if \(NowMs\(\) - g\.m_WaitMs >= DSBX_ExpConst\.SETTLE_MAX_MS\) \{ return true; \} "
+                                r"return Settled\(rec\); \}")
         self.assertIn("SETTLE_MS", _find_method_body(engine, "Settled"))
+
+    def test_final_mark_gesture_has_a_deadline_if_the_actor_never_settles(self):
+        # Si el actor no logra 500 ms a menos de 5 cm, la espera no puede dejarlo en cola para siempre.
+        code = _read_stripped(ADAPTER_DIR / "scripts/4_World/DSBX_ExpEngine.c")
+        self.assertIn("SETTLE_MAX_MS = 5000", _find_class_body(code, "DSBX_ExpConst"))
+        request = re.sub(r"\s+", " ", _find_method_body(_find_class_body(code, "DSBX_ExpansionEngine"),
+                                                         "RequestGesture"))
+        self.assertIn("g.m_WaitMs = -1.0;", request)
 
 
 if __name__ == "__main__":
