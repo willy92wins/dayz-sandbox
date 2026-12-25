@@ -179,17 +179,17 @@ class Paths:
     """Todo lo que se ha encontrado; None es que no está."""
 
     def __init__(self, args):
-        libs = steam_libraries(Path(args.steam) if args.steam else steam_root())
+        libs = steam_libraries(Path(args.steam).resolve() if args.steam else steam_root())
         self.build = args.build
         self.home = Path(args.home).resolve() if args.home else default_home()
-        self.client = Path(args.dayz) if args.dayz else first(
+        self.client = Path(args.dayz).resolve() if args.dayz else first(
             [lib / "steamapps/common/DayZ" for lib in libs], lambda p: (p / "DayZ_x64.exe").is_file())
         has_mission = lambda p: (p / "mpmissions" / MISSION / "init.c").is_file()  # noqa: E731
-        self.server = Path(args.server) if args.server else first(
+        self.server = Path(args.server).resolve() if args.server else first(
             [lib / "steamapps/common/DayZServer" for lib in libs], has_mission)
         if self.server is not None and not has_mission(self.server):
             self.server = None
-        self.mods = Path(args.mods) if args.mods else ROOT / "mod"
+        self.mods = Path(args.mods).resolve() if args.mods else ROOT / "mod"
         self.expansion = {}
         for wid, _name in EXPANSION:
             d = first([lib / "steamapps/workshop/content" / APP_CLIENT / wid for lib in libs],
@@ -292,6 +292,23 @@ def read_json(path):
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+def read_config_strict(path):
+    """Lee backend.json sin silenciar errores: si existe y no vale, no se reescribe."""
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    except OSError as e:
+        raise StudioError("%s: %s" % (path, e))
+    try:
+        data = json.loads(text)
+    except ValueError as e:
+        raise StudioError("%s: %s" % (path, e))
+    if not isinstance(data, dict):
+        raise StudioError("%s: se esperaba un objeto JSON" % path)
+    return data
 
 
 def ports(p, args):
@@ -439,7 +456,7 @@ def write_peer_config(p):
 
 def setup(p, say=print):
     p.home.mkdir(parents=True, exist_ok=True)
-    cfg = {"port": WEB_PORT, "bridge_port": BRIDGE_PORT, **read_json(p.config)}
+    cfg = {"port": WEB_PORT, "bridge_port": BRIDGE_PORT, **read_config_strict(p.config)}
     cfg.update({"scene": str(p.home / "data" / "scene.json"), "web": str(p.web), "map_dir": str(p.map_dir),
                 "catalog": str(ROOT / "fixtures" / "catalog-m1.json")})
     write_text(p.config, json.dumps(cfg, ensure_ascii=False, indent=2) + "\n")
