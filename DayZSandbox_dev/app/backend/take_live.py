@@ -137,6 +137,7 @@ class TakeLive:
         self._judge_wait = None
         self._resets_observed = 0
         self._reset_seen = set()
+        self._stale_seq = 0
 
     def _live(self):
         t = self._take
@@ -195,26 +196,62 @@ class TakeLive:
                 self._reset_seen.add(op_id)
                 self._resets_observed += 1
 
-    def _fresh_observation_locked(self, not_before, read_id=None):
+    def _fresh_observation_locked(self, not_before, read_id=None, strict=False):
+        """Foto de actores posterior a `not_before` (o estrictamente posterior si `strict`)."""
         sl = self.backend.scene_live
         if sl is None:
             return None, None
+
+        def fresh(mono):
+            if mono is None:
+                return False
+            return mono > not_before if strict else mono >= not_before
+
         # La foto de una peticion concreta se conserva aunque otra lectura posterior
         # pise la "ultima" de SceneLive antes de que el juez la consuma.
         by_read = getattr(sl, "actor_observation_by_read_locked", None)
         if read_id is not None and callable(by_read):
             obs, mono = by_read(read_id)
-            if obs is None or mono is None or mono < not_before:
+            if obs is None or not fresh(mono):
                 return None, None
             return copy.deepcopy(obs), mono
         obs = getattr(sl, "_actor_observation", None)
         mono = getattr(sl, "_actor_observation_mono", None)
-        if obs is None or mono is None or mono < not_before:
+        if obs is None or not fresh(mono):
             return None, None
         # La lectura tiene que ser la de esta peticion (read_id), no otra en vuelo.
         if read_id is not None and getattr(sl, "_actor_observation_read_id", None) != read_id:
             return None, None
         return copy.deepcopy(obs), mono
+
+    def _next_order_seq_locked(self):
+        """Secuencia que tendra la proxima orden que se encole en el bridge."""
+        top = -1
+        for o in (getattr(self.bridge, "orders", None) or {}).values():
+            if isinstance(o, dict) and _is_int(o.get("_seq")) and o["_seq"] > top:
+                top = o["_seq"]
+        nxt = getattr(self.bridge, "_seq", None)
+        if _is_int(nxt):
+            top = max(top, nxt - 1)
+        return top + 1
+
+    def _invalidate_readings_locked(self):
+        """Marca como viejas todas las lecturas pedidas hasta ahora (fin de toma o reset)."""
+        self._stale_before = self.bridge._now()
+        self._stale_seq = self._next_order_seq_locked()
+
+    def _reading_stale_locked(self, read_id, mono):
+        """True si la lectura es anterior a la ultima invalidacion.
+
+        Manda la causalidad por secuencia de encolado (`_seq`), no el reloj: una lectura
+        y un `scene.reset` en el mismo tick ya no se confunden. Si la orden no se puede
+        situar (sin `_seq`), se cae al reloj y en la duda la lectura es vieja.
+        """
+        order = self._order_for_op_locked(read_id)
+        seq = order.get("_seq") if order is not None else None
+        if _is_int(seq):
+            return seq < self._stale_seq
+        return mono is None or mono <= self._stale_before
 
     def _actor_observe_active_locked(self):
         sl = self.backend.scene_live
@@ -300,7 +337,7 @@ class TakeLive:
             "cam_id": cam_id,
             "veredicto": "INCONCLUSO", "motivos": [
                 {"tipo": "lectura", "detalle": "sin_lectura"}],
-            "actores": {}, "obs_mono": None,
+            "actores": {}, "obs_mono": None, "obs_read_id": None,
             "rolled": False, "desfase": None,
             "resets": self._resets_observed,
         }
@@ -312,11 +349,12 @@ class TakeLive:
         rec["rolled"] = bool(t.get("rolled"))
         rec["desfase"] = copy.deepcopy(t.get("desfase"))
 
-    def _judge_into_record_locked(self, rec, judge, observation, obs_mono):
+    def _judge_into_record_locked(self, rec, judge, observation, obs_mono, read_id=None):
         rec["veredicto"] = judge.get("veredicto", "INCONCLUSO")
         rec["motivos"] = copy.deepcopy(judge.get("motivos") or [])
         rec["actores"] = copy.deepcopy(judge.get("actores") or {})
         rec["obs_mono"] = obs_mono
+        rec["obs_read_id"] = read_id
         key = (rec["doc_id"], rec["rev"], rec["hash"])
         # Solo una lectura que cuadra con el documento sirve de referencia permanente.
         if observation is not None and judge.get("veredicto") == "PASA" \
@@ -447,16 +485,18 @@ class TakeLive:
                                           t.get("cam_id"))
         self._history.append(rec)
         expected = self._expected_actors_locked(snap["doc"])
-        # Solo vale una lectura posterior al inicio de esta preparacion (nunca la del
-        # reset, la toma previa ni el juez del repeat).
-        obs, mono = self._fresh_observation_locked(prep_mono)
+        sl = self.backend.scene_live
+        if sl is None or sl._actor_engine_locked() != "expansion":
+            # Sin motor de actores no hay lectura que valga, ni la que ya hubiera.
+            rec["motivos"] = [{"tipo": "lectura", "detalle": "sin_motor"}]
+            return
+        # Solo vale una lectura estrictamente posterior al inicio de esta preparacion
+        # (nunca la del reset, la toma previa ni el juez del repeat). Con el reloj parado
+        # (`mono == prep_mono`) la foto que ya hubiera es anterior y no cuenta.
+        obs, mono = self._fresh_observation_locked(prep_mono, strict=True)
         if obs is not None:
             judge = judge_repeat(expected, obs, self._first_obs.get(key))
             self._judge_into_record_locked(rec, judge, obs, mono)
-            return
-        sl = self.backend.scene_live
-        if sl is None or sl._actor_engine_locked() != "expansion":
-            rec["motivos"] = [{"tipo": "lectura", "detalle": "sin_motor"}]
             return
         self._judge_wait = {
             "take_id": t["take_id"], "rec": rec, "expected": expected,
@@ -467,7 +507,7 @@ class TakeLive:
     def _judge_wait_evidence_locked(self, wait, obs, mono):
         key = (wait["doc_id"], wait["rev"], wait["hash"])
         judge = judge_repeat(wait["expected"], obs, self._first_obs.get(key))
-        self._judge_into_record_locked(wait["rec"], judge, obs, mono)
+        self._judge_into_record_locked(wait["rec"], judge, obs, mono, wait.get("read_id"))
 
     def _order_for_op_locked(self, op_id):
         if op_id is None:
@@ -514,7 +554,7 @@ class TakeLive:
         rolled_mono = t.get("rolled_mono")
         if obs is None or mono is None or rolled_mono is None:
             return False
-        if mono > rolled_mono or mono < self._stale_before:
+        if mono > rolled_mono or self._reading_stale_locked(wait.get("read_id"), mono):
             return False
         self._judge_wait_evidence_locked(wait, obs, mono)
         return True
@@ -576,7 +616,7 @@ class TakeLive:
             terminal = self._order_terminal_locked(wait.get("read_id"))
             if obs is None and not terminal:
                 return
-            if obs is not None and mono < self._stale_before:
+            if obs is not None and self._reading_stale_locked(wait.get("read_id"), mono):
                 # Lectura anterior a la ultima invalidacion (fin de toma o reset).
                 obs, mono = None, None
             self._judge_wait_evidence_locked(wait, obs, mono)
@@ -596,7 +636,8 @@ class TakeLive:
         if t is not None:
             rec = self._record_for_take_locked(t["take_id"])
             if rec is not None and rec.get("obs_mono") is not None \
-                    and rec["obs_mono"] >= self._stale_before:
+                    and not self._reading_stale_locked(rec.get("obs_read_id"),
+                                                       rec["obs_mono"]):
                 v = rec.get("veredicto")
                 rec_mot = rec.get("motivos") or []
                 if v == "PASA":
@@ -749,7 +790,7 @@ class TakeLive:
             self._close_judge_wait_on_roll_locked(t)
         if state in ("terminada", "parada", "fallida"):
             # B6: una lectura anterior a la ultima toma ya no cuenta como ok
-            self._stale_before = self.bridge._now()
+            self._invalidate_readings_locked()
         self._sync_locked()
         if state in ("terminada", "parada") and was_rolling and not t.get("skew_enqueued"):
             t["skew_enqueued"] = True
@@ -1001,9 +1042,9 @@ class TakeLive:
         if doc_id != snap["doc_id"]:
             return _fail("doc_changed", "documento distinto", "/doc_id")
         if rev is not None and rev != snap["rev"]:
-            return _fail("doc_changed", "El documento cambió tras la repetición", "/rev")
+            return _fail("doc_changed", "El documento cambió", "/rev")
         if hash is not None and hash != snap["hash"]:
-            return _fail("doc_changed", "El documento cambió tras la repetición", "/hash")
+            return _fail("doc_changed", "El documento cambió", "/hash")
         cameras = snap["doc"].get("cameras") or []
         idx = None
         cam = None
@@ -1124,7 +1165,7 @@ class TakeLive:
 
     def on_scene_reset_locked(self):
         """B6: un reset de escena invalida las lecturas anteriores como prueba."""
-        self._stale_before = self.bridge._now()
+        self._invalidate_readings_locked()
         self._repeat_pending = None
         self._note_resets_locked()
 
@@ -1152,7 +1193,7 @@ class TakeLive:
         reset_op_id = info.get("op_id") if isinstance(info, dict) else None
         self._repeat_pending = None
         self._repeat_last = None
-        self._stale_before = self.bridge._now()
+        self._invalidate_readings_locked()
         self._repeat_run = {
             "phase": "reset", "doc_id": snap["doc_id"], "rev": snap["rev"],
             "hash": snap["hash"], "reset_op_id": reset_op_id,
