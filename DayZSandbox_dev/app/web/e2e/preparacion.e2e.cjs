@@ -25,6 +25,8 @@ async function openStudio(browser, url, run, command) {
     await run(page, command);
     assert.deepEqual(errors, [], "Excepciones en la web");
   } finally {
+    // Lo interceptado que siga en vuelo ya no prueba nada: sin esto, choca con el reinicio del backend y tumba el guion.
+    for (const p of context.pages()) await p.unrouteAll({ behavior: "ignoreErrors" });
     await context.close();
   }
 }

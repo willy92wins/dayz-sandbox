@@ -7,7 +7,6 @@ const TABS: readonly {
   kind: EntityKind;
   label: string;
   singular: string;
-  disabled?: boolean;
 }[] = [
   { kind: 'objeto', label: 'Objetos', singular: 'Objeto' },
   { kind: 'infectado', label: 'Infectados', singular: 'Infectado' },
@@ -129,11 +128,7 @@ export function AddPanel() {
               role="tab"
               className="lib-tab"
               aria-selected={isSelected}
-              disabled={t.disabled}
-              title={t.disabled ? 'Llega con F3' : undefined}
-              onClick={() => {
-                if (!t.disabled) handleSelectCategory(t.kind);
-              }}
+              onClick={() => handleSelectCategory(t.kind)}
             >
               {t.label} {count}
             </button>

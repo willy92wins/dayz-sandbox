@@ -25,6 +25,8 @@ modded class eAIBase
 class DSBX_ExpConst
 {
 	static const float REACH_M = 1.5;
+	static const float SETTLE_M = 0.05;
+	static const int SETTLE_MS = 500;
 	static const float STUCK_M = 0.25;
 	static const int STUCK_MS = 5000;
 	static const int ROAM_PAUSE_MS = 1500;
@@ -69,6 +71,8 @@ class DSBX_ExpActor : Managed
 	ref array<int> m_Reached;
 	vector m_LastPos;
 	float m_LastMoveMs;
+	vector m_SettlePos;
+	float m_SettleMs;
 	int m_Prng;
 	vector m_RoamDest;
 	float m_RoamSentMs;
@@ -289,12 +293,34 @@ class DSBX_ExpansionEngine : DSBX_ActorEngine
 		return false;
 	}
 
+	// La marca se da por alcanzada a REACH_M, con el actor aun andando, y DayZ corta el gesto al frenar.
+	bool Settled(DSBX_ExpActor rec)
+	{
+		if (!rec.m_Ai)
+		{
+			return false;
+		}
+		vector pos = rec.m_Ai.GetPosition();
+		if (DistXZ(pos, rec.m_SettlePos) >= DSBX_ExpConst.SETTLE_M)
+		{
+			rec.m_SettlePos = pos;
+			rec.m_SettleMs = NowMs();
+			return false;
+		}
+		return NowMs() - rec.m_SettleMs >= DSBX_ExpConst.SETTLE_MS;
+	}
+
 	bool TriggerReady(DSBX_ExpActor rec, DSBX_ExpGesture g)
 	{
 		if (g.m_AtMark >= 0)
 		{
 			if (g.m_AtMark < rec.m_Reached.Count() && rec.m_Reached.Get(g.m_AtMark) == 1)
 			{
+				// Solo se para en la marca final de ONCE; en las de paso no hay quietud que esperar.
+				if (rec.m_Behaviour == "ONCE" && g.m_AtMark == rec.m_Marks.Count() - 1)
+				{
+					return Settled(rec);
+				}
 				return true;
 			}
 			return false;

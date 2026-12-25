@@ -37,14 +37,22 @@ def _wardrobe_failed(motivos):
     return not tipos or bool(tipos & _WARDROBE_TIPOS)
 
 
-def _desfase_cuenta(desfase):
-    """Cuenta en el conjunto solo un desfase con muestras reales y Q4 acreditado."""
+def _nadie_se_mueve(doc):
+    """Sin actores, o todos en HOLD y sin gestos: el juego no manda filas de desfase y no falta ninguna."""
+    return all(ent.get("behaviour") == "HOLD" and not ent.get("gestures")
+               for ent in (doc.get("entities") or []) if ent.get("kind") == "actor")
+
+
+def _desfase_cuenta(desfase, quietos=False):
+    """Cuenta en el conjunto solo un desfase con muestras reales y Q4 acreditado.
+
+    Una lista de actores vacia solo vale si en la escena no se mueve nadie (`quietos`)."""
     if not isinstance(desfase, dict) or desfase.get("estado") != "medido":
         return False
     if desfase.get("q4_ok") is not True:
         return False
     actores = desfase.get("actores")
-    if not isinstance(actores, list) or not actores:
+    if not isinstance(actores, list) or not (actores or quietos):
         return False
     return all(isinstance(a, dict) and a.get("lo_ms") is not None
                and a.get("hi_ms") is not None for a in actores)
@@ -658,7 +666,8 @@ class TakeLive:
         rodadas = [r for r in recs if r.get("rolled")]
         # Solo cuentan para llegar a PASA las tomas rodadas de verdad y con desfase
         # medido con muestras.
-        medidas = [r for r in rodadas if _desfase_cuenta(r.get("desfase"))]
+        quietos = _nadie_se_mueve(snap["doc"])
+        medidas = [r for r in rodadas if _desfase_cuenta(r.get("desfase"), quietos)]
         # Y entre tomas consecutivas contadas tiene que haber un reset observado.
         encadenadas = []
         for r in medidas:
@@ -1088,16 +1097,16 @@ class TakeLive:
         if t["state"] != "armada" or t.get("stop_requested") \
                 or self._order_live_locked("take.go", take_id) is not None:
             return _fail("take_state", "La toma no esta armada")
+        ok, _order = self.bridge.enqueue_order(
+            "take.go", {"f2": 1, "take_id": take_id}, internal=True, role="server")
+        if not ok:
+            return _fail("plan_too_large", "La orden no cabe en el cable")
         wait = self._judge_wait
         if wait is not None and wait.get("take_id") == take_id:
             # P1: si la lectura del juez aun no se habia pedido, cualquier observacion
             # que se pida ahora quedara detras de take.go y no puede certificar la toma.
             if wait.get("phase") == "start":
                 wait["post_go"] = True
-        ok, _order = self.bridge.enqueue_order(
-            "take.go", {"f2": 1, "take_id": take_id}, internal=True, role="server")
-        if not ok:
-            return _fail("plan_too_large", "La orden no cabe en el cable")
         return {"ok": True}
 
     def request_stop_locked(self, take_id):
