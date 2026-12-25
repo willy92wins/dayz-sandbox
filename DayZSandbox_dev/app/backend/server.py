@@ -27,7 +27,7 @@ from app.backend.bridge import Bridge  # noqa: E402
 from app.backend.scene_live import SceneLive  # noqa: E402
 from app.backend.camera_live import CameraLive  # noqa: E402
 from app.backend.env_live import EnvLive  # noqa: E402
-from app.backend.take_live import TakeLive  # noqa: E402
+from app.backend.take_live import TAKE_LIVE, TakeLive  # noqa: E402
 from app.version import VERSION  # noqa: E402
 
 MAX_BODY = 1024 * 1024
@@ -39,10 +39,15 @@ TICKET_TTL_S = 60.0  # vida de un tique de entrada (un solo uso)
 DRAIN_S = 2.0  # tope total para descartar el cuerpo de un POST rechazado (C-02)
 HUMAN = {"role": "human", "id": "web"}
 AI = {"role": "ai", "id": "mcp"}
+# Órdenes al juego: la persona siempre; la IA, solo con el permiso de sesión (I6).
+GAME_PATHS = frozenset((
+    "/api/apply", "/api/reset", "/api/camera/play", "/api/camera/stop", "/api/camera/free",
+    "/api/env/apply", "/api/take/prepare", "/api/take/go", "/api/take/stop", "/api/take/repeat"))
+TAKE_PATHS = frozenset(("/api/take/go", "/api/take/stop"))  # lo único que cabe con una toma viva
 
 STATUS = {
     "conflict": 409, "stale_base": 409, "stale_apply": 409, "doc_changed": 409,
-    "request_conflict": 409, "take_locked": 409, "ai_paused": 409,
+    "request_conflict": 409, "take_locked": 409, "ai_paused": 409, "ai_disconnected": 409,
     "already_reverted": 409, "nothing_to_undo": 409, "nothing_to_redo": 409,
     "entity_gone": 409, "busy_human": 409, "lease_expired": 409,
     "bad_op": 422, "invalid": 422, "bad_base": 422,
@@ -127,6 +132,12 @@ def _if_none_match_matches(header_values, current_etag):
     return False
 
 
+class WebServer(ThreadingHTTPServer):
+    # Con la cola de 5 que trae Python, Windows rechaza la sexta o séptima conexión de una ráfaga: la carga de la
+    # web más una IA ya la llenan. Tiene que estar puesta antes de abrir el puerto.
+    request_queue_size = 128
+
+
 class Backend:
     """Une el almacén con HTTP: credenciales, gate (pausa y toma), cola de órdenes y SSE."""
 
@@ -155,6 +166,7 @@ class Backend:
         self.paused = False
         self.ai_last_call = None  # clock() de la última petición de la IA (F6-web parte 2 §2.1)
         self.ai_revoked = False  # «Desconectar» (plan de coedición §2.3): hasta reiniciar el backend
+        self.ai_granted = False  # permiso de sesión (I6): solo en memoria, así que un reinicio lo apaga
         self.ai_clients = set()  # colas SSE abiertas con la clave de la IA
         self.take_state = "libre"
         self.seq = 0
@@ -167,7 +179,7 @@ class Backend:
         self.leases = Leases(clock=clock)
         self.changed = threading.Condition(store.lock)  # despierta a /api/scene/changes
         store.busy = self._busy
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        self.httpd = WebServer(("127.0.0.1", port), Handler)
         self.httpd.daemon_threads = True
         self.httpd.block_on_close = False
         self.httpd.backend = self
@@ -330,7 +342,8 @@ class Backend:
             paused = self.paused
             last = self.ai_last_call
         age = None if last is None else max(0, int((self.clock() - last) * 1000))
-        view = {"ok": True, "paused": paused, "ai_last_call_age_ms": age, "ai_revoked": self.ai_revoked}
+        view = {"ok": True, "paused": paused, "ai_last_call_age_ms": age, "ai_revoked": self.ai_revoked,
+                "ai_granted": self.ai_granted}
         view.update(self.store.coedit_view(HUMAN))
         return view
 
@@ -344,11 +357,45 @@ class Backend:
         """POST /api/ai/disconnect: la clave de la IA deja de valer hasta reiniciar el backend."""
         with self.store.lock:
             self.ai_revoked = True
+            self.ai_granted = False
             for q in list(self.ai_clients):
                 self.ai_clients.discard(q)
                 self._close_client(q)
             self._emit("ai.state", {"paused": self.paused, "revoked": True})
         return {"ok": True, "revoked": True}
+
+    def set_granted(self, granted):
+        """POST /api/ai/grant (I6): la IA puede aplicar y rodar, o deja de poder, desde ya."""
+        with self.store.lock:
+            if granted and self.ai_revoked:
+                return fail("ai_disconnected", "La IA está desconectada hasta reiniciar el backend")
+            self.ai_granted = granted
+            self._emit("ai.state", {"paused": self.paused, "granted": granted})
+        return {"ok": True, "granted": granted}
+
+    def ai_view(self):
+        """GET /api/ai: sus permisos y cómo van las últimas órdenes al juego."""
+        with self.store.lock:
+            return {"ok": True, "granted": self.ai_granted, "paused": self.paused,
+                    "ops": [dict(op) for op in list(self.ops.values())[-10:]]}
+
+    def denied(self, author, path):
+        """Por qué este autor no puede dar esa orden al juego, o None. Con el candado tomado."""
+        if author["role"] == "human":
+            return None
+        if author["role"] != "ai" or self.ai_revoked or not self.ai_granted:
+            return fail("forbidden", "La persona no ha dado permiso a la IA para aplicar y rodar "
+                                     "(web, pestaña IA)")
+        if self.paused:
+            return fail("ai_paused", "La IA está en pausa")
+        if self.take_state in TAKE_LIVE and path not in TAKE_PATHS:
+            return fail("take_locked", "Hay una toma en curso")
+        return None
+
+    def game_order(self, author, path, fn, *args):
+        """Permiso y orden bajo el mismo candado: tras cortar el permiso no entra ninguna más."""
+        with self.store.lock:
+            return self.denied(author, path) or fn(*args)
 
     def set_op_state(self, op_id, state, origin, reason=None):
         with self.store.lock:
@@ -817,6 +864,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(403, fail("forbidden", "Solo la persona lee el perfil"))
             else:
                 self.send_json(200, self.backend.profile.get_profile())
+        elif self.path == "/api/ai":
+            self.send_json(200, self.backend.ai_view())
         elif self.path == "/api/coedit":
             if author["role"] != "human":
                 self.send_json(403, fail("forbidden", "Solo la persona lee la vista de coedición"))
@@ -946,6 +995,12 @@ class Handler(BaseHTTPRequestHandler):
     def route_post(self, author, body):
         store, path = self.backend.store, self.path
         human = author["role"] == "human"
+        if path in GAME_PATHS:  # antes de mirar el cuerpo; game_order lo repite al dar la orden
+            with store.lock:
+                denied = self.backend.denied(author, path)
+            if denied is not None:
+                self.send_result(denied)
+                return
         if path == "/api/scene/ops":
             v = self.fields(body, [("doc_id", (str,)), ("request_id", (str,)), ("base_rev", (int,)),
                                    ("label", (str, type(None))), ("ops", (list,))])
@@ -972,6 +1027,13 @@ class Handler(BaseHTTPRequestHandler):
             v = self.fields(body, [("paused", (bool,))])
             if v is not None:
                 self.send_json(200, self.backend.set_paused(v[0]))
+        elif path == "/api/ai/grant":
+            if not human:
+                self.send_json(403, fail("forbidden", "Solo la persona da permiso a la IA"))
+                return
+            v = self.fields(body, [("granted", (bool,))])
+            if v is not None:
+                self.send_result(self.backend.set_granted(v[0]))
         elif path == "/api/ai/disconnect":
             if not human:
                 self.send_json(403, fail("forbidden", "Solo la persona desconecta a la IA"))
@@ -1008,12 +1070,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self.send_json(200, {"ok": True, "ticket": self.backend.create_ticket()})
         elif path == "/api/apply":
-            if not human:
-                self.send_json(403, fail("forbidden", "Solo la persona aplica"))
-                return
             v = self.fields(body, [("doc_id", (str,)), ("rev", (int,)), ("hash", (str,))])
             if v is not None:
-                self.send_result(self.backend.apply(*v))
+                self.send_result(self.backend.game_order(author, path, self.backend.apply, *v))
         elif path == "/api/profile":
             if not human:
                 self.send_json(403, fail("forbidden", "Solo la persona guarda el perfil"))
@@ -1021,12 +1080,9 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length") or 0)
             self.send_json(*self.backend.profile.save_profile(body, length))
         elif path == "/api/reset":
-            if not human:
-                self.send_json(403, fail("forbidden", "Solo la persona quita del juego"))
-                return
             v = self.fields(body, [("doc_id", (str,))])
             if v is not None:
-                self.send_result(self.backend.reset(v[0]))
+                self.send_result(self.backend.game_order(author, path, self.backend.reset, v[0]))
         elif path == "/api/observe":
             v = self.fields(body, [("doc_id", (str,))])
             if v is not None:
@@ -1039,9 +1095,6 @@ class Handler(BaseHTTPRequestHandler):
                 status = 200 if res.get("ok") else res.get("http") or STATUS.get(res.get("code"), 409)
                 self.send_json(status, res)
         elif path == "/api/camera/play":
-            if not human:
-                self.send_json(403, fail("forbidden", "Solo la persona rueda la camara"))
-                return
             v = self.fields(body, [("doc_id", (str,)), ("cam_id", (str,))])
             if v is not None:
                 key = None
@@ -1051,72 +1104,52 @@ class Handler(BaseHTTPRequestHandler):
                         self.send_json(400, fail("bad_request", "Falta o tiene mal tipo: key", "/key"))
                         return
                     key = kv
-                self.send_result(self.backend.request_camera_play(v[0], v[1], key))
+                self.send_result(self.backend.game_order(
+                    author, path, self.backend.request_camera_play, v[0], v[1], key))
         elif path == "/api/camera/stop":
-            if not human:
-                self.send_json(403, fail("forbidden", "Solo la persona para la camara"))
-                return
-            self.send_result(self.backend.request_camera_stop())
+            self.send_result(self.backend.game_order(author, path, self.backend.request_camera_stop))
         elif path == "/api/camera/read":
             self.send_result(self.backend.request_camera_read())
         elif path == "/api/camera/free":
-            if not human:
-                self.send_json(403, fail("forbidden", "Solo la persona suelta la camara libre"))
-                return
-            self.send_result(self.backend.request_camera_free())
+            self.send_result(self.backend.game_order(author, path, self.backend.request_camera_free))
         elif path == "/api/env/apply":
-            if not human:
-                self.send_json(403, fail("forbidden", "Solo la persona aplica el ambiente"))
-                return
             v = self.fields(body, [("doc_id", (str,))])
             if v is not None:
-                self.send_result(self.backend.request_env_apply(v[0]))
+                self.send_result(self.backend.game_order(author, path, self.backend.request_env_apply, v[0]))
         elif path == "/api/env/read":
             self.send_result(self.backend.request_env_read())
         elif path == "/api/take/prepare":
-            if not human:
-                self.send_json(403, fail("forbidden", "Solo la persona prepara la toma"))
-                return
             v = self.fields(body, [("doc_id", (str,)), ("cam_id", (str,))])
             if v is not None:
                 if not v[0] or not v[1]:
                     self.send_json(400, fail("bad_request", "Falta o tiene mal tipo: cam_id",
                                              "/cam_id" if v[0] else "/doc_id"))
                     return
-                self.send_result(self.backend.request_take_prepare(v[0], v[1]))
+                self.send_result(self.backend.game_order(author, path, self.backend.request_take_prepare, v[0], v[1]))
         elif path == "/api/take/go":
-            if not human:
-                self.send_json(403, fail("forbidden", "Solo la persona rueda la toma"))
-                return
             v = self.fields(body, [("take_id", (str,))])
             if v is not None:
                 if not v[0]:
                     self.send_json(400, fail("bad_request", "Falta o tiene mal tipo: take_id",
                                              "/take_id"))
                     return
-                self.send_result(self.backend.request_take_go(v[0]))
+                self.send_result(self.backend.game_order(author, path, self.backend.request_take_go, v[0]))
         elif path == "/api/take/stop":
-            if not human:
-                self.send_json(403, fail("forbidden", "Solo la persona para la toma"))
-                return
             v = self.fields(body, [("take_id", (str,))])
             if v is not None:
                 if not v[0]:
                     self.send_json(400, fail("bad_request", "Falta o tiene mal tipo: take_id",
                                              "/take_id"))
                     return
-                self.send_result(self.backend.request_take_stop(v[0]))
+                self.send_result(self.backend.game_order(author, path, self.backend.request_take_stop, v[0]))
         elif path == "/api/take/repeat":
-            if not human:
-                self.send_json(403, fail("forbidden", "Solo la persona repite la toma"))
-                return
             v = self.fields(body, [("doc_id", (str,))])
             if v is not None:
                 if not v[0]:
                     self.send_json(400, fail("bad_request", "Falta o tiene mal tipo: doc_id",
                                              "/doc_id"))
                     return
-                self.send_result(self.backend.request_take_repeat(v[0]))
+                self.send_result(self.backend.game_order(author, path, self.backend.request_take_repeat, v[0]))
         else:
             self.send_json(404, fail("not_found", "Ruta desconocida"))
 

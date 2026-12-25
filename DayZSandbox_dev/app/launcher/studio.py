@@ -3,6 +3,7 @@
     python app/launcher/studio.py doctor     qué falta y cómo se arregla; no escribe nada
     python app/launcher/studio.py setup      prepara la carpeta de trabajo (se puede repetir)
     python app/launcher/studio.py start      arranca backend, servidor y cliente, y abre la web
+    python app/launcher/studio.py connect-ai registra el estudio en Claude Code o Codex, si dices que sí
 
 Solo escribe en su carpeta de trabajo (--home). No toca la instalación de DayZ ni la de DayZ
 Server: copia la misión vanilla y usa su propio serverDZ.cfg y sus propios perfiles. Solo cierra
@@ -124,6 +125,17 @@ TEXT = {
                     "Cierra tú la ventana del juego: ese proceso es de BattlEye."),
     "still_open": ("{0} is still closing; I will not force it.", "{0} sigue cerrándose; no lo fuerzo."),
     "stopped": ("Stopped.", "Cerrado."),
+    "ai_no_home": ("Start the studio once first; that creates the AI's own key.",
+                   "Arranca antes el estudio una vez: así se crea la clave de la IA."),
+    "ai_ask": ("Connect {0}? It adds \"{1}\" to its settings. [y/N] ",
+               "¿Conectar {0}? Añade «{1}» a su configuración. [s/N] "),
+    "ai_added": ("{0} connected. Restart it if it was open.", "{0} conectado. Reinícialo si estaba abierto."),
+    "ai_failed": ("{0} could not be connected: {1}", "No se pudo conectar {0}: {1}"),
+    "ai_missing": ("{0} not found.", "No encuentro {0}."),
+    "ai_other": ("For any other MCP client, use this configuration:",
+                 "Para cualquier otro cliente MCP, usa esta configuración:"),
+    "ai_note": ("The AI can edit scenes. To let it act in the game, turn that on in the studio, AI tab.",
+                "La IA puede editar escenas. Para que actúe en el juego, dale permiso en el estudio, pestaña IA."),
 }
 LANG = 0
 
@@ -618,10 +630,65 @@ def start(p, args, say=print):
             finish_cleanup(lambda: say(t("stopped")))
 
 
+# --- conectar una IA ----------------------------------------------------------------
+AI_NAME = "dayz-sandbox"
+AI_CLIENTS = {"claude": "Claude Code", "codex": "Codex"}
+
+
+def facade_command(p):
+    """Cómo arranca un cliente MCP la fachada. Lleva la ruta de la configuración, nunca una clave."""
+    return [sys.executable, str(ROOT / "app" / "mcp" / "facade.py"), "--config", str(p.config)]
+
+
+def register(client, exe, command):
+    """None si queda registrado; si no, el motivo. Lo escribe el propio cliente, no nosotros."""
+    scope = ["-s", "user"] if client == "claude" else []
+
+    def run(*args):
+        return subprocess.run([exe, "mcp", *args], capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", stdin=subprocess.DEVNULL, timeout=60)
+    try:
+        if client == "claude":  # no deja añadir dos veces; quita solo nuestra entrada, si existe
+            run("remove", *scope, AI_NAME)
+        r = run("add", *scope, AI_NAME, "--", *command)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return str(e)
+    return None if r.returncode == 0 else (r.stderr or r.stdout).strip() or "exit %d" % r.returncode
+
+
+def connect_ai(p, wanted=None, say=print, ask=input):
+    if not read_json(p.config).get("ai_key"):
+        raise StudioError(t("ai_no_home"))
+    command, failed = facade_command(p), False
+    for client, label in AI_CLIENTS.items():
+        if wanted and client not in wanted:
+            continue
+        exe = shutil.which(client)
+        if exe is None:
+            say(t("ai_missing", label))
+            failed = failed or bool(wanted)
+            continue
+        if not wanted:
+            try:
+                answer = ask(t("ai_ask", label, AI_NAME))
+            except EOFError:
+                answer = ""
+            if answer.strip().lower() not in ("y", "yes", "s", "si", "sí"):
+                continue
+        problem = register(client, exe, command)
+        say(t("ai_added", label) if problem is None else t("ai_failed", label, problem))
+        failed = failed or problem is not None
+    say(t("ai_other"))
+    say(json.dumps({"mcpServers": {AI_NAME: {"command": command[0], "args": command[1:]}}},
+                   ensure_ascii=False, indent=2))
+    say(t("ai_note"))
+    return 1 if failed else 0
+
+
 def main(argv=None):
     global LANG
     ap = argparse.ArgumentParser(prog="studio", description="%s %s" % (PRODUCT, VERSION))
-    ap.add_argument("command", choices=("doctor", "setup", "start"))
+    ap.add_argument("command", choices=("doctor", "setup", "start", "connect-ai"))
     ap.add_argument("--home", help="working folder / carpeta de trabajo")
     ap.add_argument("--build", choices=("diag", "retail"), default="diag")
     ap.add_argument("--dayz", help="DayZ folder")
@@ -633,11 +700,15 @@ def main(argv=None):
     ap.add_argument("--no-browser", action="store_true")
     ap.add_argument("--no-game", action="store_true", help="only the web UI")
     ap.add_argument("--dry-run", action="store_true", help="print the game command lines and exit")
+    ap.add_argument("--client", action="append", choices=tuple(AI_CLIENTS),
+                    help="connect-ai: connect this one without asking")
     ap.add_argument("--version", action="version", version=VERSION)
     args = ap.parse_args(argv)
     LANG = pick_language(args.lang)
     p = Paths(args)
     try:
+        if args.command == "connect-ai":
+            return connect_ai(p, args.client)
         rows = check(p, args)
         if args.command == "doctor":
             report(rows)

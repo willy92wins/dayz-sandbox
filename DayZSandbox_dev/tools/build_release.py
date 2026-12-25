@@ -389,6 +389,7 @@ def build(args):
     entries["THIRD_PARTY_NOTICES.txt"] = build_notices(dev)
     entries["Start DayZ Sandbox.cmd"] = make_cmd("start", False)
     entries["Check setup.cmd"] = make_cmd("doctor", True)
+    entries["Connect AI.cmd"] = make_cmd("connect-ai", True)
 
     # Manifiesto con el sha256 de todo menos el propio release.json.
     files = {rel: hashlib.sha256(data).hexdigest() for rel, data in entries.items()}
