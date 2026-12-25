@@ -178,7 +178,7 @@ class BuildRelease(unittest.TestCase):
         r = subprocess.run(cmd, cwd=base, input="\n", capture_output=True, text=True, errors="replace",
                            timeout=60, env=dict(os.environ, PATH=system))
         self.assertEqual(r.returncode, 9)
-        self.assertIn("Python 3 was not found", r.stdout)
+        self.assertIn("Python 3.10 or later was not found", r.stdout)
         self.assertIn("pause", (base / "Check setup.cmd").read_text().split("Python incluido")[1].split("exit")[0])
         # Un ejecutable cualquiera hace de Python incluido: basta con ver que arranca desde esa ruta.
         put(base / "python/python.exe", Path(system, "where.exe").read_bytes())
@@ -201,7 +201,7 @@ class BuildRelease(unittest.TestCase):
             r = subprocess.run(cmd, cwd=base, input="\n", capture_output=True, text=True, errors="replace",
                                timeout=60, env=dict(os.environ, PATH=system + os.pathsep + str(stubs)))
             self.assertEqual(r.returncode, 9, (name, r.stdout, r.stderr))
-            self.assertIn("Python 3 was not found", r.stdout, name)
+            self.assertIn("Python 3.10 or later was not found", r.stdout, name)
 
     def test_license_text_must_exist(self):
         (self.dev / "app/web/node_modules/bueno/LICENSE").unlink()
@@ -230,6 +230,40 @@ class BuildRelease(unittest.TestCase):
         z = self.build("--python-embed", str(embed))
         self.assertEqual(z.read(TOP + "python/python.exe"), b"MZ")
         self.assertIn(TOP + "python/LICENSE.txt", z.namelist())
+
+    def test_embedded_python_needs_python_exe_at_top(self):
+        for name in ("Lib/python.exe", "python3.exe"):
+            embed = self.tmp / "python-embed.zip"
+            with zipfile.ZipFile(embed, "w") as z:
+                z.writestr(name, b"MZ")
+            self.assertIn("python.exe", self.refused("--python-embed", str(embed)))
+
+    def test_cmd_files_ask_for_python_3_10_or_later_and_call_the_launcher(self):
+        z = self.build()
+        for name in ("Start DayZ Sandbox.cmd", "Check setup.cmd"):
+            text = z.read(TOP + name).decode("ascii")
+            self.assertIn("sys.version_info >= (3, 10)", text, name)
+            # call: si py/python es un shim .cmd, sin el no se vuelve a set RC ni al pause.
+            self.assertIn("call %PY% ", text, name)
+            self.assertNotIn("\n%PY% ", text.replace("\r\n", "\n"), name)
+
+    @unittest.skipUnless(sys.platform == "win32", "cmd.exe")
+    def test_cmd_files_return_after_a_python_shim(self):
+        put(self.dev / "app/launcher/studio.py", "import sys\nprint('ARGS', sys.argv[1:])\nsys.exit(3)\n")
+        self.commit()
+        z = self.build()
+        base = self.tmp / "carpeta con espacios" / TOP
+        z.extractall(base.parent)
+        shim = self.tmp / "shim"
+        put(shim / "python.cmd", '@echo off\r\n"%s" %%*\r\nexit /b %%ERRORLEVEL%%\r\n' % sys.executable)
+        system = os.path.join(os.environ["SystemRoot"], "System32")
+        env = dict(os.environ, PATH=system + os.pathsep + str(shim))
+        r = subprocess.run('cmd /d /s /c ""%s"' % (base / "Start DayZ Sandbox.cmd"), cwd=base, input="\n",
+                           capture_output=True, text=True, errors="replace", timeout=60, env=env)
+        lines = [line for line in r.stdout.splitlines() if line.strip()]
+        self.assertIn("ARGS ['start']", lines, r.stdout)
+        self.assertGreater(len(lines), 1, r.stdout)  # volvió a set RC y al pause, que se ve en stdout
+        self.assertEqual(r.returncode, 3)
 
     def test_embedded_python_with_directory_entries_is_added(self):
         embed = self.tmp / "python-embed.zip"

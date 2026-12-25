@@ -225,6 +225,8 @@ def collect_python_embed(embed_path):
                 entries["python/" + name] = z.read(info)
     except zipfile.BadZipFile as exc:
         raise ReleaseError(f"ZIP de Python embebido invalido: {embed} ({exc})") from exc
+    if "python/python.exe" not in {rel.casefold() for rel in entries}:
+        raise ReleaseError(f"el ZIP de Python embebido no trae python.exe en la raiz: {embed}")
     return entries
 
 
@@ -291,6 +293,7 @@ def build_notices(dev):
 
 def make_cmd(arg, siempre_pause):
     """Genera un .cmd ASCII con CRLF que lanza el lanzador con el Python disponible."""
+    # studio.py y mapa_satelite.py usan Path.write_text(newline=...), que pide Python 3.10 o mas.
     lineas = [
         "@echo off",
         "setlocal",
@@ -298,16 +301,16 @@ def make_cmd(arg, siempre_pause):
         'if exist "%HERE%python\\python.exe" goto use_embedded',
         "where py >nul 2>nul",
         "if errorlevel 1 goto check_python",
-        'call py -3 -c "import sys; sys.exit(0 if sys.version_info[0]==3 else 1)" >nul 2>nul',
+        'call py -3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>nul',
         "if not errorlevel 1 goto use_py",
         ":check_python",
         "where python >nul 2>nul",
         "if errorlevel 1 goto no_python",
-        'call python -c "import sys; sys.exit(0 if sys.version_info[0]==3 else 1)" >nul 2>nul',
+        'call python -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>nul',
         "if not errorlevel 1 goto use_python",
         ":no_python",
-        "echo Python 3 was not found. Install Python 3 from python.org or use a release with embedded Python.",
-        "echo No se encontro Python 3. Instala Python 3 desde python.org o usa una release con Python incluido.",
+        "echo Python 3.10 or later was not found. Install Python from python.org or use a release with embedded Python.",
+        "echo No se encontro Python 3.10 o posterior. Instala Python desde python.org o usa una release con Python incluido.",
         "pause",
         "exit /b 9",
         ":use_embedded",
@@ -320,7 +323,8 @@ def make_cmd(arg, siempre_pause):
         'set "PY=python"',
         "goto run",
         ":run",
-        f'%PY% "%HERE%app\\launcher\\studio.py" {arg}',
+        # call: si PY es un shim .cmd/.bat (p. ej. python.cmd), sin el no se vuelve a RC ni al pause.
+        f'call %PY% "%HERE%app\\launcher\\studio.py" {arg}',
         'set "RC=%ERRORLEVEL%"',
     ]
     if siempre_pause:

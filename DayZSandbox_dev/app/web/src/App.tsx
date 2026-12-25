@@ -192,8 +192,10 @@ export default function App() {
         body: JSON.stringify({ ticket }),
       })
         .then(async (res) => {
+          if (cancelled) return;
           if (res.status === 200) {
             const data = (await res.json()) as { csrf?: string };
+            if (cancelled) return;
             if (data.csrf) localStorage.setItem("csrf", data.csrf);
             resetStudioState();
             void loadInitialStudioData();
@@ -201,8 +203,12 @@ export default function App() {
             setState({ view: "login" });
           }
         })
-        .catch(() => setState({ view: "login" }));
-      return;
+        .catch(() => {
+          if (!cancelled) setState({ view: "login" });
+        });
+      return () => {
+        cancelled = true;
+      };
     }
     const csrf = localStorage.getItem("csrf");
     if (!csrf) {
