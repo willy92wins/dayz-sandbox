@@ -13,7 +13,7 @@ if (!BASE || !HUMAN_KEY) {
 
 // C7 va primero: necesita las pilas de la persona vacías, y el almacén dura toda la corrida.
 // C10 deja la clave de la IA revocada hasta reiniciar el backend; las demás filas empiezan con uno nuevo.
-const ROW_ORDER = ["C7", "C1", "C2", "C3", "C4", "C5", "C6", "C8", "C9", "C10"];
+const ROW_ORDER = ["C7", "C1", "C2", "C3", "C4", "C5", "C6", "C8", "C9", "C11", "C10"];
 function resolveSelectedRows() {
   const raw = process.env.DSBX_ONLY;
   if (!raw || !raw.trim()) return ROW_ORDER.slice();
@@ -130,6 +130,8 @@ async function closeAudited(context) {
       storageLeaks.push(page.url());
     }
   }
+  // Lo interceptado que siga en vuelo ya no prueba nada: sin esto, choca con el reinicio del backend y tumba el guion.
+  for (const p of context.pages()) await p.unrouteAll({ behavior: "ignoreErrors" });
   await context.close();
 }
 
@@ -140,7 +142,10 @@ async function hold(target, pattern, first = false) {
   const fn = async (route) => {
     if (h.open || (first && h.seen > 0)) return route.continue();
     h.seen += 1;
-    const resp = await route.fetch();
+    const resp = await route.fetch().catch((e) => {
+      if (!h.open) throw e; // ya soltada: lo que llegue tarde no se comprueba
+    });
+    if (!resp) return;
     h.held.push(() => route.fulfill({ response: resp }));
   };
   await target.route(pattern, fn);
@@ -775,7 +780,37 @@ async function C10(browser) {
   }
 }
 
-const RUNNERS = { C1, C2, C3, C4, C5, C6, C7, C8, C9, C10 };
+// --- C11 permiso por sesión (product-spec I6) -------------------------------------
+async function C11(browser) {
+  await freshBackend();
+  const { context, page } = await openStudio(browser);
+  const box = page.locator('[data-testid="permiso-ia"]');
+  try {
+    await activatePanel(page, "ia");
+    const posts = countPosts(page, "/api/ai/grant");
+    assert((await cmd({ cmd: "ai_apply" })).status === 403, "C11(-): la IA aplica sin permiso");
+    await box.getByRole("button", { name: "Permitir aplicar y rodar" }).click();
+    await box.getByRole("button", { name: "No permitir" }).click();
+    await sleep(300);
+    assert(posts.n === 0, "C11(-): decir que no mandó el POST: " + posts.n);
+    await box.getByRole("button", { name: "Permitir aplicar y rodar" }).click();
+    await box.getByRole("button", { name: "Sí, permitir" }).click();
+    await waitText(light(page), /puede aplicar y rodar$/, "C11(+): el aviso de la barra");
+    assert((await cmd({ cmd: "ai_apply" })).status === 200, "C11(+): la IA no aplica con permiso");
+    await page.reload();
+    await login(context, page);
+    await waitText(light(page), /puede aplicar y rodar$/, "C11(+): tras recargar");
+    await activatePanel(page, "ia");
+    await box.getByRole("button", { name: "Quitar permiso" }).click();
+    await waitText(light(page), /^IA (conectada|inactiva|editando)$/, "C11(+): el aviso se va al quitarlo");
+    posts.stop();
+    assert((await cmd({ cmd: "ai_apply" })).status === 403, "C11(-): la IA aplica tras quitarle el permiso");
+  } finally {
+    await closeAudited(context);
+  }
+}
+
+const RUNNERS = { C1, C2, C3, C4, C5, C6, C7, C8, C9, C10, C11 };
 
 async function main() {
   const rows = resolveSelectedRows();

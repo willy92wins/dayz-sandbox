@@ -940,7 +940,7 @@ class TestExpAdapterStatic(unittest.TestCase):
     def test_final_mark_gesture_has_a_deadline_if_the_actor_never_settles(self):
         # Si el actor no logra 500 ms a menos de 5 cm, la espera no puede dejarlo en cola para siempre.
         code = _read_stripped(ADAPTER_DIR / "scripts/4_World/DSBX_ExpEngine.c")
-        self.assertIn("SETTLE_MAX_MS = 2000", _find_class_body(code, "DSBX_ExpConst"))
+        self.assertIn("SETTLE_MAX_MS = 5000", _find_class_body(code, "DSBX_ExpConst"))
         request = re.sub(r"\s+", " ", _find_method_body(_find_class_body(code, "DSBX_ExpansionEngine"),
                                                          "RequestGesture"))
         self.assertIn("g.m_WaitMs = -1.0;", request)

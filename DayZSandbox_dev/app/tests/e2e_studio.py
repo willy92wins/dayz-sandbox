@@ -25,10 +25,10 @@ sys.path.insert(0, str(ROOT))
 from app.backend.server import AI, HUMAN, Backend, now_ms  # noqa: E402
 from app.backend.store import Store  # noqa: E402
 
-# F6-web parte 2 §8.2: DSBX_GUION=coedit corre coedit.e2e.cjs con sus filas C1-C10.
+# F6-web parte 2 §8.2: DSBX_GUION=coedit corre coedit.e2e.cjs con sus filas C1-C11.
 GUION = os.environ.get("DSBX_GUION") or "studio"
 if GUION == "coedit":
-    ALL_ROWS = ["C%d" % i for i in range(1, 11)]
+    ALL_ROWS = ["C%d" % i for i in range(1, 12)]
     SCRIPT = "coedit.e2e.cjs"
 elif GUION == "actores":
     # F3-web §5.2: DSBX_GUION=actores corre actores.e2e.cjs con sus filas AC1-AC8.
@@ -245,14 +245,14 @@ def main():
                 ops = obj.get("ops", [])
                 return store.commit(author, req_id, snap["doc_id"], base_rev, label, ops)
 
-            if cmd in ("ai_call", "ai_apply_request", "human_apply_request"):
+            if cmd in ("ai_call", "ai_apply", "ai_apply_request", "human_apply_request"):
                 if b is None:
                     return {"ok": False, "code": "no_backend"}
                 key = human_key if cmd == "human_apply_request" else ai_key
                 if cmd == "ai_call":
                     method, path, body = "GET", "/api/scene", None
                 else:
-                    method, path = "POST", "/api/apply/request"
+                    method, path = "POST", "/api/apply" if cmd == "ai_apply" else "/api/apply/request"
                     snap = store.snapshot()
                     body = {"doc_id": snap["doc_id"], "rev": obj.get("rev", snap["rev"]),
                             "hash": obj.get("hash", snap["hash"])}

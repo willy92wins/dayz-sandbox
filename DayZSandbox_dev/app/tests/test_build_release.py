@@ -96,7 +96,7 @@ class BuildRelease(unittest.TestCase):
 
     def test_contents_are_exact(self):
         want = {"LICENSE", "README.md", "CHANGELOG.md", "THIRD_PARTY_NOTICES.txt", "release.json",
-                "Start DayZ Sandbox.cmd", "Check setup.cmd",
+                "Start DayZ Sandbox.cmd", "Check setup.cmd", "Connect AI.cmd",
                 "app/__init__.py", "app/version.py", "app/backend/server.py", "app/launcher/studio.py",
                 "app/mcp/facade.py", "app/tools/peer_config.py", "app/web/dist/index.html",
                 "app/web/dist/assets/a.js", "fixtures/catalog-m1.json", "fixtures/escena-basica-cine.json",

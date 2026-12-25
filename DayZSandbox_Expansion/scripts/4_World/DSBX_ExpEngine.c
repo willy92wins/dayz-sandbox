@@ -28,7 +28,8 @@ class DSBX_ExpConst
 	static const float SETTLE_M = 0.05;
 	static const int SETTLE_MS = 500;
 	// Plazo para la quietud: si el actor no acaba de quedarse quieto, el gesto sale igual (no se queda en cola).
-	static const int SETTLE_MAX_MS = 2000;
+	// Holgado: recorrer el ultimo 1,5 m, frenar y los 500 ms de quietud ya rondan los 2 s, y salir antes lo corta.
+	static const int SETTLE_MAX_MS = 5000;
 	static const float STUCK_M = 0.25;
 	static const int STUCK_MS = 5000;
 	static const int ROAM_PAUSE_MS = 1500;
