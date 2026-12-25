@@ -236,6 +236,10 @@ def judge_repeat(expected, observation, first_observation=None):
                 continue
             if lid not in expected_by_lid:
                 continue
+            if lid in dead_lids:
+                # Un actor muerto ya deja el veredicto en INCONCLUSO: no se compara su
+                # vestuario (vacio) con la primera lectura como si fuera FALLA.
+                continue
             if row[1] is not None and first[1] is not None and row[1] != first[1]:
                 falla = True
                 _add_actor_motif(actores, lid, "personaje")

@@ -114,6 +114,7 @@ export interface Repetibilidad {
   doc_id: string;
   rev: number;
   hash: string;
+  cam_id?: string;
   tomas: RepetibilidadToma[];
   conjunto: 'PASA' | 'FALLA' | 'INCONCLUSO';
   veredicto_conjunto?: string;
@@ -127,6 +128,8 @@ export interface RepeatState {
   motivos?: RepeatMotivo[];
   motivo?: string;
   doc_id?: string;
+  rev?: number;
+  hash?: string;
 }
 
 export interface TakeLiveTake {
@@ -149,7 +152,7 @@ export interface TakeLiveSnapshot {
   in_world?: boolean;
   take: TakeLiveTake | null;
   checks?: Record<TakeCheckAll, CheckResult>;
-  checks_motivos?: { wardrobe?: RepeatMotivo[]; env?: string[] };
+  checks_motivos?: { wardrobe?: RepeatMotivo[]; marks?: RepeatMotivo[]; env?: string[] };
   repetibilidad?: Repetibilidad;
   repeat?: RepeatState;
 }

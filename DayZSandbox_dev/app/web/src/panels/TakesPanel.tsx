@@ -148,7 +148,7 @@ export function TakesPanel() {
   const st = useStudioStore();
   const { doc, takeLive, takeError } = st;
   const cameras = doc?.cameras ?? [];
-  const { cameras: eligible, camera, canPrepare, canGo, canStop, canRepeat, stopping } = takeControls(st);
+  const { cameras: eligible, camera, canPrepare, canGo, canStop, canRepeat, takeCam, stopping } = takeControls(st);
   const take = (takeLive?.take ?? null) as TakeWithSkew | null;
   const desfase = take?.desfase ?? null;
   const variacion = take?.variacion ?? null;
@@ -213,12 +213,13 @@ export function TakesPanel() {
           id="take-repeat"
           disabled={!canRepeat}
           title={take && (take.state === 'terminada' || take.state === 'parada')
-            ? 'Resetea la escena, la vuelve a aplicar y repite la toma'
+            ? takeCam
+              ? 'Resetea la escena, la vuelve a aplicar y repite la toma'
+              : 'La cámara de esta toma ya no está en el documento'
             : 'Solo se puede repetir con la toma anterior terminada o parada'}
           onClick={() => {
-            if (!take) return;
-            const camId = take.cam_id || camera?.id;
-            if (camId) void repeatTake(camId);
+            if (!takeCam) return;
+            void repeatTake(takeCam.id);
           }}
         >
           Repetir toma

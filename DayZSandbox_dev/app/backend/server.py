@@ -537,11 +537,11 @@ class Backend:
         with self.store.lock:
             return self.take_live.snapshot_locked()
 
-    def request_take_prepare(self, doc_id, cam_id):
+    def request_take_prepare(self, doc_id, cam_id, rev=None, hash=None):
         with self.store.lock:
             if self.bridge is None or self.take_live is None:
                 return fail("scene_unsupported", "El servidor no soporta escena F2")
-            return self.take_live.request_prepare_locked(doc_id, cam_id)
+            return self.take_live.request_prepare_locked(doc_id, cam_id, rev=rev, hash=hash)
 
     def request_take_go(self, take_id):
         with self.store.lock:
@@ -555,12 +555,12 @@ class Backend:
                 return fail("scene_unsupported", "El servidor no soporta escena F2")
             return self.take_live.request_stop_locked(take_id)
 
-    def request_take_repeat(self, doc_id):
+    def request_take_repeat(self, doc_id, rev=None, hash=None):
         """B6: reset + apply + actor.observe + juez de repetibilidad."""
         with self.store.lock:
             if self.bridge is None or self.take_live is None:
                 return fail("scene_unsupported", "El servidor no soporta escena F2")
-            return self.take_live.request_repeat_locked(doc_id)
+            return self.take_live.request_repeat_locked(doc_id, rev=rev, hash=hash)
 
     def get_observation(self):
         """GET /api/observation (§4.2): ultima lectura `now` y su antiguedad.
@@ -833,6 +833,18 @@ class Handler(BaseHTTPRequestHandler):
                 return None
             values.append(v)
         return values
+
+    def _optional_stamp(self, body):
+        """`rev` y `hash` opcionales para atar prepare/repeat a la revision que vio la web."""
+        rev = body.get("rev")
+        h = body.get("hash")
+        if "rev" in body and (not isinstance(rev, int) or isinstance(rev, bool) or rev < 0):
+            self.send_json(400, fail("bad_request", "Tiene mal tipo: rev", "/rev"))
+            return False, None
+        if "hash" in body and (not isinstance(h, str) or not h):
+            self.send_json(400, fail("bad_request", "Tiene mal tipo: hash", "/hash"))
+            return False, None
+        return (rev if "rev" in body else None), (h if "hash" in body else None)
 
     def do_GET(self):
         if not self.check_host_origin():
@@ -1125,7 +1137,11 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json(400, fail("bad_request", "Falta o tiene mal tipo: cam_id",
                                              "/cam_id" if v[0] else "/doc_id"))
                     return
-                self.send_result(self.backend.game_order(author, path, self.backend.request_take_prepare, v[0], v[1]))
+                rev, h = self._optional_stamp(body)
+                if rev is False:
+                    return
+                self.send_result(self.backend.game_order(author, path, self.backend.request_take_prepare,
+                                                         v[0], v[1], rev, h))
         elif path == "/api/take/go":
             v = self.fields(body, [("take_id", (str,))])
             if v is not None:
@@ -1149,7 +1165,11 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json(400, fail("bad_request", "Falta o tiene mal tipo: doc_id",
                                              "/doc_id"))
                     return
-                self.send_result(self.backend.game_order(author, path, self.backend.request_take_repeat, v[0]))
+                rev, h = self._optional_stamp(body)
+                if rev is False:
+                    return
+                self.send_result(self.backend.game_order(author, path, self.backend.request_take_repeat,
+                                                         v[0], rev, h))
         else:
             self.send_json(404, fail("not_found", "Ruta desconocida"))
 

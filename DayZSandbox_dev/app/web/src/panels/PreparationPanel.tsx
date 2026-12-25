@@ -20,9 +20,13 @@ function checkResult(
 ): CheckResult {
   if (id === 'scene' && (reason === 'scene_not_observed' || reason === 'doc_changed')) return 'bad';
   if (id === 'cam' && reason === 'cam_not_ready') return 'bad';
+  // La lectura de ambiente existe aunque todavia no haya toma; las demas solo
+  // valen para la toma que las produjo (sin take no se hereda la de la anterior).
+  if (take || id === 'env') {
+    const measured = live?.checks?.[id];
+    if (measured) return measured;
+  }
   if (!take) return 'pending';
-  const measured = live?.checks?.[id];
-  if (measured) return measured;
   if (take.checks && id in take.checks) {
     const legacy = take.checks[id as keyof typeof take.checks];
     if (legacy) return legacy;
@@ -45,7 +49,8 @@ export function PreparationPanel() {
   const { camera, canPrepare, stopping } = takeControls(st);
   const last = st.takeLive?.take ?? null;
   // Un rechazo del POST puede no crear una toma. No mezclarlo con la lectura anterior.
-  const rejected = st.takeError && ['no_director', 'scene_not_observed', 'doc_changed'].includes(st.takeError.code)
+  // 'checks' es el rechazo del prepare por repetibilidad y el fallo de repeatTake.
+  const rejected = st.takeError && ['no_director', 'scene_not_observed', 'doc_changed', 'checks'].includes(st.takeError.code)
     && (!last || ['terminada', 'parada', 'fallida'].includes(last.state));
   const take = rejected ? null : last;
   const reason = (rejected ? st.takeError?.code : take?.reason) ?? null;
@@ -59,7 +64,9 @@ export function PreparationPanel() {
   const match = st.envLive?.match;
   const differences = st.envLive?.diffs?.join(', ');
   const envDiffs = (st.takeLive?.checks_motivos?.env ?? []).join(', ') || differences;
-  const wardrobeMotivos: RepeatMotivo[] = st.takeLive?.checks_motivos?.wardrobe ?? [];
+  // Sin take (prepare rechazado) no se arrastran los motivos de la toma anterior.
+  const wardrobeMotivos: RepeatMotivo[] = (take ? st.takeLive?.checks_motivos?.wardrobe : []) ?? [];
+  const marksMotivos: RepeatMotivo[] = (take ? st.takeLive?.checks_motivos?.marks : []) ?? [];
   const sceneFix = reason === 'scene_not_observed' || reason === 'doc_changed';
   const camName = st.doc?.cameras.find((c) => c.id === take?.cam_id)?.name;
   const scene = checkResult(take, 'scene', reason, st.takeLive);
@@ -89,7 +96,9 @@ export function PreparationPanel() {
       repair: 'Volver a preparar' },
     { id: 'wardrobe', title: 'Vestuario leído', result: wardrobe, text: wardrobeText },
     { id: 'marks', title: 'Actores en su marca inicial', result: marks,
-      text: marks === 'bad' ? 'Hay actores fuera de su marca inicial.' : undefined,
+      text: marks === 'bad'
+        ? `Hay actores fuera de su marca inicial.${marksMotivos.length ? ' ' + motivosTexto(marksMotivos) : ''}`
+        : undefined,
       repair: 'Reaplicar y preparar' },
     { id: 'env', title: 'Hora y clima del documento', result: envCheck, text: envText },
     { id: 'director', title: 'Sin HUD y tu personaje protegido', result: director,
@@ -99,6 +108,8 @@ export function PreparationPanel() {
   const failed = rows.filter((r) => r.result === 'bad');
   const rest = rows.filter((r) => r.result !== 'bad');
   const done = rows.filter((r) => r.result === 'ok' || r.result === 'bad').length;
+  // Antes de la primera toma ya puede haber lectura de ambiente: no la tapa el texto vacío.
+  const preTakeEmpty = !take && !rejected && envCheck === 'pending';
   const reading = take?.state === 'preparando' && !stopping;
   const summary = failed.length && !reading
     ? `${failed.length === 1 ? 'Falla 1' : 'Fallan ' + failed.length} de ${rows.length} comprobaciones`
@@ -134,7 +145,7 @@ export function PreparationPanel() {
       <div className="panel-body">
         {st.takeApplyOpId && <p className="worldline" role="status">Esperando la lectura de la escena…</p>}
         {st.takeError && <p className="worldline" role="status">{takeErrorText(st.takeError)}</p>}
-        {!take && !rejected ? (
+        {preTakeEmpty ? (
           <div className="empty"><p>Preparar lee el juego antes de armar: escena, tu juego, cámara, vestuario, marcas, ambiente y HUD. Solo se arma si todo cuadra.</p></div>
         ) : (
           <>

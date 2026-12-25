@@ -487,10 +487,199 @@ async function PR8(browser) {
   });
 }
 
+async function PR9(browser) {
+  // P2: antes de la primera toma ya hay lectura de ambiente y la fila se pinta.
+  await withFakeMod(browser, async (page) => {
+    const properties = await panel(page, "propiedades");
+    await properties.locator("#amb-apply").click();
+    await properties.getByText("Aplicado y comprobado", { exact: true }).waitFor();
+    await mode(page, "Rodaje");
+    const live = await (await page.request.get("/api/take")).json();
+    assert.equal(live.take, null, "PR9: no debe haber toma");
+    assert.equal(live.checks.env, "ok", "PR9: lectura de ambiente " + JSON.stringify(live.checks));
+    await prep(page).getByText(EMPTY, { exact: true }).waitFor({ state: "detached" });
+    await openChecks(page);
+    const envRow = prep(page).locator('details [data-check="env"][data-result="ok"]');
+    await envRow.waitFor();
+    await envRow.getByText("Hora y clima coinciden con el documento", { exact: true }).waitFor();
+  });
+}
+
+async function PR10(browser) {
+  // P1: el 'listo' del repeat de otra revision no dispara el prepare automatico.
+  await withFakeMod(browser, async (page) => {
+    await prepareFromPanel(page);
+    await state(page, "Armada");
+    let takes = await panel(page, "tomas");
+    await takes.locator("#take-stop").click();
+    await state(page, "Parada");
+    const scene = await page.evaluate(async () =>
+      (await fetch("/api/scene", { credentials: "same-origin" })).json());
+    await page.route("**/api/take/repeat", async (route) => {
+      await route.fulfill({
+        status: 200, contentType: "application/json",
+        body: JSON.stringify({ ok: true, op_id: "op-forzada", state: "reseteando",
+          doc_id: scene.doc_id, rev: scene.rev, hash: scene.hash }),
+      });
+    });
+    await page.route("**/api/take", async (route) => {
+      if (route.request().method() !== "GET") return route.continue();
+      const response = await route.fetch();
+      const live = await response.json();
+      live.repeat = {
+        estado: "listo", veredicto: "PASA", motivos: [],
+        doc_id: scene.doc_id, rev: scene.rev - 1, hash: scene.hash,
+      };
+      await route.fulfill({ response, json: live });
+    });
+    const prepares = [];
+    page.on("request", (r) => {
+      if (r.method() === "POST" && new URL(r.url()).pathname === "/api/take/prepare") prepares.push(r.url());
+    });
+    await takes.locator("#take-repeat").click();
+    await page.waitForTimeout(1000);
+    assert.equal(prepares.length, 0, "PR10: se llamó a prepare con repeat de otra revisión");
+    await takes.locator("[data-take-estado]")
+      .getByText(/documento cambió durante la repetición/i).waitFor();
+    assert(!(await takes.locator("#take-repeat").isDisabled()), "PR10: repeatingTake quedó activo");
+    // P1: el fallo de repeatTake (code 'checks') tampoco hereda las comprobaciones de la toma.
+    await panel(page, "preparacion");
+    await state(page, "No se puede armar");
+    await openChecks(page);
+    await prep(page).locator('[data-check="cam"][data-result="pending"]').waitFor();
+    assert.equal(await prep(page).locator('[data-check="cam"][data-result="ok"]').count(), 0,
+      "PR10: el rechazo hereda la cámara ok de la toma anterior");
+    assert.equal(await prep(page).locator('[data-result="ok"]').count(), 1,
+      "PR10: solo tu juego conectado");
+  });
+}
+
+async function PR11(browser) {
+  // P1: tras un prepare rechazado no se heredan las comprobaciones de la toma anterior.
+  await withFakeMod(browser, async (page) => {
+    await prepareFromPanel(page);
+    await state(page, "Armada");
+    await openChecks(page);
+    for (const id of ["scene", "cam", "marks", "director"]) {
+      await prep(page).locator('[data-check="' + id + '"][data-result="ok"]').waitFor();
+    }
+    await wardrobe(page, "ok");
+    const takes = await panel(page, "tomas");
+    await takes.locator("#take-stop").click();
+    await state(page, "Parada");
+    // El servidor rechaza el siguiente prepare sin crear toma: la toma vieja sigue en /api/take.
+    await page.route("**/api/take/prepare", async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      await route.fulfill({
+        status: 409, contentType: "application/json",
+        body: JSON.stringify({ ok: false, code: "no_director", pointer: "", msg: "Tu juego no está conectado" }),
+      });
+    });
+    await prep(page).getByRole("button", { name: "Preparar", exact: true }).click();
+    await prep(page).getByText("Tu juego no está conectado", { exact: true }).waitFor();
+    await state(page, "No se puede armar");
+    const live = await (await page.request.get("/api/take")).json();
+    assert.equal(live.take.state, "parada", "PR11: la toma vieja sigue en el servidor");
+    assert.equal(live.checks.cam, "ok", "PR11: el servidor sigue sirviendo las lecturas viejas");
+    await openChecks(page);
+    for (const id of ["scene", "cam", "marks", "director"]) {
+      const row = prep(page).locator('[data-check="' + id + '"][data-result="pending"]');
+      await row.waitFor();
+      await row.getByText("Pendiente", { exact: true }).waitFor();
+    }
+    await wardrobe(page, "pending");
+    await prep(page).locator('details [data-check="env"][data-result="pending"]')
+      .getByText("Pendiente de lectura de ambiente", { exact: true }).waitFor();
+    assert.equal(await prep(page).locator('[data-result="ok"]').count(), 1, "PR11: solo tu juego conectado");
+    assert.equal(await prep(page).locator('[data-result="bad"]').count(), 0, "PR11: sin bad heredados");
+  });
+}
+
+async function PR12(browser) {
+  // P1: un prepare rechazado por repetibilidad (code 'checks') no hereda las comprobaciones.
+  await withFakeMod(browser, async (page) => {
+    await prepareFromPanel(page);
+    await state(page, "Armada");
+    await openChecks(page);
+    for (const id of ["scene", "cam", "marks", "director"]) {
+      await prep(page).locator('[data-check="' + id + '"][data-result="ok"]').waitFor();
+    }
+    await wardrobe(page, "ok");
+    const takes = await panel(page, "tomas");
+    await takes.locator("#take-stop").click();
+    await state(page, "Parada");
+    // El servidor rechaza el siguiente prepare por repetibilidad con el codigo 'checks'.
+    await page.route("**/api/take/prepare", async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      await route.fulfill({
+        status: 409, contentType: "application/json",
+        body: JSON.stringify({ ok: false, code: "checks", pointer: "",
+          msg: "La escena no vuelve igual: act-01: vestuario" }),
+      });
+    });
+    await prep(page).getByRole("button", { name: "Preparar", exact: true }).click();
+    await prep(page).getByText("La escena no vuelve igual: act-01: vestuario", { exact: true }).waitFor();
+    await state(page, "No se puede armar");
+    const live = await (await page.request.get("/api/take")).json();
+    assert.equal(live.take.state, "parada", "PR12: la toma vieja sigue en el servidor");
+    assert.equal(live.checks.cam, "ok", "PR12: el servidor sigue sirviendo las lecturas viejas");
+    await openChecks(page);
+    for (const id of ["scene", "cam", "marks", "director"]) {
+      const row = prep(page).locator('[data-check="' + id + '"][data-result="pending"]');
+      await row.waitFor();
+      await row.getByText("Pendiente", { exact: true }).waitFor();
+    }
+    await wardrobe(page, "pending");
+    await prep(page).locator('details [data-check="env"][data-result="pending"]')
+      .getByText("Pendiente de lectura de ambiente", { exact: true }).waitFor();
+    assert.equal(await prep(page).locator('[data-result="ok"]').count(), 1, "PR12: solo tu juego conectado");
+    assert.equal(await prep(page).locator('[data-result="bad"]').count(), 0, "PR12: sin bad heredados");
+    await prep(page).getByText("La escena no vuelve igual: act-01: vestuario", { exact: true }).waitFor();
+  });
+}
+
+async function PR13(browser) {
+  // P2-4: si la camara de la toma ya no esta en el documento, no se puede repetir.
+  await withFakeMod(browser, async (page) => {
+    await prepareFromPanel(page);
+    await state(page, "Armada");
+    const takes = await panel(page, "tomas");
+    const repeat = takes.locator("#take-repeat");
+    const repeats = [];
+    page.on("request", (r) => {
+      if (r.method() === "POST" && new URL(r.url()).pathname === "/api/take/repeat") repeats.push(r.url());
+    });
+    await takes.locator("#take-stop").click();
+    await state(page, "Parada");
+    assert(!(await repeat.isDisabled()), "PR13: Repetir activo con la toma parada");
+    const camId = await takes.locator("#take-cam").inputValue();
+    const scene = await page.evaluate(async () =>
+      (await fetch("/api/scene", { credentials: "same-origin" })).json());
+    const edited = await page.request.post("/api/scene/ops", {
+      headers: { Authorization: "Bearer " + process.env.DSBX_HUMAN_KEY },
+      data: {
+        doc_id: scene.doc_id, request_id: "pr13-cam-delete", base_rev: scene.rev, label: null,
+        ops: [{ name: "camera.delete", target: camId, args: {} }],
+      },
+    });
+    assert.equal(edited.status(), 200, "PR13: borrar camara");
+    const ed = await edited.json();
+    assert(ed.ok, "PR13: borrar camara " + JSON.stringify(ed));
+    await takes.locator('#take-cam option[value="' + camId + '"]').waitFor({ state: "detached" });
+    assert(await repeat.isDisabled(), "PR13: Repetir activo con la camara de la toma borrada");
+    assert.equal(await repeat.getAttribute("title"), "La cámara de esta toma ya no está en el documento");
+    await repeat.evaluate((el) => el.click());
+    await page.waitForTimeout(300);
+    assert.equal(repeats.length, 0, "PR13: se mando repeat con la camara borrada");
+    const live = await (await page.request.get("/api/take")).json();
+    assert.equal(live.take.state, "parada", "PR13: la toma vieja sigue parada");
+  });
+}
+
 module.exports = { testTakeShortcuts };
 
 async function main() {
-  const rows = { PR1, PR2, PR3, PR4, PR5: testTakeShortcuts, PR6, PR7, PR8 };
+  const rows = { PR1, PR2, PR3, PR4, PR5: testTakeShortcuts, PR6, PR7, PR8, PR9, PR10, PR11, PR12, PR13 };
   const selected = process.env.DSBX_ONLY?.toUpperCase().split(",").map((s) => s.trim()) ?? Object.keys(rows);
   const browser = await chromium.launch({ headless: true });
   const failed = [];
