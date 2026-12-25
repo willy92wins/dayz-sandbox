@@ -139,6 +139,81 @@ class Setup(Base):
         studio.setup(p, say=lambda _m: None)
         return p
 
+    def test_malformed_backend_json_aborts_and_leaves_the_file_untouched(self):
+        p = self.paths()
+        bad = ('{\n  "port": 9000, "human_key": "h", "ai_key": "a", "peer_key": "p",\n}\n').encode("utf-8")
+        p.config.parent.mkdir(parents=True, exist_ok=True)
+        p.config.write_bytes(bad)
+        with self.assertRaises(studio.StudioError):
+            self.run_setup()
+        self.assertEqual(p.config.read_bytes(), bad)
+
+    def test_unreadable_backend_json_aborts_and_leaves_the_file_untouched(self):
+        p = self.paths()
+        original = ('{\n  "port": 9000, "bridge_port": 9001, "human_key": "h",\n'
+                    '  "ai_key": "a", "peer_key": "p"\n}\n').encode("utf-8")
+        p.config.parent.mkdir(parents=True, exist_ok=True)
+        p.config.write_bytes(original)
+        real = Path.read_text
+
+        def unreadable(path, *args, **kwargs):
+            if path == p.config:
+                raise PermissionError("denegado")
+            return real(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "read_text", unreadable):
+            with self.assertRaises(studio.StudioError):
+                self.run_setup()
+        self.assertEqual(p.config.read_bytes(), original)
+
+    def test_non_object_backend_json_aborts_and_leaves_the_file_untouched(self):
+        p = self.paths()
+        original = b'["no", "es", "un", "objeto"]\n'
+        p.config.parent.mkdir(parents=True, exist_ok=True)
+        p.config.write_bytes(original)
+        with self.assertRaises(studio.StudioError):
+            self.run_setup()
+        self.assertEqual(p.config.read_bytes(), original)
+
+    def test_missing_backend_json_is_created_and_a_broken_one_is_kept(self):
+        p = self.paths()
+        self.assertFalse(p.config.exists())
+        self.run_setup()
+        cfg = json.loads(p.config.read_text(encoding="utf-8"))
+        self.assertEqual((cfg["port"], cfg["bridge_port"]), (studio.WEB_PORT, studio.BRIDGE_PORT))
+        keys = [cfg[k] for k in ("human_key", "ai_key", "peer_key")]
+        self.assertEqual(len(set(keys)), 3)
+        broken = ('{\n  "port": 9000, "human_key": "%s",\n}\n' % cfg["human_key"]).encode("utf-8")
+        p.config.write_bytes(broken)
+        with self.assertRaises(studio.StudioError):
+            self.run_setup()
+        self.assertEqual(p.config.read_bytes(), broken)
+
+    def test_custom_ports_are_kept_and_an_unreadable_config_is_not_overwritten(self):
+        p = self.paths()
+        keys = {"human_key": "human_key_0123456789", "ai_key": "ai_key_0123456789abc",
+                "peer_key": "peer_key_0123456789a"}
+        original = (json.dumps({"port": 9000, "bridge_port": 9001, **keys}, indent=2) + "\n").encode("utf-8")
+        p.config.parent.mkdir(parents=True, exist_ok=True)
+        p.config.write_bytes(original)
+        self.run_setup()
+        cfg = json.loads(p.config.read_text(encoding="utf-8"))
+        self.assertEqual((cfg["port"], cfg["bridge_port"]), (9000, 9001))
+        self.assertEqual((cfg["human_key"], cfg["ai_key"], cfg["peer_key"]),
+                         (keys["human_key"], keys["ai_key"], keys["peer_key"]))
+        before = p.config.read_bytes()
+        real = Path.read_text
+
+        def unreadable(path, *args, **kwargs):
+            if path == p.config:
+                raise OSError("fallo de lectura")
+            return real(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "read_text", unreadable):
+            with self.assertRaises(studio.StudioError):
+                self.run_setup()
+        self.assertEqual(p.config.read_bytes(), before)
+
     def test_creates_a_usable_home_without_touching_dayz(self):
         before = {f: f.read_bytes() for d in (self.steam, self.lib) for f in d.rglob("*") if f.is_file()}
         p = self.run_setup()
@@ -222,6 +297,48 @@ class Setup(Base):
         text = self.run_setup(build="retail").server_cfg.read_text()
         self.assertLess(text.index("BattlEye = 1;"), text.index("class Missions"))
         self.assertNotIn("BattlEye", self.run_setup(build="diag").server_cfg.read_text())
+
+
+class RelativePaths(Base):
+    def test_relative_mods_is_resolved_before_building_the_commands(self):
+        cwd = os.getcwd()
+        os.chdir(self.tmp)
+        try:
+            p = self.paths(mods="mod")
+            self.assertTrue(p.mods.is_absolute())
+            self.assertEqual(p.mods, self.mods.resolve())
+            for cmd in (studio.server_command(p, 2302), studio.client_command(p, 2302, "pw")):
+                mod = [a for a in cmd if a.startswith("-mod=")][0][len("-mod="):]
+                for entry in mod.split(";"):
+                    self.assertTrue(Path(entry).is_absolute(), entry)
+                self.assertIn(str(self.mods.resolve() / "@DayZSandbox"), mod.split(";"))
+        finally:
+            os.chdir(cwd)
+
+    def test_relative_dayz_and_server_are_resolved(self):
+        cwd = os.getcwd()
+        os.chdir(self.tmp)
+        try:
+            dayz = Path("Otra biblioteca/steamapps/common/DayZ")
+            server = Path("Steam/steamapps/common/DayZServer")
+            p = self.paths(dayz=str(dayz), server=str(server), steam=str(self.steam))
+            for path in (p.client, p.server, p.client_exe, p.server_exe):
+                self.assertTrue(path.is_absolute(), path)
+            self.assertEqual(p.client, (self.lib / "steamapps/common/DayZ").resolve())
+            self.assertEqual(p.server, self.server.resolve())
+        finally:
+            os.chdir(cwd)
+
+    def test_relative_steam_folder_finds_absolute_library_paths(self):
+        cwd = os.getcwd()
+        os.chdir(self.tmp)
+        try:
+            p = self.paths(steam="Steam", dayz=None, server=None)
+            self.assertEqual(p.client, (self.lib / "steamapps/common/DayZ").resolve())
+            self.assertTrue(p.client.is_absolute())
+            self.assertTrue(p.server.is_absolute())
+        finally:
+            os.chdir(cwd)
 
 
 class Commands(Base):
