@@ -66,6 +66,7 @@ class DSBX_ExpActor : Managed
 	string m_Lid;
 	string m_Cls;
 	vector m_P0;
+	float m_Yaw;
 	float m_CreatedMs;
 	ref array<vector> m_Marks;
 	string m_Behaviour;
@@ -237,6 +238,34 @@ class DSBX_ExpansionEngine : DSBX_ActorEngine
 		group.SetWaypointBehaviour(eAIWaypointBehavior.HALT);
 	}
 
+	// La IA de Expansion gira por su cuenta: parada va a m_eAI_DefaultLookAngle (0, norte, si nadie lo pone) y a
+	// ratos mira al azar. El actor espera en el angulo que pide la escena; ReleaseFacing lo suelta para andar.
+	void FaceYaw(DSBX_ExpActor rec)
+	{
+		rec.m_Ai.SetOrientation(Vector(rec.m_Yaw, 0, 0));
+		rec.m_Ai.m_eAI_DefaultLookAngle = rec.m_Yaw;
+		rec.m_Ai.OverrideTurnTarget(true, rec.m_Yaw);
+		LookAhead(rec.m_Ai);
+	}
+
+	// Con la mirada a mas de 90 grados del camino, Expansion arranca andando de espaldas.
+	void LookAhead(eAIBase ai)
+	{
+		ai.LookAtDirection(vector.Forward);
+		ai.AimAtDirection(vector.Forward);
+	}
+
+	void ReleaseFacing(eAIBase ai)
+	{
+		ai.OverrideTurnTarget(false, 0.0);
+		// El giro forzado se queda puesto en la orden de andar: sin quitarlo ahi, camina sin girar hacia su marca.
+		if (ai.m_eAI_CommandMove)
+		{
+			vector ori = ai.GetOrientation();
+			ai.m_eAI_CommandMove.SetTurnTarget(ori[0], false);
+		}
+	}
+
 	void Emit(DSBX_ExpActor rec, int gi, string st, string cause)
 	{
 		DSBX_ExpEvent ev = new DSBX_ExpEvent();
@@ -395,6 +424,7 @@ class DSBX_ExpansionEngine : DSBX_ActorEngine
 		rec.m_MarkI = -1;
 		rec.m_MarkSt = "moving";
 		eAIGroup group = rec.m_Ai.GetGroup();
+		ReleaseFacing(rec.m_Ai);
 		group.ClearWaypoints();
 		// Como S3 (SendRoamDest de DSBX_QA_X_Actor.c): ONCE con dos marcas, la posición actual y el destino.
 		group.AddWaypoint(rec.m_Ai.GetPosition());
@@ -442,6 +472,7 @@ class DSBX_ExpansionEngine : DSBX_ActorEngine
 		rec.m_Lid = lid;
 		rec.m_Cls = cls;
 		rec.m_P0 = ai.GetPosition();
+		rec.m_Yaw = yaw;
 		rec.m_CreatedMs = NowMs();
 		rec.m_Marks = new array<vector>();
 		rec.m_Behaviour = "HOLD";
@@ -455,6 +486,7 @@ class DSBX_ExpansionEngine : DSBX_ActorEngine
 		rec.m_Gestures = new array<ref DSBX_ExpGesture>();
 		rec.m_Events = new array<ref DSBX_ExpEvent>();
 		m_Actors.Set(lid, rec);
+		FaceYaw(rec);
 		Print("[DSBX] exp_spawn lid=" + lid + " ent=" + ai.ToString() + " t=" + TickInt().ToString());
 		if (items)
 		{
@@ -525,6 +557,7 @@ class DSBX_ExpansionEngine : DSBX_ActorEngine
 			SendRoamDest(rec);
 			return "";
 		}
+		ReleaseFacing(rec.m_Ai);
 		int k = 0;
 		while (k < rec.m_Marks.Count())
 		{
@@ -694,6 +727,12 @@ class DSBX_ExpansionEngine : DSBX_ActorEngine
 			rec.m_Ai.eAI_SetHalt(false);
 		}
 		HaltGroup(rec.m_Ai);
+		if (rec.m_Ai)
+		{
+			// Se queda mirando a donde estaba, no hacia el norte.
+			vector stopOri = rec.m_Ai.GetOrientation();
+			rec.m_Ai.m_eAI_DefaultLookAngle = stopOri[0];
+		}
 		rec.m_MarkI = -1;
 		rec.m_MarkSt = "idle";
 		rec.m_Behaviour = "HOLD";
@@ -818,6 +857,7 @@ class DSBX_ExpansionEngine : DSBX_ActorEngine
 			rec.m_TakeHoldingOnce = false;
 			rec.m_TakeHalt = 0;
 		}
+		FaceYaw(rec);
 
 		CancelActive(rec, "stop");
 		int gi = 0;
@@ -879,6 +919,7 @@ class DSBX_ExpansionEngine : DSBX_ActorEngine
 			eAIGroup groupOnce = rec.m_Ai.GetGroup();
 			if (groupOnce)
 			{
+				ReleaseFacing(rec.m_Ai);
 				if (rec.m_TakeHoldingOnce)
 				{
 					if (stayedStill)
@@ -920,6 +961,7 @@ class DSBX_ExpansionEngine : DSBX_ActorEngine
 			eAIGroup groupLoop = rec.m_Ai.GetGroup();
 			if (groupLoop)
 			{
+				ReleaseFacing(rec.m_Ai);
 				if (!rec.m_TakeHoldingOnce)
 				{
 					groupLoop.ClearWaypoints();
@@ -1188,6 +1230,10 @@ class DSBX_ExpansionEngine : DSBX_ActorEngine
 				continue;
 			}
 			rec.m_Ai.DsbxExpWake();
+			if (rec.m_TakeHoldingOnce)
+			{
+				LookAhead(rec.m_Ai);
+			}
 			vector pos = rec.m_Ai.GetPosition();
 			TickMarks(rec, pos);
 			TickRoam(rec, pos);
