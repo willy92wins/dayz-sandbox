@@ -417,7 +417,11 @@ def server_build_id(p):
 
 
 def copy_mission(p):
-    """Copia los ficheros vanilla de la misión, con init.c propio. True si la ha copiado."""
+    """Copia los ficheros vanilla de la misión, con init.c propio. True si la ha copiado.
+
+    Al cambiar la versión del servidor solo se sustituyen esos ficheros. Lo demás (la partida guardada
+    en storage_1, los ajustes de Expansion, carpetas de otros mods) es del usuario y no se toca.
+    """
     build = "%s/%s" % (server_build_id(p), MISSION_FORMAT)
     marker = p.mission / MARKER
     if p.mission.exists():
@@ -440,9 +444,19 @@ def copy_mission(p):
         core.write_bytes(re.sub(r"<ce\b[^>]*?(/>|>.*?</ce>)", "", text, flags=re.S).encode("utf-8", "surrogateescape"))
     write_text(tmp / "init.c", INIT_C)
     (tmp / MARKER).write_text(json.dumps({"server_build": build}), encoding="utf-8")
-    if p.mission.exists():
-        shutil.rmtree(p.mission)
-    os.replace(tmp, p.mission)
+    if not p.mission.exists():
+        os.replace(tmp, p.mission)
+        return True
+    new = {f.relative_to(tmp).as_posix() for f in tmp.rglob("*") if f.is_file()}
+    for old in [f for d in (p.mission, p.mission / "db", p.mission / "env") if d.is_dir() for f in d.iterdir()]:
+        rel = old.relative_to(p.mission).as_posix()
+        if old.is_file() and MISSION_FILES.fullmatch(rel) and rel not in new:
+            old.unlink()
+    # La marca va la última: si esto se corta, la próxima vez se repite entero.
+    for rel in sorted(new - {MARKER}) + [MARKER]:
+        (p.mission / rel).parent.mkdir(parents=True, exist_ok=True)
+        os.replace(tmp / rel, p.mission / rel)
+    shutil.rmtree(tmp)
     return True
 
 
@@ -472,6 +486,16 @@ def write_peer_config(p):
             raise StudioError(err.getvalue().strip())
 
 
+def first_scene(actors):
+    """La escena de la guía, en el idioma del lanzador. Sin Expansion, dos infectados hacen de actores."""
+    doc = read_json(ROOT / "fixtures" / "primera-escena.json")
+    doc["entities"] = [e for e in doc["entities"] if e["kind"] != ("infectado" if actors else "actor")]
+    for thing in [doc] + doc["entities"] + doc["cameras"]:
+        if isinstance(thing["name"], dict):
+            thing["name"] = thing["name"][("en", "es")[LANG]]
+    return doc
+
+
 def setup(p, say=print):
     # Los dos JSON que se reescriben se leen antes de tocar nada: uno roto es un error, no un {}.
     cfg = {"port": WEB_PORT, "bridge_port": BRIDGE_PORT, **read_config(p.config)}
@@ -488,10 +512,8 @@ def setup(p, say=print):
     write_text(state_path, json.dumps(state, indent=2) + "\n")
     write_text(p.server_cfg, server_cfg_text(state["server_password"], p.build))
     scene = Path(cfg["scene"])
-    if not scene.exists() and not p.actors:
-        # La escena de ejemplo lleva actores, y sin Expansion se rechazaría entera.
-        doc = read_json(ROOT / "fixtures" / "escena-sin-actores.json")
-        write_text(scene, json.dumps({"rev": 1, "doc": doc}, ensure_ascii=False) + "\n")
+    if not scene.exists():
+        write_text(scene, json.dumps({"rev": 1, "doc": first_scene(p.actors)}, ensure_ascii=False) + "\n")
     say(t("setup_mission") if copy_mission(p) else t("setup_mission_kept"))
     quiet_expansion(p)
     if not (p.map_dir / "chernarus.png").is_file():

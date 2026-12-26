@@ -1,0 +1,30 @@
+{
+  "schema": "dsbx.scene/1",
+  "doc_id": "d-f1257000",
+  "name": {"en": "Your first scene", "es": "Tu primera escena"},
+  "map": "chernarusplus",
+  "ambiente": {"fecha": "2026-06-15", "hora": "08:30", "nubes": 0.25, "niebla": 0.05, "lluvia": 0, "viento": 3},
+  "entities": [
+    {"id": "act-01", "kind": "actor", "cls": "SurvivorM_Mirek", "name": "Mirek", "x": 6179.0, "z": 7633.0, "yaw": 61,
+     "wardrobe": "cazador", "behaviour": "ONCE", "roam": 15, "marks": [{"x": 6186.6, "z": 7637.2}],
+     "gestures": [{"emote": "EmoteNod", "at": 1}]},
+    {"id": "act-02", "kind": "actor", "cls": "SurvivorF_Linda", "name": "Linda", "x": 6189.0, "z": 7638.0, "yaw": 247,
+     "wardrobe": "civil", "behaviour": "HOLD", "roam": 15, "marks": [],
+     "gestures": [{"emote": "EmoteCome", "t": 1}]},
+    {"id": "zmb-01", "kind": "infectado", "cls": "ZmbM_FarmerFat_Brown", "name": {"en": "Farmer", "es": "Granjero"}, "x": 6186.6, "z": 7636.0, "yaw": 250},
+    {"id": "zmb-02", "kind": "infectado", "cls": "ZmbF_CitizenANormal_Blue", "name": {"en": "Citizen", "es": "Ciudadana"}, "x": 6190.0, "z": 7638.0, "yaw": 300},
+    {"id": "obj-01", "kind": "objeto", "cls": "Land_Wreck_Ikarus", "name": {"en": "Ikarus bus", "es": "Autobús Ikarus"}, "x": 6188.0, "z": 7626.0, "yaw": 62},
+    {"id": "obj-02", "kind": "objeto", "cls": "Land_Wreck_Volha_Police", "name": {"en": "Police Volga", "es": "Volga de policía"}, "x": 6200.0, "z": 7632.0, "yaw": 140},
+    {"id": "obj-03", "kind": "objeto", "cls": "Land_Wreck_V3S", "name": {"en": "V3S truck", "es": "Camión V3S"}, "x": 6210.0, "z": 7646.0, "yaw": 250},
+    {"id": "obj-04", "kind": "objeto", "cls": "Barrel_Red", "name": {"en": "Red barrel", "es": "Bidón rojo"}, "x": 6194.0, "z": 7637.0, "yaw": 0},
+    {"id": "obj-05", "kind": "objeto", "cls": "Barrel_Blue", "name": {"en": "Blue barrel", "es": "Bidón azul"}, "x": 6195.5, "z": 7635.5, "yaw": 0}
+  ],
+  "cameras": [
+    {"id": "cam-01", "name": {"en": "The meeting", "es": "El encuentro"}, "keys": [
+      {"t": 0, "x": 6174.0, "y": 1.9, "z": 7644.0, "yaw": 135, "pitch": -3, "fov": 46, "focus": 12.7},
+      {"t": 5, "x": 6181.0, "y": 1.7, "z": 7642.5, "yaw": 130, "pitch": -2, "fov": 40, "focus": 8.5},
+      {"t": 10, "x": 6185.0, "y": 1.6, "z": 7641.2, "yaw": 142, "pitch": -1, "fov": 32, "focus": 4.8}
+    ]}
+  ],
+  "next": {"act": 3, "obj": 6, "zmb": 3, "ani": 1, "cam": 2}
+}

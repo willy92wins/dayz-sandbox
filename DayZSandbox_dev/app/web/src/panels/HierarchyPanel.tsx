@@ -1,3 +1,4 @@
+import { tr } from '../i18n';
 import React, { useRef } from 'react';
 import { EntityKind, SceneEntity } from '../types';
 import { KindGlyph } from '../icons';
@@ -10,10 +11,10 @@ import { openOrFocusPanel } from '../layout';
 import { AI_FRESH_MS, formatAgo, useCoedit } from '../coedit';
 
 const KIND_ORDER: readonly { kind: EntityKind; label: string }[] = [
-  { kind: 'objeto', label: 'Objetos' },
-  { kind: 'infectado', label: 'Infectados' },
-  { kind: 'animal', label: 'Animales' },
-  { kind: 'actor', label: 'Actores' },
+  { kind: 'objeto', label: tr('Objetos') },
+  { kind: 'infectado', label: tr('Infectados') },
+  { kind: 'animal', label: tr('Animales') },
+  { kind: 'actor', label: tr('Actores') },
 ];
 
 export function HierarchyPanel() {
@@ -127,16 +128,16 @@ export function HierarchyPanel() {
     <div className="panel" data-panel="jerarquia">
       <div className="panel-header">
         <span>
-          Jerarquía · {totalCount} {totalCount === 1 ? 'entidad' : 'entidades'}
+          {tr('Jerarquía ·')} {totalCount} {totalCount === 1 ? tr('entidad') : tr('entidades')}
         </span>
       </div>
-      <div className="worldline">Sin lectura del juego</div>
+      <div className="worldline">{tr('Sin lectura del juego')}</div>
       <div className="panel-subbar">
         <input
           type="search"
           className="search"
-          placeholder="Buscar por nombre o clase"
-          aria-label="Buscar por nombre o clase"
+          placeholder={tr('Buscar por nombre o clase')}
+          aria-label={tr('Buscar por nombre o clase')}
           value={hierarchyQuery}
           onChange={(e) => setState({ hierarchyQuery: e.target.value })}
         />
@@ -145,10 +146,10 @@ export function HierarchyPanel() {
         {totalCount === 0 ? (
           <div className="empty">
             <p>
-              <strong>Esta escena está vacía.</strong>
+              <strong>{tr('Esta escena está vacía.')}</strong>
             </p>
             <button type="button" className="btn primary" onClick={handleOpenAddFirstObject}>
-              Añade tu primer objeto
+              {tr('Añade tu primer objeto')}
             </button>
           </div>
         ) : null}
@@ -157,7 +158,7 @@ export function HierarchyPanel() {
           ref={treeRef}
           className="tree"
           role="tree"
-          aria-label="Jerarquía"
+          aria-label={tr('Jerarquía')}
           aria-multiselectable="true"
           onKeyDown={handleTreeKeyDown}
         >
@@ -170,7 +171,7 @@ export function HierarchyPanel() {
             onClick={(e) => handleRowClick(e, 'ambiente')}
           >
             <KindGlyph kind="ambiente" />
-            <span className="name">Ambiente</span>
+            <span className="name">{tr('Ambiente')}</span>
           </div>
 
           {KIND_ORDER.map(({ kind, label }) => {
@@ -211,9 +212,9 @@ export function HierarchyPanel() {
                         <span
                           className="ai-b"
                           data-ia-reciente
-                          title="Cambiado por la IA hace un momento"
+                          title={tr('Cambiado por la IA hace un momento')}
                         >
-                          IA · {formatAgo(now - aiTouched[ent.id])}
+                          {tr('IA ·')} {formatAgo(now - aiTouched[ent.id])}
                         </span>
                       ) : null}
                     </div>
@@ -224,8 +225,8 @@ export function HierarchyPanel() {
           })}
 
           <div className="tgroup" role="presentation">
-            <span>Cámaras</span>
-            <span>{(doc?.cameras ?? []).length === 0 ? 'Ninguna' : (doc?.cameras ?? []).length}</span>
+            <span>{tr('Cámaras')}</span>
+            <span>{(doc?.cameras ?? []).length === 0 ? tr('Ninguna') : (doc?.cameras ?? []).length}</span>
           </div>
           {(doc?.cameras ?? []).map((cam) => {
             const isSelected = selectedIds.includes(cam.id);
