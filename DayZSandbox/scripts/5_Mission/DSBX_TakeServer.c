@@ -1,5 +1,8 @@
 class DSBX_TakeServer : DSBX_TakeEngine
 {
+	static const float DIRECTOR_FAR_M = 150.0;
+	static const float DIRECTOR_NEAR_M = 60.0;
+
 	string m_TakeId;
 	string m_Epoch;
 	string m_State;
@@ -139,6 +142,59 @@ class DSBX_TakeServer : DSBX_TakeEngine
 		}
 	}
 
+	// DayZ solo manda al cliente lo que hay cerca de su personaje: si está lejos de la escena, la cámara
+	// llega y encuadra un campo vacío. Aquí se le acerca, sin meterlo entre los actores.
+	void BringDirectorNear(DSBX_SceneState st)
+	{
+		if (!g_Game || !m_Director || !st || !st.m_Checkpoint || m_Director.GetCommand_Vehicle())
+		{
+			return;
+		}
+		vector from = m_Director.GetPosition();
+		vector target = "0 0 0";
+		bool found = false;
+		int i = 0;
+		while (i < st.m_Checkpoint.Count())
+		{
+			DSBX_CheckpointRow row = st.m_Checkpoint.Get(i);
+			if (row && row.m_HasPose)
+			{
+				vector rowPos = Vector(row.m_XMm * 0.001, 0, row.m_ZMm * 0.001);
+				float dx = rowPos[0] - from[0];
+				float dz = rowPos[2] - from[2];
+				if (dx * dx + dz * dz <= DIRECTOR_FAR_M * DIRECTOR_FAR_M)
+				{
+					return;
+				}
+				if (!found)
+				{
+					target = rowPos;
+					found = true;
+				}
+			}
+			i = i + 1;
+		}
+		if (!found)
+		{
+			return;
+		}
+		int k = 0;
+		while (k < 8)
+		{
+			float ang = (315 + k * 45) * Math.DEG2RAD;
+			float px = target[0] + Math.Sin(ang) * DIRECTOR_NEAR_M;
+			float pz = target[2] + Math.Cos(ang) * DIRECTOR_NEAR_M;
+			if (!g_Game.SurfaceIsSea(px, pz) && !g_Game.SurfaceIsPond(px, pz))
+			{
+				vector to = Vector(px, g_Game.SurfaceY(px, pz), pz);
+				m_Director.SetPosition(to);
+				Print("[DSBX] director moved from=" + from.ToString() + " to=" + to.ToString());
+				return;
+			}
+			k = k + 1;
+		}
+	}
+
 	override string Prepare(DSBX_Peer peer, DSBX_Args args)
 	{
 		if (m_State == "armada" || m_State == "rodando")
@@ -153,6 +209,7 @@ class DSBX_TakeServer : DSBX_TakeEngine
 		bool sceneOk = false;
 		string matchedDocId = "";
 		DSBX_SceneGen matchedSceneGen = null;
+		DSBX_SceneState matchedScene = null;
 		DSBX_Generation matchedWorldGen = null;
 		if (peer.m_Scene && peer.m_Scene.m_Scenes)
 		{
@@ -163,6 +220,7 @@ class DSBX_TakeServer : DSBX_TakeEngine
 					sceneOk = true;
 					matchedDocId = docKey;
 					matchedSceneGen = st.m_Generation;
+					matchedScene = st;
 					break;
 				}
 			}
@@ -286,6 +344,10 @@ class DSBX_TakeServer : DSBX_TakeEngine
 		if (!m_Director || !m_DirectorIdentity)
 		{
 			m_Bad.Insert("director");
+		}
+		if (m_Bad.Count() == 0)
+		{
+			BringDirectorNear(matchedScene);
 		}
 
 		if (m_Bad.Count() == 0 && m_ActorLids.Count() > 0)

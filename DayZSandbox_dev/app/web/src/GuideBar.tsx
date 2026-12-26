@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { tr } from './i18n';
 import { applyAndPrepareTake, fetchTakeLive, goTake, repeatTake, switchStudioMode, takeControls, useStudioStore } from './store';
 import { fmt1 } from './panels/CamerasPanel';
@@ -20,6 +20,16 @@ export function GuideBar({ onClose }: { onClose: () => void }) {
     const timer = window.setInterval(fetchTakeLive, 1000);
     return () => window.clearInterval(timer);
   }, [st.mode]);
+
+  // Al cargar el mundo el juego se para unos segundos y se pierde la conexión: se reintenta solo, una vez.
+  const retry = useRef(false);
+  const lostTake = take?.state === 'fallida' && take.reason === 'conexion_perdida' ? take.take_id : null;
+  const cameraId = camera?.id;
+  useEffect(() => {
+    if (!lostTake || !cameraId || !canPrepare || !retry.current) return;
+    retry.current = false;
+    void applyAndPrepareTake(cameraId);
+  }, [lostTake, cameraId, canPrepare]);
 
   const busy = st.applying || !!st.takeApplyOpId || take?.state === 'preparando' || stopping || st.repeatingTake;
   let step = 1;
@@ -60,6 +70,7 @@ export function GuideBar({ onClose }: { onClose: () => void }) {
       enabled: canPrepare,
       run: () => {
         switchStudioMode('rodaje'); // ahí se ve cada comprobación
+        retry.current = true;
         void applyAndPrepareTake(camera.id);
       },
     };
