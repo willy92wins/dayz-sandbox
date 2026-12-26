@@ -56,7 +56,7 @@ DayZ Sandbox directs scenes. [dayz-mcp](https://github.com/willy92wins/dayz-mcp)
 | `backend_unreachable` | Start the studio. |
 | `unauthorized` | The AI was disconnected. Restart the studio. |
 | `forbidden` | It needs the session permission. |
-| `ai_paused` | Resume it in the IA tab. |
+| `ai_paused` | Resume it in the AI tab. |
 | `take_locked` | Wait for the take to end, or stop it. |
 | `client_not_in_game`, `no_director` | Join the server with the game that the studio opened. |
 | `expansion_unavailable` | The scene has survivors and Expansion AI is missing. |
