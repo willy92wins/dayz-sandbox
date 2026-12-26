@@ -964,6 +964,43 @@ class TestExpAdapterStatic(unittest.TestCase):
         self.assertRegex(after, r"while \(ri < rec\.m_Reached\.Count\(\)\) \{ rec\.m_Reached\.Set\(ri, 0\);")
         self.assertIn("rec.m_SettlePos = vector.Zero;", after)
 
+    def test_actors_wait_facing_the_requested_yaw(self):
+        # En partida Mirek (35 grados) y Linda (250) acababan mirando al norte, y Mirek arranco andando de espaldas.
+        code = _read_stripped(ADAPTER_DIR / "scripts/4_World/DSBX_ExpEngine.c")
+        engine = _find_class_body(code, "DSBX_ExpansionEngine")
+        body = {n: re.sub(r"\s+", " ", _find_method_body(engine, n))
+                for n in ("FaceYaw", "Spawn", "TakePrepare", "Tick")}
+        for call in ("SetOrientation(Vector(rec.m_Yaw, 0, 0));", "m_eAI_DefaultLookAngle = rec.m_Yaw;",
+                     "OverrideTurnTarget(true, rec.m_Yaw);", "LookAhead(rec.m_Ai);"):
+            self.assertIn(call, body["FaceYaw"])
+        self.assertLess(body["Spawn"].index("rec.m_Yaw = yaw;"), body["Spawn"].index("FaceYaw(rec);"))
+        self.assertLess(body["TakePrepare"].rindex("HaltGroup(rec.m_Ai);"), body["TakePrepare"].index("FaceYaw(rec);"))
+        self.assertIn("if (rec.m_TakeHoldingOnce) { LookAhead(rec.m_Ai); }", body["Tick"])
+
+    def test_actors_can_turn_again_before_walking(self):
+        # El giro forzado se queda en la orden de andar de Expansion: sin soltarlo, el actor camina sin girar.
+        code = _read_stripped(ADAPTER_DIR / "scripts/4_World/DSBX_ExpEngine.c")
+        engine = _find_class_body(code, "DSBX_ExpansionEngine")
+        release = _find_method_body(engine, "ReleaseFacing")
+        self.assertIn("ai.eAI_SetHalt(false);", release)
+        self.assertIn("OverrideTurnTarget(false, 0.0);", release)
+        self.assertIn("m_eAI_CommandMove.SetTurnTarget(ori[0], false);", release)
+        for method, times in (("SetMarks", 1), ("SendRoamDest", 1), ("TakeGo", 2)):
+            self.assertEqual(_find_method_body(engine, method).count("ReleaseFacing(rec.m_Ai);"), times, method)
+
+    def test_actor_stays_at_its_last_mark(self):
+        # En partida Mirek se paso de su marca, dio media vuelta y la toma acabo antes que su gesto.
+        code = _read_stripped(ADAPTER_DIR / "scripts/4_World/DSBX_ExpEngine.c")
+        engine = _find_class_body(code, "DSBX_ExpansionEngine")
+        marks = re.sub(r"\s+", " ", _find_method_body(engine, "TickMarks"))
+        self.assertIn('if (rec.m_MarkSt == "arrived") { ParkAtLastMark(rec, DistXZ(pos, mark)); return; }', marks)
+        self.assertIn('rec.m_MarkSt = "arrived"; rec.m_Parked = false;', marks)
+        park = _find_method_body(engine, "ParkAtLastMark")
+        self.assertIn("dist < DSBX_ExpConst.PARK_M || dist > rec.m_ArriveDist", park)
+        self.assertIn("rec.m_Ai.eAI_SetHalt(true);", park)
+        self.assertIn("KeepHeading(rec.m_Ai);", park)
+        self.assertIn("KeepHeading(rec.m_Ai);", _find_method_body(engine, "Stop"))
+
 
 if __name__ == "__main__":
     unittest.main()
