@@ -740,10 +740,31 @@ async function PR15(browser) {
   });
 }
 
+async function PR16(browser) {
+  // Al cargar el mundo se pierde la conexión un momento: la guía vuelve a preparar sola, una sola vez.
+  await withFakeMod(browser, async (page) => {
+    let applies = 0;
+    page.on("request", (r) => { if (r.method() === "POST" && new URL(r.url()).pathname === "/api/apply") applies += 1; });
+    await page.route("**/api/take", async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      if (data.take?.state === "armada") data.take = { ...data.take, state: "fallida", reason: "conexion_perdida" };
+      await route.fulfill({ response, json: data });
+    });
+    const act = page.locator("#guide-action");
+    await act.click();
+    for (let i = 0; i < 200 && applies < 2; i++) await page.waitForTimeout(100);
+    assert.equal(applies, 2, "PR16: no reintenta sola");
+    await page.waitForTimeout(6000);
+    assert.equal(applies, 2, "PR16(-): reintenta sin parar");
+    await act.getByText("Aplicar y preparar", { exact: true }).waitFor();
+  }, "primera-escena");
+}
+
 module.exports = { testTakeShortcuts };
 
 async function main() {
-  const rows = { PR1, PR2, PR3, PR4, PR5: testTakeShortcuts, PR6, PR7, PR8, PR9, PR10, PR11, PR12, PR13, PR14, PR15 };
+  const rows = { PR1, PR2, PR3, PR4, PR5: testTakeShortcuts, PR6, PR7, PR8, PR9, PR10, PR11, PR12, PR13, PR14, PR15, PR16 };
   const selected = process.env.DSBX_ONLY?.toUpperCase().split(",").map((s) => s.trim()) ?? Object.keys(rows);
   const browser = await chromium.launch({ headless: true });
   const failed = [];
