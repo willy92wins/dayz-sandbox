@@ -15,6 +15,7 @@ First public release. In preparation; nothing has been published yet.
 - Per-session AI permission: off by default. You can let the AI apply and shoot from the web UI and take it back at any moment.
 - MCP: tools to apply, remove, set weather, run cameras and shoot takes, plus the scene reference, the state of the game and usage instructions for the AI.
 - `Connect AI.cmd` (`studio.py connect-ai`) registers the studio in Claude Code or Codex, asking first. [AI guide](docs/ai-guide.md) in English and Spanish.
+- The release ZIP includes the official Python 3.14.11 embeddable package for 64-bit Windows, unmodified, so Python does not have to be installed.
 - `GET /api/status`: version, and whether the game's server and client are connected.
 - `tools/build_release.py`: builds the release ZIP, with third-party notices and checksums.
 - `qa/build_core_pbo.py --mod` also builds the Expansion adapter.
