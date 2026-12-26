@@ -151,7 +151,15 @@ class Doctor(Base):
             self.assertFalse(studio.port_free(s.getsockname()[1]))
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
             s.bind(("0.0.0.0", 0))
-            self.assertFalse(studio.port_free(s.getsockname()[1], udp=True))
+            port = s.getsockname()[1]
+            self.assertFalse(studio.port_free(port, udp=True))
+        self.assertTrue(studio.port_free(port, udp=True))
+
+    @unittest.skipUnless(sys.platform == "win32", "firewall de Windows")
+    def test_checking_a_udp_port_opens_no_socket(self):
+        # Abrir un UDP en todas las redes hace que Windows pregunte por el Python del ZIP la primera vez.
+        with mock.patch.object(studio.socket, "socket", side_effect=AssertionError("abre un socket")):
+            studio.port_free(2302, udp=True)
 
 
 class Setup(Base):

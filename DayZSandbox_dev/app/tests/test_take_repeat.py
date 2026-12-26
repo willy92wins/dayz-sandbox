@@ -403,15 +403,22 @@ class R11SinActoresSinMotor(RepeatBase):
     DOC = "escena-sin-actores.json"
     ACTOR_ENGINE = "none"
 
-    def test_repeat_no_bloquea_prepare_sin_motor(self):
+    def test_repeat_sin_actores_vuelve_a_poner_la_escena_y_queda_listo(self):
         tid = self.make_take()
         self.stop_take(tid)
         status, body = self.post("/api/take/repeat", {"doc_id": self.env.snap()["doc_id"]})
         self.assertEqual(status, 200, body)
         b = self.live_until(
-            lambda live: live.get("repeat", {}).get("estado") == "falla",
+            lambda live: live.get("repeat", {}).get("estado") in ("listo", "falla"),
             "repeat terminado", timeout=15.0)
-        self.assertEqual(b["repeat"].get("motivo"), "expansion_unavailable", b["repeat"])
+        # Sin Expansion y sin actores no hay nada que leer: la web puede preparar la siguiente
+        # toma, pero nadie certifica que sea igual.
+        self.assertEqual(b["repeat"]["estado"], "listo", b["repeat"])
+        self.assertEqual(b["repeat"]["veredicto"], "INCONCLUSO", b["repeat"])
+        self.assertEqual(b["repeat"]["motivos"], [{"tipo": "lectura", "detalle": "sin_motor"}])
+        snap = self.env.snap()
+        self.assertEqual([b["repeat"][k] for k in ("doc_id", "rev", "hash")],
+                         [snap[k] for k in ("doc_id", "rev", "hash")])  # con ese sello prepara la web
         status, res = self.prepare()
         self.assertEqual(status, 200, res)
         self.assertTrue(res.get("ok"), res)
