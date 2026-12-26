@@ -982,10 +982,24 @@ class TestExpAdapterStatic(unittest.TestCase):
         code = _read_stripped(ADAPTER_DIR / "scripts/4_World/DSBX_ExpEngine.c")
         engine = _find_class_body(code, "DSBX_ExpansionEngine")
         release = _find_method_body(engine, "ReleaseFacing")
+        self.assertIn("ai.eAI_SetHalt(false);", release)
         self.assertIn("OverrideTurnTarget(false, 0.0);", release)
         self.assertIn("m_eAI_CommandMove.SetTurnTarget(ori[0], false);", release)
         for method, times in (("SetMarks", 1), ("SendRoamDest", 1), ("TakeGo", 2)):
             self.assertEqual(_find_method_body(engine, method).count("ReleaseFacing(rec.m_Ai);"), times, method)
+
+    def test_actor_stays_at_its_last_mark(self):
+        # En partida Mirek se paso de su marca, dio media vuelta y la toma acabo antes que su gesto.
+        code = _read_stripped(ADAPTER_DIR / "scripts/4_World/DSBX_ExpEngine.c")
+        engine = _find_class_body(code, "DSBX_ExpansionEngine")
+        marks = re.sub(r"\s+", " ", _find_method_body(engine, "TickMarks"))
+        self.assertIn('if (rec.m_MarkSt == "arrived") { ParkAtLastMark(rec, DistXZ(pos, mark)); return; }', marks)
+        self.assertIn('rec.m_MarkSt = "arrived"; rec.m_Parked = false;', marks)
+        park = _find_method_body(engine, "ParkAtLastMark")
+        self.assertIn("dist < DSBX_ExpConst.PARK_M || dist > rec.m_ArriveDist", park)
+        self.assertIn("rec.m_Ai.eAI_SetHalt(true);", park)
+        self.assertIn("KeepHeading(rec.m_Ai);", park)
+        self.assertIn("KeepHeading(rec.m_Ai);", _find_method_body(engine, "Stop"))
 
 
 if __name__ == "__main__":

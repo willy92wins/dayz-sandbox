@@ -25,6 +25,7 @@ modded class eAIBase
 class DSBX_ExpConst
 {
 	static const float REACH_M = 1.5;
+	static const float PARK_M = 0.55;
 	static const float SETTLE_M = 0.05;
 	static const int SETTLE_MS = 500;
 	// Plazo para la quietud: si el actor no acaba de quedarse quieto, el gesto sale igual (no se queda en cola).
@@ -74,6 +75,8 @@ class DSBX_ExpActor : Managed
 	int m_MarkI;
 	string m_MarkSt;
 	ref array<int> m_Reached;
+	float m_ArriveDist;
+	bool m_Parked;
 	vector m_LastPos;
 	float m_LastMoveMs;
 	vector m_SettlePos;
@@ -255,8 +258,35 @@ class DSBX_ExpansionEngine : DSBX_ActorEngine
 		ai.AimAtDirection(vector.Forward);
 	}
 
+	// Quieto y mirando a donde ya mira.
+	void KeepHeading(eAIBase ai)
+	{
+		vector ori = ai.GetOrientation();
+		ai.m_eAI_DefaultLookAngle = ori[0];
+		ai.OverrideTurnTarget(true, ori[0]);
+		LookAhead(ai);
+	}
+
+	// Expansion puede pasarse de la ultima marca y volver sobre sus pasos: el gesto de esa marca salia tarde y la
+	// toma lo cortaba. Se para al tenerla cerca o en cuanto empieza a alejarse.
+	void ParkAtLastMark(DSBX_ExpActor rec, float dist)
+	{
+		if (rec.m_Parked)
+		{
+			return;
+		}
+		if (dist < DSBX_ExpConst.PARK_M || dist > rec.m_ArriveDist)
+		{
+			rec.m_Parked = true;
+			rec.m_Ai.eAI_SetHalt(true);
+			KeepHeading(rec.m_Ai);
+		}
+		rec.m_ArriveDist = dist;
+	}
+
 	void ReleaseFacing(eAIBase ai)
 	{
+		ai.eAI_SetHalt(false);
 		ai.OverrideTurnTarget(false, 0.0);
 		// El giro forzado se queda puesto en la orden de andar: sin quitarlo ahi, camina sin girar hacia su marca.
 		if (ai.m_eAI_CommandMove)
@@ -729,9 +759,7 @@ class DSBX_ExpansionEngine : DSBX_ActorEngine
 		HaltGroup(rec.m_Ai);
 		if (rec.m_Ai)
 		{
-			// Se queda mirando a donde estaba, no hacia el norte.
-			vector stopOri = rec.m_Ai.GetOrientation();
-			rec.m_Ai.m_eAI_DefaultLookAngle = stopOri[0];
+			KeepHeading(rec.m_Ai);
 		}
 		rec.m_MarkI = -1;
 		rec.m_MarkSt = "idle";
@@ -1092,11 +1120,12 @@ class DSBX_ExpansionEngine : DSBX_ActorEngine
 		{
 			return;
 		}
+		vector mark = rec.m_Marks.Get(rec.m_MarkI);
 		if (rec.m_MarkSt == "arrived")
 		{
+			ParkAtLastMark(rec, DistXZ(pos, mark));
 			return;
 		}
-		vector mark = rec.m_Marks.Get(rec.m_MarkI);
 		if (DistXZ(pos, mark) < DSBX_ExpConst.REACH_M)
 		{
 			MarkReached(rec, rec.m_MarkI);
@@ -1105,6 +1134,8 @@ class DSBX_ExpansionEngine : DSBX_ActorEngine
 				if (rec.m_MarkI >= rec.m_Marks.Count() - 1)
 				{
 					rec.m_MarkSt = "arrived";
+					rec.m_Parked = false;
+					rec.m_ArriveDist = DistXZ(pos, mark);
 				}
 				else
 				{
