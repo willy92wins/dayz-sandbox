@@ -47,7 +47,7 @@ class BuildRelease(unittest.TestCase):
             "node_modules/bueno": {"version": "1.2.3", "license": "MIT"},
             "node_modules/@org/otro": {"version": "4.5.6", "license": "ISC"},
             "node_modules/solo-dev": {"version": "7.0.0", "license": "MIT", "dev": True}}}))
-        for rel in ("catalog-m1.json", "escena-basica-cine.json", "escena-sin-actores.json", "escena-f2p-2.json"):
+        for rel in ("catalog-m1.json", "escena-basica-cine.json", "primera-escena.json", "escena-f2p-2.json"):
             put(d / "fixtures" / rel, "{}\n")
         put(d / "schemas/scene.schema.json", "{}\n")
         put(d / "tools/mapa_satelite.py", "# mapa\n")
@@ -100,7 +100,7 @@ class BuildRelease(unittest.TestCase):
                 "app/__init__.py", "app/version.py", "app/backend/server.py", "app/launcher/studio.py",
                 "app/mcp/facade.py", "app/tools/peer_config.py", "app/web/dist/index.html",
                 "app/web/dist/assets/a.js", "fixtures/catalog-m1.json", "fixtures/escena-basica-cine.json",
-                "fixtures/escena-sin-actores.json", "schemas/scene.schema.json", "tools/mapa_satelite.py",
+                "fixtures/primera-escena.json", "schemas/scene.schema.json", "tools/mapa_satelite.py",
                 "mod/@DayZSandbox/addons/DayZSandbox.pbo",
                 "mod/@DayZSandbox_Expansion/addons/DayZSandbox_Expansion.pbo"}
         z = self.build()
@@ -157,7 +157,7 @@ class BuildRelease(unittest.TestCase):
             victim.write_bytes(data)
 
     def test_missing_source_is_refused(self):
-        for rel in ("LICENSE", "DayZSandbox_dev/fixtures/escena-sin-actores.json"):
+        for rel in ("LICENSE", "DayZSandbox_dev/fixtures/primera-escena.json"):
             (self.repo / rel).unlink()
             self.commit()
             self.assertIn(Path(rel).name, self.refused())

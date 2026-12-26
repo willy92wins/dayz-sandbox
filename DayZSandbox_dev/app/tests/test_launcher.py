@@ -4,6 +4,7 @@ import contextlib
 import http.server
 import io
 import json
+import math
 import os
 import socket
 import subprocess
@@ -218,10 +219,31 @@ class Setup(Base):
         self.assertEqual(validate(saved["doc"], catalog), [])
         self.assertFalse([e for e in saved["doc"]["entities"] if e["kind"] == "actor"])
 
-    def test_with_expansion_the_backend_picks_the_sample_with_actors(self):
+    def test_first_scene_with_expansion_shows_every_gesture_inside_the_take(self):
+        catalog = json.loads((ROOT / "fixtures/catalog-m1.json").read_text(encoding="utf-8"))
         self.add_expansion()
         self.run_setup()
-        self.assertFalse((self.home / "data/scene.json").exists())
+        doc = json.loads((self.home / "data/scene.json").read_text(encoding="utf-8"))["doc"]
+        self.assertEqual(validate(doc, catalog), [])
+        self.assertEqual({e["kind"] for e in doc["entities"]}, {"actor", "objeto"})
+        take_s = doc["cameras"][0]["keys"][-1]["t"]
+        for actor in [e for e in doc["entities"] if e["kind"] == "actor"]:
+            path = [actor] + actor["marks"]
+            walk = sum(math.dist((a["x"], a["z"]), (b["x"], b["z"])) for a, b in zip(path, path[1:]))
+            for g in actor["gestures"]:
+                # 1,4 m/s es andar despacio; el gesto dura unos 1,6 s (medido en partida)
+                self.assertLess(g.get("t", walk / 1.4) + 1.6, take_s, actor["name"])
+
+    def test_first_scene_speaks_the_language_of_the_launcher(self):
+        for lang, name in ((0, "Your first scene"), (1, "Tu primera escena")):
+            with mock.patch.object(studio, "LANG", lang):
+                doc = studio.first_scene(True)
+            self.assertEqual(doc["name"], name)
+            self.assertTrue(all(isinstance(t["name"], str) for t in doc["entities"] + doc["cameras"]))
+
+    def test_the_guide_opens_with_the_scene_the_launcher_leaves(self):
+        web = (ROOT / "app/web/src/GuideBar.tsx").read_text(encoding="utf-8")
+        self.assertIn("FIRST_SCENE_ID = '%s'" % studio.first_scene(True)["doc_id"], web)
 
     def test_expansion_patrols_start_off_and_the_choice_is_kept(self):
         rel = "expansion/settings/AIPatrolSettings.json"
