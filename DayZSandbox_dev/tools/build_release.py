@@ -5,6 +5,10 @@ Uso:
     python tools/build_release.py --mods <mods> --out <carpeta>
         [--root <raiz del repo git>] [--python-embed <zip>]
 
+La release publica lleva el Python embebido oficial, sin modificar:
+    https://www.python.org/ftp/python/3.14.11/python-3.14.11-embed-amd64.zip
+    sha256 52b9775fe08eb7344068fb2ea161482cd78fdccbbe921603271cd60aaaec5964
+
 Solo biblioteca estandar. Ante cualquier comprobacion fallida imprime el
 motivo en stderr, no deja ZIP y sale con codigo 2.
 """

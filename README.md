@@ -1,8 +1,8 @@
-# DayZ Studio
+# DayZ Sandbox
 
 A local cinema and machinima studio for DayZ. A creator describes a scene once — objects, infected, animals, NPC actors with outfits, cameras, time of day and weather — and the studio applies it to a DayZ server running on their own PC, shoots it, resets it and repeats it identically.
 
-This repository (`dayz-sandbox`) holds the product's code and documentation. The product was previously called DayZ Sandbox.
+This repository holds the product's code and documentation.
 
 | | | |
 |---|---|---|
@@ -40,7 +40,7 @@ The acceptance criteria and their state are in [`product-spec.md`](product-spec.
 
 These steps describe the release ZIP; there is no download yet.
 
-You need Windows, DayZ, and **DayZ Server** (free, in Steam under Library > Tools). NPC actors also need five Workshop mods: CF, Dabs Framework, DayZ-Expansion-Core, DayZ-Expansion-Animations and DayZ-Expansion-AI. Everything else works without them.
+You need Windows, DayZ, and **DayZ Server** (free, in Steam under Library > Tools). The ZIP brings its own Python, so you do not have to install it. NPC actors also need five Workshop mods: CF, Dabs Framework, DayZ-Expansion-Core, DayZ-Expansion-Animations and DayZ-Expansion-AI. Everything else works without them.
 
 1. Extract the ZIP to a folder of its own.
 2. Run `Check setup.cmd`. It lists what is missing and how to fix it, and changes nothing.
@@ -51,7 +51,7 @@ The studio keeps its data in `%LOCALAPPDATA%\DayZSandbox` and never writes to yo
 
 It listens on ports 8785 and 8786, so it can run next to [dayz-mcp](https://github.com/willy92wins/dayz-mcp), which uses 8765. To change them, edit `port` and `bridge_port` in `backend.json` in that folder.
 
-From a checkout, the same launcher is `python app/launcher/studio.py doctor|setup|start --mods <folder with the built mods>`, run from `DayZSandbox_dev/`.
+From a checkout, the same launcher is `python app/launcher/studio.py doctor|setup|start --mods <folder with the built mods>`, run from `DayZSandbox_dev/`. It needs Python 3.10 or later.
 
 To work with an AI, run `Connect AI.cmd`: it registers the studio in Claude Code or Codex. See the [AI guide](docs/ai-guide.md).
 

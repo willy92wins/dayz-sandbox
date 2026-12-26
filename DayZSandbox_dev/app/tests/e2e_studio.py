@@ -1,4 +1,4 @@
-"""Arnés de la prueba de navegador F6-web parte 1: DayZ Studio (brief §8.2).
+"""Arnés de la prueba de navegador F6-web parte 1: DayZ Sandbox (brief §8.2).
 
 Solo biblioteca estándar. No empieza por `test`, así que `unittest discover`
 no lo recoge. Sale 0 si pasa, 1 si falla y 2 si falta una precondición.
