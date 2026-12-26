@@ -290,7 +290,29 @@ def running_images():
     return out
 
 
+def udp_ports_in_use():
+    """Puertos UDP locales abiertos, leídos de la tabla de Windows."""
+    import ctypes
+    from ctypes import wintypes
+    table = ctypes.WinDLL("iphlpapi").GetUdpTable
+    table.argtypes = (ctypes.c_void_p, ctypes.POINTER(wintypes.ULONG), wintypes.BOOL)
+    table.restype = wintypes.DWORD
+    size = wintypes.ULONG(0)
+    buf, rc = None, 122
+    while rc == 122:  # ERROR_INSUFFICIENT_BUFFER: la tabla puede crecer entre dos llamadas
+        buf = ctypes.create_string_buffer(size.value) if size.value else None
+        rc = table(buf, ctypes.byref(size), False)
+    if rc != 0:
+        raise ctypes.WinError(rc)
+    # MIB_UDPTABLE: el número de filas y, en cada una, dirección y puerto (este en orden de red).
+    rows = int.from_bytes(buf.raw[:4], "little")
+    return {int.from_bytes(buf.raw[8 + 8 * i:10 + 8 * i], "big") for i in range(rows)}
+
+
 def port_free(port, udp=False):
+    if udp and sys.platform == "win32":
+        # Sin abrir el puerto: hacerlo en todas las redes saca el aviso del firewall para nuestro Python.
+        return port not in udp_ports_in_use()
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM if udp else socket.SOCK_STREAM) as s:
         try:
             if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
