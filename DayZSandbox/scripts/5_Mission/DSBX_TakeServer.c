@@ -144,7 +144,7 @@ class DSBX_TakeServer : DSBX_TakeEngine
 
 	// DayZ solo manda al cliente lo que hay cerca de su personaje: si está lejos de la escena, la cámara
 	// llega y encuadra un campo vacío. Aquí se le acerca, sin meterlo entre los actores.
-	void BringDirectorNear(DSBX_SceneState st)
+	void BringDirectorNear(DSBX_Peer peer, DSBX_SceneState st)
 	{
 		if (!g_Game || !m_Director || !st || !st.m_Checkpoint || m_Director.GetCommand_Vehicle())
 		{
@@ -188,7 +188,7 @@ class DSBX_TakeServer : DSBX_TakeEngine
 			{
 				vector to = Vector(px, g_Game.SurfaceY(px, pz), pz);
 				m_Director.SetPosition(to);
-				Print("[DSBX] director moved from=" + from.ToString() + " to=" + to.ToString());
+				peer.Log("director moved from=" + from.ToString() + " to=" + to.ToString());
 				return;
 			}
 			k = k + 1;
@@ -347,7 +347,7 @@ class DSBX_TakeServer : DSBX_TakeEngine
 		}
 		if (m_Bad.Count() == 0)
 		{
-			BringDirectorNear(matchedScene);
+			BringDirectorNear(peer, matchedScene);
 		}
 
 		if (m_Bad.Count() == 0 && m_ActorLids.Count() > 0)
