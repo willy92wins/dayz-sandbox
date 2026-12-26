@@ -29,7 +29,7 @@ APP_PY_DIRS = frozenset({"backend", "launcher", "mcp", "tools"})
 FIXTURES = frozenset({
     "fixtures/catalog-m1.json",
     "fixtures/escena-basica-cine.json",
-    "fixtures/escena-sin-actores.json",
+    "fixtures/primera-escena.json",
 })
 # Sin estas piezas el ZIP no sirve: si falta una, no se empaqueta.
 REQUIRED_SOURCES = frozenset(ROOT_FILES) | FIXTURES | {

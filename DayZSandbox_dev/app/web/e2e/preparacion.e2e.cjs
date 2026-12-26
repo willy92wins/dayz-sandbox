@@ -33,8 +33,8 @@ async function openStudio(browser, url, run, command) {
 
 // El arnés general usa Backend sin bridge. Esta fixture sirve el mismo dist con
 // Backend, Bridge y FakeMod reales del repositorio en puertos efímeros.
-async function withFakeMod(browser, run) {
-  const child = spawn("python", ["-B", "-u", path.join(__dirname, "serve_fake_take.py")], {
+async function withFakeMod(browser, run, ...args) {
+  const child = spawn("python", ["-B", "-u", path.join(__dirname, "serve_fake_take.py"), ...args], {
     stdio: ["pipe", "pipe", "inherit"], windowsHide: true,
   });
   const closed = once(child, "close");
@@ -676,10 +676,95 @@ async function PR13(browser) {
   });
 }
 
+async function PR14(browser) {
+  // La guía de la primera toma, con la escena del lanzador: de aplicar a toma hecha con un solo botón.
+  await withFakeMod(browser, async (page) => {
+    const guide = page.locator(".guide-bar");
+    const step = (n) => page.locator('.guide-bar[data-guide-step="' + n + '"]').waitFor({ timeout: 20000 });
+    const act = page.locator("#guide-action");
+    const shot = async (name) => {
+      if (process.env.DSBX_SHOT_DIR) await page.screenshot({ path: path.join(process.env.DSBX_SHOT_DIR, "guia-" + name + ".png") });
+    };
+    let reads = 0;
+    await page.route("**/api/take", async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({ response, json: { ...(await response.json()), in_world: false } });
+      reads += 1;
+    });
+    // La página ya leyó el estado de verdad al abrirse: hasta la segunda lectura simulada no cuenta.
+    while (reads < 2) await page.waitForTimeout(50);
+    await step(1);
+    assert.equal(await act.count(), 0, "PR14(-): sin juego no hay nada que pulsar");
+    await shot("1");
+    await page.unroute("**/api/take");
+    await step(2);
+    await shot("2");
+    await act.getByText("Aplicar y preparar", { exact: true }).waitFor();
+    await act.click();
+    await step(3);
+    await act.getByText("Rodar", { exact: true }).waitFor();
+    await state(page, "Armada");
+    await shot("3");
+    await act.click();
+    await guide.getByText(/^Rodando: mira la ventana del juego/).waitFor();
+    assert.equal(await act.count(), 0, "PR14(-): botón mientras rueda");
+    await step(4);
+    await act.getByText("Repetir toma", { exact: true }).waitFor();
+    await shot("4");
+    // Si la escena cambia, la guía vuelve a ofrecer prepararla.
+    const scene = await page.evaluate(async () => (await fetch("/api/scene", { credentials: "same-origin" })).json());
+    const edited = await page.request.post("/api/scene/ops", {
+      headers: { Authorization: "Bearer " + process.env.DSBX_HUMAN_KEY },
+      data: { doc_id: scene.doc_id, request_id: "pr14-hora", base_rev: scene.rev, label: null,
+        ops: [{ name: "entity.move", target: "obj-04", args: { x: 6195, z: 7638 } }] },
+    });
+    assert.equal(edited.status(), 200, "PR14: mover un bidón " + await edited.text());
+    await step(2);
+    await act.getByText("Aplicar y preparar", { exact: true }).waitFor();
+    await page.locator("#guide-close").click();
+    await guide.waitFor({ state: "detached" });
+    await page.reload();
+    await page.getByText("Conectado", { exact: true }).waitFor();
+    assert.equal(await guide.count(), 0, "PR14(-): vuelve a salir tras cerrarla");
+    await page.getByTestId("barra-superior").getByRole("button", { name: /^Herramientas/ }).click();
+    await page.getByRole("menuitem", { name: "Guía: tu primera toma" }).click();
+    await guide.waitFor();
+  }, "primera-escena");
+}
+
+async function PR15(browser) {
+  // Con una escena propia la guía no sale sola.
+  await withFakeMod(browser, async (page) => {
+    await page.locator('[data-panel="jerarquia"] [data-entity-id]').first().waitFor();
+    assert.equal(await page.locator(".guide-bar").count(), 0);
+  });
+}
+
+async function PR16(browser) {
+  // Al cargar el mundo se pierde la conexión un momento: la guía vuelve a preparar sola, una sola vez.
+  await withFakeMod(browser, async (page) => {
+    let applies = 0;
+    page.on("request", (r) => { if (r.method() === "POST" && new URL(r.url()).pathname === "/api/apply") applies += 1; });
+    await page.route("**/api/take", async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      if (data.take?.state === "armada") data.take = { ...data.take, state: "fallida", reason: "conexion_perdida" };
+      await route.fulfill({ response, json: data });
+    });
+    const act = page.locator("#guide-action");
+    await act.click();
+    for (let i = 0; i < 200 && applies < 2; i++) await page.waitForTimeout(100);
+    assert.equal(applies, 2, "PR16: no reintenta sola");
+    await page.waitForTimeout(6000);
+    assert.equal(applies, 2, "PR16(-): reintenta sin parar");
+    await act.getByText("Aplicar y preparar", { exact: true }).waitFor();
+  }, "primera-escena");
+}
+
 module.exports = { testTakeShortcuts };
 
 async function main() {
-  const rows = { PR1, PR2, PR3, PR4, PR5: testTakeShortcuts, PR6, PR7, PR8, PR9, PR10, PR11, PR12, PR13 };
+  const rows = { PR1, PR2, PR3, PR4, PR5: testTakeShortcuts, PR6, PR7, PR8, PR9, PR10, PR11, PR12, PR13, PR14, PR15, PR16 };
   const selected = process.env.DSBX_ONLY?.toUpperCase().split(",").map((s) => s.trim()) ?? Object.keys(rows);
   const browser = await chromium.launch({ headless: true });
   const failed = [];

@@ -7,6 +7,7 @@ import {
   type IDockviewPanelHeaderProps,
   type IDockviewPanelProps,
 } from "dockview-react";
+import { FIRST_SCENE_ID, GuideBar } from "./GuideBar";
 import { AddPanel } from "./panels/AddPanel";
 import { ActivityPanel } from "./panels/ActivityPanel";
 import { HierarchyPanel } from "./panels/HierarchyPanel";
@@ -146,6 +147,16 @@ function formatEventAge(lastEventPerfMs: number, now: number): string {
   return tr('hace {0} h', Math.floor(min / 60));
 }
 
+// Guía de la primera toma: sale sola con la escena que deja el lanzador, hasta que se cierra.
+const GUIDE_KEY = "dsbx_guide";
+function readGuide(): string | null {
+  try {
+    return localStorage.getItem(GUIDE_KEY);
+  } catch {
+    return null;
+  }
+}
+
 function isTextField(el: EventTarget | null): boolean {
   const node = el as HTMLElement | null;
   if (!node || !node.tagName) return false;
@@ -167,6 +178,17 @@ export default function App() {
   const [capturing, setCapturing] = useState<string | null>(null);
   const [conflict, setConflict] = useState<ConflictState | null>(null);
   const [captureMsg, setCaptureMsg] = useState<string | null>(null);
+  const [guide, setGuide] = useState(readGuide);
+  const guideOpen = guide ? guide === "on" : st.docInfo?.doc_id === FIRST_SCENE_ID;
+  const showGuide = (open: boolean) => {
+    const value = open ? "on" : "off";
+    setGuide(value);
+    try {
+      localStorage.setItem(GUIDE_KEY, value);
+    } catch {
+      // Sin localStorage vale para esta carga.
+    }
+  };
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const shortcutsReturnFocus = useRef<HTMLElement | null>(null);
 
@@ -953,6 +975,17 @@ export default function App() {
                 >
                   {tr('Atajos de teclado…')}
                 </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="mi"
+                  onClick={() => {
+                    showGuide(true);
+                    setState({ toolsMenuOpen: false });
+                  }}
+                >
+                  {tr('Guía: tu primera toma')}
+                </button>
                 <div className="menu-sep" />
                 <div className="menu-sec">{tr('Idioma')}</div>
                 {LANGS.map(([id, name]) => (
@@ -976,6 +1009,7 @@ export default function App() {
       </header>
 
       <div className="notices">
+        {guideOpen ? <GuideBar onClose={() => showGuide(false)} /> : null}
         {st.notice ? (
           <div className="notice-strip" role="alert" data-aviso={st.notice.kind}>
             <span>{st.notice.message}</span>
