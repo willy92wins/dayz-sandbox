@@ -22,7 +22,7 @@ The mod and Python are inside the ZIP. Nothing else to install.
 - **Direct up to two NPC actors:** outfit, marks to walk to, and gestures.
 - **Move the camera** along a path with position, angle, field of view and focus.
 - **Shoot, stop and repeat.** Camera and actors start together, and the scene goes back to its start for the next take.
-- **Work with an AI, if you want.** Run `Connect AI.cmd` for Claude Code, Codex or another MCP client. It edits the same scene as you and never overwrites your changes. It cannot act in the game unless you allow it, for that session only. [AI guide](https://github.com/willy92wins/dayz-sandbox/blob/main/docs/ai-guide.md).
+- **Work with an AI, if you want.** Run `Connect AI.cmd` for Claude Code, Codex or another MCP client. It edits the same scene as you and never overwrites your changes. It cannot act in the game unless you allow it, for that session only. [AI guide](https://github.com/willy92wins/dayz-sandbox/blob/main/docs/ai-guide.md). To test your own mods in DayZDiag with an AI, see [dayz-mcp 2.0](https://github.com/willy92wins/dayz-mcp/releases/tag/v2.0).
 
 The interface is in English and Spanish.
 
@@ -64,7 +64,7 @@ El mod y Python van dentro del ZIP. No hay que instalar nada más.
 - **Dirigir hasta dos actores NPC:** ropa, marcas a las que caminar y gestos.
 - **Mover la cámara** por un camino con posición, ángulo, campo de visión y enfoque.
 - **Rodar, parar y repetir.** La cámara y los actores arrancan a la vez, y la escena vuelve al principio para la siguiente toma.
-- **Trabajar con una IA, si quieres.** Abre `Connect AI.cmd` para Claude Code, Codex u otro cliente MCP. Edita la misma escena que tú y nunca pisa tus cambios. No puede actuar en el juego si no se lo permites, y solo para esa sesión. [Guía de la IA](https://github.com/willy92wins/dayz-sandbox/blob/main/docs/ai-guide.es.md).
+- **Trabajar con una IA, si quieres.** Abre `Connect AI.cmd` para Claude Code, Codex u otro cliente MCP. Edita la misma escena que tú y nunca pisa tus cambios. No puede actuar en el juego si no se lo permites, y solo para esa sesión. [Guía de la IA](https://github.com/willy92wins/dayz-sandbox/blob/main/docs/ai-guide.es.md). Para probar tus propios mods en DayZDiag con una IA, mira [dayz-mcp 2.0](https://github.com/willy92wins/dayz-mcp/releases/tag/v2.0).
 
 La interfaz está en inglés y español.
 

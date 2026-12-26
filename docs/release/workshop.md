@@ -30,6 +30,8 @@ The app already includes this mod, so [b]you do not need to subscribe to use it[
 [*]Work with an AI on the same scene, if you want. It cannot act in the game without your permission.
 [/list]
 
+To test your own mods with an AI, see [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3846741037]dayz-mcp[/url].
+
 [h2]NPC actors[/h2]
 Actors with outfits, marks and gestures also need Expansion AI and the [url=ACTORS_ITEM_URL]DayZ Sandbox - Expansion Actors[/url] mod. The app includes that mod too.
 
