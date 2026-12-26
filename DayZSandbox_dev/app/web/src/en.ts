@@ -546,7 +546,7 @@ export const EN_BACKEND: Record<string, string> = {
   'El cliente no esta en el mundo': 'Your game is not in the world',
   'El cuerpo tiene que ser un objeto JSON': 'Body must be a JSON object',
   'El doc_id supera {0} caracteres.': 'doc_id exceeds {0} characters.',
-  'El documento cambió tras la repetición': 'Document changed after the repeat',
+  'El documento cambió': 'The document changed',
   'El documento debe ser un objeto JSON.': 'Document must be a JSON object.',
   'El esquema no está disponible': 'Schema is not available',
   'El gesto \'{0}\' no esta en el catalogo.': 'Gesture \'{0}\' is not in the catalog.',
