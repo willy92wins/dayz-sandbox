@@ -164,6 +164,7 @@ export function TakesPanel() {
       <div className="panel-subbar">
         <select
           id="take-cam"
+          className="f"
           disabled={eligible.length === 0}
           aria-label={tr('Cámara de la toma')}
           value={camera?.id ?? ''}

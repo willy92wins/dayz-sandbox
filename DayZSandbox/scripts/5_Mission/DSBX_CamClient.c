@@ -373,12 +373,17 @@ class DSBX_CamClient : DSBX_CamEngine
 			m_TakeJustStarted = false;
 			return;
 		}
-		m_T = m_T + timeslice * 1000.0;
 		if (m_T >= m_Dur)
 		{
 			// Guillermo, 2026-12-02: al acabar el recorrido la cámara suelta sola y devuelve el control.
+			// La última clave ya se pintó en el fotograma anterior.
 			Stop();
 			return;
+		}
+		m_T = m_T + timeslice * 1000.0;
+		if (m_T > m_Dur)
+		{
+			m_T = m_Dur;
 		}
 		ApplyAt(m_T);
 	}
