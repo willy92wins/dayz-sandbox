@@ -486,6 +486,16 @@ def write_peer_config(p):
             raise StudioError(err.getvalue().strip())
 
 
+def first_scene(actors):
+    """La escena de la guía, en el idioma del lanzador. Sin Expansion, dos infectados hacen de actores."""
+    doc = read_json(ROOT / "fixtures" / "primera-escena.json")
+    doc["entities"] = [e for e in doc["entities"] if e["kind"] != ("infectado" if actors else "actor")]
+    for thing in [doc] + doc["entities"] + doc["cameras"]:
+        if isinstance(thing["name"], dict):
+            thing["name"] = thing["name"][("en", "es")[LANG]]
+    return doc
+
+
 def setup(p, say=print):
     # Los dos JSON que se reescriben se leen antes de tocar nada: uno roto es un error, no un {}.
     cfg = {"port": WEB_PORT, "bridge_port": BRIDGE_PORT, **read_config(p.config)}
@@ -502,10 +512,8 @@ def setup(p, say=print):
     write_text(state_path, json.dumps(state, indent=2) + "\n")
     write_text(p.server_cfg, server_cfg_text(state["server_password"], p.build))
     scene = Path(cfg["scene"])
-    if not scene.exists() and not p.actors:
-        # La escena de ejemplo lleva actores, y sin Expansion se rechazaría entera.
-        doc = read_json(ROOT / "fixtures" / "escena-sin-actores.json")
-        write_text(scene, json.dumps({"rev": 1, "doc": doc}, ensure_ascii=False) + "\n")
+    if not scene.exists():
+        write_text(scene, json.dumps({"rev": 1, "doc": first_scene(p.actors)}, ensure_ascii=False) + "\n")
     say(t("setup_mission") if copy_mission(p) else t("setup_mission_kept"))
     quiet_expansion(p)
     if not (p.map_dir / "chernarus.png").is_file():
