@@ -26,6 +26,10 @@ First public release. In preparation; nothing has been published yet.
 - The local web server now accepts bursts of connections. Before, Windows refused any beyond about six at once, which could hit the page while loading or an AI working at the same time.
 - The MCP facade never sends the AI's key through a system proxy.
 
+### Fixed
+
+- Gestures set to play when an actor reaches a mark now play in takes. Before, preparing the take dropped them, and only the gestures set by time were kept.
+
 ### Removed
 
 - Two reference files copied from Expansion AI, which has its own license. Nothing used them.
