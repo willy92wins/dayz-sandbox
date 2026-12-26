@@ -945,6 +945,25 @@ class TestExpAdapterStatic(unittest.TestCase):
                                                          "RequestGesture"))
         self.assertIn("g.m_WaitMs = -1.0;", request)
 
+    def test_preparing_a_take_queues_every_gesture_again(self):
+        # En partida Mirek llegaba a su marca y no asentia: al preparar solo volvian a la cola los gestos
+        # por tiempo, y los de marca se quedaban en "done".
+        code = _read_stripped(ADAPTER_DIR / "scripts/4_World/DSBX_ExpEngine.c")
+        prepare = re.sub(r"\s+", " ", _find_method_body(_find_class_body(code, "DSBX_ExpansionEngine"),
+                                                         "TakePrepare"))
+        _, _, after = prepare.partition('CancelActive(rec, "stop");')
+        self.assertRegex(after, r'if \(g\) \{ g\.m_St = "queued"; g\.m_BoundInst = 0; g\.m_WaitMs = -1\.0; \}')
+        self.assertNotIn("m_AtMark", after)
+
+    def test_preparing_a_take_forgets_the_marks_already_reached(self):
+        # Tras aplicar, el actor puede haber llegado ya a su marca: sin borrarla haria el gesto antes de andar.
+        code = _read_stripped(ADAPTER_DIR / "scripts/4_World/DSBX_ExpEngine.c")
+        prepare = re.sub(r"\s+", " ", _find_method_body(_find_class_body(code, "DSBX_ExpansionEngine"),
+                                                         "TakePrepare"))
+        _, _, after = prepare.partition('CancelActive(rec, "stop");')
+        self.assertRegex(after, r"while \(ri < rec\.m_Reached\.Count\(\)\) \{ rec\.m_Reached\.Set\(ri, 0\);")
+        self.assertIn("rec.m_SettlePos = vector.Zero;", after)
+
 
 if __name__ == "__main__":
     unittest.main()
