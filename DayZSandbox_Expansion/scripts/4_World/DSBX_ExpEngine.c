@@ -824,13 +824,22 @@ class DSBX_ExpansionEngine : DSBX_ActorEngine
 		while (gi < rec.m_Gestures.Count())
 		{
 			DSBX_ExpGesture g = rec.m_Gestures.Get(gi);
-			if (g && g.m_AtMark < 0 && g.m_TMs >= 0)
+			if (g)
 			{
 				g.m_St = "queued";
 				g.m_BoundInst = 0;
+				g.m_WaitMs = -1.0;
 			}
 			gi = gi + 1;
 		}
+		// El actor pudo llegar a su marca entre aplicar y preparar: la toma empieza sin marcas alcanzadas.
+		int ri = 0;
+		while (ri < rec.m_Reached.Count())
+		{
+			rec.m_Reached.Set(ri, 0);
+			ri = ri + 1;
+		}
+		rec.m_SettlePos = vector.Zero;
 		return "";
 	}
 
