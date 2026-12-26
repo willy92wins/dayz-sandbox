@@ -29,6 +29,7 @@ First public release. In preparation; nothing has been published yet.
 
 ### Fixed
 
+- "Repeat take" now works without Expansion AI. Before, it put the scene back and then stopped with an error, because there were no actors to check.
 - The launcher no longer makes Windows Firewall ask about Python the first time. It now checks whether the game port is free without opening it.
 - Gestures set to play when an actor reaches a mark now play in takes. Before, preparing the take dropped them, and only the gestures set by time were kept.
 
