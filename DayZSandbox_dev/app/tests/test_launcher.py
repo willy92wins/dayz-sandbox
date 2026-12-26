@@ -4,6 +4,7 @@ import contextlib
 import http.server
 import io
 import json
+import math
 import os
 import socket
 import subprocess
@@ -218,10 +219,31 @@ class Setup(Base):
         self.assertEqual(validate(saved["doc"], catalog), [])
         self.assertFalse([e for e in saved["doc"]["entities"] if e["kind"] == "actor"])
 
-    def test_with_expansion_the_backend_picks_the_sample_with_actors(self):
+    def test_first_scene_with_expansion_shows_every_gesture_inside_the_take(self):
+        catalog = json.loads((ROOT / "fixtures/catalog-m1.json").read_text(encoding="utf-8"))
         self.add_expansion()
         self.run_setup()
-        self.assertFalse((self.home / "data/scene.json").exists())
+        doc = json.loads((self.home / "data/scene.json").read_text(encoding="utf-8"))["doc"]
+        self.assertEqual(validate(doc, catalog), [])
+        self.assertEqual({e["kind"] for e in doc["entities"]}, {"actor", "objeto"})
+        take_s = doc["cameras"][0]["keys"][-1]["t"]
+        for actor in [e for e in doc["entities"] if e["kind"] == "actor"]:
+            path = [actor] + actor["marks"]
+            walk = sum(math.dist((a["x"], a["z"]), (b["x"], b["z"])) for a, b in zip(path, path[1:]))
+            for g in actor["gestures"]:
+                # 1,4 m/s es andar despacio; el gesto dura unos 1,6 s (medido en partida)
+                self.assertLess(g.get("t", walk / 1.4) + 1.6, take_s, actor["name"])
+
+    def test_first_scene_speaks_the_language_of_the_launcher(self):
+        for lang, name in ((0, "Your first scene"), (1, "Tu primera escena")):
+            with mock.patch.object(studio, "LANG", lang):
+                doc = studio.first_scene(True)
+            self.assertEqual(doc["name"], name)
+            self.assertTrue(all(isinstance(t["name"], str) for t in doc["entities"] + doc["cameras"]))
+
+    def test_the_guide_opens_with_the_scene_the_launcher_leaves(self):
+        web = (ROOT / "app/web/src/GuideBar.tsx").read_text(encoding="utf-8")
+        self.assertIn("FIRST_SCENE_ID = '%s'" % studio.first_scene(True)["doc_id"], web)
 
     def test_expansion_patrols_start_off_and_the_choice_is_kept(self):
         rel = "expansion/settings/AIPatrolSettings.json"
@@ -233,14 +255,62 @@ class Setup(Base):
         self.run_setup()
         self.assertEqual(json.loads(f.read_text(encoding="utf-8"))["Enabled"], 1)
 
-    def test_mission_is_refreshed_only_after_a_server_update(self):
+    def test_a_server_update_refreshes_the_game_files_and_keeps_what_is_yours(self):
+        src = self.server / "mpmissions" / studio.MISSION
+        for rel in ("db/types.xml", "cfgweather.xml", "env/wolf_territories.xml"):
+            touch(src / rel, "v100")
+        self.add_expansion()
         p = self.run_setup()
-        touch(p.mission / "storage_1/mio.db")
-        self.run_setup()
-        self.assertTrue((p.mission / "storage_1/mio.db").exists())
+        mine = {"storage_1/players.db": "mi partida", "expansion/settings/AIPatrolSettings.json": '{"Enabled": 1}',
+                "otro_mod/ajustes.json": "mio"}
+        for rel, text in mine.items():
+            touch(p.mission / rel, text)
+        touch(src / "db/types.xml", "v101")
+        touch(src / "env/wolf_territories.xml", "v101")
+        (src / "cfgweather.xml").unlink()
+        self.run_setup()  # misma versión del servidor: no se rehace nada
+        self.assertEqual((p.mission / "db/types.xml").read_text(), "v100")
         self.build_id("101")
         self.run_setup()
-        self.assertFalse((p.mission / "storage_1").exists())
+        self.assertEqual((p.mission / "db/types.xml").read_text(), "v101")
+        self.assertEqual((p.mission / "env/wolf_territories.xml").read_text(), "v101")
+        self.assertFalse((p.mission / "cfgweather.xml").exists())  # DayZ ya no lo trae
+        self.assertEqual({rel: (p.mission / rel).read_text() for rel in mine}, mine)
+
+    def test_an_update_cut_halfway_loses_nothing_and_is_finished_the_next_time(self):
+        src = self.server / "mpmissions" / studio.MISSION
+        for rel in ("db/types.xml", "cfgweather.xml"):
+            touch(src / rel, "v100")
+        p = self.run_setup()
+        touch(p.mission / "storage_1/players.db", "mi partida")
+        for rel in ("db/types.xml", "cfgweather.xml"):
+            touch(src / rel, "v101")
+        self.build_id("101")
+        real, cuts = os.replace, 0
+        for allowed in range(20):
+            left = [allowed]
+
+            def cut(a, b):
+                if p.mission in Path(b).parents:
+                    if not left[0]:
+                        raise PermissionError("cortado")
+                    left[0] -= 1
+                real(a, b)
+
+            with mock.patch.object(studio.os, "replace", cut):
+                try:
+                    studio.copy_mission(p)
+                    break
+                except PermissionError:
+                    cuts += 1
+            self.assertEqual((p.mission / "storage_1/players.db").read_text(), "mi partida")
+            self.assertNotIn("101/", (p.mission / studio.MARKER).read_text())
+        self.assertGreaterEqual(cuts, 4)  # types, weather, init.c y la marca
+        self.assertEqual((p.mission / "db/types.xml").read_text(), "v101")
+        self.assertEqual((p.mission / "cfgweather.xml").read_text(), "v101")
+        self.assertEqual((p.mission / "init.c").read_text(encoding="utf-8"), studio.INIT_C)
+        self.assertEqual((p.mission / "storage_1/players.db").read_text(), "mi partida")
+        self.assertFalse(studio.copy_mission(p))
 
     def test_leftovers_of_other_mods_stay_out(self):
         src = self.server / "mpmissions" / studio.MISSION
