@@ -45,6 +45,7 @@ You need Windows, DayZ, and **DayZ Server** (free, in Steam under Library > Tool
 1. Extract the ZIP to a folder of its own.
 2. Run `Check setup.cmd`. It lists what is missing and how to fix it, and changes nothing.
 3. Run `Start DayZ Sandbox.cmd`. It prepares its working folder, opens the studio in your browser, starts a local server and joins it with the game.
+4. Follow the guide at the top of the studio. It opens with a small ready-made scene and takes you to your first take, one button at a time.
 
 The studio keeps its data in `%LOCALAPPDATA%\DayZSandbox` and never writes to your DayZ or DayZ Server folders: it copies the standard Chernarus mission files into its own mission and leaves out what other mods added to it. The local server has a random password and is meant for your PC only. Press Ctrl+C in the launcher window to close everything.
 

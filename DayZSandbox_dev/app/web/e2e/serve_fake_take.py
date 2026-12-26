@@ -13,19 +13,23 @@ sys.path.insert(0, str(ROOT))
 
 from app.backend.server import Backend
 from app.backend.store import Store
+from app.launcher.studio import first_scene
 from app.tests.fake_mod import FakeMod
 from app.tests.fake_world import FakeWorld
 
 
 def main():
     fixtures = ROOT / "fixtures"
-    doc = json.loads((fixtures / "escena-basica-cine.json").read_text(encoding="utf-8"))
+    if "primera-escena" in sys.argv:
+        doc = first_scene(True)
+    else:
+        doc = json.loads((fixtures / "escena-basica-cine.json").read_text(encoding="utf-8"))
+        # Dos caminos elegibles permiten comprobar una selección distinta de la de serie.
+        path = doc["cameras"][1]
+        doc["cameras"].append(dict(path, id="cam-04", name="Plano largo",
+                                   keys=[path["keys"][0], dict(path["keys"][-1], t=30)]))
+        doc["next"]["cam"] = 5
     catalog = json.loads((fixtures / "catalog-m1.json").read_text(encoding="utf-8"))
-    # Dos caminos elegibles permiten comprobar una selección distinta de la de serie.
-    path = doc["cameras"][1]
-    doc["cameras"].append(dict(path, id="cam-04", name="Plano largo",
-                               keys=[path["keys"][0], dict(path["keys"][-1], t=30)]))
-    doc["next"]["cam"] = 5
     with tempfile.TemporaryDirectory(prefix="dsbx-preparacion-") as tmp, open(os.devnull, "w") as log:
         scene = Path(tmp) / "scene.json"
         scene.write_text(json.dumps({"rev": 1, "doc": doc}), encoding="utf-8")

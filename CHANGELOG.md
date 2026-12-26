@@ -7,6 +7,7 @@ First public release. In preparation; nothing has been published yet.
 ### Added
 
 - Launcher (`app/launcher/studio.py`) with `doctor`, `setup` and `start`: finds DayZ and DayZ Server, prepares a working folder without touching either install, and starts the backend, the server and the game.
+- A guide for your first take: a small ready-made scene and a four-step bar that takes you from joining the game to rolling, one button at a time. Open it again from Tools.
 - One-time browser sign-in: the launcher opens the web UI with a ticket that works once and expires after 60 seconds, so no key has to be copied.
 - With Expansion AI installed, the studio's own mission starts with Expansion's random patrols turned off, so no stray NPCs walk into a scene. Set `Enabled` to 1 in the mission's `AIPatrolSettings.json` to bring them back.
 - When DayZ Server updates, the launcher refreshes only the standard mission files. Your saved game (`storage_1`), your Expansion settings and any folder added by another mod stay as they were.

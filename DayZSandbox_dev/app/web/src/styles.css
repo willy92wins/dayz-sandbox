@@ -481,6 +481,57 @@ p[role="alert"] {
   border-bottom-color: var(--st-fail);
 }
 
+/* Guía de la primera toma */
+.guide-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 10px;
+  background: var(--accent-soft);
+  border-bottom: 1px solid var(--accent);
+  font-size: 12px;
+}
+
+.guide-bar ol {
+  display: flex;
+  flex: none;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: paso;
+  color: var(--muted);
+}
+
+.guide-bar li {
+  counter-increment: paso;
+  white-space: nowrap;
+}
+
+.guide-bar li::before {
+  content: counter(paso) ". ";
+}
+
+.guide-bar li[data-done='true']::before {
+  content: "✓ ";
+  color: var(--st-obs);
+}
+
+.guide-bar li[aria-current] {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.guide-bar p {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+
+.guide-bar .btn {
+  flex: none;
+}
+
 /* Workspace / Dockview */
 .workspace {
   position: relative;
