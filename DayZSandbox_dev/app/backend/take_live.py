@@ -443,6 +443,17 @@ class TakeLive:
             if res.get("wait"):
                 return
             if not res.get("ok"):
+                if res.get("code") == "expansion_unavailable" and \
+                        not self._expected_actors_locked(self.backend.store.snapshot()["doc"]):
+                    # Sin Expansion y sin actores no hay nada que leer: la escena ya se ha vuelto a
+                    # poner y se puede rodar. El veredicto sigue sin certificar que sea igual.
+                    self._repeat_pending = None
+                    self._repeat_last = {
+                        "estado": "listo", "veredicto": "INCONCLUSO",
+                        "motivos": [{"tipo": "lectura", "detalle": "sin_motor"}],
+                        "doc_id": run["doc_id"], "rev": run["rev"], "hash": run["hash"]}
+                    self._repeat_run = None
+                    return
                 self._repeat_fail_locked(res.get("code", "lectura_ausente"), "lectura")
                 return
             run["observe_read_id"] = res["read_id"]
