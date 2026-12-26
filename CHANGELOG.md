@@ -32,6 +32,10 @@ First public release. In preparation; nothing has been published yet.
 - "Repeat take" now works without Expansion AI. Before, it put the scene back and then stopped with an error, because there were no actors to check.
 - The launcher no longer makes Windows Firewall ask about Python the first time. It now checks whether the game port is free without opening it.
 - Gestures set to play when an actor reaches a mark now play in takes. Before, preparing the take dropped them, and only the gestures set by time were kept.
+- Camera paths now show their last key before the camera lets go. Before, they ended up to one frame short.
+- The Takes panel fits its default width, so no button is cut off, and it scrolls when the list of takes is long.
+- The status bar shows whether the server and your game are connected. Before, it always said "No data".
+- `GET /api/status` no longer reports the game as connected after you close it while the server keeps running.
 
 ### Removed
 

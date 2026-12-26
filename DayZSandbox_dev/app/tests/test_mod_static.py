@@ -1410,6 +1410,10 @@ def check_m23(mod_dir: Path) -> list[str]:
     tick = _find_method_body(body, "Tick")
     if not re.search(r"if\s*\(\s*m_T\s*>=\s*m_Dur\s*\)\s*\{[^}]*\bStop\s*\(\s*\)\s*;\s*return\s*;\s*\}", tick):
         violations.append("M23: Tick debe llamar a Stop() al llegar al final del camino")
+    # La ultima clave se pinta un fotograma antes de soltar: primero se mira el final, luego se avanza sin pasarse.
+    if not re.search(r"if\s*\(\s*m_T\s*>=\s*m_Dur\s*\)\s*\{[^}]*\}\s*m_T\s*=\s*m_T\s*\+[^;]*;\s*"
+                     r"if\s*\(\s*m_T\s*>\s*m_Dur\s*\)\s*\{\s*m_T\s*=\s*m_Dur\s*;\s*\}\s*ApplyAt\s*\(\s*m_T\s*\)\s*;", tick):
+        violations.append("M23: Tick debe pintar la ultima clave antes de soltar la camara")
     if not re.search(r"if\s*\(\s*m_PendingRelease\s*&&\s*!\s*IsMenuOpen\s*\(\s*\)\s*\)\s*\{\s*m_PendingRelease\s*=\s*false\s*;\s*SetPlayerControlDisabled\s*\(\s*false\s*\)\s*;", tick):
         violations.append("M23: Tick debe devolver el control pendiente cuando no hay menu abierto")
     stop = _find_method_body(body, "Stop")

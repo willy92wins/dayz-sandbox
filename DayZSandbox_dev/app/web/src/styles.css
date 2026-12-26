@@ -1874,9 +1874,37 @@ details.tech summary {
   color: var(--muted);
 }
 
-[data-take-repetibilidad] {
+/* Panel estrecho (256 px): la cámara en su línea, los botones debajo y nada fuera de la vista. */
+[data-panel="tomas"] {
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+[data-panel="tomas"] > * {
+  flex: none;
+}
+
+[data-panel="tomas"] > .panel-subbar {
+  flex-wrap: wrap;
+}
+
+#take-cam {
+  flex: 1 0 100%;
+  min-width: 0;
+}
+
+[data-take-vacio],
+[data-take-repetibilidad],
+[data-take-desfase],
+[data-take-variacion] {
   margin-top: 8px;
+  padding: 0 10px;
   font-size: 12px;
+  overflow-wrap: break-word;
+}
+
+[data-take-repetibilidad] td:first-child {
+  overflow-wrap: anywhere;
 }
 
 [data-take-repetibilidad] table {
