@@ -34,6 +34,7 @@ EXPECTED_C_FILES = (
     "scripts/3_Game/DSBX_Env.c",
     # F5 parte 2 (brief 2026-12-02-m1-f5-tomas-2 §7): la toma en el mod.
     "scripts/3_Game/DSBX_TakeEngine.c",
+    "scripts/4_World/DSBX_Director.c",
     "scripts/5_Mission/DSBX_TakeServer.c",
     "scripts/5_Mission/DSBX_TakeClient.c",
 )
@@ -267,21 +268,21 @@ def check_m1_forma(mod_dir: Path) -> list[str]:
         cfg = _strip_comments(cfg_path.read_bytes().decode("utf-8", errors="replace"))
         if not re.search(r'requiredAddons\s*\[\s*\]\s*=\s*\{\s*"DZ_Data"\s*\}\s*;', cfg):
             violations.append("M1: config.cpp debe declarar requiredAddons[] = {\"DZ_Data\"};")
-        if not re.search(r'dependencies\s*\[\s*\]\s*=\s*\{\s*"Game"\s*,\s*"Mission"\s*\}\s*;', cfg):
-            violations.append("M1: config.cpp debe declarar dependencies[] = {\"Game\", \"Mission\"};")
+        if not re.search(r'dependencies\s*\[\s*\]\s*=\s*\{\s*"Game"\s*,\s*"World"\s*,\s*"Mission"\s*\}\s*;', cfg):
+            violations.append("M1: config.cpp debe declarar dependencies[] = {\"Game\", \"World\", \"Mission\"};")
         defs_body = _find_class_body(cfg, "defs")
         if not defs_body:
             violations.append("M1: config.cpp no tiene class defs")
         else:
             subclasses = re.findall(r"\bclass\s+(\w+)\b", defs_body)
-            if sorted(subclasses) != ["gameScriptModule", "missionScriptModule"]:
-                violations.append(f"M1: defs debe tener exactamente gameScriptModule y missionScriptModule, tiene {subclasses}")
+            if sorted(subclasses) != ["gameScriptModule", "missionScriptModule", "worldScriptModule"]:
+                violations.append(f"M1: defs debe tener exactamente gameScriptModule, worldScriptModule y missionScriptModule, tiene {subclasses}")
             if '"DayZSandbox/scripts/3_Game"' not in defs_body:
                 violations.append("M1: falta ruta DayZSandbox/scripts/3_Game en gameScriptModule")
             if '"DayZSandbox/scripts/5_Mission"' not in defs_body:
                 violations.append("M1: falta ruta DayZSandbox/scripts/5_Mission en missionScriptModule")
-            if "4_World" in defs_body or "worldScriptModule" in defs_body:
-                violations.append("M1: 4_World no debe estar en defs en F1b")
+            if '"DayZSandbox/scripts/4_World"' not in defs_body:
+                violations.append("M1: falta ruta DayZSandbox/scripts/4_World en worldScriptModule")
 
     c_files = _read_stripped_c_files(mod_dir)
     for rel, code in c_files.items():
@@ -1873,8 +1874,8 @@ class TestModStatic(unittest.TestCase):
         self._assert_only_rule_fails("scripts/3_Game/DSBX_ActorEngine.c", "string TakeMarks(string actorId)",
                                      "string TakeMark(string actorId)", "M26")
         self._assert_only_rule_fails(srv, "DSBX_RPC_TAKE_GO, pGo", "DSBX_RPC_TAKE_END, pGo", "M26")
-        self._assert_only_rule_fails(srv, "\t\t\tm_Director.SetAllowDamage(false);",
-                                     "\t\t\tm_Director.SetAllowDamage(true);", "M26")
+        self._assert_only_rule_fails(srv, "\t\tm_Guarded.SetAllowDamage(false);",
+                                     "\t\tm_Guarded.SetAllowDamage(true);", "M26")
         self._assert_only_rule_fails_multi("scripts/3_Game/DSBX_Peer.c", [
             ('|| verb == "take.skew")', ")"),
             ('\t\t\t\telse if (verb == "take.skew")\n\t\t\t\t{\n\t\t\t\t\ttakeRead = takeSrv.SkewJson(entry.m_Order.args, takeReason);\n\t\t\t\t}\n', ""),
@@ -1957,11 +1958,11 @@ class TestModStatic(unittest.TestCase):
 
     def test_x4_mutations_a_to_z(self):
         cases = [
-            # (a) M1: anadir 4_World a defs
+            # (a) M1: un modulo de mas en defs
             (
                 "config.cpp",
                 "class missionScriptModule",
-                'class worldScriptModule { value = ""; files[] = {"DayZSandbox/scripts/4_World"}; }; class missionScriptModule',
+                'class engineScriptModule { value = ""; files[] = {"DayZSandbox/scripts/1_Core"}; }; class missionScriptModule',
                 "M1",
             ),
             # (b) M2: un .Replace( en el UUID

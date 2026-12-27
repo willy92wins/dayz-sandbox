@@ -2,6 +2,7 @@ class DSBX_TakeServer : DSBX_TakeEngine
 {
 	static const float DIRECTOR_FAR_M = 150.0;
 	static const float DIRECTOR_NEAR_M = 60.0;
+	static const float DIRECTOR_LOOK_MS = 500.0;
 
 	string m_TakeId;
 	string m_Epoch;
@@ -18,8 +19,9 @@ class DSBX_TakeServer : DSBX_TakeEngine
 	PlayerBase m_Director;
 	PlayerIdentity m_DirectorIdentity;
 	string m_DirectorUid;
+	PlayerBase m_Guarded;
 	bool m_SavedAllowDamage;
-	bool m_DamageSaved;
+	float m_NextLookMs;
 
 	string m_ReadyEpoch;
 	string m_ReadyTakeId;
@@ -50,8 +52,9 @@ class DSBX_TakeServer : DSBX_TakeEngine
 		m_Director = null;
 		m_DirectorIdentity = null;
 		m_DirectorUid = "";
+		m_Guarded = null;
 		m_SavedAllowDamage = true;
-		m_DamageSaved = false;
+		m_NextLookMs = 0.0;
 		m_ReadyEpoch = "";
 		m_ReadyTakeId = "";
 		m_ReadyCamHash = "";
@@ -72,6 +75,75 @@ class DSBX_TakeServer : DSBX_TakeEngine
 			return 0.0;
 		}
 		return g_Game.GetTickTime() * 1000.0;
+	}
+
+	PlayerBase FindDirector()
+	{
+		array<Man> players = new array<Man>();
+		if (g_Game)
+		{
+			g_Game.GetPlayers(players);
+		}
+		int pi = 0;
+		while (pi < players.Count())
+		{
+			PlayerBase pb = PlayerBase.Cast(players.Get(pi));
+			if (pb && pb.IsAlive() && pb.GetIdentity())
+			{
+				return pb;
+			}
+			pi = pi + 1;
+		}
+		return null;
+	}
+
+	// Quien dirige no recibe daño ni lo persiguen infectados o animales.
+	void Guard(PlayerBase player)
+	{
+		if (!player || player == m_Guarded)
+		{
+			return;
+		}
+		Unguard();
+		m_Guarded = player;
+		m_SavedAllowDamage = m_Guarded.GetAllowDamage();
+		m_Guarded.SetAllowDamage(false);
+		m_Guarded.DsbxSetOffCamera(true);
+	}
+
+	void Unguard()
+	{
+		if (m_Guarded)
+		{
+			m_Guarded.SetAllowDamage(m_SavedAllowDamage);
+			m_Guarded.DsbxSetOffCamera(false);
+		}
+		m_Guarded = null;
+	}
+
+	// La protección dura lo que dure la conexión con el estudio, haya toma o no.
+	void TickGuard(DSBX_Peer peer, float now)
+	{
+		if (!peer || !peer.m_HasLastOkPoll || peer.IsLeaseExpired(now))
+		{
+			Unguard();
+			return;
+		}
+		if (m_State == "preparada" || m_State == "armada" || m_State == "rodando")
+		{
+			Guard(m_Director);
+			return;
+		}
+		if (m_Guarded && m_Guarded.IsAlive() && m_Guarded.GetIdentity())
+		{
+			return;
+		}
+		if (now < m_NextLookMs)
+		{
+			return;
+		}
+		m_NextLookMs = now + DIRECTOR_LOOK_MS;
+		Guard(FindDirector());
 	}
 
 	void EndTake(string targetState, string origin)
@@ -130,11 +202,6 @@ class DSBX_TakeServer : DSBX_TakeEngine
 		}
 		m_TakeSceneGen = null;
 		m_TakeWorldGen = null;
-		if (m_DamageSaved && m_Director)
-		{
-			m_Director.SetAllowDamage(m_SavedAllowDamage);
-		}
-		m_DamageSaved = false;
 		if (g_Game && m_DirectorIdentity)
 		{
 			Param4<string, string, string, string> pEnd = new Param4<string, string, string, string>(m_Epoch, m_TakeId, m_State, m_Origin);
@@ -277,7 +344,6 @@ class DSBX_TakeServer : DSBX_TakeEngine
 		m_GoFrame = 0;
 		m_CamLoMs = -1;
 		m_CamHiMs = -1;
-		m_DamageSaved = false;
 		m_Director = null;
 		m_DirectorIdentity = null;
 		m_DirectorUid = "";
@@ -323,23 +389,11 @@ class DSBX_TakeServer : DSBX_TakeEngine
 			m_Bad.Insert("marks");
 		}
 
-		array<Man> players = new array<Man>();
-		if (g_Game)
+		m_Director = FindDirector();
+		if (m_Director)
 		{
-			g_Game.GetPlayers(players);
-		}
-		int pi = 0;
-		while (pi < players.Count())
-		{
-			PlayerBase pb = PlayerBase.Cast(players.Get(pi));
-			if (pb && pb.IsAlive() && pb.GetIdentity())
-			{
-				m_Director = pb;
-				m_DirectorIdentity = pb.GetIdentity();
-				m_DirectorUid = m_DirectorIdentity.GetId();
-				break;
-			}
-			pi = pi + 1;
+			m_DirectorIdentity = m_Director.GetIdentity();
+			m_DirectorUid = m_DirectorIdentity.GetId();
 		}
 		if (!m_Director || !m_DirectorIdentity)
 		{
@@ -386,12 +440,7 @@ class DSBX_TakeServer : DSBX_TakeEngine
 		{
 			return "cam_not_ready";
 		}
-		if (m_Director && !m_DamageSaved)
-		{
-			m_SavedAllowDamage = m_Director.GetAllowDamage();
-			m_DamageSaved = true;
-			m_Director.SetAllowDamage(false);
-		}
+		Guard(m_Director);
 		m_State = "armada";
 		return "";
 	}
@@ -729,24 +778,21 @@ class DSBX_TakeServer : DSBX_TakeEngine
 			}
 			m_TMs = elapsed;
 		}
+		DSBX_Peer peer = DSBX_Peer.s_ServerPeer;
 		if (m_State == "preparada" || m_State == "armada" || m_State == "rodando")
 		{
-			DSBX_Peer peer = DSBX_Peer.s_ServerPeer;
 			if (peer && peer.IsLeaseExpired(now))
 			{
 				EndTake("parada", "hombre_muerto");
 			}
 		}
+		TickGuard(peer, now);
 	}
 
 	override void Shutdown()
 	{
 		EndTake("parada", "hombre_muerto");
-		if (m_DamageSaved && m_Director)
-		{
-			m_Director.SetAllowDamage(m_SavedAllowDamage);
-		}
-		m_DamageSaved = false;
+		Unguard();
 	}
 }
 

@@ -17,13 +17,18 @@ class CfgMods
 		name = "DayZSandbox";
 		type = "mod";
 		inputs = "DayZSandbox/data/inputs.xml";
-		dependencies[] = {"Game", "Mission"};
+		dependencies[] = {"Game", "World", "Mission"};
 		class defs
 		{
 			class gameScriptModule
 			{
 				value = "";
 				files[] = {"DayZSandbox/scripts/3_Game"};
+			};
+			class worldScriptModule
+			{
+				value = "";
+				files[] = {"DayZSandbox/scripts/4_World"};
 			};
 			class missionScriptModule
 			{

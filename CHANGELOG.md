@@ -13,6 +13,7 @@ First public release. In preparation; nothing has been published yet.
 - With Expansion AI installed, the studio's own mission starts with Expansion's random patrols turned off, so no stray NPCs walk into a scene. Set `Enabled` to 1 in the mission's `AIPatrolSettings.json` to bring them back.
 - When DayZ Server updates, the launcher refreshes only the standard mission files. Your saved game (`storage_1`), your Expansion settings and any folder added by another mod stay as they were.
 - The web UI is in English and Spanish. It follows the browser's language and can be changed under Tools > Language.
+- While the studio is connected, whoever directs takes no damage, and infected and animals ignore them, with or without a take running. It ends when the studio closes.
 - Per-session AI permission: off by default. You can let the AI apply and shoot from the web UI and take it back at any moment.
 - MCP: tools to apply, remove, set weather, run cameras and shoot takes, plus the scene reference, the state of the game and usage instructions for the AI.
 - `Connect AI.cmd` (`studio.py connect-ai`) registers the studio in Claude Code or Codex, asking first. [AI guide](docs/ai-guide.md) in English and Spanish.
