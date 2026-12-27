@@ -93,6 +93,7 @@ class DSBX_Env : Managed
 			fogPhen.Set(fogV, 0, 0);
 		}
 		WeatherPhenomenon rainPhen = weather.GetRain();
+		weather.SetRainThresholds(0.0, 1.0, 30.0);
 		if (rainPhen)
 		{
 			rainPhen.SetLimits(0, 1);
