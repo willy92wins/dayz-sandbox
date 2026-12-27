@@ -1,4 +1,5 @@
 """B7: cada toma lleva al juego la hora y el clima del documento antes de armarse."""
+import copy
 import time
 import unittest
 
@@ -58,6 +59,16 @@ class TomaConAmbiente(TakeBase):
         t1 = time.monotonic()
         self.armed()
         self.assertGreaterEqual(time.monotonic() - t1, 0.5)
+
+    def test_hora_en_punto_arma_aunque_el_motor_lea_minuto_60(self):
+        self.env.backend.env_live.client_date_s = 0.05
+        self.fake.env.min60 = True
+        doc = copy.deepcopy(self.env.snap()["doc"])
+        doc["ambiente"]["hora"] = "13:00"
+        self.env.set_doc(doc)
+        self.apply_and_observe()
+        self.armed()
+        self.assertEqual(self.env.backend.env_live._env["date"][3:], [13, 0])
 
     def test_lectura_fuera_de_tolerancia_no_arma_la_toma(self):
         self.env.backend.env_live.client_date_s = 0.05
