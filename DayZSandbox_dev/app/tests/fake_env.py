@@ -43,6 +43,7 @@ class FakeEnv:
         self.state = {"date": [2026, 6, 15, 12, 0], "over_m": 300, "fog_m": 0, "rain_m": 0,
                       "wind_mmps": 2000, "snow_m": 0, "frozen": 0}
         # solo pruebas
+        self.min60 = False       # lee las horas en punto como hace el motor: 13:00 -> 12:60
         self.drift = {}          # campo de la lectura -> delta que se suma al leer
         self.reject = None       # motivo con el que se rechaza el siguiente apply
         self.break_next_read = False
@@ -50,6 +51,8 @@ class FakeEnv:
 
     def _read_locked(self):
         env = {k: (list(v) if isinstance(v, list) else v) for k, v in self.state.items()}
+        if self.min60 and env["date"][4] == 0 and env["date"][3] > 0:
+            env["date"][3:] = [env["date"][3] - 1, 60]
         for field, delta in self.drift.items():
             if field == "date":
                 y, mo, d, h, mi = env["date"]
