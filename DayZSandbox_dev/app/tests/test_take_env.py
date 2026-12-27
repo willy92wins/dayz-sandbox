@@ -51,12 +51,24 @@ class TomaConAmbiente(TakeBase):
         t = self.wait_state("armada")
         self.assertGreaterEqual(time.monotonic() - t0, 1.5)
         self.assertFalse(t["env_wait"])
-        # Misma hora en la siguiente toma: no hay nada que esperar.
-        self.env.backend.env_live.client_date_s = 60
-        self.env.backend.env_live._date_mono -= 60
+        # Misma hora en la siguiente toma: el reloj del juego pudo avanzar, asi que espera igual.
+        self.env.backend.env_live.client_date_s = 0.5
         self.post("/api/take/stop", {"take_id": t["take_id"]})
         self.wait_state("parada")
+        t1 = time.monotonic()
         self.armed()
+        self.assertGreaterEqual(time.monotonic() - t1, 0.5)
+
+    def test_lectura_fuera_de_tolerancia_no_arma_la_toma(self):
+        self.env.backend.env_live.client_date_s = 0.05
+        self.fake.env.drift = {"rain_m": 50}
+        status, body = self.prepare()
+        self.assertEqual(status, 200, body)
+        t = self.wait_state("fallida")
+        self.assertEqual(t["reason"], "env")
+        self.assertEqual(self.take_orders("take.arm"), [])
+        status, res = self.post("/api/take/go", {"take_id": body["take_id"]})
+        self.assertEqual((status, res.get("code")), (409, "take_state"))
 
     def test_por_defecto_espera_mas_que_el_ciclo_del_motor(self):
         self.assertGreater(CLIENT_DATE_S, 15)
