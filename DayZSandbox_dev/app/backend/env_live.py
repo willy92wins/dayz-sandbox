@@ -17,6 +17,22 @@ def _is_int(val):
     return isinstance(val, int) and not isinstance(val, bool)
 
 
+def clean_date(date):
+    """Fecha del motor ya normalizada, o None si no es una fecha.
+
+    Al leer una hora en punto, GetDate puede devolver el minuto 60 de la hora anterior
+    (13:00 -> 12:60): se cuenta como la hora siguiente.
+    """
+    y, mo, d, h, mi = date
+    if not 0 <= mi <= 60:
+        return None
+    try:
+        t = datetime.datetime(y, mo, d, h) + datetime.timedelta(minutes=mi)
+    except (ValueError, OverflowError):
+        return None
+    return [t.year, t.month, t.day, t.hour, t.minute]
+
+
 def valid_env_read(read):
     """Forma de la lectura de ambiente (brief §3)."""
     if not isinstance(read, dict) or set(read) != {"env"}:
@@ -27,8 +43,7 @@ def valid_env_read(read):
     date = env.get("date")
     if not isinstance(date, list) or len(date) != 5 or not all(_is_int(v) for v in date):
         return False
-    _y, mo, d, h, mi = date
-    if not (1 <= mo <= 12 and 1 <= d <= 31 and 0 <= h <= 23 and 0 <= mi <= 59):
+    if clean_date(date) is None:
         return False
     for key in _PHEN:
         v = env.get(key)
@@ -183,6 +198,7 @@ class EnvLive:
             self._in_flight = None
         if status == "done":
             self._env = copy.deepcopy(read.get("env"))
+            self._env["date"] = clean_date(self._env["date"])
             self._env_mono = self.bridge._now()
             done = True
             if order.get("verb") == "env.apply" and self._asked is not None:
