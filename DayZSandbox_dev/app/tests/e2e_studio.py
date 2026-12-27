@@ -204,6 +204,8 @@ def main():
                         profile_path=profile_path,
                         map_dir=map_dir,
                     )
+                    if b.env_live is not None:  # el juego simulado no tiene el ciclo de 15 s
+                        b.env_live.client_date_s = 0
                     break
                 except OSError as exc:
                     last_err = exc

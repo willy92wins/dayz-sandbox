@@ -196,7 +196,11 @@ class Paths:
         # Absolutas: DayZ y el servidor arrancan con cwd en su propia carpeta, y -mod= es relativo a ella.
         libs = steam_libraries(Path(args.steam).resolve() if args.steam else steam_root())
         self.build = args.build
-        self.home = Path(args.home).resolve() if args.home else default_home()
+        # La escena del tráiler va en su propia carpeta: abrirla no toca la escena de nadie.
+        self.example = args.example
+        home = default_home()
+        self.home = Path(args.home).resolve() if args.home else (
+            home.with_name(home.name + "-" + args.example) if args.example else home)
         self.client = Path(args.dayz).resolve() if args.dayz else first(
             [lib / "steamapps/common/DayZ" for lib in libs], lambda p: (p / "DayZ_x64.exe").is_file())
         has_mission = lambda p: (p / "mpmissions" / MISSION / "init.c").is_file()  # noqa: E731
@@ -518,6 +522,13 @@ def first_scene(actors):
     return doc
 
 
+def example_scene(name, actors):
+    """Una escena de muestra tal cual se rodó; sin Expansion, se queda sin actores."""
+    doc = read_json(ROOT / "fixtures" / ("escena-%s.json" % name))
+    doc["entities"] = [e for e in doc["entities"] if actors or e["kind"] != "actor"]
+    return doc
+
+
 def setup(p, say=print):
     # Los dos JSON que se reescriben se leen antes de tocar nada: uno roto es un error, no un {}.
     cfg = {"port": WEB_PORT, "bridge_port": BRIDGE_PORT, **read_config(p.config)}
@@ -535,7 +546,8 @@ def setup(p, say=print):
     write_text(p.server_cfg, server_cfg_text(state["server_password"], p.build))
     scene = Path(cfg["scene"])
     if not scene.exists():
-        write_text(scene, json.dumps({"rev": 1, "doc": first_scene(p.actors)}, ensure_ascii=False) + "\n")
+        doc = example_scene(p.example, p.actors) if p.example else first_scene(p.actors)
+        write_text(scene, json.dumps({"rev": 1, "doc": doc}, ensure_ascii=False) + "\n")
     say(t("setup_mission") if copy_mission(p) else t("setup_mission_kept"))
     quiet_expansion(p)
     if not (p.map_dir / "chernarus.png").is_file():
@@ -764,6 +776,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="studio", description="%s %s" % (PRODUCT, VERSION))
     ap.add_argument("command", choices=("doctor", "setup", "start", "connect-ai"))
     ap.add_argument("--home", help="working folder / carpeta de trabajo")
+    ap.add_argument("--example", choices=("trailer",), help="open a sample scene in its own folder")
     ap.add_argument("--build", choices=("diag", "retail"), default="diag")
     ap.add_argument("--dayz", help="DayZ folder")
     ap.add_argument("--server", help="DayZ Server folder")

@@ -179,6 +179,7 @@ export default function App() {
   const [conflict, setConflict] = useState<ConflictState | null>(null);
   const [captureMsg, setCaptureMsg] = useState<string | null>(null);
   const [guide, setGuide] = useState(readGuide);
+  const [game, setGame] = useState<{ server: boolean; client: boolean } | null>(null);
   const guideOpen = guide ? guide === "on" : st.docInfo?.doc_id === FIRST_SCENE_ID;
   const showGuide = (open: boolean) => {
     const value = open ? "on" : "off";
@@ -403,6 +404,29 @@ export default function App() {
     const timer = window.setInterval(fetchTakeLive, 500);
     return () => window.clearInterval(timer);
   }, [st.view, st.mode]);
+
+  // Servidor y juego: qué hay conectado de verdad. Sin respuesta no se afirma nada.
+  useEffect(() => {
+    if (st.view !== "studio" || !st.connected) {
+      setGame(null);
+      return;
+    }
+    let cancelled = false;
+    const poll = () => {
+      fetch("/api/status", { credentials: "same-origin" })
+        .then((res) => (res.ok ? res.json() : null))
+        .catch(() => null)
+        .then((d: { server?: boolean; client?: boolean } | null) => {
+          if (!cancelled) setGame(d ? { server: d.server === true, client: d.client === true } : null);
+        });
+    };
+    poll();
+    const id = window.setInterval(poll, 2000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [st.view, st.connected]);
 
   // Recalculo de edades (§5.2.3 de F1b-web / P2b).
   useEffect(() => {
@@ -1070,13 +1094,13 @@ export default function App() {
           <span>{st.connected ? tr('Conectado') : tr('Reconectando…')}</span>
         </span>
         <span className="peer stale">{formatEventAge(st.lastEventPerfMs, now)}</span>
-        <span className="peer stale" title={tr('Llega con el bridge')}>
+        <span className={game?.server ? "peer ok" : "peer stale"} data-testid="luz-servidor">
           <span className="dot" />
-          {tr('Servidor · Sin datos')}
+          {!game ? tr('Servidor · Sin datos') : game.server ? tr('Servidor · Conectado') : tr('Servidor · Sin conectar')}
         </span>
-        <span className="peer stale" title={tr('Llega con el bridge')}>
+        <span className={game?.client ? "peer ok" : "peer stale"} data-testid="luz-juego">
           <span className="dot" />
-          {tr('Tu juego · Sin datos')}
+          {!game ? tr('Tu juego · Sin datos') : game.client ? tr('Tu juego · Conectado') : tr('Tu juego · Sin conectar')}
         </span>
         <span
           className={aiDot ? "peer ai" : "peer stale"}

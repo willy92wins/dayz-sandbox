@@ -205,6 +205,14 @@ class Bridge:
             return bool(self.reconciled and srv and cli and not cli.get("lost")
                         and cli.get("epoch") == srv.get("epoch"))
 
+    def client_alive(self):
+        """En el mundo y hablando: un cliente cerrado no avisa, se nota en que deja de preguntar."""
+        with self.lock:
+            cli = self.peers.get("client")
+            return bool(self.client_in_world() and (
+                cli.get("inflight", 0) > 0
+                or (self._now() - cli["last_poll_mono"]) * 1000.0 <= self.lease_ms))
+
     def live_scene_count(self):
         with self.lock:
             return sum(1 for o in self.orders.values()

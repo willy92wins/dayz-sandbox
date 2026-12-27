@@ -893,8 +893,19 @@ p[role="alert"] {
   background: var(--bg);
 }
 
-.field-help {
+.field-help,
+[data-wardrobe-items] {
   grid-column: 2 / -1;
+}
+
+[data-wardrobe-items] {
+  margin: 0;
+  padding-left: 16px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.field-help {
   font-size: 12px;
   color: var(--muted);
 }
@@ -1874,9 +1885,37 @@ details.tech summary {
   color: var(--muted);
 }
 
-[data-take-repetibilidad] {
+/* Panel estrecho (256 px): la cámara en su línea, los botones debajo y nada fuera de la vista. */
+[data-panel="tomas"] {
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+[data-panel="tomas"] > * {
+  flex: none;
+}
+
+[data-panel="tomas"] > .panel-subbar {
+  flex-wrap: wrap;
+}
+
+#take-cam {
+  flex: 1 0 100%;
+  min-width: 0;
+}
+
+[data-take-vacio],
+[data-take-repetibilidad],
+[data-take-desfase],
+[data-take-variacion] {
   margin-top: 8px;
+  padding: 0 10px;
   font-size: 12px;
+  overflow-wrap: break-word;
+}
+
+[data-take-repetibilidad] td:first-child {
+  overflow-wrap: anywhere;
 }
 
 [data-take-repetibilidad] table {

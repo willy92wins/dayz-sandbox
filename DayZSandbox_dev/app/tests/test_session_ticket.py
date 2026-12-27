@@ -482,6 +482,16 @@ class Estado(TicketBase):
         self.assertIs(parsed.get("server"), True, text)
         self.assertIs(parsed.get("client"), True, text)
 
+        # El cliente se cierra sin avisar y el servidor sigue: solo se apaga el cliente.
+        with bridge.lock:
+            cli = bridge.peers["client"]
+            antes = (cli["last_poll_mono"], cli["inflight"])
+            cli["last_poll_mono"] -= bridge.lease_ms / 1000.0 + 1
+            cli["inflight"] = 0
+            st_ = self.env.backend.status()
+            cli["last_poll_mono"], cli["inflight"] = antes
+        self.assertEqual((st_["server"], st_["client"]), (True, False))
+
         fake.close()
 
         def perdido():

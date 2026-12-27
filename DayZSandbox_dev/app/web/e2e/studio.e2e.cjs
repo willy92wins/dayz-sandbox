@@ -489,6 +489,7 @@ async function runS1(browser) {
       await page.setViewportSize({ width: w, height: 720 });
       await sleep(200);
       await page.getByText("Conectado", { exact: true }).waitFor({ state: "visible", timeout: 5000 });
+      await page.getByText("Tu juego · Sin conectar", { exact: true }).waitFor({ state: "visible", timeout: 5000 });
       const statusCheck = await page.evaluate(() => {
         const bar = document.querySelector('[data-testid="barra-estado"]');
         if (!bar) return { ok: false, reason: "falta barra-estado" };
@@ -498,22 +499,18 @@ async function runS1(browser) {
         }
         const fullText = (bar.innerText || "").replace(/\s+/g, " ").trim();
         const hasBackend = /\bBackend\b/.test(fullText) && /\bConectado\b/.test(fullText) && /\bhace \d+\s*(s|min|h)\b/.test(fullText);
-        const hasSrv = /\bServidor\b/.test(fullText) && /\bSin datos\b/.test(fullText);
-        const hasCli = /\bTu juego\b/.test(fullText) && /\bSin datos\b/.test(fullText);
+        const hasSrv = /\bServidor · Sin conectar\b/.test(fullText);
+        const hasCli = /\bTu juego · Sin conectar\b/.test(fullText);
         const hasCat = /Cat[áa]logo:\s*fixture/.test(fullText);
         const hasVal = /Escena sin errores/.test(fullText);
-        const bridgeTitles = Array.from(bar.querySelectorAll("[title]")).filter((el) =>
-          /Llega con el bridge/i.test(el.getAttribute("title") || "")
-        ).length;
         const kidsInside = Array.from(bar.querySelectorAll("*")).every((el) => {
           const r = el.getBoundingClientRect();
           if (r.width === 0 || r.height === 0) return true;
           return r.left >= -0.5 && r.right <= window.innerWidth + 0.5 && r.bottom <= window.innerHeight + 0.5;
         });
         return {
-          ok: hasBackend && hasSrv && hasCli && hasCat && hasVal && bridgeTitles >= 2 && kidsInside,
+          ok: hasBackend && hasSrv && hasCli && hasCat && hasVal && kidsInside,
           fullText,
-          bridgeTitles,
           kidsInside,
         };
       });

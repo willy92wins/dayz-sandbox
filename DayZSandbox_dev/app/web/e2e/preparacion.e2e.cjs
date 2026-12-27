@@ -178,9 +178,9 @@ async function PR3(browser) {
     }
     await prep(page).getByText(/^hace \d+ (s|min|h)$/).waitFor();
     await wardrobe(page, "ok");
-    const envRow = prep(page).locator('details [data-check="env"][data-result="pending"]');
+    const envRow = prep(page).locator('details [data-check="env"][data-result="ok"]');
     await envRow.waitFor();
-    await envRow.getByText("Pendiente de lectura de ambiente", { exact: true }).waitFor();
+    await envRow.getByText("Hora y clima coinciden con el documento", { exact: true }).waitFor();
   });
 }
 
