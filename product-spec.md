@@ -58,7 +58,7 @@ estás **obligado** a surfacearlo en el **Grill de plan (Modo B)** ANTES de impl
 | # | Criterio | Cómo se verifica | Estado |
 |---|----------|------------------|--------|
 | B1 | La pose sale de una cámara libre mínima dentro del juego (mover, mirar y velocidad; sin cámara editorial completa). Guardar esa pose y volver a ella: error < 0,05 m y < 0,5° | Lectura de la cámara en el cliente | [verify] |
-| B2 | Camino de 3 claves en 6 s: posiciones muestreadas a < 0,5 m de las esperadas; termina entre 6,0 y 6,3 s; pose final igual a la última clave (< 0,05 m, < 0,5°); sin saltos: ningún paso entre frames consecutivos supera 3 veces la mediana | Muestreo de la pose en el cliente | [verify] |
+| B2 | Camino de 3 claves en 6 s: posiciones muestreadas a < 0,5 m de las esperadas; termina entre 6,0 y 6,3 s; pose final igual a la última clave (< 0,05 m, < 0,5°); sin saltos: ningún paso entre frames consecutivos supera 3 veces la mediana | Muestreo de la pose en el cliente | ✓ |
 | B3 | Enfoque por cámara y por clave: con el actor a 2 m y el fondo a 50 m, el desenfoque del fondo baja al menos un 30 % la varianza del laplaciano frente a sin desenfoque | Captura y medida sobre un recorte del fondo, con la opción de vídeo de profundidad de campo activada; la web avisa si está apagada `[verify]`: si ni con la opción activada el juego desenfoca, B3 sale de M1 con una entrada en el Changelog | [verify] |
 | B4 | Sin HUD durante toda la toma | Estado del HUD leído en el cliente y capturas sin barra rápida | ✓ |
 | B5 | Una toma arranca cámara y actores a la vez y se puede parar, desde la web o con una tecla dentro del juego: parar devuelve el control en < 1 s y deja la escena coherente. "A la vez" quiere decir que cámara y actores reciben su orden en el mismo tick del servidor; el desfase real de cada actor se mide, se muestra en la web y varía ≤ 100 ms entre las tomas de B6 | Test en partida con parada a mitad desde la web y con la tecla; desfase de cada actor medido en cada toma | [verify] |
@@ -100,7 +100,7 @@ estás **obligado** a surfacearlo en el **Grill de plan (Modo B)** ANTES de impl
 | E2 | Latencia web → juego → confirmación con p95 < 1 s en local (N = 100) | Medida del navegador a la confirmación observada en el juego, con una mezcla fija de 100 operaciones cortas (25 lecturas del servidor, 25 consultas de suelo, 25 cambios de pose de la cámara y 25 cambios de ambiente); los timeouts cuentan | [verify] |
 | E3 | Todo A-D funciona con el MCP apagado y sin LLM | Test E2E sin el proceso MCP | [verify] |
 | E4 | A-D pasan en DayZServer retail, no solo en DayZDiag | Mismo test en las dos builds | [verify] |
-| E5 | FPS de servidor por encima del umbral con el presupuesto máximo. La métrica se fija antes de medir: FPS medio del servidor por ventana de 60 s, con suelo provisional > 35 | Medida en servidor; el umbral definitivo y los topes de A6 salen de aquí | [verify] |
+| E5 | FPS de servidor por encima del umbral con el presupuesto máximo. La métrica se fija antes de medir: FPS medio del servidor por ventana de 60 s, con suelo provisional > 35 | Medida en servidor; el umbral definitivo y los topes de A6 salen de aquí | ✓ |
 
 ### F — Standalone y licencias (M2)
 
