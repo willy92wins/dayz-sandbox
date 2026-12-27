@@ -110,6 +110,7 @@ function fallidaText(take: TakeLiveTake): string {
     const parts = (take.bad ?? []).map((n) => BAD_LABELS[n] ?? n);
     return tr('No está lista: {0}', parts.join(', '));
   }
+  if (take.reason === 'env') return tr('El juego no aplicó la hora y el clima.');
   return tr('Falló ({0})', take.reason ?? '');
 }
 

@@ -847,7 +847,7 @@ class TakeLive:
         t = self._take
         if t is None or t["state"] != "preparando" or t.get("stop_requested"):
             return
-        if not t.get("prepare_ok") or not t.get("cam_ready"):
+        if not t.get("prepare_ok") or not t.get("cam_ready") or not t.get("env_ready"):
             return
         if self._order_live_locked("take.arm", t["take_id"]) is not None:
             return
@@ -857,6 +857,29 @@ class TakeLive:
             return
         args = {"f2": 1, "take_id": t["take_id"], "cam_hash": t["cam_hash"]}
         self.bridge.enqueue_order("take.arm", args, internal=True, role="server")
+
+    def _request_env_locked(self, t):
+        """B7: cada toma lleva al juego la hora y el clima de su documento antes de armarse."""
+        if t.get("env_ready") or t.get("env_op_id") is not None:
+            return
+        res = self.backend.env_live.request_apply_locked(t["doc_id"])
+        if res.get("ok"):
+            t["env_op_id"] = res["op_id"]
+        elif res.get("code") == "doc_changed":
+            self._finish_locked("fallida", reason="doc_changed")
+        elif res.get("code") not in ("env_busy", "server_not_ready"):
+            self._finish_locked("fallida", reason="env")
+        # env_busy o server_not_ready: se reintenta en el siguiente tick
+
+    def on_env_order_locked(self, op_id, done):
+        t = self._take
+        if t is None or t["state"] != "preparando" or t.get("env_op_id") != op_id:
+            return
+        if not done:
+            self._finish_locked("fallida", reason="env")
+            return
+        t["env_ready"] = True
+        self._maybe_arm_locked()
 
     def on_dropped_locked(self, order, reason):
         if not isinstance(order, dict):
@@ -1026,6 +1049,10 @@ class TakeLive:
             self.bridge.enqueue_order(
                 "take.stop", {"f2": 1, "take_id": t["take_id"]},
                 internal=True, role="server")
+        if t["state"] == "preparando" and not t.get("stop_requested"):
+            self._request_env_locked(t)
+            if not self._live():
+                return
         if t["state"] == "preparando" and not t.get("stop_requested") \
                 and t.get("arm_retry_start_mono") is not None:
             if (now - t["arm_retry_start_mono"]) * 1000.0 >= TAKE_ARM_WINDOW_MS:
@@ -1132,6 +1159,8 @@ class TakeLive:
             "t_ms": 0, "dur_ms": dur_ms, "cam_ready": False, "prepare_ok": False,
             "stop_requested": False, "last_read_mono": None,
             "arm_retry_start_mono": None, "arm_retry_next_mono": None,
+            "env_op_id": None,
+            "env_ready": getattr(self.backend, "env_live", None) is None,
             "epoch": srv.get("epoch"),
             "rolled": False, "rolled_mono": None, "skew_enqueued": False,
             "desfase": None, "variacion": None,
@@ -1139,6 +1168,7 @@ class TakeLive:
         if has_pending:
             self._repeat_pending = None
         self._schedule_auto_judge_locked(self._take, snap, prep_mono)
+        self._request_env_locked(self._take)
         self._sync_locked()
         return {"ok": True, "take_id": take_id}
 
