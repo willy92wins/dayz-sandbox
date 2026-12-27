@@ -38,6 +38,7 @@ def main():
                           web_root=str(WEB / "dist"), profile_path=str(Path(tmp) / "profile.json"),
                           bridge_port=0, peer_key=peer_key, log=log,
                           bridge_kwargs={"hold_ms": 150, "sweep_ms": 50, "read_retry_ms": (50, 100, 200)})
+        backend.env_live.client_date_s = 0  # el juego simulado no tiene el ciclo de 15 s
         report_error = backend.httpd.handle_error
 
         def report_unexpected_error(request, address):

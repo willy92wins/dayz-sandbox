@@ -110,6 +110,7 @@ function fallidaText(take: TakeLiveTake): string {
     const parts = (take.bad ?? []).map((n) => BAD_LABELS[n] ?? n);
     return tr('No está lista: {0}', parts.join(', '));
   }
+  if (take.reason === 'env') return tr('El juego no aplicó la hora y el clima.');
   return tr('Falló ({0})', take.reason ?? '');
 }
 
@@ -124,6 +125,7 @@ export function takeEstadoText(
   const nombre = camName(cameras, take.cam_id);
   switch (take.state) {
     case 'preparando':
+      if (take.env_wait) return tr('Esperando a que la hora nueva se vea en tu juego…');
       return tr('Preparando {0}', nombre);
     case 'armada':
       return tr('Lista para rodar {0}', nombre);
@@ -164,6 +166,7 @@ export function TakesPanel() {
       <div className="panel-subbar">
         <select
           id="take-cam"
+          className="f"
           disabled={eligible.length === 0}
           aria-label={tr('Cámara de la toma')}
           value={camera?.id ?? ''}

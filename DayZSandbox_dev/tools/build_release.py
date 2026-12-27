@@ -33,6 +33,7 @@ APP_PY_DIRS = frozenset({"backend", "launcher", "mcp", "tools"})
 FIXTURES = frozenset({
     "fixtures/catalog-m1.json",
     "fixtures/escena-basica-cine.json",
+    "fixtures/escena-trailer.json",
     "fixtures/primera-escena.json",
 })
 # Sin estas piezas el ZIP no sirve: si falta una, no se empaqueta.
@@ -396,6 +397,7 @@ def build(args):
 
     entries["THIRD_PARTY_NOTICES.txt"] = build_notices(dev)
     entries["Start DayZ Sandbox.cmd"] = make_cmd("start", False)
+    entries["Open trailer scene.cmd"] = make_cmd("start --example trailer", False)
     entries["Check setup.cmd"] = make_cmd("doctor", True)
     entries["Connect AI.cmd"] = make_cmd("connect-ai", True)
 

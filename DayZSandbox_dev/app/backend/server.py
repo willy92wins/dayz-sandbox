@@ -620,7 +620,7 @@ class Backend:
         peer = self.bridge.peer("server") if self.bridge is not None else None
         return {"ok": True, "version": VERSION,
                 "server": bool(peer and not peer.get("lost")),
-                "client": bool(self.bridge is not None and self.bridge.client_in_world())}
+                "client": bool(self.bridge is not None and self.bridge.client_alive())}
 
     def session_for(self, cookie_header, port):
         if not cookie_header:

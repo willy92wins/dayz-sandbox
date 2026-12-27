@@ -47,7 +47,7 @@ class BuildRelease(unittest.TestCase):
             "node_modules/bueno": {"version": "1.2.3", "license": "MIT"},
             "node_modules/@org/otro": {"version": "4.5.6", "license": "ISC"},
             "node_modules/solo-dev": {"version": "7.0.0", "license": "MIT", "dev": True}}}))
-        for rel in ("catalog-m1.json", "escena-basica-cine.json", "primera-escena.json", "escena-f2p-2.json"):
+        for rel in ("catalog-m1.json", "escena-basica-cine.json", "escena-trailer.json", "primera-escena.json", "escena-f2p-2.json"):
             put(d / "fixtures" / rel, "{}\n")
         put(d / "schemas/scene.schema.json", "{}\n")
         put(d / "tools/mapa_satelite.py", "# mapa\n")
@@ -96,11 +96,11 @@ class BuildRelease(unittest.TestCase):
 
     def test_contents_are_exact(self):
         want = {"LICENSE", "README.md", "CHANGELOG.md", "THIRD_PARTY_NOTICES.txt", "release.json",
-                "Start DayZ Sandbox.cmd", "Check setup.cmd", "Connect AI.cmd",
+                "Start DayZ Sandbox.cmd", "Open trailer scene.cmd", "Check setup.cmd", "Connect AI.cmd",
                 "app/__init__.py", "app/version.py", "app/backend/server.py", "app/launcher/studio.py",
                 "app/mcp/facade.py", "app/tools/peer_config.py", "app/web/dist/index.html",
                 "app/web/dist/assets/a.js", "fixtures/catalog-m1.json", "fixtures/escena-basica-cine.json",
-                "fixtures/primera-escena.json", "schemas/scene.schema.json", "tools/mapa_satelite.py",
+                "fixtures/escena-trailer.json", "fixtures/primera-escena.json", "schemas/scene.schema.json", "tools/mapa_satelite.py",
                 "mod/@DayZSandbox/addons/DayZSandbox.pbo",
                 "mod/@DayZSandbox_Expansion/addons/DayZSandbox_Expansion.pbo"}
         z = self.build()
@@ -292,11 +292,12 @@ class BuildRelease(unittest.TestCase):
         z = self.build()
         z.extractall(self.tmp / "instalado aqui")
         base = self.tmp / "instalado aqui" / TOP
-        for name, arg in (("Start DayZ Sandbox.cmd", "start"), ("Check setup.cmd", "doctor")):
+        for name, arg in (("Start DayZ Sandbox.cmd", "start"), ("Open trailer scene.cmd", "start --example trailer"),
+                          ("Check setup.cmd", "doctor")):
             self.assertIn(b"\r\n", z.read(TOP + name))
             r = subprocess.run('cmd /d /s /c ""%s""' % (base / name), cwd=self.tmp, stdin=subprocess.DEVNULL,
                                capture_output=True, text=True, errors="replace", timeout=60)
-            self.assertIn("ARGS ['%s']" % arg, r.stdout, r.stderr)
+            self.assertIn("ARGS %r" % arg.split(), r.stdout, r.stderr)
             self.assertEqual(r.returncode, 3)
 
 

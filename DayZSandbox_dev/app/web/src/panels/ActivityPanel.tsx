@@ -94,7 +94,7 @@ export function ActivityPanel() {
                     </span>
                   </td>
                   <td>{formatAge(row)}</td>
-                  <td>{row.origin ?? '—'}</td>
+                  <td>{row.origin === 'servidor' ? tr('servidor') : row.origin ?? '—'}</td>
                   <td className="reason-cell">{row.reason ? row.reason : '—'}</td>
                   <td className="op-cell">{operation}</td>
                 </tr>

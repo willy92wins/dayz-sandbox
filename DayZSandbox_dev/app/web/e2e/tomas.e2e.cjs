@@ -13,7 +13,7 @@ if (!BASE || !HUMAN_KEY) {
   process.exit(2);
 }
 
-const ROW_ORDER = ["TM1", "TM2", "TM3", "TM4", "TM5", "TM6", "TM7"];
+const ROW_ORDER = ["TM1", "TM2", "TM3", "TM4", "TM5", "TM6", "TM7", "TM8"];
 function resolveSelectedRows() {
   const raw = process.env.DSBX_ONLY;
   if (!raw || !raw.trim()) return ROW_ORDER.slice();
@@ -264,6 +264,41 @@ async function TM1(browser) {
   }
 }
 
+// --- TM8 el panel cabe a su ancho de serie y las luces dicen qué hay conectado ---------
+async function TM8(browser) {
+  await clearScene();
+  const [id] = await seedCameras([{ name: "Travelling del autobús con nombre largo", keys: CAMINO }]);
+  const fake = { state: TAKE({ take_id: "tk-1e4fd7436e11b6a8-4", cam_id: id, state: "armada" }) };
+  let status = { ok: true, version: "x", server: true, client: false };
+  const { context, page } = await openStudio(browser, async (ctx) => {
+    await routeTake(ctx, fake);
+    await ctx.route("**/api/status", (r) => (status ? r.fulfill({ json: status }) : r.fulfill({ status: 500, body: "" })));
+  });
+  try {
+    const panel = await takesPanel(page);
+    await settle(fake);
+    const fuera = await panel.evaluate((p) => {
+      const box = p.getBoundingClientRect();
+      const mal = [...p.querySelectorAll("#take-cam, button")].filter((e) => {
+        const r = e.getBoundingClientRect();
+        return r.width === 0 || r.left < box.left - 0.5 || r.right > box.right + 0.5;
+      }).map((e) => e.id);
+      return { ancho: box.width, mal, sobra: p.scrollWidth - p.clientWidth };
+    });
+    assert(fuera.ancho < 300 && fuera.mal.length === 0 && fuera.sobra <= 0, "TM8(+): el panel no cabe " + JSON.stringify(fuera));
+    const luz = (id_, txt) => page.getByTestId(id_).getByText(txt, { exact: true }).or(page.getByTestId(id_).filter({ hasText: txt }))
+      .first().waitFor({ state: "visible", timeout: 6000 });
+    await luz("luz-servidor", "Servidor · Conectado");
+    await luz("luz-juego", "Tu juego · Sin conectar");
+    status = { ...status, client: true };
+    await luz("luz-juego", "Tu juego · Conectado");
+    status = null;
+    await luz("luz-servidor", "Servidor · Sin datos");
+  } finally {
+    await context.close().catch(() => {});
+  }
+}
+
 // --- TM2 Preparar y los botones ---------------------------------------------------
 async function TM2(browser) {
   await clearScene();
@@ -474,7 +509,7 @@ async function TM7(browser) {
   }
 }
 
-const RUNNERS = { TM1, TM2, TM3, TM4, TM5, TM6, TM7 };
+const RUNNERS = { TM1, TM2, TM3, TM4, TM5, TM6, TM7, TM8 };
 
 async function main() {
   const rows = resolveSelectedRows();

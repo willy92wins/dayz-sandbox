@@ -101,7 +101,7 @@ TOOLS = [
          ("cam_id",), cam_id=STR, key=INT),
     tool("camera_stop", "Stop the camera." + NEEDS),
     tool("camera_free", "Release the free camera and give the view back to the person." + NEEDS),
-    tool("take_prepare", "Arm a take with a saved camera. The current revision must be applied and observed." + NEEDS,
+    tool("take_prepare", "Arm a take with a saved camera; it also sets the scene's time and weather. The current revision must be applied and observed." + NEEDS,
          ("cam_id",), cam_id=STR),
     tool("take_go", "Roll the armed take: camera and actors start together." + NEEDS, ("take_id",), take_id=STR),
     tool("take_stop", "Stop a live take." + NEEDS, ("take_id",), take_id=STR),

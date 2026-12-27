@@ -143,6 +143,7 @@ export interface TakeLiveTake {
   bad: string[];
   checks?: Record<TakeCheck, CheckResult>;
   checks_at?: number | null;
+  env_wait?: boolean;
   t_ms: number;
   dur_ms: number;
 }
