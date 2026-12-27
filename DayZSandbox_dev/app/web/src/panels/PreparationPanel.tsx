@@ -87,7 +87,7 @@ export function PreparationPanel() {
   const wardrobeText = wardrobe === 'ok' ? tr('El vestuario coincide con el documento')
     : wardrobe === 'bad' ? tr('Vestuario distinto{0}', wardrobeMotivos.length ? ': ' + motivosTexto(wardrobeMotivos) : '')
       : tr('Pendiente de lectura de actores');
-  const envText = reason === 'env' ? tr('El juego no aplicó la hora y el clima.') : envCheck === 'ok' ? tr('Hora y clima coinciden con el documento')
+  const envText = take?.env_wait ? tr('Esperando a que la hora nueva se vea en tu juego…') : reason === 'env' ? tr('El juego no aplicó la hora y el clima.') : envCheck === 'ok' ? tr('Hora y clima coinciden con el documento')
     : envCheck === 'bad' ? `${envDiffs ? tr('Diferencias: ') + envDiffs : tr('No coinciden con el documento')}`
       : tr('Pendiente de lectura de ambiente');
   const rows: CheckRow[] = [

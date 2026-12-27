@@ -151,6 +151,8 @@ def main():
                         web_root=str(ROOT / "app" / "web" / "dist"), log=log_file,
                         bridge_port=0, peer_key=peer_key,
                         bridge_kwargs={"ttl_ms": 600000})
+            if b.env_live is not None:  # el juego simulado no tiene el ciclo de 15 s
+                b.env_live.client_date_s = 0
             b.httpd.handle_error = lambda *a: None
             t = threading.Thread(target=b.serve_forever, daemon=True)
             t.start()

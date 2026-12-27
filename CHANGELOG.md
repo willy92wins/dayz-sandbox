@@ -36,7 +36,7 @@ First public release. In preparation; nothing has been published yet.
 - Camera paths now show their last key before the camera lets go. Before, they ended up to one frame short.
 - The Takes panel fits its default width, so no button is cut off, and it scrolls when the list of takes is long.
 - The status bar shows whether the server and your game are connected. Before, it always said "No data".
-- Every take now starts with the scene's time and weather. Before, you had to send them to the game by hand, or the take kept the server's.
+- Every take now starts with the scene's time and weather. Before, you had to send them to the game by hand, or the take kept the server's. If the time changed, arming waits about 15 seconds until your game shows it.
 - `GET /api/status` no longer reports the game as connected after you close it while the server keeps running.
 
 ### Removed

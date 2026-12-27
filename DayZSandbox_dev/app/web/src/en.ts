@@ -130,6 +130,7 @@ export const EN: Record<string, string> = {
   'El backend sigue sin responder a un cambio anterior: este no se ha mandado y sigue en su campo.': 'The backend is still not responding to a previous change: this one has not been sent and remains in its field.',
   'El catálogo no tiene vestuarios': 'The catalog has no outfits',
   'El documento cambió durante la repetición': 'The document changed during the repeat',
+  'Esperando a que la hora nueva se vea en tu juego…': 'Waiting for the new time to show in your game…',
   'El juego no aplicó la hora y el clima.': 'The game did not apply the time and weather.',
   'El juego no la aceptó ({0})': 'The game did not accept it ({0})',
   'El juego no lo aceptó ({0})': 'The game did not accept it ({0})',
