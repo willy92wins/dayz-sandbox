@@ -1,0 +1,597 @@
+{
+ "schema": "dsbx.scene/1",
+ "doc_id": "d-7a11e001",
+ "name": "DayZ Sandbox trailer",
+ "map": "chernarusplus",
+ "ambiente": {
+  "fecha": "2026-09-14",
+  "hora": "06:25",
+  "nubes": 0.35,
+  "niebla": 0.18,
+  "lluvia": 0,
+  "viento": 3
+ },
+ "entities": [
+  {
+   "id": "act-01",
+   "kind": "actor",
+   "cls": "SurvivorM_Mirek",
+   "name": "Mirek",
+   "x": 6162,
+   "z": 7635,
+   "yaw": 82,
+   "wardrobe": "cazador",
+   "behaviour": "ONCE",
+   "roam": 15,
+   "marks": [
+    {
+     "x": 6187.2,
+     "z": 7638
+    }
+   ],
+   "gestures": [
+    {
+     "emote": "EmoteNod",
+     "at": 1
+    }
+   ]
+  },
+  {
+   "id": "act-02",
+   "kind": "actor",
+   "cls": "SurvivorF_Linda",
+   "name": "Linda",
+   "x": 6189.0,
+   "z": 7638.0,
+   "yaw": 250,
+   "wardrobe": "civil",
+   "behaviour": "HOLD",
+   "roam": 15,
+   "marks": [],
+   "gestures": [
+    {
+     "emote": "EmoteCome",
+     "t": 2
+    }
+   ]
+  },
+  {
+   "id": "obj-01",
+   "kind": "objeto",
+   "cls": "Land_Wreck_Ikarus",
+   "name": "Bus wreck",
+   "x": 6188.0,
+   "z": 7626.0,
+   "yaw": 62
+  },
+  {
+   "id": "obj-02",
+   "kind": "objeto",
+   "cls": "Land_Wreck_Volha_Police",
+   "name": "Police car wreck",
+   "x": 6174.0,
+   "z": 7644.0,
+   "yaw": 140
+  },
+  {
+   "id": "obj-03",
+   "kind": "objeto",
+   "cls": "Land_Wreck_V3S",
+   "name": "Truck wreck",
+   "x": 6210.0,
+   "z": 7646.0,
+   "yaw": 250
+  },
+  {
+   "id": "obj-04",
+   "kind": "objeto",
+   "cls": "Land_Wreck_Volha_Blue",
+   "name": "Blue car wreck",
+   "x": 6152.0,
+   "z": 7618.0,
+   "yaw": 15
+  },
+  {
+   "id": "obj-05",
+   "kind": "objeto",
+   "cls": "Land_Container_1Bo",
+   "name": "Container",
+   "x": 6224.0,
+   "z": 7668.0,
+   "yaw": 90
+  },
+  {
+   "id": "obj-06",
+   "kind": "objeto",
+   "cls": "Land_Container_1Aoh",
+   "name": "Open container",
+   "x": 6232.0,
+   "z": 7658.0,
+   "yaw": 92
+  },
+  {
+   "id": "obj-07",
+   "kind": "objeto",
+   "cls": "LargeTent",
+   "name": "Large tent",
+   "x": 6144.0,
+   "z": 7670.0,
+   "yaw": 200
+  },
+  {
+   "id": "obj-08",
+   "kind": "objeto",
+   "cls": "MediumTent",
+   "name": "Medium tent",
+   "x": 6158.0,
+   "z": 7680.0,
+   "yaw": 170
+  },
+  {
+   "id": "obj-09",
+   "kind": "objeto",
+   "cls": "CarTent",
+   "name": "Car tent",
+   "x": 6134.0,
+   "z": 7654.0,
+   "yaw": 120
+  },
+  {
+   "id": "obj-10",
+   "kind": "objeto",
+   "cls": "CamoNet",
+   "name": "Camo net",
+   "x": 6150.0,
+   "z": 7660.0,
+   "yaw": 0
+  },
+  {
+   "id": "obj-11",
+   "kind": "objeto",
+   "cls": "Fireplace",
+   "name": "Campfire",
+   "x": 6156.0,
+   "z": 7667.0,
+   "yaw": 0
+  },
+  {
+   "id": "obj-12",
+   "kind": "objeto",
+   "cls": "Barrel_Red",
+   "name": "Red barrel",
+   "x": 6194.0,
+   "z": 7638.0,
+   "yaw": 0
+  },
+  {
+   "id": "obj-13",
+   "kind": "objeto",
+   "cls": "Barrel_Blue",
+   "name": "Blue barrel",
+   "x": 6196.0,
+   "z": 7636.0,
+   "yaw": 0
+  },
+  {
+   "id": "obj-14",
+   "kind": "objeto",
+   "cls": "Barrel_Green",
+   "name": "Green barrel",
+   "x": 6195.5,
+   "z": 7640.5,
+   "yaw": 0
+  },
+  {
+   "id": "obj-15",
+   "kind": "objeto",
+   "cls": "WoodenCrate",
+   "name": "Wooden crate",
+   "x": 6163.0,
+   "z": 7663.0,
+   "yaw": 30
+  },
+  {
+   "id": "obj-16",
+   "kind": "objeto",
+   "cls": "WoodenCrate",
+   "name": "Wooden crate 2",
+   "x": 6164.0,
+   "z": 7666.0,
+   "yaw": 34
+  },
+  {
+   "id": "obj-17",
+   "kind": "objeto",
+   "cls": "SeaChest",
+   "name": "Sea chest",
+   "x": 6140.0,
+   "z": 7676.0,
+   "yaw": 200
+  },
+  {
+   "id": "obj-18",
+   "kind": "objeto",
+   "cls": "Spotlight",
+   "name": "Spotlight",
+   "x": 6200.0,
+   "z": 7656.0,
+   "yaw": 220
+  },
+  {
+   "id": "obj-19",
+   "kind": "objeto",
+   "cls": "PowerGenerator",
+   "name": "Generator",
+   "x": 6203.0,
+   "z": 7658.0,
+   "yaw": 220
+  },
+  {
+   "id": "obj-20",
+   "kind": "objeto",
+   "cls": "Barrel_Yellow",
+   "name": "Yellow barrel",
+   "x": 6193.0,
+   "z": 7642.0,
+   "yaw": 0
+  },
+  {
+   "id": "zmb-01",
+   "kind": "infectado",
+   "cls": "ZmbM_FarmerFat_Brown",
+   "name": "Farmer",
+   "x": 6242.0,
+   "z": 7610.0,
+   "yaw": 250
+  },
+  {
+   "id": "zmb-02",
+   "kind": "infectado",
+   "cls": "ZmbM_HermitSkinny_Beige",
+   "name": "Hermit",
+   "x": 6250.0,
+   "z": 7628.0,
+   "yaw": 270
+  },
+  {
+   "id": "zmb-03",
+   "kind": "infectado",
+   "cls": "ZmbF_CitizenANormal_Blue",
+   "name": "Citizen",
+   "x": 6238.0,
+   "z": 7684.0,
+   "yaw": 220
+  },
+  {
+   "id": "zmb-04",
+   "kind": "infectado",
+   "cls": "ZmbM_CitizenASkinny_Grey",
+   "name": "Citizen 2",
+   "x": 6116,
+   "z": 7600,
+   "yaw": 75
+  },
+  {
+   "id": "zmb-05",
+   "kind": "infectado",
+   "cls": "ZmbM_PatrolNormal_Autumn",
+   "name": "Patrolman",
+   "x": 6110,
+   "z": 7642,
+   "yaw": 90
+  },
+  {
+   "id": "zmb-06",
+   "kind": "infectado",
+   "cls": "ZmbF_VillagerOld_Green",
+   "name": "Villager",
+   "x": 6200,
+   "z": 7582,
+   "yaw": 60
+  },
+  {
+   "id": "zmb-07",
+   "kind": "infectado",
+   "cls": "ZmbM_Jacket_brown",
+   "name": "Man in jacket",
+   "x": 6170,
+   "z": 7576,
+   "yaw": 100
+  },
+  {
+   "id": "zmb-08",
+   "kind": "infectado",
+   "cls": "ZmbF_JoggerSkinny_Red",
+   "name": "Jogger",
+   "x": 6264.0,
+   "z": 7660.0,
+   "yaw": 260
+  },
+  {
+   "id": "zmb-09",
+   "kind": "infectado",
+   "cls": "ZmbM_HunterOld_Autumn",
+   "name": "Hunter",
+   "x": 6130.0,
+   "z": 7702.0,
+   "yaw": 140
+  },
+  {
+   "id": "zmb-10",
+   "kind": "infectado",
+   "cls": "ZmbM_MotobikerFat_Black",
+   "name": "Biker",
+   "x": 6220,
+   "z": 7594,
+   "yaw": 80
+  },
+  {
+   "id": "ani-01",
+   "kind": "animal",
+   "cls": "Animal_CervusElaphus",
+   "name": "Red deer",
+   "x": 6090.0,
+   "z": 7710.0,
+   "yaw": 120
+  },
+  {
+   "id": "ani-02",
+   "kind": "animal",
+   "cls": "Animal_CapreolusCapreolus",
+   "name": "Roe deer",
+   "x": 6076.0,
+   "z": 7698.0,
+   "yaw": 100
+  },
+  {
+   "id": "ani-03",
+   "kind": "animal",
+   "cls": "Animal_GallusGallusDomesticus",
+   "name": "Hen",
+   "x": 6160.0,
+   "z": 7673.0,
+   "yaw": 0
+  }
+ ],
+ "cameras": [
+  {
+   "id": "cam-01",
+   "name": "Dawn over Stary Sobor",
+   "keys": [
+    {
+     "t": 0,
+     "x": 6096,
+     "y": 16,
+     "z": 7572,
+     "yaw": 50,
+     "pitch": -9,
+     "fov": 50,
+     "focus": 90
+    },
+    {
+     "t": 4,
+     "x": 6112,
+     "y": 11,
+     "z": 7588,
+     "yaw": 51,
+     "pitch": -8,
+     "fov": 46,
+     "focus": 70
+    },
+    {
+     "t": 8,
+     "x": 6130,
+     "y": 7,
+     "z": 7604,
+     "yaw": 52,
+     "pitch": -6,
+     "fov": 42,
+     "focus": 55
+    }
+   ]
+  },
+  {
+   "id": "cam-02",
+   "name": "Following Mirek",
+   "keys": [
+    {
+     "t": 0,
+     "x": 6158.8,
+     "y": 1.5,
+     "z": 7634.3,
+     "yaw": 80,
+     "pitch": -2,
+     "fov": 24,
+     "focus": 4
+    },
+    {
+     "t": 1.2,
+     "x": 6160,
+     "y": 1.5,
+     "z": 7634.5,
+     "yaw": 82,
+     "pitch": -2,
+     "fov": 24,
+     "focus": 4
+    },
+    {
+     "t": 6,
+     "x": 6182.4,
+     "y": 1.55,
+     "z": 7636.9,
+     "yaw": 80,
+     "pitch": -1,
+     "fov": 20,
+     "focus": 5
+    }
+   ]
+  },
+  {
+   "id": "cam-03",
+   "name": "Side dolly",
+   "keys": [
+    {
+     "t": 0,
+     "x": 6163.4,
+     "y": 1.35,
+     "z": 7629.6,
+     "yaw": 358,
+     "pitch": 1,
+     "fov": 16,
+     "focus": 5.5
+    },
+    {
+     "t": 5,
+     "x": 6187.0,
+     "y": 1.35,
+     "z": 7632.0,
+     "yaw": 358,
+     "pitch": 1,
+     "fov": 16,
+     "focus": 5.8
+    },
+    {
+     "t": 6.5,
+     "x": 6188,
+     "y": 1.35,
+     "z": 7632.2,
+     "yaw": 0,
+     "pitch": 1,
+     "fov": 15,
+     "focus": 5.8
+    }
+   ]
+  },
+  {
+   "id": "cam-04",
+   "name": "Focus pull on Linda",
+   "keys": [
+    {
+     "t": 0,
+     "x": 6186.6,
+     "y": 1.6,
+     "z": 7634.8,
+     "yaw": 37,
+     "pitch": 1,
+     "fov": 9,
+     "focus": 45
+    },
+    {
+     "t": 1.4,
+     "x": 6186.6,
+     "y": 1.6,
+     "z": 7634.8,
+     "yaw": 37,
+     "pitch": 1,
+     "fov": 9,
+     "focus": 45
+    },
+    {
+     "t": 2.8,
+     "x": 6186.6,
+     "y": 1.6,
+     "z": 7634.8,
+     "yaw": 37,
+     "pitch": 1,
+     "fov": 9,
+     "focus": 4.0
+    },
+    {
+     "t": 8.5,
+     "x": 6186.6,
+     "y": 1.6,
+     "z": 7634.8,
+     "yaw": 36,
+     "pitch": 1,
+     "fov": 8,
+     "focus": 4.0
+    }
+   ]
+  },
+  {
+   "id": "cam-05",
+   "name": "The infected",
+   "keys": [
+    {
+     "t": 0,
+     "x": 6101,
+     "y": 1.5,
+     "z": 7635,
+     "yaw": 80,
+     "pitch": 1,
+     "fov": 26,
+     "focus": 14
+    },
+    {
+     "t": 6,
+     "x": 6105.5,
+     "y": 1.5,
+     "z": 7635.3,
+     "yaw": 80,
+     "pitch": 1,
+     "fov": 24,
+     "focus": 11
+    }
+   ]
+  },
+  {
+   "id": "cam-06",
+   "name": "Around the meeting",
+   "keys": [
+    {
+     "t": 0,
+     "x": 6184.5,
+     "y": 1.5,
+     "z": 7634.5,
+     "yaw": 60,
+     "pitch": 1,
+     "fov": 18,
+     "focus": 5
+    },
+    {
+     "t": 4.5,
+     "x": 6185.5,
+     "y": 1.5,
+     "z": 7633.6,
+     "yaw": 38,
+     "pitch": 1,
+     "fov": 17,
+     "focus": 5
+    },
+    {
+     "t": 10,
+     "x": 6191.4,
+     "y": 1.6,
+     "z": 7633.8,
+     "yaw": 325,
+     "pitch": 1,
+     "fov": 16,
+     "focus": 5.2
+    }
+   ]
+  },
+  {
+   "id": "cam-07",
+   "name": "Set overview",
+   "keys": [
+    {
+     "t": 0,
+     "x": 6157.8,
+     "y": 1.8,
+     "z": 7632.6,
+     "yaw": 76,
+     "pitch": -3,
+     "fov": 32,
+     "focus": 9
+    }
+   ]
+  }
+ ],
+ "next": {
+  "act": 3,
+  "obj": 21,
+  "zmb": 11,
+  "ani": 4,
+  "cam": 8
+ }
+}

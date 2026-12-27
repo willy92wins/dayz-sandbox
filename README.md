@@ -47,6 +47,8 @@ You need Windows, DayZ, and **DayZ Server** (free, in Steam under Library > Tool
 3. Run `Start DayZ Sandbox.cmd`. It prepares its working folder, opens the studio in your browser, starts a local server and joins it with the game.
 4. Follow the guide at the top of the studio. It opens with a small ready-made scene and takes you to your first take, one button at a time.
 
+`Open trailer scene.cmd` opens the scene our trailer was shot with, cameras included. It has its own folder, so your scene stays as it is. Without the actor mods, Mirek and Linda are missing.
+
 The studio keeps its data in `%LOCALAPPDATA%\DayZSandbox` and never writes to your DayZ or DayZ Server folders: it copies the standard Chernarus mission files into its own mission and leaves out what other mods added to it. The local server has a random password and is meant for your PC only. Press Ctrl+C in the launcher window to close everything.
 
 It listens on ports 8785 and 8786, so it can run next to [dayz-mcp](https://github.com/willy92wins/dayz-mcp), which uses 8765. To change them, edit `port` and `bridge_port` in `backend.json` in that folder.

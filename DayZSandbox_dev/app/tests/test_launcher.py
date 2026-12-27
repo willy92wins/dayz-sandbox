@@ -75,7 +75,7 @@ class Base(unittest.TestCase):
 
     def args(self, **kw):
         base = dict(home=str(self.home), build="diag", dayz=None, server=None, steam=str(self.steam),
-                    mods=str(self.mods), port=2302, no_browser=True, no_game=False, dry_run=False)
+                    mods=str(self.mods), port=2302, no_browser=True, no_game=False, dry_run=False, example=None)
         return argparse.Namespace(**{**base, **kw})
 
     def paths(self, **kw):
@@ -248,6 +248,15 @@ class Setup(Base):
                 doc = studio.first_scene(True)
             self.assertEqual(doc["name"], name)
             self.assertTrue(all(isinstance(t["name"], str) for t in doc["entities"] + doc["cameras"]))
+
+    def test_trailer_scene_opens_in_its_own_folder(self):
+        catalog = json.loads((ROOT / "fixtures/catalog-m1.json").read_text(encoding="utf-8"))
+        for actors, kinds in ((True, {"actor", "objeto", "infectado", "animal"}), (False, {"objeto", "infectado", "animal"})):
+            doc = studio.example_scene("trailer", actors)
+            self.assertEqual(validate(doc, catalog), [])
+            self.assertEqual({e["kind"] for e in doc["entities"]}, kinds)
+        plain, trailer = (self.paths(home=None, example=x).home for x in (None, "trailer"))
+        self.assertEqual(trailer, plain.with_name(plain.name + "-trailer"))
 
     def test_the_guide_opens_with_the_scene_the_launcher_leaves(self):
         web = (ROOT / "app/web/src/GuideBar.tsx").read_text(encoding="utf-8")
