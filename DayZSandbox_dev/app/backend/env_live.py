@@ -184,19 +184,22 @@ class EnvLive:
         if status == "done":
             self._env = copy.deepcopy(read.get("env"))
             self._env_mono = self.bridge._now()
+            done = True
             if order.get("verb") == "env.apply" and self._asked is not None:
-                _m, d = judge_env(self._asked, self._env)
+                match, d = judge_env(self._asked, self._env)
                 self._hour_ok = "hora" not in d
+                # El reloj del juego puede avanzar entre dos applies aunque el documento pida la
+                # misma hora: cada apply reinicia la espera hasta que el cliente la vea.
                 srv = self.bridge.peers.get("server") or {}
-                key = (srv.get("epoch"), tuple(self._asked["e_date"]))
-                if key != self._date_key:
-                    self._date_key = key
-                    self._date_mono = self.bridge._now()
+                self._date_key = (srv.get("epoch"), tuple(self._asked["e_date"]))
+                self._date_mono = self.bridge._now()
+                # Una lectura fuera de tolerancia no da exito a la toma (cae como apply fallido).
+                done = match
             self._last = {
                 "op_id": order["op_id"], "verb": order["verb"],
                 "status": "done", "reason": None,
             }
-            self._tell_take_locked(order, True)
+            self._tell_take_locked(order, done)
             return
         self._last = {
             "op_id": order["op_id"], "verb": order["verb"],
