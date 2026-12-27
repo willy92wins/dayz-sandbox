@@ -1,8 +1,8 @@
 # Changelog
 
-## 1.0.0 (unreleased)
+## 1.0.0
 
-First public release. In preparation; nothing has been published yet.
+First public release.
 
 ### Added
 
@@ -20,6 +20,7 @@ First public release. In preparation; nothing has been published yet.
 - The release ZIP includes the official Python 3.14.11 embeddable package for 64-bit Windows, unmodified, so Python does not have to be installed.
 - `GET /api/status`: version, and whether the game's server and client are connected.
 - `tools/build_release.py`: builds the release ZIP, with third-party notices and checksums.
+- Both mods in the ZIP are signed, with their public key (`DayZSandbox.bikey`) next to them.
 - `qa/build_core_pbo.py --mod` also builds the Expansion adapter.
 
 ### Changed

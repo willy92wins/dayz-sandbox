@@ -12,7 +12,7 @@ This repository holds the product's code and documentation.
 
 ## Status
 
-**Milestone M1 (cinema MVP on Chernarus) closed on 4 December 2026** ([#37](https://github.com/willy92wins/dayz-sandbox/pull/37)). **Version 1.0, the first public release, is in preparation:** nothing has been published yet, and what is still missing is listed below.
+**Milestone M1 (cinema MVP on Chernarus) closed on 4 December 2026** ([#37](https://github.com/willy92wins/dayz-sandbox/pull/37)). **Version 1.0.0 is the first public release:** download it from [Releases](https://github.com/willy92wins/dayz-sandbox/releases). What is still missing is listed below.
 
 What works, proven in real game sessions:
 
@@ -29,16 +29,16 @@ What works, proven in real game sessions:
 
 What is not done yet:
 
-- **No published download.** The installer and launcher exist, but they have not yet been tested on a clean PC.
-- **Retail game client.** The launcher uses DayZ's diagnostic executable by default. `--build retail` has been tried in a single game session.
-- **Reset between takes with the same character (B6)** has not been proven in a game session.
+- **Steam Workshop.** The signed mods come inside the ZIP; their Workshop pages are not up yet.
+- **Clean PC.** The ZIP has been installed and used on a second PC, but not yet on one that never had the project.
+- **Retail game client.** The launcher uses DayZ's diagnostic executable by default. `--build retail` works and is where most of the 1.0 measurements were taken, but not every criterion has been checked there.
 - Known bugs: [`DayZSandbox_dev/bugs.md`](DayZSandbox_dev/bugs.md).
 
 The acceptance criteria and their state are in [`product-spec.md`](product-spec.md).
 
 ## Install
 
-These steps describe the release ZIP; there is no download yet.
+Download `DayZSandbox-1.0.0.zip` from [Releases](https://github.com/willy92wins/dayz-sandbox/releases).
 
 You need Windows, DayZ, and **DayZ Server** (free, in Steam under Library > Tools). The ZIP brings its own Python, so you do not have to install it. NPC actors also need five Workshop mods: CF, Dabs Framework, DayZ-Expansion-Core, DayZ-Expansion-Animations and DayZ-Expansion-AI. Everything else works without them.
 
@@ -115,7 +115,7 @@ If the keys are missing, the server generates them, writes them to the file, and
 ## Roadmap
 
 - **M1 (closed)** — Cinema MVP on Chernarus, with Expansion AI as the optional NPC adapter.
-- **1.0 (in progress)** — Installer, and signed mod on the Steam Workshop. The English and Spanish UI and the optional per-session permission that lets an AI apply and shoot are in.
+- **1.0 (released)** — Installer, signed mods, English and Spanish UI, and the optional per-session permission that lets an AI apply and shoot. The Steam Workshop pages come next.
 - **M2** — A first-party cinema AI (a repeatable path puppet) and map changes with a session restart, with no third-party mod dependencies.
 - **M3** — An AI that proposes and coordinates scenes, always with human approval.
 
