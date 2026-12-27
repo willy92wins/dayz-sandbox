@@ -893,8 +893,19 @@ p[role="alert"] {
   background: var(--bg);
 }
 
-.field-help {
+.field-help,
+[data-wardrobe-items] {
   grid-column: 2 / -1;
+}
+
+[data-wardrobe-items] {
+  margin: 0;
+  padding-left: 16px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.field-help {
   font-size: 12px;
   color: var(--muted);
 }
