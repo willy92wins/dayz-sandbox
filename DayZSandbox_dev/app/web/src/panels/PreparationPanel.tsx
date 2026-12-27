@@ -10,7 +10,7 @@ const HEAD: Record<TakeLiveState, string> = {
   preparando: tr('Leyendo el juego…'), armada: tr('Armada'), rodando: tr('Rodando'), parando: tr('Parando…'),
   terminada: tr('Terminada'), parada: tr('Parada'), fallida: tr('Fallida'),
 };
-const BLOCKED = ['checks', 'cam_not_ready', 'scene_not_observed', 'doc_changed', 'no_director'];
+const BLOCKED = ['checks', 'cam_not_ready', 'scene_not_observed', 'doc_changed', 'no_director', 'env'];
 const ICON = { ok: 'observado', bad: 'fallido', pending: 'pendiente', neutral: 'pendiente' };
 
 function checkResult(
@@ -21,6 +21,7 @@ function checkResult(
 ): CheckResult {
   if (id === 'scene' && (reason === 'scene_not_observed' || reason === 'doc_changed')) return 'bad';
   if (id === 'cam' && reason === 'cam_not_ready') return 'bad';
+  if (id === 'env' && reason === 'env') return 'bad';
   // La lectura de ambiente existe aunque todavia no haya toma; las demas solo
   // valen para la toma que las produjo (sin take no se hereda la de la anterior).
   if (take || id === 'env') {
@@ -86,7 +87,7 @@ export function PreparationPanel() {
   const wardrobeText = wardrobe === 'ok' ? tr('El vestuario coincide con el documento')
     : wardrobe === 'bad' ? tr('Vestuario distinto{0}', wardrobeMotivos.length ? ': ' + motivosTexto(wardrobeMotivos) : '')
       : tr('Pendiente de lectura de actores');
-  const envText = envCheck === 'ok' ? tr('Hora y clima coinciden con el documento')
+  const envText = reason === 'env' ? tr('El juego no aplicó la hora y el clima.') : envCheck === 'ok' ? tr('Hora y clima coinciden con el documento')
     : envCheck === 'bad' ? `${envDiffs ? tr('Diferencias: ') + envDiffs : tr('No coinciden con el documento')}`
       : tr('Pendiente de lectura de ambiente');
   const rows: CheckRow[] = [
@@ -107,7 +108,7 @@ export function PreparationPanel() {
         ? tr('Hay actores fuera de su marca inicial.{0}', marksMotivos.length ? ' ' + motivosTexto(marksMotivos) : '')
         : undefined,
       repair: 'reaplicar' },
-    { id: 'env', title: tr('Hora y clima del documento'), result: envCheck, text: envText },
+    { id: 'env', title: tr('Hora y clima del documento'), result: envCheck, text: envText, repair: 'preparar' },
     { id: 'director', title: tr('Sin HUD y tu personaje protegido'), result: director,
       text: director === 'ok' ? tr('Barra rápida oculta y tu personaje sin daño durante la toma') : undefined,
       repair: 'preparar' },

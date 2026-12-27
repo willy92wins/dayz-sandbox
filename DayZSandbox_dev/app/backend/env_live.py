@@ -160,6 +160,7 @@ class EnvLive:
             "op_id": order["op_id"], "verb": order["verb"],
             "status": "dropped", "reason": reason,
         }
+        self._tell_take_locked(order, False)
 
     def on_result_locked(self, order, status, reason, read):
         if not isinstance(order, dict) or order.get("verb") not in ENV_VERBS:
@@ -176,11 +177,19 @@ class EnvLive:
                 "op_id": order["op_id"], "verb": order["verb"],
                 "status": "done", "reason": None,
             }
+            self._tell_take_locked(order, True)
             return
         self._last = {
             "op_id": order["op_id"], "verb": order["verb"],
             "status": status, "reason": reason,
         }
+        self._tell_take_locked(order, False)
+
+    def _tell_take_locked(self, order, done):
+        """La toma que se prepara espera a su propio env.apply (B7)."""
+        tl = getattr(self.backend, "take_live", None)
+        if tl is not None:
+            tl.on_env_order_locked(order["op_id"], done)
 
     def _busy_locked(self):
         return self._in_flight_order_locked() is not None
