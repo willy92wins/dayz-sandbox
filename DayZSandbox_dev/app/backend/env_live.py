@@ -107,6 +107,11 @@ def apply_args_from_ambient(amb):
     }
 
 
+# El motor manda la fecha del servidor a los clientes cada 15 s (medido en retail el 27-dic-2026,
+# saltos de luz a los 15, 30, 45 y 60 s). Hasta entonces la pantalla sigue con la hora anterior.
+CLIENT_DATE_S = 16.0
+
+
 class EnvLive:
     """Coordinador de ambiente acoplado a un Bridge y su Backend."""
 
@@ -119,6 +124,15 @@ class EnvLive:
         self._env_mono = None
         self._asked = None
         self._hour_ok = None
+        self.client_date_s = CLIENT_DATE_S
+        self._date_key = None
+        self._date_mono = None
+
+    def client_wait_locked(self):
+        """Segundos que faltan para que la ultima hora puesta se vea en el cliente."""
+        if self._date_mono is None:
+            return 0.0
+        return max(0.0, self.client_date_s - (self.bridge._now() - self._date_mono))
 
     def _in_flight_order_locked(self):
         if self._in_flight is None:
@@ -173,6 +187,11 @@ class EnvLive:
             if order.get("verb") == "env.apply" and self._asked is not None:
                 _m, d = judge_env(self._asked, self._env)
                 self._hour_ok = "hora" not in d
+                srv = self.bridge.peers.get("server") or {}
+                key = (srv.get("epoch"), tuple(self._asked["e_date"]))
+                if key != self._date_key:
+                    self._date_key = key
+                    self._date_mono = self.bridge._now()
             self._last = {
                 "op_id": order["op_id"], "verb": order["verb"],
                 "status": "done", "reason": None,

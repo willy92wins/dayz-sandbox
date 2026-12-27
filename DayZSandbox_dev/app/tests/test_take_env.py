@@ -1,7 +1,8 @@
 """B7: cada toma lleva al juego la hora y el clima del documento antes de armarse."""
+import time
 import unittest
 
-from app.backend.env_live import apply_args_from_ambient
+from app.backend.env_live import CLIENT_DATE_S, apply_args_from_ambient
 from app.tests.test_f5_take import TakeBase
 
 
@@ -38,6 +39,27 @@ class TomaConAmbiente(TakeBase):
         self.assertEqual(status, 200, body)
         self.armed()
         self.assertEqual(self.fake.env.applied, [self.asked()])
+
+    def test_se_arma_cuando_la_hora_ya_se_ve_en_el_cliente(self):
+        self.env.backend.env_live.client_date_s = 1.5
+        t0 = time.monotonic()
+        status, body = self.prepare()
+        self.assertEqual(status, 200, body)
+        t = self.wait_take(lambda t: t["env_wait"], "env_wait")
+        self.assertEqual(t["state"], "preparando")
+        self.assertEqual(self.take_orders("take.arm"), [])
+        t = self.wait_state("armada")
+        self.assertGreaterEqual(time.monotonic() - t0, 1.5)
+        self.assertFalse(t["env_wait"])
+        # Misma hora en la siguiente toma: no hay nada que esperar.
+        self.env.backend.env_live.client_date_s = 60
+        self.env.backend.env_live._date_mono -= 60
+        self.post("/api/take/stop", {"take_id": t["take_id"]})
+        self.wait_state("parada")
+        self.armed()
+
+    def test_por_defecto_espera_mas_que_el_ciclo_del_motor(self):
+        self.assertGreater(CLIENT_DATE_S, 15)
 
 
 if __name__ == "__main__":

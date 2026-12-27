@@ -125,6 +125,7 @@ export function takeEstadoText(
   const nombre = camName(cameras, take.cam_id);
   switch (take.state) {
     case 'preparando':
+      if (take.env_wait) return tr('Esperando a que la hora nueva se vea en tu juego…');
       return tr('Preparando {0}', nombre);
     case 'armada':
       return tr('Lista para rodar {0}', nombre);

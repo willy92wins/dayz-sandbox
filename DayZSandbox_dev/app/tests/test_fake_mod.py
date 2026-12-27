@@ -48,6 +48,7 @@ class Env:
         self.backend = Backend(self.store, HK, AK, port=0, log=self.log,
                                clock=time.monotonic, bridge_port=0, peer_key=PK,
                                bridge_kwargs=kw)
+        self.backend.env_live.client_date_s = 0  # el juego simulado no tiene el ciclo de 15 s
         self.bridge = self.backend.bridge
         import threading
         self.thread = threading.Thread(target=self.backend.serve_forever, daemon=True)
