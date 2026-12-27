@@ -18,3 +18,17 @@ ambiente del documento, se prepara, se rueda y se lee el servidor al armarse y u
 - Durante la toma, nueve siguen igual. **Una no:** con nubes 0,1 y lluvia 0,5, la lluvia había bajado a 0,364.
   Hipótesis: el motor retira la lluvia cuando hay pocas nubes; el mod fija ese umbral para la nieve, no para la lluvia.
 - Sin errores de script ni volcados. Lo visto en pantalla no se revisó: solo la lectura del servidor.
+
+## Lluvia con pocas nubes (tercera partida)
+
+El mod fija ahora `SetRainThresholds(0, 1, 30)`, como ya hacía con la nieve. Cuatro tomas `terminada`; la lluvia se lee
+ocho veces, entre 28 y 63 s después de pedir la toma:
+
+| Nubes | Lluvia pedida | Lluvia leída, las ocho veces |
+|---|---|---|
+| 0,1 | 0,5 | 0,5 (antes caía a 0,364) |
+| 0 | 0,3 | 0,3 |
+| 0,9 | 0,8 | 0,8 |
+| 0,1 | 0 | 0 |
+
+Sin errores de script ni volcados. Tampoco aquí se miró la imagen, solo la lectura del servidor.
