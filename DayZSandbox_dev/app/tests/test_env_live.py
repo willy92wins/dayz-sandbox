@@ -271,7 +271,7 @@ class V3Forma(unittest.TestCase):
             {"env": good["env"], "x": 1},
             bad(extra=1), bad(frozen=KeyError),
             bad(date=[2026, 12, 21, 7]), bad(date=[2026, 13, 21, 7, 30]), bad(date=[2026, 12, 0, 7, 30]),
-            bad(date=[2026, 12, 21, 24, 30]), bad(date=[2026, 12, 21, 7, 60]),
+            bad(date=[2026, 12, 21, 24, 30]), bad(date=[2026, 12, 21, 7, 61]),
             bad(date=[2026, 12, 21, 7, True]),
             bad(over_m=1001), bad(fog_m=-1), bad(rain_m=0.5), bad(snow_m=True),
             bad(wind_mmps=100001), bad(wind_mmps=-1), bad(frozen=2), bad(frozen=True),
@@ -279,6 +279,12 @@ class V3Forma(unittest.TestCase):
         ]
         for c in cases:
             self.assertFalse(valid_env_read(c), c)
+
+    def test_minuto_60_es_la_hora_siguiente(self):
+        from app.backend.env_live import clean_date
+        self.assertEqual(clean_date([2026, 9, 14, 12, 60]), [2026, 9, 14, 13, 0])
+        self.assertEqual(clean_date([2026, 12, 31, 23, 60]), [2027, 1, 1, 0, 0])
+        self.assertEqual(clean_date([2026, 9, 14, 12, 59]), [2026, 9, 14, 12, 59])
 
 
 if __name__ == "__main__":
