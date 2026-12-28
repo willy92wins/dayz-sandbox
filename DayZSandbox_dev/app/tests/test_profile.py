@@ -77,7 +77,7 @@ class T1Catalogo(ProfileBase):
         self.assertEqual(body_c, body_ai)
         self.assertEqual(body_c.get("ok"), True)
         self.assertEqual(body_c.get("source"), "fixture")
-        self.assertEqual(body_c.get("caps"), {"objeto": 20, "infectado": 10, "animal": 3, "actor": 2})
+        self.assertEqual(body_c.get("caps"), {"objeto": 20, "infectado": 10, "animal": 3})
         for kind in KINDS:
             expected = sorted(_extract_names(cat_fixture["classes"][kind]))
             self.assertEqual(body_c["classes"][kind], expected)

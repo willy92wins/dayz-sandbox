@@ -22,8 +22,6 @@ _GESTURE_ST = frozenset({
 _CAUSE_REQUIRED = frozenset({"canceled", "rejected", "expired"})
 _MAX_CLS_LEN = 64
 _MAX_ITEMS = 32
-_MAX_ACTORS = 16
-_MAX_GESTURE_EVENTS = 512
 _MARK_I_MAX = 63
 _GI_MAX = 63
 
@@ -103,6 +101,21 @@ def valid_gesture_event(ev):
     return cause is None
 
 
+def split_page(read):
+    """Página de `actor.observe`: (`{"actors", "gestures"}`, cursor siguiente), o (None, 0) si no vale.
+
+    El cursor es 0 en la última página. El contenido se juzga con la foto ya junta.
+    """
+    if not isinstance(read, dict) or set(read) != {"actors", "gestures", "next"}:
+        return None, 0
+    nxt = read["next"]
+    if not _is_int(nxt) or nxt < 0:
+        return None, 0
+    if not isinstance(read["actors"], list) or not isinstance(read["gestures"], list):
+        return None, 0
+    return {"actors": read["actors"], "gestures": read["gestures"]}, nxt
+
+
 def valid_actor_read(read, world_size=_MAX_WORLD_SIZE):
     """Foto §2.3: exactamente `actors` y `gestures`; lids únicos; t_ms no decreciente por (lid, gi)."""
     if not isinstance(read, dict) or set(read) != {"actors", "gestures"}:
@@ -110,8 +123,6 @@ def valid_actor_read(read, world_size=_MAX_WORLD_SIZE):
     actors = read["actors"]
     gestures = read["gestures"]
     if not isinstance(actors, list) or not isinstance(gestures, list):
-        return False
-    if len(actors) > _MAX_ACTORS or len(gestures) > _MAX_GESTURE_EVENTS:
         return False
     lids = []
     for row in actors:

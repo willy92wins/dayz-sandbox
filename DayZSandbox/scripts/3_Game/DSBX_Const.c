@@ -33,6 +33,9 @@ class DSBX_Const
 	const int DEADLINE_MARGIN_MS = 100;
 	const int RETENTION_EXTRA_MS = 1000;
 	const int CACHE_CAP = 1024;
+	// Contenido de una página de actores; el resto de DSBX_WIRE_CAP queda para el sobre del resultado.
+	const int PAGE_BYTES = 3000;
+	const int SKEW_PAGE_ACTORS = 16;
 	const int BASE_BACKOFF_MS = 250;
 	const int WATCHDOG_MS = 6000;
 	const int EPOCH_REQ_MS = 2000;

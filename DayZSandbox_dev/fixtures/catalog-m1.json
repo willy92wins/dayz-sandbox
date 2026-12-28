@@ -54,8 +54,7 @@
   "caps": {
     "objeto": 20,
     "infectado": 10,
-    "animal": 3,
-    "actor": 2
+    "animal": 3
   },
   "wardrobes": [
     "partisano",

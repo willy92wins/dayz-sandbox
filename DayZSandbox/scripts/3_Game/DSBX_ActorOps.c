@@ -9,6 +9,9 @@ class DSBX_ActorOps : Managed
 	ref map<string, string> m_LidDoc;
 	ref map<string, int> m_LidRev;
 	ref map<string, string> m_LidHash;
+	// Foto de actor.observe: se toma entera al pedir la primera página, para que todas sean del mismo tick.
+	ref array<string> m_PhotoRows;
+	ref array<string> m_PhotoEvents;
 
 	void DSBX_ActorOps()
 	{
@@ -16,37 +19,8 @@ class DSBX_ActorOps : Managed
 		m_LidDoc = new map<string, string>();
 		m_LidRev = new map<string, int>();
 		m_LidHash = new map<string, string>();
-	}
-
-	int CountLidsForGeneration(string docId, int rev, string hash)
-	{
-		if (!m_Lids || !m_LidDoc || !m_LidRev || !m_LidHash)
-		{
-			return 0;
-		}
-		int cnt = 0;
-		int i = 0;
-		while (i < m_Lids.Count())
-		{
-			string lid = m_Lids.Get(i);
-			if (m_LidRev.Contains(lid) && m_LidHash.Contains(lid))
-			{
-				string recDoc = "";
-				if (m_LidDoc.Contains(lid))
-				{
-					recDoc = m_LidDoc.Get(lid);
-				}
-				int recRev = m_LidRev.Get(lid);
-				string recHash = m_LidHash.Get(lid);
-				bool docOk = (docId == "" || recDoc == docId);
-				if (docOk && recRev == rev && recHash == hash)
-				{
-					cnt = cnt + 1;
-				}
-			}
-			i = i + 1;
-		}
-		return cnt;
+		m_PhotoRows = new array<string>();
+		m_PhotoEvents = new array<string>();
 	}
 
 	void GetLidsForGeneration(string docId, int rev, string hash, array<string> outLids)
@@ -109,8 +83,17 @@ class DSBX_ActorOps : Managed
 		}
 		if (verb == "actor.observe")
 		{
-			string body = ReadJson(engine, "");
-			peer.FinishEntry(entry, "done", "", body);
+			if (args.pg == 1)
+			{
+				TakePhoto(engine);
+			}
+			string pageBody = PhotoPageJson(args.pg);
+			if (pageBody == "")
+			{
+				peer.FinishEntry(entry, "rejected", "bad_args", "{}");
+				return;
+			}
+			peer.FinishEntry(entry, "done", "", pageBody);
 			return;
 		}
 		peer.FinishEntry(entry, "rejected", "unknown_verb", "{}");
@@ -187,6 +170,92 @@ class DSBX_ActorOps : Managed
 		m_Lids = kept;
 		string body = ReadJson(engine, "");
 		peer.FinishEntry(entry, "done", "", body);
+	}
+
+	protected void TakePhoto(DSBX_ActorEngine engine)
+	{
+		m_PhotoRows.Clear();
+		m_PhotoEvents.Clear();
+		foreach (string lid : m_Lids)
+		{
+			string row = engine.State(lid);
+			if (row.Length() == 0 || row.Get(0) != "[")
+			{
+				continue;
+			}
+			m_PhotoRows.Insert(row);
+			string rest = engine.Gestures(lid);
+			// Los eventos son listas planas: "],[" solo aparece entre uno y el siguiente.
+			while (rest != "")
+			{
+				int cut = rest.IndexOf("],[");
+				if (cut < 0)
+				{
+					m_PhotoEvents.Insert(rest);
+					break;
+				}
+				string one = rest.Substring(0, cut + 1);
+				m_PhotoEvents.Insert(one);
+				int from = cut + 2;
+				rest = rest.Substring(from, rest.Length() - from);
+			}
+		}
+	}
+
+	// Página de la foto: las piezas (primero filas, después eventos) desde el cursor hasta llenar el mensaje.
+	// `next` es el cursor de la siguiente, o 0 en la última. "" si el cursor no vale.
+	protected string PhotoPageJson(int cursor)
+	{
+		int rowsN = m_PhotoRows.Count();
+		int total = rowsN + m_PhotoEvents.Count();
+		if (cursor < 1 || cursor > total + 1)
+		{
+			return "";
+		}
+		string rows = "";
+		string events = "";
+		int used = 0;
+		int i = cursor - 1;
+		while (i < total)
+		{
+			string piece;
+			if (i < rowsN)
+			{
+				piece = m_PhotoRows.Get(i);
+			}
+			else
+			{
+				piece = m_PhotoEvents.Get(i - rowsN);
+			}
+			if (used > 0 && used + piece.Length() + 1 > DSBX_Const.PAGE_BYTES)
+			{
+				break;
+			}
+			used = used + piece.Length() + 1;
+			if (i < rowsN)
+			{
+				if (rows != "")
+				{
+					rows = rows + ",";
+				}
+				rows = rows + piece;
+			}
+			else
+			{
+				if (events != "")
+				{
+					events = events + ",";
+				}
+				events = events + piece;
+			}
+			i = i + 1;
+		}
+		int next = 0;
+		if (i < total)
+		{
+			next = i + 1;
+		}
+		return "{\"actors\":[" + rows + "],\"gestures\":[" + events + "],\"next\":" + next.ToString() + "}";
 	}
 
 	// Foto §2.3 de la parte 1: filas de los actores vivos y eventos de gesto de esas filas.

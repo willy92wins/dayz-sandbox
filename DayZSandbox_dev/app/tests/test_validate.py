@@ -147,7 +147,7 @@ class TestValidateA1(unittest.TestCase):
             }
         )
         doc_act["next"]["act"] = 4
-        self._assert_single_error(doc_act, "budget_exceeded", "/entities")
+        self.assertEqual(validate(doc_act, self.catalog), [])  # los actores no tienen tope
 
     def test_a1_negative_unknown_field(self) -> None:
         doc_root = self._clone_doc()

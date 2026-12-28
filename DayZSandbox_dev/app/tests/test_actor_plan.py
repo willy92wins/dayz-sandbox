@@ -4,7 +4,6 @@ import json
 import unittest
 from pathlib import Path
 
-from app.backend import actor_wire
 from app.backend import scene_plan as sp
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -110,8 +109,15 @@ class TestValidationEngine(unittest.TestCase):
         self.assertEqual(act01["g_at"], [1])
         self.assertEqual(act01["g_t_ms"], [-1])
 
-    def test_max_actors_igual_que_actor_wire(self):
-        self.assertEqual(sp.MAX_ACTORS, actor_wire._MAX_ACTORS)
+    def test_sin_tope_de_actores_ni_de_gestos_en_total(self):
+        doc = _basic()
+        one = next(e for e in doc["entities"] if e["kind"] == "actor")
+        doc["entities"] = [dict(copy.deepcopy(one), id="act-%02d" % n, behaviour="HOLD", marks=[],
+                                gestures=[{"emote": "EmoteNod", "t": 0.5 * j} for j in range(8)])
+                           for n in range(1, 101)]
+        res = _validate(doc)
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(len(res["actor_orders"]), 100)
 
 
 class TestActorInvalid(unittest.TestCase):
@@ -125,18 +131,6 @@ class TestActorInvalid(unittest.TestCase):
         self.assertEqual(res["code"], "actor_invalid")
         self.assertEqual(res["http"], 422)
         self.assertEqual([e["pointer"] for e in res["errors"]], [pointer])
-
-    def test_diecisiete_actores(self):
-        def m(doc):
-            base = doc["entities"][1]
-            for k in range(15):
-                extra = copy.deepcopy(base)
-                extra["id"] = "act-%02d" % (k + 3)
-                doc["entities"].append(extra)
-        doc = _basic()
-        m(doc)
-        idx = [i for i, e in enumerate(doc["entities"]) if e["kind"] == "actor"][16]
-        self._one(m, "/entities/%d" % idx)
 
     def test_id(self):
         self._one(lambda d: d["entities"][0].update(id="act-1"), "/entities/0/id")

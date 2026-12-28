@@ -78,6 +78,8 @@ class DSBX_Args
 	string take_id;
 	string cam_hash;
 	int dur_ms;
+	// Cursor de actor.observe y take.skew: 1 pide la primera página; el resto, el `next` de la anterior.
+	int pg;
 }
 
 class DSBX_Order

@@ -30,6 +30,7 @@ import time
 from pathlib import Path
 
 WIRE_CAP = 3500
+ACTOR_PAGE_BYTES = 3000  # DSBX_Const.PAGE_BYTES
 SCENE_BATCH = 8
 POS_TOL_M = 0.5
 
@@ -585,8 +586,25 @@ class FakeWorld:
             return "done", None, self._actor_read_locked()
 
     def actor_observe(self, order: dict) -> tuple[str, str | None, dict]:
+        """Como el mod: la foto se toma en la pagina 1 y se entrega por piezas enteras."""
         with self._lock:
-            return "done", None, self._actor_read_locked()
+            pg = order["args"].get("pg", 1)
+            if pg == 1:
+                read = self._actor_read_locked()
+                self._photo = [("actors", r) for r in read["actors"]] + [("gestures", e) for e in read["gestures"]]
+            if not 1 <= pg <= len(self._photo) + 1:
+                return "rejected", "bad_args", {}
+            out, used, i = {"actors": [], "gestures": []}, 0, pg - 1
+            while i < len(self._photo):
+                key, piece = self._photo[i]
+                size = len(json.dumps(piece, separators=(",", ":"))) + 1
+                if used and used + size > ACTOR_PAGE_BYTES:
+                    break
+                out[key].append(piece)
+                used += size
+                i += 1
+            out["next"] = i + 1 if i < len(self._photo) else 0
+            return "done", None, out
 
     def catalog_classes(self) -> list[list[str]]:
         with self._lock:

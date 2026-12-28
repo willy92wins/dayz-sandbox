@@ -421,7 +421,7 @@ class T15Desfase(SkewBase):
         sk = self.take_orders("take.skew")
         self.assertEqual(len(sk), 1)
         self.assertEqual((sk[0]["role"], sk[0]["internal"]), ("server", True))
-        self.assertEqual(sk[0]["args"], {"f2": 1, "take_id": t["take_id"]})
+        self.assertEqual(sk[0]["args"], {"f2": 1, "take_id": t["take_id"], "pg": 1})
         self.assertEqual(self.take(key=AK)["desfase"]["estado"], "medido")
 
     def test_t15b_lectura_malformada_queda_sin_medir(self):
