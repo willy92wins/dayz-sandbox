@@ -218,33 +218,39 @@ class DSBX_TakeServer : DSBX_TakeEngine
 			return;
 		}
 		vector from = m_Director.GetPosition();
-		vector target = "0 0 0";
-		bool found = false;
+		array<vector> spots = new array<vector>();
 		int i = 0;
 		while (i < st.m_Checkpoint.Count())
 		{
 			DSBX_CheckpointRow row = st.m_Checkpoint.Get(i);
 			if (row && row.m_HasPose)
 			{
-				vector rowPos = Vector(row.m_XMm * 0.001, 0, row.m_ZMm * 0.001);
-				float dx = rowPos[0] - from[0];
-				float dz = rowPos[2] - from[2];
-				if (dx * dx + dz * dz <= DIRECTOR_FAR_M * DIRECTOR_FAR_M)
-				{
-					return;
-				}
-				if (!found)
-				{
-					target = rowPos;
-					found = true;
-				}
+				spots.Insert(Vector(row.m_XMm * 0.001, 0, row.m_ZMm * 0.001));
 			}
 			i = i + 1;
 		}
-		if (!found)
+		// Los actores no están en el checkpoint: una escena puede tener solo actores.
+		foreach (string lid : m_ActorLids)
+		{
+			if (peer.m_ActorOps && peer.m_ActorOps.m_LidPos.Contains(lid))
+			{
+				spots.Insert(peer.m_ActorOps.m_LidPos.Get(lid));
+			}
+		}
+		if (spots.Count() == 0)
 		{
 			return;
 		}
+		foreach (vector spot : spots)
+		{
+			float dx = spot[0] - from[0];
+			float dz = spot[2] - from[2];
+			if (dx * dx + dz * dz <= DIRECTOR_FAR_M * DIRECTOR_FAR_M)
+			{
+				return;
+			}
+		}
+		vector target = spots.Get(0);
 		int k = 0;
 		while (k < 8)
 		{

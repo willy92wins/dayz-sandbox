@@ -66,9 +66,20 @@ class TS1Feliz(ActorBase):
         self.assertEqual([s for s, _ in self.states(env, r["op_id"])],
                          ["pendiente", "ejecutando", "aplicado", "observado"])
         self.assertEqual(self.actor_orders(env), [])
+        self.assertEqual(len(self.actor_orders(env, "actor.reset")), 1)
         rr = env.reset()
         wait_op(env, rr["op_id"], "observado")
-        self.assertEqual(len(self.actor_orders(env, "actor.reset")), 1)
+        self.assertEqual(len(self.actor_orders(env, "actor.reset")), 2)
+
+    def test_s12c_los_actores_borrados_de_la_escena_salen_del_juego(self):
+        env, fake = self.setup_env()
+        wait_op(env, env.apply()["op_id"], "observado")
+        for left in (["act-02"], []):
+            doc = _basic_doc(env)
+            doc["entities"] = [e for e in doc["entities"] if e["kind"] != "actor" or e["id"] in left]
+            env.set_doc(doc)
+            wait_op(env, env.apply()["op_id"], "observado")
+            self.assertEqual([row[0] for row in fake.world.actors.read()["actors"]], left)
 
     def test_s12b_sin_motor_reset_sin_actor_reset(self):
         env, fake = self.setup_env(engine="none", doc=False)
@@ -236,7 +247,7 @@ class TSReset(ActorBase):
         wait_until(lambda: not fake.world.census(), 10)
         expire(env, env.orders(verb="scene.reset", internal=False))
         wait_op(env, rr["op_id"], "observado", "reconciliada", timeout=20)
-        self.assertEqual(len(self.actor_orders(env, "actor.reset")), 1)
+        self.assertEqual(len(self.actor_orders(env, "actor.reset")), 2)  # al aplicar y al vaciar
         self.assertEqual(fake.world.actors.read()["actors"], [])
 
 

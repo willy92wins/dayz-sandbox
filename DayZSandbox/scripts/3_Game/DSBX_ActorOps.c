@@ -9,6 +9,7 @@ class DSBX_ActorOps : Managed
 	ref map<string, string> m_LidDoc;
 	ref map<string, int> m_LidRev;
 	ref map<string, string> m_LidHash;
+	ref map<string, vector> m_LidPos;
 	// Foto de actor.observe: se toma entera al pedir la primera página, para que todas sean del mismo tick.
 	ref array<string> m_PhotoRows;
 	ref array<string> m_PhotoEvents;
@@ -19,6 +20,7 @@ class DSBX_ActorOps : Managed
 		m_LidDoc = new map<string, string>();
 		m_LidRev = new map<string, int>();
 		m_LidHash = new map<string, string>();
+		m_LidPos = new map<string, vector>();
 		m_PhotoRows = new array<string>();
 		m_PhotoEvents = new array<string>();
 	}
@@ -126,6 +128,7 @@ class DSBX_ActorOps : Managed
 		m_LidDoc.Set(args.a_lid, args.doc_id);
 		m_LidRev.Set(args.a_lid, args.rev);
 		m_LidHash.Set(args.a_lid, args.hash);
+		m_LidPos.Set(args.a_lid, pos);
 		array<vector> marks = new array<vector>();
 		for (int k = 0; k < args.mk_x_mm.Count(); k++)
 		{
@@ -165,6 +168,7 @@ class DSBX_ActorOps : Managed
 				m_LidDoc.Remove(lid);
 				m_LidRev.Remove(lid);
 				m_LidHash.Remove(lid);
+				m_LidPos.Remove(lid);
 			}
 		}
 		m_Lids = kept;

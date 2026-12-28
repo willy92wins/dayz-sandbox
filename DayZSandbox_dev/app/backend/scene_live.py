@@ -817,7 +817,7 @@ class SceneLive:
         """Cierre unico del apply con el predicado cumplido (§4.1): directo o reconciliado."""
         op_id = order["op_id"]
         actor_orders = order.get("actor_orders") or []
-        if not actor_orders:
+        if not actor_orders and self._actor_guard_locked(order.get("epoch")) is not None:
             self.backend.set_op_state(op_id, "observado", "servidor", reason)
             return
         if self.backend.ops[op_id]["state"] != "aplicado":
@@ -826,12 +826,15 @@ class SceneLive:
         if guard is not None:
             self.backend.set_op_state(op_id, "parcial", "backend", guard)
             return
-        stage = {"reason": reason, "lids": {a["a_lid"]: None for a in actor_orders}, "closed": False}
+        # Antes de poner los actores se quitan los de la escena anterior: si no, los borrados siguen en el juego.
+        doc_id = (order.get("args") or {}).get("doc_id")
+        steps = [("actor.reset", {"f2": 1, "doc_id": doc_id})] + [("actor.apply", a) for a in actor_orders]
+        stage = {"reason": reason, "lids": {args.get("a_lid"): None for _verb, args in steps}, "closed": False}
         self._stage[op_id] = stage
-        for n, args in enumerate(actor_orders):
+        for n, (verb, args) in enumerate(steps):
             # Van de una en una al juego: cada una espera a las anteriores antes de caducar.
             ok, internal = self.bridge.enqueue_order(
-                "actor.apply", copy.deepcopy(args), internal=True,
+                verb, copy.deepcopy(args), internal=True,
                 ttl_ms=self.bridge.ttl_ms + n * _ACTOR_STAGE_STEP_MS)
             if not ok:
                 stage["closed"] = True
@@ -867,7 +870,14 @@ class SceneLive:
         if stage is None or stage["closed"] or op is None or op["state"] != "aplicado":
             return  # resultado tardio: se acusa y no cambia nada
         args = order.get("args") or {}
-        verdict = self._actor_verdict(args, status, read, wsize)
+        if order.get("verb") == "actor.reset":
+            if status != "done" or not valid_actor_read(read, world_size=wsize) or read["actors"]:
+                stage["closed"] = True
+                self.backend.set_op_state(op_id, "parcial", "servidor", "actores_vivos")
+                return
+            verdict = "ok"
+        else:
+            verdict = self._actor_verdict(args, status, read, wsize)
         if verdict != "ok":
             stage["closed"] = True
             self.backend.set_op_state(op_id, "parcial", "servidor", _ACTOR_STAGE_REASON[verdict])
