@@ -12,7 +12,7 @@ This repository holds the product's code and documentation.
 
 ## Status
 
-**Milestone M1 (cinema MVP on Chernarus) closed on 4 December 2026** ([#37](https://github.com/willy92wins/dayz-sandbox/pull/37)). **Version 1.0.0 was the first public release.** Download the latest one from [Releases](https://github.com/willy92wins/dayz-sandbox/releases). What is still missing is listed below.
+**Milestone M1 (cinema MVP on Chernarus) closed on 4 December 2026** ([#37](https://github.com/willy92wins/dayz-sandbox/pull/37)). **Version 1.0.0 was the first public release.** Download the latest one from [Releases](https://github.com/willy92wins/dayz-sandbox/releases). The signed mods come inside the ZIP and are also on the Steam Workshop: [DayZ Sandbox](https://steamcommunity.com/sharedfiles/filedetails/?id=3865442259) and [DayZ Sandbox Expansion Actors](https://steamcommunity.com/sharedfiles/filedetails/?id=3865443263). What is still missing is listed below.
 
 What works, proven in real game sessions:
 
@@ -29,7 +29,6 @@ What works, proven in real game sessions:
 
 What is not done yet:
 
-- **Steam Workshop.** The signed mods come inside the ZIP; their Workshop pages are not up yet.
 - **Clean PC.** The ZIP has been installed and used on a second PC, but not yet on one that never had the project.
 - **Retail game client.** The launcher uses DayZ's diagnostic executable by default. `--build retail` works and is where most of the 1.0 measurements were taken, but not every criterion has been checked there.
 - Known bugs: [`DayZSandbox_dev/bugs.md`](DayZSandbox_dev/bugs.md).
@@ -115,7 +114,7 @@ If the keys are missing, the server generates them, writes them to the file, and
 ## Roadmap
 
 - **M1 (closed)** — Cinema MVP on Chernarus, with Expansion AI as the optional NPC adapter.
-- **1.0 (released)** — Installer, signed mods, English and Spanish UI, and the optional per-session permission that lets an AI apply and shoot. The Steam Workshop pages come next.
+- **1.0 (released)** — Installer, signed mods, English and Spanish UI, and the optional per-session permission that lets an AI apply and shoot.
 - **M2** — A first-party cinema AI (a repeatable path puppet) and map changes with a session restart, with no third-party mod dependencies.
 - **M3** — An AI that proposes and coordinates scenes, always with human approval.
 
