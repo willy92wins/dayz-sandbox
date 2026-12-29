@@ -12,7 +12,7 @@ This repository holds the product's code and documentation.
 
 ## Status
 
-**Milestone M1 (cinema MVP on Chernarus) closed on 4 December 2026** ([#37](https://github.com/willy92wins/dayz-sandbox/pull/37)). **Version 1.1.0 is the first public release:** download it from [Releases](https://github.com/willy92wins/dayz-sandbox/releases). What is still missing is listed below.
+**Milestone M1 (cinema MVP on Chernarus) closed on 4 December 2026** ([#37](https://github.com/willy92wins/dayz-sandbox/pull/37)). **Version 1.0.0 was the first public release.** Download the latest one from [Releases](https://github.com/willy92wins/dayz-sandbox/releases). What is still missing is listed below.
 
 What works, proven in real game sessions:
 
