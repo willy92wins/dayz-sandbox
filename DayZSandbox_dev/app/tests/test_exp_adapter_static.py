@@ -663,7 +663,7 @@ def check_e9(adapter_dir: Path, core_dir: Path) -> list[str]:
 
 
 def check_e10(adapter_dir: Path, core_dir: Path) -> list[str]:
-    """E10 movimiento: Tick llama a TickMarks, TickRoam y TickGestures; SetMarks y SendRoamDest (N5)."""
+    """E10 movimiento: Tick llama a TickMarks, TickRoam y TickGestures; TakePrepare y SendRoamDest (N5)."""
     adapter_dir = Path(adapter_dir)
     eng_path = adapter_dir / "scripts/4_World/DSBX_ExpEngine.c"
     if not eng_path.is_file():
@@ -684,13 +684,13 @@ def check_e10(adapter_dir: Path, core_dir: Path) -> list[str]:
         if not re.search(call_pat, tick_body):
             violations.append(f"E10: Tick debe llamar a {label}")
 
-    set_marks_body = _find_method_body(engine_body, "SetMarks")
+    prepare_body = _find_method_body(engine_body, "TakePrepare")
     if not re.search(
-        r'if\s*\(\s*behaviour\s*==\s*"ONCE"\s*\)\s*\{\s*group\.SetWaypointBehaviour\s*\(\s*eAIWaypointBehavior\.ONCE\s*\)\s*;\s*\}\s*else\s*\{\s*group\.SetWaypointBehaviour\s*\(\s*eAIWaypointBehavior\.LOOP\s*\)\s*;\s*\}',
-        set_marks_body,
+        r'if\s*\(\s*rec\.m_Behaviour\s*==\s*"ONCE"\s*\)\s*\{\s*group\.SetWaypointBehaviour\s*\(\s*eAIWaypointBehavior\.ONCE\s*\)\s*;\s*\}\s*else\s*\{\s*group\.SetWaypointBehaviour\s*\(\s*eAIWaypointBehavior\.LOOP\s*\)\s*;\s*\}',
+        prepare_body,
     ):
         violations.append(
-            "E10: SetMarks debe usar eAIWaypointBehavior.ONCE en la rama ONCE y eAIWaypointBehavior.LOOP en la otra"
+            "E10: TakePrepare debe usar eAIWaypointBehavior.ONCE en la rama ONCE y eAIWaypointBehavior.LOOP en la otra"
         )
 
     roam_body = _find_method_body(engine_body, "SendRoamDest")
@@ -985,20 +985,41 @@ class TestExpAdapterStatic(unittest.TestCase):
         self.assertIn("ai.eAI_SetHalt(false);", release)
         self.assertIn("OverrideTurnTarget(false, 0.0);", release)
         self.assertIn("m_eAI_CommandMove.SetTurnTarget(ori[0], false);", release)
-        for method, times in (("SetMarks", 1), ("SendRoamDest", 1), ("TakeGo", 2)):
+        for method, times in (("SetMarks", 0), ("SendRoamDest", 1), ("TakeGo", 2)):
             self.assertEqual(_find_method_body(engine, method).count("ReleaseFacing(rec.m_Ai);"), times, method)
+
+    def test_expansion_cannot_put_actors_to_sleep(self):
+        # En partida, Expansion dormia al actor en cada vuelta y Mirek andaba 5 de sus 25 metros.
+        code = _read_stripped(ADAPTER_DIR / "scripts/4_World/DSBX_ExpEngine.c")
+        self.assertIn("modded class eAIState_Dormant", code)
+        flat = re.sub(r"\s+", " ", code)
+        self.assertIn("if (unit.m_DsbxActor) { return eAITransition.FAIL; } return super.Guard();", flat)
+        spawn = _find_method_body(_find_class_body(code, "DSBX_ExpansionEngine"), "Spawn")
+        self.assertLess(spawn.index("ai.m_DsbxActor = true;"), spawn.index("ai.SetGroup(group);"))
+
+    def test_actors_wait_for_the_take(self):
+        # En partida echaban a andar al aplicar: la primera toma salia mal y repetir no volvia a la misma escena.
+        code = _read_stripped(ADAPTER_DIR / "scripts/4_World/DSBX_ExpEngine.c")
+        body = _find_method_body(_find_class_body(code, "DSBX_ExpansionEngine"), "SetMarks")
+        self.assertIn("SetWaypointBehaviour(eAIWaypointBehavior.HALT);", body)
+        for walks in ("AddWaypoint", "SendRoamDest", '"moving"'):
+            self.assertNotIn(walks, body)
 
     def test_actor_stays_at_its_last_mark(self):
         # En partida Mirek se paso de su marca, dio media vuelta y la toma acabo antes que su gesto.
         code = _read_stripped(ADAPTER_DIR / "scripts/4_World/DSBX_ExpEngine.c")
         engine = _find_class_body(code, "DSBX_ExpansionEngine")
         marks = re.sub(r"\s+", " ", _find_method_body(engine, "TickMarks"))
-        self.assertIn('if (rec.m_MarkSt == "arrived") { ParkAtLastMark(rec, DistXZ(pos, mark)); return; }', marks)
+        self.assertIn('if (rec.m_MarkSt == "arrived") { ParkAtLastMark(rec, DistXZ(pos, mark), pos); return; }', marks)
         self.assertIn('rec.m_MarkSt = "arrived"; rec.m_Parked = false;', marks)
         park = _find_method_body(engine, "ParkAtLastMark")
         self.assertIn("dist < DSBX_ExpConst.PARK_M || dist > rec.m_ArriveDist", park)
         self.assertIn("rec.m_Ai.eAI_SetHalt(true);", park)
-        self.assertIn("KeepHeading(rec.m_Ai);", park)
+        # En el trailer, Mirek acababa cada toma girado a un lado distinto: Expansion lo ponia a mirar al azar.
+        self.assertLess(park.index("LookAhead(rec.m_Ai);"), park.index("if (rec.m_Parked)"))
+        self.assertIn("|| stopped", park)
+        self.assertIn("rec.m_Ai.OverrideTurnTarget(true, rec.m_ArriveYaw);", park)
+        self.assertIn("rec.m_ArriveYaw = ArrivalYaw(rec, pos);", marks)
         self.assertIn("KeepHeading(rec.m_Ai);", _find_method_body(engine, "Stop"))
 
 

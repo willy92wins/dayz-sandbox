@@ -3,6 +3,8 @@
 // entra a los ~550 ms. Como el DsbxWakeActor de S3: solo si está en Dormant, por StartDefault (la vía de LoadFSM).
 modded class eAIBase
 {
+	bool m_DsbxActor;
+
 	void DsbxExpWake()
 	{
 		if (!m_FSM || !m_FSM.IsInState("Dormant"))
@@ -22,10 +24,25 @@ modded class eAIBase
 	}
 }
 
+// Despertarlo no basta: sin jugador cerca y con una sola marca, Expansion lo volvia a dormir en cada vuelta y el
+// actor avanzaba a pasitos, sin llegar a su marca. Los actores del estudio no se duermen.
+modded class eAIState_Dormant
+{
+	override int Guard()
+	{
+		if (unit.m_DsbxActor)
+		{
+			return eAITransition.FAIL;
+		}
+		return super.Guard();
+	}
+}
+
 class DSBX_ExpConst
 {
 	static const float REACH_M = 1.5;
 	static const float PARK_M = 0.55;
+	static const int PARK_STILL_MS = 200;
 	static const float SETTLE_M = 0.05;
 	static const int SETTLE_MS = 500;
 	// Plazo para la quietud: si el actor no acaba de quedarse quieto, el gesto sale igual (no se queda en cola).
@@ -76,6 +93,7 @@ class DSBX_ExpActor : Managed
 	string m_MarkSt;
 	ref array<int> m_Reached;
 	float m_ArriveDist;
+	float m_ArriveYaw;
 	bool m_Parked;
 	vector m_LastPos;
 	float m_LastMoveMs;
@@ -267,19 +285,59 @@ class DSBX_ExpansionEngine : DSBX_ActorEngine
 		LookAhead(ai);
 	}
 
-	// Expansion puede pasarse de la ultima marca y volver sobre sus pasos: el gesto de esa marca salia tarde y la
-	// toma lo cortaba. Se para al tenerla cerca o en cuanto empieza a alejarse.
-	void ParkAtLastMark(DSBX_ExpActor rec, float dist)
+	// Angulo con el que se queda en su ultima marca: el del tramo, igual en todas las tomas. Si llega rodeando
+	// un obstaculo, el que trae al acercarse, para que no se gire al pararse.
+	float ArrivalYaw(DSBX_ExpActor rec, vector pos)
 	{
+		int last = rec.m_Marks.Count() - 1;
+		vector mark = rec.m_Marks.Get(last);
+		vector from = rec.m_P0;
+		if (last > 0)
+		{
+			from = rec.m_Marks.Get(last - 1);
+		}
+		vector near = Vector(mark[0] - pos[0], 0, mark[2] - pos[2]);
+		vector leg = Vector(mark[0] - from[0], 0, mark[2] - from[2]);
+		if (near.Length() < 0.1)
+		{
+			near = rec.m_Ai.GetDirection();
+			near[1] = 0;
+		}
+		near.Normalize();
+		if (leg.Length() < DSBX_ExpConst.REACH_M)
+		{
+			return near.VectorToAngles()[0];
+		}
+		leg.Normalize();
+		if (vector.Dot(near, leg) < 0.7)
+		{
+			return near.VectorToAngles()[0];
+		}
+		return leg.VectorToAngles()[0];
+	}
+
+	// Expansion puede pasarse de la ultima marca y volver sobre sus pasos: el gesto de esa marca salia tarde y la
+	// toma lo cortaba. Se para al tenerla cerca, en cuanto empieza a alejarse o si ya ha frenado antes de llegar.
+	// Sin fijarlo ahi, Expansion lo pone a mirar al azar y cada toma acababa con el cuerpo girado a un lado.
+	void ParkAtLastMark(DSBX_ExpActor rec, float dist, vector pos)
+	{
+		LookAhead(rec.m_Ai);
 		if (rec.m_Parked)
 		{
 			return;
 		}
-		if (dist < DSBX_ExpConst.PARK_M || dist > rec.m_ArriveDist)
+		if (DistXZ(pos, rec.m_LastPos) >= DSBX_ExpConst.SETTLE_M)
+		{
+			rec.m_LastPos = pos;
+			rec.m_LastMoveMs = NowMs();
+		}
+		bool stopped = NowMs() - rec.m_LastMoveMs >= DSBX_ExpConst.PARK_STILL_MS;
+		if (dist < DSBX_ExpConst.PARK_M || dist > rec.m_ArriveDist || stopped)
 		{
 			rec.m_Parked = true;
 			rec.m_Ai.eAI_SetHalt(true);
-			KeepHeading(rec.m_Ai);
+			rec.m_Ai.m_eAI_DefaultLookAngle = rec.m_ArriveYaw;
+			rec.m_Ai.OverrideTurnTarget(true, rec.m_ArriveYaw);
 		}
 		rec.m_ArriveDist = dist;
 	}
@@ -491,6 +549,7 @@ class DSBX_ExpansionEngine : DSBX_ActorEngine
 		{
 			return "spawn_failed";
 		}
+		ai.m_DsbxActor = true;
 		ai.SetOrientation(Vector(yaw, 0, 0));
 		eAIFaction passive = new eAIFactionPassive();
 		eAIGroup group = eAIGroup.CreateGroup(passive);
@@ -573,39 +632,12 @@ class DSBX_ExpansionEngine : DSBX_ActorEngine
 		}
 		eAIGroup group = rec.m_Ai.GetGroup();
 		group.ClearWaypoints();
-		if (behaviour == "HOLD")
-		{
-			group.SetWaypointBehaviour(eAIWaypointBehavior.HALT);
-			rec.m_MarkI = -1;
-			rec.m_MarkSt = "idle";
-			return "";
-		}
-		if (behaviour == "ROAM")
-		{
-			rec.m_Prng = SeedLid(lid);
-			rec.m_MarkI = -1;
-			SendRoamDest(rec);
-			return "";
-		}
-		ReleaseFacing(rec.m_Ai);
-		int k = 0;
-		while (k < rec.m_Marks.Count())
-		{
-			group.AddWaypoint(rec.m_Marks.Get(k));
-			k = k + 1;
-		}
-		if (behaviour == "ONCE")
-		{
-			group.SetWaypointBehaviour(eAIWaypointBehavior.ONCE);
-		}
-		else
-		{
-			group.SetWaypointBehaviour(eAIWaypointBehavior.LOOP);
-		}
-		rec.m_MarkI = 0;
-		rec.m_MarkSt = "moving";
-		rec.m_LastPos = rec.m_Ai.GetPosition();
-		rec.m_LastMoveMs = NowMs();
+		// Nadie anda al aplicar: cada uno espera en su sitio y sale con la toma (TakeGo). Si echase a andar ya, la
+		// primera toma empezaria con el actor en su marca y repetir no volveria a la misma escena.
+		group.SetWaypointBehaviour(eAIWaypointBehavior.HALT);
+		rec.m_Prng = SeedLid(lid);
+		rec.m_MarkI = -1;
+		rec.m_MarkSt = "idle";
 		return "";
 	}
 
@@ -1123,7 +1155,7 @@ class DSBX_ExpansionEngine : DSBX_ActorEngine
 		vector mark = rec.m_Marks.Get(rec.m_MarkI);
 		if (rec.m_MarkSt == "arrived")
 		{
-			ParkAtLastMark(rec, DistXZ(pos, mark));
+			ParkAtLastMark(rec, DistXZ(pos, mark), pos);
 			return;
 		}
 		if (DistXZ(pos, mark) < DSBX_ExpConst.REACH_M)
@@ -1136,6 +1168,7 @@ class DSBX_ExpansionEngine : DSBX_ActorEngine
 					rec.m_MarkSt = "arrived";
 					rec.m_Parked = false;
 					rec.m_ArriveDist = DistXZ(pos, mark);
+					rec.m_ArriveYaw = ArrivalYaw(rec, pos);
 				}
 				else
 				{
