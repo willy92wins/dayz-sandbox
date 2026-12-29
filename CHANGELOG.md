@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.1.0
+
+### Changed
+
+- Scenes no longer have a fixed limit of NPC actors. It was 2. We tested 64 in one scene, dressed, half of them walking; how many you can use depends on your PC.
+
+### Fixed
+
+- Actors now reach their mark in every take. Before, Expansion could put them to sleep and they covered only part of the way.
+- Actors end every take facing the same way. Before, each take could leave them turned differently.
+- Actors wait at their starting point until the take begins. Before, they walked to their mark as soon as you applied the scene.
+- An actor deleted from the scene now leaves the game the next time you apply. Before, it stayed there until you reset.
+- If a scene has only actors, your character is now moved near them before the take. Before, it stayed where it was, and the camera could show an empty field.
+
 ## 1.0.0
 
 First public release.

@@ -12,7 +12,7 @@ This repository holds the product's code and documentation.
 
 ## Status
 
-**Milestone M1 (cinema MVP on Chernarus) closed on 4 December 2026** ([#37](https://github.com/willy92wins/dayz-sandbox/pull/37)). **Version 1.0.0 is the first public release:** download it from [Releases](https://github.com/willy92wins/dayz-sandbox/releases). What is still missing is listed below.
+**Milestone M1 (cinema MVP on Chernarus) closed on 4 December 2026** ([#37](https://github.com/willy92wins/dayz-sandbox/pull/37)). **Version 1.1.0 is the first public release:** download it from [Releases](https://github.com/willy92wins/dayz-sandbox/releases). What is still missing is listed below.
 
 What works, proven in real game sessions:
 
@@ -38,7 +38,7 @@ The acceptance criteria and their state are in [`product-spec.md`](product-spec.
 
 ## Install
 
-Download `DayZSandbox-1.0.0.zip` from [Releases](https://github.com/willy92wins/dayz-sandbox/releases).
+Download `DayZSandbox-1.1.0.zip` from [Releases](https://github.com/willy92wins/dayz-sandbox/releases).
 
 You need Windows, DayZ, and **DayZ Server** (free, in Steam under Library > Tools). The ZIP brings its own Python, so you do not have to install it. NPC actors also need five Workshop mods: CF, Dabs Framework, DayZ-Expansion-Core, DayZ-Expansion-Animations and DayZ-Expansion-AI. Everything else works without them.
 
