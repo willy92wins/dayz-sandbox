@@ -1,6 +1,6 @@
 # Steam Workshop texts
 
-Two items, because the actors mod does not load without Expansion AI. Each block below is ready to paste into Steam, which uses BBCode. Replace `ACTORS_ITEM_URL` and `CORE_ITEM_URL` once both items exist.
+Two items, because the actors mod does not load without Expansion AI. Each block below is ready to paste into Steam, which uses BBCode. The published items are linked in both texts.
 
 ## Item 1: `@DayZSandbox`
 
@@ -33,7 +33,7 @@ The app already includes this mod, so [b]you do not need to subscribe to use it[
 To test your own mods with an AI, see [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3846741037]dayz-mcp[/url].
 
 [h2]NPC actors[/h2]
-Actors with outfits, marks and gestures also need Expansion AI and the [url=ACTORS_ITEM_URL]DayZ Sandbox - Expansion Actors[/url] mod. The app includes that mod too.
+Actors with outfits, marks and gestures also need Expansion AI and the [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3865443263]DayZ Sandbox - Expansion Actors[/url] mod. The app includes that mod too.
 
 [h2]Good to know[/h2]
 [list]
@@ -55,7 +55,7 @@ Monta una escena en el navegador, ponla en el juego, ruédala y repítela: objet
 [list]
 [*]Solo Chernarus.
 [*]No graba vídeo: usa OBS o tu programa de siempre.
-[*]Para tener actores NPC hacen falta Expansion AI y el mod [url=ACTORS_ITEM_URL]DayZ Sandbox - Expansion Actors[/url].
+[*]Para tener actores NPC hacen falta Expansion AI y el mod [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3865443263]DayZ Sandbox - Expansion Actors[/url].
 [*]Está hecho para el servidor local que abre la aplicación. No lo pongas en un servidor público.
 [/list]
 
@@ -72,12 +72,12 @@ Monta una escena en el navegador, ponla en el juego, ruédala y repítela: objet
 [h1]DayZ Sandbox - Expansion Actors[/h1]
 [b]Adds NPC actors to DayZ Sandbox, using DayZ Expansion AI.[/b]
 
-Give each actor a character, an outfit, marks to walk to and gestures. They start together with the camera in every take. Up to two actors per scene.
+Give each actor a character, an outfit, marks to walk to and gestures. They start together with the camera in every take. No fixed limit per scene: we tested 64 at once.
 
 [h2]What you need[/h2]
 [list]
 [*]The [url=https://github.com/willy92wins/dayz-sandbox/releases]DayZ Sandbox app[/url]. It already includes this mod, so you do not need to subscribe to it.
-[*]The [url=CORE_ITEM_URL]DayZ Sandbox[/url] mod, also included in the app.
+[*]The [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3865442259]DayZ Sandbox[/url] mod, also included in the app.
 [*]CF, Dabs Framework, DayZ-Expansion-Core, DayZ-Expansion-Animations and DayZ-Expansion-AI. [b]Subscribe to these five:[/b] the app does not include them.
 [/list]
 
@@ -89,7 +89,7 @@ Free and open source (MIT). It contains no Expansion files.
 [h1]En español[/h1]
 [b]Añade actores NPC a DayZ Sandbox, con DayZ Expansion AI.[/b]
 
-Elige personaje, ropa, marcas a las que caminar y gestos. Los actores arrancan a la vez que la cámara en cada toma. Hasta dos por escena.
+Elige personaje, ropa, marcas a las que caminar y gestos. Los actores arrancan a la vez que la cámara en cada toma. Sin tope fijo por escena: hemos probado 64 a la vez.
 
 Necesitas la [url=https://github.com/willy92wins/dayz-sandbox/releases]aplicación DayZ Sandbox[/url], que ya incluye este mod, y [b]suscribirte a estos cinco[/b]: CF, Dabs Framework, DayZ-Expansion-Core, DayZ-Expansion-Animations y DayZ-Expansion-AI.
 

@@ -143,11 +143,5 @@ class TA3Lectura(unittest.TestCase):
         }
         self.assertFalse(aw.valid_actor_read(read))
 
-    def test_diecisiete_actores(self):
-        actors = [_live("act-%02d" % i if i < 10 else "act-%d" % i) for i in range(1, 18)]
-        self.assertEqual(len(actors), 17)
-        self.assertFalse(aw.valid_actor_read({"actors": actors, "gestures": []}))
-
-
 if __name__ == "__main__":
     unittest.main()

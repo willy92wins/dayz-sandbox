@@ -1,10 +1,9 @@
 """Desfase de la toma y variacion entre tomas (F5 parte 2 §2 y §4.1)."""
 
-_SKEW_KEYS = frozenset(("take_id", "cam_lo_ms", "cam_hi_ms", "actors", "q4"))
+_SKEW_KEYS = frozenset(("take_id", "cam_lo_ms", "cam_hi_ms", "actors", "q4", "next"))
 _ACTOR_KEYS = frozenset(("actor_id", "kind", "lo_ms", "hi_ms"))
 _Q4_KEYS = frozenset(("actor_id", "awake", "fto", "halt"))
 _KINDS = frozenset(("move", "gesture"))
-_MAX_ITEMS = 8
 _MAX_MS = 60000
 
 
@@ -21,7 +20,7 @@ def _valid_bounds(lo, hi):
 
 
 def valid_skew_read(read):
-    """Forma de la lectura de take.skew (brief §2)."""
+    """Forma de una página de take.skew (brief §2); `next` es la siguiente, o 0 en la última."""
     if not isinstance(read, dict) or set(read) != {"skew"}:
         return False
     skew = read.get("skew")
@@ -37,8 +36,10 @@ def valid_skew_read(read):
         return False
     if not _valid_bounds(skew.get("cam_lo_ms"), skew.get("cam_hi_ms")):
         return False
+    if not _is_int(skew.get("next")) or skew["next"] < 0:
+        return False
     actors = skew.get("actors")
-    if not isinstance(actors, list) or len(actors) > _MAX_ITEMS:
+    if not isinstance(actors, list):
         return False
     seen_actors = set()
     for a in actors:
@@ -54,7 +55,7 @@ def valid_skew_read(read):
         if not _valid_bounds(a.get("lo_ms"), a.get("hi_ms")):
             return False
     q4 = skew.get("q4")
-    if not isinstance(q4, list) or len(q4) > _MAX_ITEMS:
+    if not isinstance(q4, list):
         return False
     seen_q4 = set()
     for q in q4:
@@ -72,6 +73,16 @@ def valid_skew_read(read):
         if not _is_int(halt) or halt not in (0, 1):
             return False
     return True
+
+
+def join_pages(prev, page):
+    """Une una página a lo ya leído, o None si no son de la misma lectura."""
+    if prev is None:
+        return page
+    if any(prev[k] != page[k] for k in ("take_id", "cam_lo_ms", "cam_hi_ms")):
+        return None
+    out = dict(page, actors=prev["actors"] + page["actors"], q4=prev["q4"] + page["q4"])
+    return out if valid_skew_read({"skew": out}) else None
 
 
 def delta_of(skew):

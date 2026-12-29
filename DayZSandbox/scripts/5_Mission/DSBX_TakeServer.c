@@ -35,7 +35,7 @@ class DSBX_TakeServer : DSBX_TakeEngine
 
 	string m_PrevTakeId;
 	bool m_PrevHadGo;
-	string m_PrevSkewJson;
+	ref array<string> m_PrevSkewPages;
 
 	void DSBX_TakeServer()
 	{
@@ -65,7 +65,7 @@ class DSBX_TakeServer : DSBX_TakeEngine
 		m_TakeWorldGen = null;
 		m_PrevTakeId = "";
 		m_PrevHadGo = false;
-		m_PrevSkewJson = "";
+		m_PrevSkewPages = new array<string>();
 	}
 
 	float NowMs()
@@ -218,33 +218,39 @@ class DSBX_TakeServer : DSBX_TakeEngine
 			return;
 		}
 		vector from = m_Director.GetPosition();
-		vector target = "0 0 0";
-		bool found = false;
+		array<vector> spots = new array<vector>();
 		int i = 0;
 		while (i < st.m_Checkpoint.Count())
 		{
 			DSBX_CheckpointRow row = st.m_Checkpoint.Get(i);
 			if (row && row.m_HasPose)
 			{
-				vector rowPos = Vector(row.m_XMm * 0.001, 0, row.m_ZMm * 0.001);
-				float dx = rowPos[0] - from[0];
-				float dz = rowPos[2] - from[2];
-				if (dx * dx + dz * dz <= DIRECTOR_FAR_M * DIRECTOR_FAR_M)
-				{
-					return;
-				}
-				if (!found)
-				{
-					target = rowPos;
-					found = true;
-				}
+				spots.Insert(Vector(row.m_XMm * 0.001, 0, row.m_ZMm * 0.001));
 			}
 			i = i + 1;
 		}
-		if (!found)
+		// Los actores no están en el checkpoint: una escena puede tener solo actores.
+		foreach (string lid : m_ActorLids)
+		{
+			if (peer.m_ActorOps && peer.m_ActorOps.m_LidPos.Contains(lid))
+			{
+				spots.Insert(peer.m_ActorOps.m_LidPos.Get(lid));
+			}
+		}
+		if (spots.Count() == 0)
 		{
 			return;
 		}
+		foreach (vector spot : spots)
+		{
+			float dx = spot[0] - from[0];
+			float dz = spot[2] - from[2];
+			if (dx * dx + dz * dz <= DIRECTOR_FAR_M * DIRECTOR_FAR_M)
+			{
+				return;
+			}
+		}
+		vector target = spots.Get(0);
 		int k = 0;
 		while (k < 8)
 		{
@@ -301,16 +307,6 @@ class DSBX_TakeServer : DSBX_TakeEngine
 				matchedWorldGen = wgen;
 			}
 		}
-		int candCount = 0;
-		if (sceneOk && peer.m_ActorOps)
-		{
-			candCount = peer.m_ActorOps.CountLidsForGeneration(matchedDocId, args.rev, args.hash);
-		}
-		if (candCount > 8)
-		{
-			return "too_many_actors";
-		}
-
 		if (m_State == "preparada")
 		{
 			EndTake("parada", "web");
@@ -325,11 +321,11 @@ class DSBX_TakeServer : DSBX_TakeEngine
 			m_PrevHadGo = m_HadGo;
 			if (m_HadGo)
 			{
-				m_PrevSkewJson = BuildSkewJson();
+				BuildSkewPages(m_PrevSkewPages);
 			}
 			else
 			{
-				m_PrevSkewJson = "";
+				m_PrevSkewPages.Clear();
 			}
 		}
 		m_TakeId = args.take_id;
@@ -559,19 +555,29 @@ class DSBX_TakeServer : DSBX_TakeEngine
 		return body;
 	}
 
-	string BuildSkewJson()
+	// Una página por cada SKEW_PAGE_ACTORS actores, sin cerrar: SkewPage añade `next` y el cierre.
+	void BuildSkewPages(array<string> pages)
+	{
+		pages.Clear();
+		int start = 0;
+		while (start == 0 || start < m_ActorLids.Count())
+		{
+			pages.Insert(BuildSkewPage(start, start + DSBX_Const.SKEW_PAGE_ACTORS));
+			start = start + DSBX_Const.SKEW_PAGE_ACTORS;
+		}
+	}
+
+	string BuildSkewPage(int fromLid, int toLid)
 	{
 		string actorsJson = "";
 		string q4Json = "";
-		int aCount = 0;
-		int qCount = 0;
 		DSBX_ActorEngine eng = DSBX_ActorEngineRegistry.Get();
 		if (eng && eng.IsAvailable())
 		{
 			JsonSerializer ser = new JsonSerializer();
 			string parseErr;
-			int i = 0;
-			while (i < m_ActorLids.Count())
+			int i = fromLid;
+			while (i < m_ActorLids.Count() && i < toLid)
 			{
 				string lid = m_ActorLids.Get(i);
 				string raw = eng.TakeMarks(lid);
@@ -580,7 +586,7 @@ class DSBX_TakeServer : DSBX_TakeEngine
 					DSBX_TakeActorMark m = new DSBX_TakeActorMark();
 					if (ser.ReadFromString(m, raw, parseErr) && m && m.actor_id != "")
 					{
-						if (aCount < 8 && (m.kind == "move" || m.kind == "gesture"))
+						if (m.kind == "move" || m.kind == "gesture")
 						{
 							int loA = -1;
 							int hiA = -1;
@@ -597,34 +603,29 @@ class DSBX_TakeServer : DSBX_TakeEngine
 								actorsJson = actorsJson + ",";
 							}
 							actorsJson = actorsJson + aItem;
-							aCount = aCount + 1;
 						}
-						if (qCount < 8)
+						int aw = 0;
+						if (m.awake != 0)
 						{
-							int aw = 0;
-							if (m.awake != 0)
-							{
-								aw = 1;
-							}
-							int ftoVal = m.fto;
-							if (ftoVal < 0)
-							{
-								ftoVal = 0;
-							}
-							int ha = 0;
-							if (m.halt != 0)
-							{
-								ha = 1;
-							}
-							string qAidJson = DSBX_Wire.WireText(m.actor_id);
-							string qItem = "{\"actor_id\":" + qAidJson + ",\"awake\":" + aw.ToString() + ",\"fto\":" + ftoVal.ToString() + ",\"halt\":" + ha.ToString() + "}";
-							if (q4Json != "")
-							{
-								q4Json = q4Json + ",";
-							}
-							q4Json = q4Json + qItem;
-							qCount = qCount + 1;
+							aw = 1;
 						}
+						int ftoVal = m.fto;
+						if (ftoVal < 0)
+						{
+							ftoVal = 0;
+						}
+						int ha = 0;
+						if (m.halt != 0)
+						{
+							ha = 1;
+						}
+						string qAidJson = DSBX_Wire.WireText(m.actor_id);
+						string qItem = "{\"actor_id\":" + qAidJson + ",\"awake\":" + aw.ToString() + ",\"fto\":" + ftoVal.ToString() + ",\"halt\":" + ha.ToString() + "}";
+						if (q4Json != "")
+						{
+							q4Json = q4Json + ",";
+						}
+						q4Json = q4Json + qItem;
 					}
 				}
 				i = i + 1;
@@ -642,8 +643,26 @@ class DSBX_TakeServer : DSBX_TakeEngine
 		body = body + ",\"cam_lo_ms\":" + camLoOut.ToString();
 		body = body + ",\"cam_hi_ms\":" + camHiOut.ToString();
 		body = body + ",\"actors\":[" + actorsJson + "]";
-		body = body + ",\"q4\":[" + q4Json + "]}}";
+		body = body + ",\"q4\":[" + q4Json + "]";
 		return body;
+	}
+
+	// Página `pg` (1 es la primera) con el número de la siguiente en `next`, 0 si es la última.
+	string SkewPage(array<string> pages, int pg, out string rejectReason)
+	{
+		if (pg < 1 || pg > pages.Count())
+		{
+			rejectReason = "bad_args";
+			return "";
+		}
+		int next = 0;
+		if (pg < pages.Count())
+		{
+			next = pg + 1;
+		}
+		rejectReason = "";
+		string body = pages.Get(pg - 1);
+		return body + ",\"next\":" + next.ToString() + "}}";
 	}
 
 	override string SkewJson(DSBX_Args args, out string rejectReason)
@@ -660,8 +679,9 @@ class DSBX_TakeServer : DSBX_TakeEngine
 				rejectReason = "no_go";
 				return "";
 			}
-			rejectReason = "";
-			return BuildSkewJson();
+			array<string> pages = new array<string>();
+			BuildSkewPages(pages);
+			return SkewPage(pages, args.pg, rejectReason);
 		}
 		if (m_PrevTakeId != "" && args.take_id == m_PrevTakeId)
 		{
@@ -670,8 +690,7 @@ class DSBX_TakeServer : DSBX_TakeEngine
 				rejectReason = "no_go";
 				return "";
 			}
-			rejectReason = "";
-			return m_PrevSkewJson;
+			return SkewPage(m_PrevSkewPages, args.pg, rejectReason);
 		}
 		rejectReason = "unknown_take";
 		return "";

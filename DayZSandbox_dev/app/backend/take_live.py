@@ -10,7 +10,7 @@ import time
 from app.backend.camera_live import play_args_from_keys
 from app.backend.env_live import apply_args_from_ambient, judge_env
 from app.backend.take_repeat import judge_repeat
-from app.backend.take_skew import delta_of, q4_ok, variation
+from app.backend.take_skew import delta_of, join_pages, q4_ok, variation
 
 CHECKS = ("scene", "marks", "wardrobe", "env", "director")
 TAKE_LIVE = ("preparando", "armada", "rodando")
@@ -127,6 +127,7 @@ class TakeLive:
         self._take = None
         self._skew_history = []
         self._pending_skew = {}
+        self._skew_parts = {}
         # B6: repetibilidad entre tomas (juez puro en take_repeat.py)
         self._stale_before = 0.0
         self._repeat_run = None
@@ -271,6 +272,9 @@ class TakeLive:
         order = self.bridge.orders.get((self.bridge.session, op_id))
         if order is None:
             return True
+        pending = getattr(self.backend.scene_live, "actor_read_pending_locked", None)
+        if callable(pending) and pending(op_id):
+            return False
         return order.get("bstate") in ("terminal", "descartada")
 
     def _start_actor_observe_locked(self, doc_id):
@@ -807,15 +811,18 @@ class TakeLive:
         self._sync_locked()
         if state in ("terminada", "parada") and was_rolling and not t.get("skew_enqueued"):
             t["skew_enqueued"] = True
-            ok, _order = self.bridge.enqueue_order(
-                "take.skew", {"f2": 1, "take_id": t["take_id"]},
-                internal=True, role="server")
-            if ok:
-                self._pending_skew[t["take_id"]] = t
-            else:
+            if not self._ask_skew_locked(t, 1):
                 t["desfase"] = {"estado": "sin_medir"}
                 self._sync_record_take_locked(t)
         self._sync_record_take_locked(t)
+
+    def _ask_skew_locked(self, t, page):
+        ok, _order = self.bridge.enqueue_order(
+            "take.skew", {"f2": 1, "take_id": t["take_id"], "pg": page},
+            internal=True, role="server")
+        if ok:
+            self._pending_skew[t["take_id"]] = t
+        return ok
 
     def _update_variation_locked(self, t):
         if t is None or (t.get("desfase") or {}).get("estado") != "medido":
@@ -898,6 +905,7 @@ class TakeLive:
         verb = order.get("verb")
         if verb == "take.skew":
             tid = (order.get("args") or {}).get("take_id")
+            self._skew_parts.pop(tid, None)
             rec = self._pending_skew.pop(tid, None)
             if rec is None and self._take is not None and tid == self._take["take_id"]:
                 rec = self._take
@@ -937,6 +945,7 @@ class TakeLive:
                     rec_skew = t
                 else:
                     return
+            prev = self._skew_parts.pop(tid, None)
             if rec_skew.get("desfase") is not None:
                 return
             if status != "done":
@@ -944,6 +953,13 @@ class TakeLive:
                 self._sync_record_take_locked(rec_skew)
                 return
             skew = (read or {}).get("skew")
+            if isinstance(skew, dict):
+                skew = join_pages(prev, skew)
+            if isinstance(skew, dict) and skew.get("next", 0) > args.get("pg", 1):
+                if self._ask_skew_locked(rec_skew, skew["next"]):
+                    self._skew_parts[tid] = skew
+                    return
+                skew = None
             if not isinstance(skew, dict) or skew.get("take_id") != rec_skew["take_id"]:
                 rec_skew["desfase"] = {"estado": "sin_medir"}
                 self._sync_record_take_locked(rec_skew)

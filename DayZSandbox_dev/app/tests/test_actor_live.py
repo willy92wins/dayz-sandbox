@@ -66,9 +66,20 @@ class TS1Feliz(ActorBase):
         self.assertEqual([s for s, _ in self.states(env, r["op_id"])],
                          ["pendiente", "ejecutando", "aplicado", "observado"])
         self.assertEqual(self.actor_orders(env), [])
+        self.assertEqual(len(self.actor_orders(env, "actor.reset")), 1)
         rr = env.reset()
         wait_op(env, rr["op_id"], "observado")
-        self.assertEqual(len(self.actor_orders(env, "actor.reset")), 1)
+        self.assertEqual(len(self.actor_orders(env, "actor.reset")), 2)
+
+    def test_s12c_los_actores_borrados_de_la_escena_salen_del_juego(self):
+        env, fake = self.setup_env()
+        wait_op(env, env.apply()["op_id"], "observado")
+        for left in (["act-02"], []):
+            doc = _basic_doc(env)
+            doc["entities"] = [e for e in doc["entities"] if e["kind"] != "actor" or e["id"] in left]
+            env.set_doc(doc)
+            wait_op(env, env.apply()["op_id"], "observado")
+            self.assertEqual([row[0] for row in fake.world.actors.read()["actors"]], left)
 
     def test_s12b_sin_motor_reset_sin_actor_reset(self):
         env, fake = self.setup_env(engine="none", doc=False)
@@ -236,7 +247,7 @@ class TSReset(ActorBase):
         wait_until(lambda: not fake.world.census(), 10)
         expire(env, env.orders(verb="scene.reset", internal=False))
         wait_op(env, rr["op_id"], "observado", "reconciliada", timeout=20)
-        self.assertEqual(len(self.actor_orders(env, "actor.reset")), 1)
+        self.assertEqual(len(self.actor_orders(env, "actor.reset")), 2)  # al aplicar y al vaciar
         self.assertEqual(fake.world.actors.read()["actors"], [])
 
 
@@ -273,6 +284,49 @@ class TS13Observe(ActorBase):
         obs = env.http("GET", "/api/actors/observation", key=HK)[1]["observation"]
         self.assertTrue(valid_actor_read(obs))
         self.assertEqual(len(obs["actors"]), 2)
+
+    def _crowd(self, env, n):
+        doc = _basic_doc(env)
+        one = next(e for e in doc["entities"] if e["kind"] == "actor")
+        doc["entities"] = [dict(copy.deepcopy(one), id="act-%02d" % i, x=one["x"] + i, behaviour="HOLD",
+                                marks=[], gestures=[{"emote": "EmoteNod", "t": 0}])
+                           for i in range(1, n + 1)]
+        env.set_doc(doc)
+
+    def test_s13_cuarenta_actores_en_una_foto_por_paginas(self):
+        env, fake = self.setup_env(doc=False)
+        self._crowd(env, 40)
+        r = env.apply()
+        wait_op(env, r["op_id"], "observado", timeout=30)
+        st, body = env.http("POST", "/api/actors/observe", {"doc_id": env.snap()["doc_id"]}, key=HK)
+        self.assertEqual(st, 200, body)
+        self.assertTrue(wait_until(
+            lambda: env.http("GET", "/api/actors/observation", key=HK)[1].get("observation"), 10))
+        obs = env.http("GET", "/api/actors/observation", key=HK)[1]["observation"]
+        self.assertTrue(valid_actor_read(obs))
+        self.assertEqual([row[0] for row in obs["actors"]], ["act-%02d" % i for i in range(1, 41)])
+        orders = env.orders(verb="actor.observe")
+        self.assertGreater(len(orders), 1)
+        with env.bridge.cond:
+            entry = env.backend.scene_live.actor_observation_by_read_locked(body["read_id"])[0]
+        self.assertEqual(entry, obs)
+
+    def test_s13_una_pagina_perdida_no_publica_media_foto(self):
+        env, fake = self.setup_env(doc=False)
+        self._crowd(env, 40)
+        r = env.apply()
+        wait_op(env, r["op_id"], "observado", timeout=30)
+        orig = fake.world.actor_observe
+        fake.world.actor_observe = lambda order: (
+            orig(order) if order["args"]["pg"] == 1 else ("rejected", "bad_args", {}))
+        st, body = env.http("POST", "/api/actors/observe", {"doc_id": env.snap()["doc_id"]}, key=HK)
+        self.assertTrue(wait_until(lambda: len(env.orders(verb="actor.observe")) == 2 and all(
+            o["bstate"] == "terminal" for o in env.orders(verb="actor.observe")), 10))
+        self.assertIsNone(env.http("GET", "/api/actors/observation", key=HK)[1]["observation"])
+        fake.world.actor_observe = orig
+        env.http("POST", "/api/actors/observe", {"doc_id": env.snap()["doc_id"]}, key=HK)
+        self.assertTrue(wait_until(
+            lambda: env.http("GET", "/api/actors/observation", key=HK)[1].get("observation"), 10))
 
     def test_s13_lectura_invalida_no_pisa(self):
         env, fake = self.setup_env()

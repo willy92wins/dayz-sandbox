@@ -13,6 +13,7 @@ from app.tests.fake_camera import ARRAYS, check_play_args
 CHECKS = ("scene", "marks", "wardrobe", "env", "director")
 LIVE = ("armada", "rodando")
 # Marcas por defecto de una toma (F5 parte 2 §2): delta a1 [57, 77], a2 [9, 23].
+SKEW_PAGE_ACTORS = 16  # DSBX_Const
 DEFAULT_SKEW = {"cam_lo_ms": 18, "cam_hi_ms": 31,
                 "actors": [{"actor_id": "a1", "kind": "move", "lo_ms": 88, "hi_ms": 95},
                            {"actor_id": "a2", "kind": "gesture", "lo_ms": 40, "hi_ms": 41}],
@@ -183,7 +184,12 @@ class FakeTake:
                     return "rejected", "unknown_take", {}
                 if cur.get("t0") is None:
                     return "rejected", "no_go", {}
-                read = {"skew": dict(copy.deepcopy(cur["skew"]), take_id=take_id)}
+                pg, n = args.get("pg", 1), SKEW_PAGE_ACTORS
+                full = copy.deepcopy(cur["skew"])
+                more = max(len(full["actors"]), len(full["q4"])) > pg * n
+                read = {"skew": dict(full, take_id=take_id, next=pg + 1 if more else 0,
+                                     actors=full["actors"][(pg - 1) * n:pg * n],
+                                     q4=full["q4"][(pg - 1) * n:pg * n])}
                 if self.skew_malformed:
                     read["skew"]["extra"] = 1
                 return "done", None, read

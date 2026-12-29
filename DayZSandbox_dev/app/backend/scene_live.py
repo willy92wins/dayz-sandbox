@@ -90,7 +90,7 @@ import math
 import time
 
 from app.backend.actor_judge import judge_identity
-from app.backend.actor_wire import valid_actor_read
+from app.backend.actor_wire import split_page, valid_actor_read
 from app.backend.scene_plan import (
     check_apply_predicate,
     evaluate_compensation_predicate,
@@ -111,6 +111,7 @@ F2_VERBS = F2_VERBS + ACTOR_VERBS
 _ACTOR_STAGE_REASON = {"no_cumple": "actor_no_cumple", "rechazado": "actor_rechazado",
                        "error": "actor_error"}
 _ACTOR_POS_TOL_MM = 500
+_ACTOR_STAGE_STEP_MS = 1000
 # Ultimas fotos de actores conservadas por read_id para que TakeLive consuma la suya.
 _ACTOR_OBSERVATIONS_KEEP = 8
 # §3.3 v1.3: `if_pending` va siempre (DP-2); vacio es un reset normal.
@@ -262,6 +263,8 @@ class SceneLive:
         self._stage = {}
         self._reset_verdict = {}
         self._actor_observe_op_id = None
+        # Foto por paginas en curso: read_id (la op de la primera pagina) y lo leido.
+        self._actor_pages = None
         self._actor_observation = None
         self._actor_observation_mono = None
         self._actor_observation_read_id = None
@@ -507,16 +510,57 @@ class SceneLive:
         if self._actor_observe_op_id is not None:
             active = self.bridge.orders.get((self.bridge.session, self._actor_observe_op_id))
             if active is not None and active.get("bstate") in ("pendiente", "ejecutando"):
-                return {"ok": True, "read_id": active["op_id"]}
+                return {"ok": True, "read_id": self._actor_pages["read_id"]}
             self._actor_observe_op_id = None
-        ok, order = self.bridge.enqueue_order(
-            "actor.observe", {"f2": 1, "doc_id": doc_id}, internal=True)
-        if not ok:
+        order = self._enqueue_actor_page_locked(doc_id, 1)
+        if order is None:
             return self._error("wire_cap_exceeded", 500, "La orden no cabe en el cable")
+        self._actor_pages = {"read_id": order["op_id"], "actors": [], "gestures": []}
+        return {"ok": True, "read_id": order["op_id"]}
+
+    def _enqueue_actor_page_locked(self, doc_id, cursor):
+        ok, order = self.bridge.enqueue_order(
+            "actor.observe", {"f2": 1, "doc_id": doc_id, "pg": cursor}, internal=True)
+        if not ok:
+            return None
         order["f2"] = True
         order["purpose"] = "actor_observe"
         self._actor_observe_op_id = order["op_id"]
-        return {"ok": True, "read_id": order["op_id"]}
+        return order
+
+    def _on_actor_page_locked(self, order, status, read, wsize):
+        """Junta la pagina; con la ultima publica la foto entera, y a medias no publica nada."""
+        if self._actor_observe_op_id != order.get("op_id"):
+            return
+        self._actor_observe_op_id = None
+        pages, self._actor_pages = self._actor_pages, None
+        page, cursor = split_page(read) if status == "done" else (None, 0)
+        args = order.get("args") or {}
+        if page is None or pages is None or 0 < cursor <= args.get("pg", 0):
+            return
+        pages["actors"] += copy.deepcopy(page["actors"])
+        pages["gestures"] += copy.deepcopy(page["gestures"])
+        if cursor > 0:
+            if self._enqueue_actor_page_locked(args.get("doc_id"), cursor) is not None:
+                self._actor_pages = pages
+            return
+        photo = {"actors": pages["actors"], "gestures": pages["gestures"]}
+        if not valid_actor_read(photo, world_size=wsize):
+            return
+        read_id = pages["read_id"]
+        mono = self.bridge._now()
+        self._actor_observation = photo
+        self._actor_observation_mono = mono
+        self._actor_observation_read_id = read_id
+        self._actor_observations.pop(read_id, None)
+        self._actor_observations[read_id] = {"observation": copy.deepcopy(photo), "mono": mono}
+        while len(self._actor_observations) > _ACTOR_OBSERVATIONS_KEEP:
+            self._actor_observations.pop(next(iter(self._actor_observations)))
+
+    def actor_read_pending_locked(self, read_id):
+        """True mientras a la foto `read_id` le quede una pagina por llegar."""
+        return (self._actor_observe_op_id is not None and self._actor_pages is not None
+                and self._actor_pages["read_id"] == read_id)
 
     def actor_observation_locked(self):
         """F3-offline-2 §5: ultima foto de actores valida y su `age_ms` (o null)."""
@@ -679,20 +723,7 @@ class SceneLive:
             self._on_actor_reset_result_locked(order, status, read, wsize)
             return
         if purpose == "actor_observe":
-            if self._actor_observe_op_id == order.get("op_id"):
-                self._actor_observe_op_id = None
-            if status == "done" and valid_actor_read(read, world_size=wsize):
-                op_id = order.get("op_id")
-                mono = self.bridge._now()
-                self._actor_observation = copy.deepcopy(read)
-                self._actor_observation_mono = mono
-                self._actor_observation_read_id = op_id
-                if op_id is not None:
-                    self._actor_observations.pop(op_id, None)
-                    self._actor_observations[op_id] = {
-                        "observation": copy.deepcopy(read), "mono": mono}
-                    while len(self._actor_observations) > _ACTOR_OBSERVATIONS_KEEP:
-                        self._actor_observations.pop(next(iter(self._actor_observations)))
+            self._on_actor_page_locked(order, status, read, wsize)
             return
 
         if verb == "scene.observe" and args.get("at") == "now":
@@ -786,7 +817,7 @@ class SceneLive:
         """Cierre unico del apply con el predicado cumplido (§4.1): directo o reconciliado."""
         op_id = order["op_id"]
         actor_orders = order.get("actor_orders") or []
-        if not actor_orders:
+        if not actor_orders and self._actor_guard_locked(order.get("epoch")) is not None:
             self.backend.set_op_state(op_id, "observado", "servidor", reason)
             return
         if self.backend.ops[op_id]["state"] != "aplicado":
@@ -795,10 +826,16 @@ class SceneLive:
         if guard is not None:
             self.backend.set_op_state(op_id, "parcial", "backend", guard)
             return
-        stage = {"reason": reason, "lids": {a["a_lid"]: None for a in actor_orders}, "closed": False}
+        # Antes de poner los actores se quitan los de la escena anterior: si no, los borrados siguen en el juego.
+        doc_id = (order.get("args") or {}).get("doc_id")
+        steps = [("actor.reset", {"f2": 1, "doc_id": doc_id})] + [("actor.apply", a) for a in actor_orders]
+        stage = {"reason": reason, "lids": {args.get("a_lid"): None for _verb, args in steps}, "closed": False}
         self._stage[op_id] = stage
-        for args in actor_orders:
-            ok, internal = self.bridge.enqueue_order("actor.apply", copy.deepcopy(args), internal=True)
+        for n, (verb, args) in enumerate(steps):
+            # Van de una en una al juego: cada una espera a las anteriores antes de caducar.
+            ok, internal = self.bridge.enqueue_order(
+                verb, copy.deepcopy(args), internal=True,
+                ttl_ms=self.bridge.ttl_ms + n * _ACTOR_STAGE_STEP_MS)
             if not ok:
                 stage["closed"] = True
                 self.backend.set_op_state(op_id, "parcial", "servidor", "actor_error")
@@ -833,7 +870,14 @@ class SceneLive:
         if stage is None or stage["closed"] or op is None or op["state"] != "aplicado":
             return  # resultado tardio: se acusa y no cambia nada
         args = order.get("args") or {}
-        verdict = self._actor_verdict(args, status, read, wsize)
+        if order.get("verb") == "actor.reset":
+            if status != "done" or not valid_actor_read(read, world_size=wsize) or read["actors"]:
+                stage["closed"] = True
+                self.backend.set_op_state(op_id, "parcial", "servidor", "actores_vivos")
+                return
+            verdict = "ok"
+        else:
+            verdict = self._actor_verdict(args, status, read, wsize)
         if verdict != "ok":
             stage["closed"] = True
             self.backend.set_op_state(op_id, "parcial", "servidor", _ACTOR_STAGE_REASON[verdict])
@@ -893,6 +937,7 @@ class SceneLive:
         if purpose == "actor_observe":
             if self._actor_observe_op_id == order.get("op_id"):
                 self._actor_observe_op_id = None
+                self._actor_pages = None
             return
         if purpose not in ("actor_stage", "actor_reset"):
             return
