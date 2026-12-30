@@ -12,7 +12,7 @@ if (!BASE || !HUMAN_KEY) {
 }
 
 const WORLD_M = 15360;
-const ROW_ORDER = ["MP1", "MP2", "MP3", "MP4", "MP5", "MP6", "MP7", "MP8", "MP9", "MP10", "MP11", "MP12"];
+const ROW_ORDER = ["MP1", "MP2", "MP3", "MP4", "MP5", "MP6", "MP7", "MP8", "MP9", "MP10", "MP11", "MP12", "MP13", "MP14", "MP15"];
 function resolveSelectedRows() {
   const raw = process.env.DSBX_ONLY;
   if (!raw || !raw.trim()) return ROW_ORDER.slice();
@@ -196,7 +196,7 @@ async function MP1(browser) {
     const { context, page } = await openStudio(browser);
     try {
       const panel = await waitMapReady(page);
-      const img = panel.locator('img[src="/api/map/image"]').first();
+      const img = panel.locator('img.map-img[src^="/api/map/image"]').first();
       await img.waitFor({ state: "visible", timeout: 5000 });
       const loaded = await img.evaluate((el) => el.complete && el.naturalWidth > 0);
       assert(loaded, "MP1(con imagen): la imagen del mapa no se cargó");
@@ -965,7 +965,53 @@ async function MP12(browser) {
   }finally{releaseOld();await variant.context.close().catch(()=>{});}
 }
 
-const RUNNERS = { MP1, MP2, MP3, MP4, MP5, MP6, MP7, MP8, MP9, MP10, MP11, MP12 };
+// MP13/MP14: even a configured image already on screen is provisional until the first live hello.
+async function firstHelloImage(browser, imageCase, sameExtent = false) {
+  await clearScene();
+  let live=false, metaCalls=0, imageCalls=0;
+  const oldPng=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGOQs4mCIwbiOAAhAwtBGUvr+QAAAABJRU5ErkJggg==","base64");
+  const newPng=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGPgz7sDRwzEcQAkIhWRs4hhZgAAAABJRU5ErkJggg==","base64");
+  const variant=await openStudio(browser, async(page)=>{
+    await page.route("**/api/status",route=>route.fulfill({status:200,contentType:"application/json",body:JSON.stringify({server:live,client:false})}));
+    await page.route("**/api/map",route=>{
+      metaCalls+=1;
+      if(!live) return route.fulfill({status:200,contentType:"application/json",body:JSON.stringify(sameExtent?{world_size_m:12800,px:4}:imageCase?{px:4}:{world_size_m:15360,px:4})});
+      return route.fulfill({status:imageCase?200:404,contentType:"application/json",body:JSON.stringify({world_size_m:12800,px:4,code:imageCase?undefined:"map_missing"})});
+    });
+    await page.route("**/api/map/image*",route=>{
+      imageCalls+=1;
+      return route.fulfill({status:200,contentType:"image/png",body:live?newPng:oldPng});
+    });
+  });
+  try{
+    const page=variant.page;const panel=await waitMapReady(page);
+    const pixel=()=>page.evaluate(()=>{const img=document.querySelector('img.map-img');if(!img||!img.complete||!img.naturalWidth)return null;const c=document.createElement('canvas');c.width=c.height=1;const ctx=c.getContext('2d');ctx.drawImage(img,0,0,1,1);return Array.from(ctx.getImageData(0,0,1,1).data).slice(0,3)});
+    assert(JSON.stringify(await pixel())==="[30,60,90]","first hello: initial configured image missing");
+    assert(metaCalls===1&&imageCalls===1,"first hello: repeated initial requests");
+    const beforeBox = sameExtent ? await worldBox(page) : null;
+    live=true;
+    await page.locator('[data-testid="luz-servidor"].ok').waitFor({state:"visible",timeout:10000});
+    if(imageCase){
+      const refreshed=await page.waitForFunction(()=>{const img=document.querySelector('img.map-img');if(!img||!img.complete||!img.naturalWidth)return false;const c=document.createElement('canvas');c.width=c.height=1;const ctx=c.getContext('2d');ctx.drawImage(img,0,0,1,1);const p=ctx.getImageData(0,0,1,1).data;return p[0]===15&&p[1]===110&&p[2]===220},null,{timeout:5000}).then(()=>true).catch(()=>false);
+      assert(refreshed,"MP14: stale configured image retained after live 200: "+JSON.stringify(await pixel()));
+      assert(imageCalls===2,"MP14: expected one live image request");
+      if(sameExtent){
+        const afterBox=await worldBox(page);
+        assert(beforeBox&&afterBox&&["x","y","width","height"].every(k=>Math.abs(beforeBox[k]-afterBox[k])<1),"MP15: same-size first-live image needlessly refitted");
+      }
+    }else{
+      const resolved=await page.waitForFunction(()=>document.querySelector('[data-map-grid]')?.getAttribute('viewBox')==='0 0 12800 12800',null,{timeout:5000}).then(()=>true).catch(()=>false);
+      assert(resolved&&await panel.locator('img.map-img').count()===0,"MP13: initial configured image retained after live 404");
+      assert(imageCalls===1,"MP13: missing imagery fetched unnecessarily");
+    }
+    await sleep(2500);assert(metaCalls===2,"first hello: repeated metadata polling");
+  }finally{await variant.context.close().catch(()=>{});}
+}
+async function MP13(browser){await firstHelloImage(browser,false);}
+async function MP14(browser){await firstHelloImage(browser,true);}
+async function MP15(browser){await firstHelloImage(browser,true,true);}
+
+const RUNNERS = { MP1, MP2, MP3, MP4, MP5, MP6, MP7, MP8, MP9, MP10, MP11, MP12, MP13, MP14, MP15 };
 
 async function main() {
   const rows = resolveSelectedRows();
