@@ -45,12 +45,31 @@ Cambiar de mapa exige reiniciar el servidor (decisión de octubre, sigue siendo 
 | MM4 | `test_launcher` (dry-run) | `--map enoch` → `-mission=…dayzOffline.enoch`, `template="dayzOffline.enoch"` | `--map nolohay` → FALLO legible, exit ≠ 0, nada copiado |
 | MM5 | `test_mapa_satelite` | PBO sintético de rejilla 16×16 → PNG de 16·120 px, json con el `world_size` dado | PBO con teselas que faltan → exit ≠ 0 |
 | MM6 | compatibilidad | todas las pruebas y fixtures de Chernarus siguen verdes sin tocarlas (salvo el nombre de fichero de la imagen, con migración `chernarus.png` → `chernarusplus.png`) | — |
-| MM7 | `e2e` web | con `/api/map` de 12800 m la cuadrícula y el ajuste usan 12800 | — |
+| MM7 | web | `MapPanel` ya toma `world_size_m` de `/api/map` (verificado), así que no hace falta prueba nueva; solo el texto alternativo pasa a «Mapa satélite» sin nombre fijo | — |
 
 Partida real (una sola tanda, al final): arrancar con `--map enoch` (o el mapa elegido), aplicar
 una escena con un actor y una cámara, grabar una toma, y comprobar hello, lectura y PNG. Mapa
 satélite certificado por mundo (como S-mapa) queda para después: sin certificar, la imagen se
 marca «sin verificar».
+
+## 3b. Pruebas congeladas (escritas 2026-12-30)
+
+`app/tests/test_mas_mapas.py`, 31 pruebas: en `main` fallan 19 y pasan 12 (controles de
+compatibilidad). Las implementaciones **no tocan ese fichero**. Los hello falsos de
+`fake_mod.py`, `test_bridge.py` y `test_scene_live.py` pasan de `"chernarus"` a `"chernarusplus"`,
+que es lo que manda el juego de verdad; con eso la suite de `main` sigue igual.
+
+Fallos previos en `main` en Linux, ajenos a esto (bug-ledger): `test_catalog_actores` (import
+`backend`), `test_launcher` Doctor.test_doctor_writes_nothing (`ctypes.WinDLL`) y dos de
+StartEndToEnd. Se comparan contra `main`, no se arreglan aquí.
+
+### Contrato que fijan las pruebas
+
+- `validate(doc, catalog, world_size=None)`: `map` casa `^[A-Za-z0-9_]{1,64}$` (si no, `bad_value` en `/map`); cota de x/z = `world_size` si se pasa, si no 15360 para `chernarusplus` (en minúsculas) y 99999 para el resto. Esquema: `map` con `pattern` `^[A-Za-z0-9_]{1,64}$`, sin `const`.
+- `SceneLive.prepare_apply_locked`: si el hello trae `map` y no casa (en minúsculas) con `doc["map"]`, devuelve `map_mismatch` 409, puntero `/map`, mensaje con los dos nombres, sin orden ni evento. `map_mismatch: 409` en `scene_plan.HTTP_STATUS` y en `server.STATUS`.
+- `/api/map` y `/api/map/image`: mundo = `bridge.peers["server"]["map"]` si hay servidor vivo, si no `backend.map_world` (config `map`, por defecto `chernarusplus`). Ficheros `<mundo>.json|png` en `map_dir`; para `chernarusplus` vale también el antiguo `chernarus.*`. Nombre de mundo fuera del patrón → 404 `map_missing`. Si el json no trae `world_size_m`, se rellena con el `world_size` del hello y `m_per_px = world_size / px`.
+- Lanzador: `--map` (patrón de arriba, si no argparse sale con 2; por defecto `chernarusplus`) y `--mission <carpeta>` opcional. `Paths` lee `getattr(args, "map", None) or "chernarusplus"`. Misión `dayzOffline.<mundo>` en `home/mission/`, una por mundo; `template=` y `-mission=` la usan; `backend.json` guarda `map`. El diagnóstico `server` falla si no hay misión para ese mundo y el mensaje nombra el mundo. `build_map` usa `worlds_<mundo>_data.pbo` y pasa `--world <mundo>`; la imagen se busca como `<mundo>.png`. `studio.MISSION` se queda como el valor de Chernarus.
+- `mapa_satelite.py --world <mundo> [--world-size <m>]`: con `--world` distinto de `chernarusplus` la rejilla n×n se deduce de las teselas `layers/s_AAA_BBB_lco.paa` (n = índice mayor + 1; si falta alguna, error que la nombra y no se escribe nada). Escribe `<mundo>.png|json`; sin `--world-size` el json no lleva `world_size_m` ni `m_per_px`. Sin `--world` todo sigue como hoy.
 
 ## 4. Orden
 
@@ -61,5 +80,5 @@ marca «sin verificar».
 
 ## 5. Abierto
 
-- Qué mapas quiere Guillermo primero (Livonia y Sakhal vienen en DayZ Server pero son DLC; los de comunidad necesitan su misión y su mod).
+- Mapas: Guillermo eligió «cualquiera, sin priorizar» (2026-12-30): soporte genérico, partida de prueba en Livonia (`enoch`).
 - Mapa satélite de mapas de comunidad: su PBO de datos puede no seguir el patrón `layers/s_AAA_BBB_lco.paa`; si no, cuadrícula.

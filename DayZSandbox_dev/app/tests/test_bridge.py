@@ -98,7 +98,7 @@ class Env:
         body = {"proto": proto, "peer": role, "inst": inst, "epoch": epoch,
                 "mod_ver": "test-1", "build": "retail"}
         if role == "server":
-            body.update({"map": "chernarus", "world_size": 15360, "modset": [], "actor_engine": "none"})
+            body.update({"map": "chernarusplus", "world_size": 15360, "modset": [], "actor_engine": "none"})
         body.update(extra or {})
         st, parsed, _ = self.breq("POST", "/hello?key=" + key, body)
         if st == 200 and isinstance(parsed, dict):

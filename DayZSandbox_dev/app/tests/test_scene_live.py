@@ -85,7 +85,7 @@ class LiveEnv:
         inst = inst or self._inst()
         epoch = epoch or self._epoch()
         body = {"proto": "dsbx1", "peer": "server", "inst": inst, "epoch": epoch,
-                "mod_ver": "test-1", "build": build, "map": "chernarus",
+                "mod_ver": "test-1", "build": build, "map": "chernarusplus",
                 "world_size": world_size, "modset": [], "actor_engine": "none"}
         st, resp = self.bridge.handle_hello(body)
         assert st == 200, resp

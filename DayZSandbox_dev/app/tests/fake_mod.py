@@ -297,7 +297,7 @@ class _Peer:
             if self.fake.world is not None:
                 world_size = self.fake.world.world_size
                 scene = 1
-            body.update({"map": "chernarus", "world_size": world_size,
+            body.update({"map": "chernarusplus", "world_size": world_size,
                          "modset": ["DayZSandbox"],
                          "actor_engine": self.fake.actor_engine})
             if scene is not None:
