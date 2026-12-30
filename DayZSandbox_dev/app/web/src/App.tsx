@@ -267,7 +267,9 @@ export default function App() {
     let cancelled = false;
     let es: EventSource | null = null;
     let retryTimer: number | null = null;
+    let sessionAbort: AbortController | null = null;
     let checking = false;
+    let lastEventId: number | null = null;
 
     function close() {
       if (es) {
@@ -285,12 +287,27 @@ export default function App() {
       }, 3000);
     }
 
+    function noteEvent(ev: MessageEvent) {
+      const raw = (ev as MessageEvent).lastEventId;
+      if (!raw) return;
+      const id = Number(raw);
+      if (Number.isInteger(id) && id >= 0) lastEventId = id;
+    }
+
     function checkSession() {
       if (cancelled || checking) return;
       checking = true;
-      fetch("/api/session", { credentials: "same-origin" })
+      const controller = new AbortController();
+      sessionAbort = controller;
+      const timer = window.setTimeout(() => controller.abort(), 5000);
+      const finish = () => {
+        window.clearTimeout(timer);
+        if (sessionAbort === controller) sessionAbort = null;
+        checking = false;
+      };
+      fetch("/api/session", { credentials: "same-origin", signal: controller.signal })
         .then((res) => {
-          checking = false;
+          finish();
           if (cancelled) return;
           if (res.status === 401) {
             setQueueFresh(false);
@@ -301,7 +318,7 @@ export default function App() {
           }
         })
         .catch(() => {
-          checking = false;
+          finish();
           if (cancelled) return;
           markBackendDown();
           scheduleRetry();
@@ -312,10 +329,19 @@ export default function App() {
       if (cancelled) return;
       close();
       setQueueFresh(false);
-      const src = new EventSource("/api/events");
+      const url = lastEventId === null
+        ? "/api/events?replay_complete=1"
+        : `/api/events?replay_complete=1&last_event_id=${encodeURIComponent(String(lastEventId))}`;
+      const src = new EventSource(url);
       es = src;
+      src.addEventListener("replay.complete", (ev) => {
+        if (cancelled || es !== src) return;
+        noteEvent(ev as MessageEvent);
+        setQueueFresh(true);
+      });
       src.addEventListener("snapshot", (ev) => {
         if (cancelled || es !== src) return;
+        noteEvent(ev as MessageEvent);
         let ok = false;
         try {
           handleSnapshotEvent(
@@ -334,6 +360,7 @@ export default function App() {
       });
       src.addEventListener("op.state", (ev) => {
         if (cancelled || es !== src) return;
+        noteEvent(ev as MessageEvent);
         try {
           handleOpStateEvent(
             JSON.parse((ev as MessageEvent).data) as Parameters<
@@ -346,6 +373,7 @@ export default function App() {
       });
       src.addEventListener("scene.commit", (ev) => {
         if (cancelled || es !== src) return;
+        noteEvent(ev as MessageEvent);
         void fetchAuthoritativeScene(true);
         try {
           onCommitEvent(JSON.parse((ev as MessageEvent).data) as BatchRecord);
@@ -353,12 +381,14 @@ export default function App() {
           // evento malformado: se ignora
         }
       });
-      src.addEventListener("ai.state", () => {
+      src.addEventListener("ai.state", (ev) => {
         if (cancelled || es !== src) return;
+        noteEvent(ev as MessageEvent);
         onAiStateEvent();
       });
       src.addEventListener("apply.request", (ev) => {
         if (cancelled || es !== src) return;
+        noteEvent(ev as MessageEvent);
         try {
           onApplyRequestEvent(JSON.parse((ev as MessageEvent).data));
         } catch {
@@ -374,6 +404,7 @@ export default function App() {
         if (cancelled || es !== src) return;
         setQueueFresh(false);
         setState({ connected: false });
+        if (src.readyState === EventSource.CONNECTING) return;
         close();
         scheduleRetry();
       };
@@ -383,6 +414,10 @@ export default function App() {
     return () => {
       cancelled = true;
       if (retryTimer !== null) window.clearTimeout(retryTimer);
+      if (sessionAbort) {
+        sessionAbort.abort();
+        sessionAbort = null;
+      }
       setQueueFresh(false);
       close();
     };

@@ -123,14 +123,14 @@ async function forceSnapshot(page) {
       await route.continue();
     }
   };
-  await page.route("**/api/events", handler);
+  await page.route("**/api/events*", handler);
   try {
     await cmd({ cmd: "drop_sse" });
     const deadline = Date.now() + 10000;
     while (count < 2 && Date.now() < deadline) await sleep(100);
     await sleep(700);
   } finally {
-    await page.unroute("**/api/events", handler);
+    await page.unroute("**/api/events*", handler);
   }
 }
 
@@ -290,7 +290,7 @@ async function main() {
         await route.continue();
       }
     };
-    await page.route("**/api/events", fakeHandler);
+    await page.route("**/api/events*", fakeHandler);
     await page.reload();
     await page.getByRole("button", { name: /^Aplicar/ }).waitFor({ state: "visible", timeout: 10000 });
     await waitRow(page, "op-9999", 10000);
@@ -306,7 +306,7 @@ async function main() {
     assert(countAfterP4.n === countBeforeP4.n + 1, "P4: count_ops no sube 1");
     await sleep(3000);
     assert((await rowLoc(page, realOpId).count()) === 0, "P4: fila optimista de la orden real");
-    await page.unroute("**/api/events", fakeHandler);
+    await page.unroute("**/api/events*", fakeHandler);
     await page.reload();
     await waitQueue(page);
     await waitRow(page, realOpId, 10000);

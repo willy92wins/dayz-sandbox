@@ -11,7 +11,7 @@ if (!BASE || !HUMAN_KEY) {
   process.exit(2);
 }
 
-const ALL_ROWS = ["S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9", "S10", "S11", "S12", "S13", "S14", "S15"];
+const ALL_ROWS = ["S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9", "S10", "S11", "S12", "S13", "S14", "S15", "S16"];
 function resolveSelectedRows() {
   const raw = process.env.DSBX_ONLY;
   if (!raw || !raw.trim()) return ALL_ROWS.slice();
@@ -1936,7 +1936,7 @@ async function runS5(browser) {
         if (holdSceneOn && route.request().method() === "GET") await sceneGate3;
         await continueSafe(route);
       };
-      await page.route("**/api/events", sseCut3);
+      await page.route("**/api/events*", sseCut3);
       await page.route("**/api/scene", holdScene3);
       await page.route("**/api/scene/ops", holdResp3);
       try {
@@ -1986,7 +1986,7 @@ async function runS5(browser) {
         await sleep(200);
         await page.unroute("**/api/scene/ops", holdResp3);
         await page.unroute("**/api/scene", holdScene3);
-        await page.unroute("**/api/events", sseCut3);
+        await page.unroute("**/api/events*", sseCut3);
       }
       // Vuelta al estudio con SSE para lo que sigue
       await page.goto(BASE + "/");
@@ -2226,7 +2226,7 @@ async function runS5(browser) {
       const sseCut4 = async (route) => {
         await route.fulfill({ status: 503, contentType: "text/plain; charset=utf-8", body: "sse-cut" });
       };
-      await page.route("**/api/events", sseCut4);
+      await page.route("**/api/events*", sseCut4);
       await page.route("**/api/scene", sceneFail);
       try {
         await releaseLeases();
@@ -2326,7 +2326,7 @@ async function runS5(browser) {
       } finally {
         fail503 = false;
         await page.unroute("**/api/scene", sceneFail);
-        await page.unroute("**/api/events", sseCut4);
+        await page.unroute("**/api/events*", sseCut4);
       }
     }
 
@@ -3882,7 +3882,7 @@ async function runS9(browser) {
     const sseCutHandler = async (route) => {
       await route.fulfill({ status: 503, contentType: "text/plain; charset=utf-8", body: "sse-cut" });
     };
-    await page.route("**/api/events", sseCutHandler);
+    await page.route("**/api/events*", sseCutHandler);
     try {
       await page.reload();
       await page.locator('[data-testid="barra-superior"]').waitFor({ state: "visible", timeout: 10000 });
@@ -3989,7 +3989,7 @@ async function runS9(browser) {
           snapBeforeApplyNoSse.rev
       );
     } finally {
-      await page.unroute("**/api/events", sseCutHandler);
+      await page.unroute("**/api/events*", sseCutHandler);
     }
 
     console.log("S9 OK");
@@ -5447,7 +5447,7 @@ async function runS15(browser) {
     await emit("op-s15-apply-6", "observado");
     await waitLabel("Aplicado y comprobado");
     const failEvents = (route) => route.fulfill({ status: 503, contentType: "text/plain", body: "cut" });
-    await page.route("**/api/events", failEvents);
+    await page.route("**/api/events*", failEvents);
     const cut = await cmd({ cmd: "cut_events" });
     assert(cut.ok && cut.n > 0, "S15: no event stream was cut");
     await page.getByText("Reconectando…", { exact: true }).waitFor({ state: "visible", timeout: 10000 });
@@ -5457,14 +5457,96 @@ async function runS15(browser) {
     }, null, { timeout: 10000 });
     assert((await cmd({ cmd: "op_state", op_id: "op-s15-reset-during-cut", state: "observado", origin: "servidor", verb: "scene.reset" })).ok, "S15: reset during cut");
     await waitLabel("Sin aplicar");
-    await page.unroute("**/api/events", failEvents);
+    await page.unroute("**/api/events*", failEvents);
     await page.getByText("Conectado", { exact: true }).waitFor({ state: "visible", timeout: 15000 });
     await page.locator('tr[data-op-id="op-s15-reset-during-cut"] .chip.observado').waitFor({state:"visible",timeout:10000});
     await waitLabel("Sin aplicar");
     await emit("op-s15-apply-7", "observado");
     await waitLabel("Aplicado y comprobado");
+
+    // Recoverable stream interruption: replay the AI proposal, not just queue state.
+    let releaseReconnect;
+    const reconnectGate = new Promise((resolve) => { releaseReconnect = resolve; });
+    let reconnectSeen = false;
+    let continuedReconnect;
+    const reconnectContinued = new Promise((resolve) => { continuedReconnect = resolve; });
+    const holdReconnect = async (route) => {
+      reconnectSeen = true;
+      await reconnectGate;
+      try { await route.continue(); } finally { continuedReconnect(); }
+    };
+    await page.route("**/api/events*", holdReconnect);
+    try {
+      const stopped = await cmd({ cmd: "cut_events" });
+      assert(stopped.ok && stopped.n > 0, "S15: no recoverable stream was cut");
+      await page.getByText("Reconectando…", { exact: true }).waitFor({ state: "visible", timeout: 10000 });
+      await waitLabel("Sin aplicar");
+      const before = await cmd({ cmd: "count_ops" });
+      const snap = await cmd({ cmd: "snapshot" });
+      assert((await cmd({ cmd: "ai_apply_request", rev: snap.rev, hash: snap.hash })).status === 200, "S15: proposal during SSE cut");
+      const deadline = Date.now() + 12000;
+      while (!reconnectSeen && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
+      assert(reconnectSeen, "S15: no reconnection attempted");
+      releaseReconnect();
+      await reconnectContinued;
+      await page.unroute("**/api/events*", holdReconnect);
+      await page.getByText("Conectado", { exact: true }).waitFor({ state: "visible", timeout: 15000 });
+      await waitLabel("Aplicado y comprobado");
+      await activatePanel(page, "ia");
+      const card = page.locator('[data-testid="propuesta-ia"]');
+      const visible = await card.waitFor({state:"visible",timeout:5000}).then(() => true).catch(() => false);
+      assert(visible, "S15: accepted AI proposal was lost on SSE reconnect");
+      assert((await card.innerText()).includes(String(snap.rev)), "S15: recovered proposal revision mismatch");
+      assert((await cmd({ cmd: "count_ops" })).n === before.n, "S15: proposal applied without approval");
+    } finally {
+      releaseReconnect();
+    }
     console.log("S15 OK");
   } finally {
+    await context.close();
+  }
+}
+
+// S16: transiently hung session validation cannot strand the event stream.
+async function runS16(browser) {
+  await resetBackendState();
+  const { context, page } = await openStudio(browser);
+  let releaseHeld;
+  const heldGate = new Promise((resolve) => { releaseHeld = resolve; });
+  let hold = true;
+  let held = 0;
+  let later = 0;
+  const holdSession = async (route) => {
+    if (hold) {
+      held += 1;
+      await heldGate;
+    } else later += 1;
+    try { await route.continue(); } catch { /* a timed-out request was already aborted */ }
+  };
+  let refuse = true;
+  const failEvents = (route) => refuse
+    ? route.fulfill({status:503,contentType:"text/plain",body:"cut"})
+    : route.continue();
+  try {
+    await page.route("**/api/session", holdSession);
+    await page.route("**/api/events*", failEvents);
+    const cut = await cmd({cmd:"cut_events"});
+    assert(cut.ok && cut.n > 0, "S16: no stream was cut");
+    await page.getByText("Reconectando…", {exact:true}).waitFor({state:"visible",timeout:10000});
+    // Leave original checks pending even after later requests/backend recover.
+    await new Promise((resolve) => setTimeout(resolve, 9000));
+    assert(held > 0, "S16: no session request held");
+    hold = false;
+    refuse = false;
+    const recovered = await page.getByText("Conectado", {exact:true}).waitFor({state:"visible",timeout:24000}).then(() => true).catch(() => false);
+    assert(recovered, "S16: hung session check stranded the stream after later HTTP recovery (later=" + later + ")");
+    // A native reconnect may succeed without needing another session request.
+    assert(await page.locator('.doc-summary .doc-meta').first().innerText() === "Sin aplicar", "S16: unexpected confirmed header");
+    console.log("S16 OK");
+  } finally {
+    hold = false;
+    refuse = false;
+    releaseHeld();
     await context.close();
   }
 }
@@ -5485,6 +5567,7 @@ const ROW_RUNNERS = {
   S13: runS13,
   S14: runS14,
   S15: runS15,
+  S16: runS16,
 };
 
 async function main() {
