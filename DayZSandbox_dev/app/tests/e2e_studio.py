@@ -370,6 +370,15 @@ def main():
                     ],
                 }
 
+            if cmd == "cut_events":
+                if b is None:
+                    return {"ok": False, "code": "no_backend"}
+                with b.store.lock:
+                    clients = list(b.clients)
+                    for client in clients:
+                        b._close_client(client)
+                return {"ok": True, "n": len(clients)}
+
             if cmd == "stop_backend":
                 if b is not None:
                     collect_secrets(b)

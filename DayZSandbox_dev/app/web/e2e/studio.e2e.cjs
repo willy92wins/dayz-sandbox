@@ -5442,6 +5442,27 @@ async function runS15(browser) {
     await waitLabel("Aplicado y comprobado");
     await emit("op-s15-apply-5", "parcial");
     await waitLabel("Sin aplicar");
+
+    // A live HTTP backend does not make a stale SSE queue authoritative.
+    await emit("op-s15-apply-6", "observado");
+    await waitLabel("Aplicado y comprobado");
+    const failEvents = (route) => route.fulfill({ status: 503, contentType: "text/plain", body: "cut" });
+    await page.route("**/api/events", failEvents);
+    const cut = await cmd({ cmd: "cut_events" });
+    assert(cut.ok && cut.n > 0, "S15: no event stream was cut");
+    await page.getByText("Reconectando…", { exact: true }).waitFor({ state: "visible", timeout: 10000 });
+    await page.waitForFunction(() => {
+      const b = document.querySelector('[data-testid="accion-principal"] button');
+      return !!b && !b.disabled;
+    }, null, { timeout: 10000 });
+    assert((await cmd({ cmd: "op_state", op_id: "op-s15-reset-during-cut", state: "observado", origin: "servidor", verb: "scene.reset" })).ok, "S15: reset during cut");
+    await waitLabel("Sin aplicar");
+    await page.unroute("**/api/events", failEvents);
+    await page.getByText("Conectado", { exact: true }).waitFor({ state: "visible", timeout: 15000 });
+    await page.locator('tr[data-op-id="op-s15-reset-during-cut"] .chip.observado').waitFor({state:"visible",timeout:10000});
+    await waitLabel("Sin aplicar");
+    await emit("op-s15-apply-7", "observado");
+    await waitLabel("Aplicado y comprobado");
     console.log("S15 OK");
   } finally {
     await context.close();

@@ -180,6 +180,7 @@ export default function App() {
   const [captureMsg, setCaptureMsg] = useState<string | null>(null);
   const [guide, setGuide] = useState(readGuide);
   const [game, setGame] = useState<{ server: boolean; client: boolean } | null>(null);
+  const [queueFresh, setQueueFresh] = useState(false);
   const guideOpen = guide ? guide === "on" : st.docInfo?.doc_id === FIRST_SCENE_ID;
   const showGuide = (open: boolean) => {
     const value = open ? "on" : "off";
@@ -259,7 +260,10 @@ export default function App() {
 
   // SSE y reconexión (P1-P9b).
   useEffect(() => {
-    if (st.view !== "studio") return;
+    if (st.view !== "studio") {
+      setQueueFresh(false);
+      return;
+    }
     let cancelled = false;
     let es: EventSource | null = null;
     let retryTimer: number | null = null;
@@ -274,7 +278,11 @@ export default function App() {
 
     function scheduleRetry() {
       if (cancelled) return;
-      retryTimer = window.setTimeout(checkSession, 3000);
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
+      retryTimer = window.setTimeout(() => {
+        retryTimer = null;
+        checkSession();
+      }, 3000);
     }
 
     function checkSession() {
@@ -285,6 +293,7 @@ export default function App() {
           checking = false;
           if (cancelled) return;
           if (res.status === 401) {
+            setQueueFresh(false);
             close();
             expireSession();
           } else {
@@ -302,22 +311,29 @@ export default function App() {
     function start() {
       if (cancelled) return;
       close();
+      setQueueFresh(false);
       const src = new EventSource("/api/events");
       es = src;
       src.addEventListener("snapshot", (ev) => {
+        if (cancelled || es !== src) return;
+        let ok = false;
         try {
           handleSnapshotEvent(
             JSON.parse((ev as MessageEvent).data) as Parameters<
               typeof handleSnapshotEvent
             >[0]
           );
+          ok = true;
         } catch {
           // evento malformado: se ignora
         }
+        if (cancelled || es !== src) return;
+        if (ok) setQueueFresh(true);
         void loadHistory();
         void refreshCoedit();
       });
       src.addEventListener("op.state", (ev) => {
+        if (cancelled || es !== src) return;
         try {
           handleOpStateEvent(
             JSON.parse((ev as MessageEvent).data) as Parameters<
@@ -329,6 +345,7 @@ export default function App() {
         }
       });
       src.addEventListener("scene.commit", (ev) => {
+        if (cancelled || es !== src) return;
         void fetchAuthoritativeScene(true);
         try {
           onCommitEvent(JSON.parse((ev as MessageEvent).data) as BatchRecord);
@@ -337,9 +354,11 @@ export default function App() {
         }
       });
       src.addEventListener("ai.state", () => {
+        if (cancelled || es !== src) return;
         onAiStateEvent();
       });
       src.addEventListener("apply.request", (ev) => {
+        if (cancelled || es !== src) return;
         try {
           onApplyRequestEvent(JSON.parse((ev as MessageEvent).data));
         } catch {
@@ -347,16 +366,16 @@ export default function App() {
         }
       });
       src.onopen = () => {
-        if (cancelled) return;
+        if (cancelled || es !== src) return;
         markBackendAlive();
         setState({ connected: true });
       };
       src.onerror = () => {
-        if (cancelled) return;
+        if (cancelled || es !== src) return;
+        setQueueFresh(false);
         setState({ connected: false });
-        if (src.readyState === EventSource.CLOSED) {
-          checkSession();
-        }
+        close();
+        scheduleRetry();
       };
     }
 
@@ -364,6 +383,7 @@ export default function App() {
     return () => {
       cancelled = true;
       if (retryTimer !== null) window.clearTimeout(retryTimer);
+      setQueueFresh(false);
       close();
     };
   }, [st.view, expireSession]);
@@ -812,6 +832,8 @@ export default function App() {
       ? { rev: latestSceneApplyRow.rev, hash: latestSceneApplyRow.hash }
       : null;
   const currentSceneDoc =
+    st.connected &&
+    queueFresh &&
     !st.sinBackend &&
     st.docInfo &&
     typeof st.docInfo.doc_id === 'string' &&
