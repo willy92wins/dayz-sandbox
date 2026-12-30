@@ -52,7 +52,7 @@ elif GUION == "ambiente":
     SCRIPT = "ambiente.e2e.cjs"
 elif GUION == "mapa":
     # Mapa 2D (D5): DSBX_GUION=mapa corre mapa.e2e.cjs con sus filas MP1-MP11.
-    ALL_ROWS = ["MP%d" % i for i in range(1, 11)]
+    ALL_ROWS = ["MP%d" % i for i in range(1, 18)]
     SCRIPT = "mapa.e2e.cjs"
 else:
     # S13: entrada por el tique del lanzador (/#ticket=…), con el backend real.

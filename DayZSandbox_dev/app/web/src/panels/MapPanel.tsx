@@ -87,11 +87,12 @@ function computeFitView(vw: number, vh: number, worldM: number): ViewTransform {
 }
 
 export function MapPanel() {
-  const { doc, selectedIds, placingItem, sinBackend } = useStudioStore();
+  const { doc, selectedIds, placingItem, sinBackend, gameServer } = useStudioStore();
 
   const [mapStatus, setMapStatus] = useState<'loading' | 'image-loading' | 'image-ready' | 'grid'>(
     'loading'
   );
+  const [imageRequestKey, setImageRequestKey] = useState<number>(0);
   const [worldSizeM, setWorldSizeM] = useState<number>(DEFAULT_WORLD_M);
   const [view, setView] = useState<ViewTransform>(() => computeFitView(600, 400, DEFAULT_WORLD_M));
   const [cursorWorld, setCursorWorld] = useState<{ x: number; z: number } | null>(null);
@@ -104,6 +105,11 @@ export function MapPanel() {
   const fittedRef = useRef<boolean>(false);
   const prevSizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
   const prevWorldSizeRef = useRef<number>(worldSizeM);
+  const mapRequestIdRef = useRef<number>(0);
+  const authorityResolvedRef = useRef<boolean>(false);
+  const liveValidationIdRef = useRef<number>(0);
+  const imageRequestIdRef = useRef<number>(0);
+  const prevGameServerRef = useRef<boolean | null>(gameServer);
   const lastClickedIdRef = useRef<string | null>(null);
   const cleanupDragRef = useRef<(() => void) | null>(null);
   const ignoredPointerDownRef = useRef<PointerEvent | null>(null);
@@ -145,33 +151,77 @@ export function MapPanel() {
     };
   }, []);
 
-  // Consultar metadatos del mapa al montar.
-  useEffect(() => {
-    let cancelled = false;
+  const loadMap = (live: boolean) => {
+    const requestId = ++mapRequestIdRef.current;
+    const liveValidationId = live ? ++liveValidationIdRef.current : null;
+    if (live && !authorityResolvedRef.current) {
+      imageRequestIdRef.current += 1;
+      setMapStatus('loading');
+    }
+    const isLiveRequestCurrent = () =>
+      liveValidationId === null ||
+      (liveValidationIdRef.current === liveValidationId &&
+        getState().gameServer === true);
     fetch('/api/map', { credentials: 'same-origin' })
       .then(async (res) => {
-        if (cancelled) return;
+        if (requestId !== mapRequestIdRef.current) return;
         if (res.status === 401) {
           handleSessionExpired();
           return;
         }
         if (res.status === 200 || res.status === 404) {
           const meta = (await res.json().catch(() => null)) as MapMeta | null;
-          if (cancelled) return;
+          if (requestId !== mapRequestIdRef.current) return;
+          if (!isLiveRequestCurrent()) return;
           const size = readWorldSize(meta);
-          if (size !== null) setWorldSizeM(size);
-          setMapStatus(res.status === 200 ? 'image-loading' : 'grid');
+          if (size !== null) {
+            if (live) authorityResolvedRef.current = true;
+            setWorldSizeM(size);
+          } else if (res.status === 404 && live && !authorityResolvedRef.current) {
+            setWorldSizeM(DEFAULT_WORLD_M);
+          }
+          if (res.status === 200) {
+            const nextImageRequestId = imageRequestIdRef.current + 1;
+            imageRequestIdRef.current = nextImageRequestId;
+            setImageRequestKey(nextImageRequestId);
+            setMapStatus('image-loading');
+          } else {
+            setMapStatus('grid');
+          }
           return;
         }
+        if (!isLiveRequestCurrent()) return;
         setMapStatus('grid');
       })
       .catch(() => {
-        if (!cancelled) setMapStatus('grid');
+        if (requestId !== mapRequestIdRef.current) return;
+        if (!isLiveRequestCurrent()) return;
+        setMapStatus('grid');
       });
+  };
+
+  // Consultar metadatos del mapa al montar y, si la autoridad sigue sin resolver,
+  // cuando el servidor de juego pasa a estar vivo.
+  useEffect(() => {
+    loadMap(gameServer === true);
     return () => {
-      cancelled = true;
+      mapRequestIdRef.current += 1;
     };
   }, []);
+
+  useEffect(() => {
+    const prev = prevGameServerRef.current;
+    prevGameServerRef.current = gameServer;
+    if (gameServer !== true) {
+      liveValidationIdRef.current += 1;
+      if (prev === true && !authorityResolvedRef.current) {
+        loadMap(false);
+      }
+    }
+    if (gameServer === true && prev !== true && !authorityResolvedRef.current) {
+      loadMap(true);
+    }
+  }, [gameServer]);
 
   // Si la imagen ya estaba en caché al montarse el <img>, marcarla lista enseguida.
   useEffect(() => {
@@ -728,13 +778,18 @@ export function MapPanel() {
         >
           {showImage ? (
             <img
+              key={imageRequestKey}
               ref={imgRef}
               className="map-img"
-              src="/api/map/image"
+              src={`/api/map/image?v=${imageRequestKey}`}
               alt={tr('Mapa satélite')}
               draggable={false}
-              onLoad={() => setMapStatus('image-ready')}
-              onError={() => setMapStatus('grid')}
+              onLoad={() => {
+                if (imageRequestKey === imageRequestIdRef.current) setMapStatus('image-ready');
+              }}
+              onError={() => {
+                if (imageRequestKey === imageRequestIdRef.current) setMapStatus('grid');
+              }}
             />
           ) : (
             <svg

@@ -491,15 +491,32 @@ export default function App() {
   useEffect(() => {
     if (st.view !== "studio" || !st.connected) {
       setGame(null);
+      if (getState().gameServer !== null) setState({ gameServer: null });
       return;
     }
     let cancelled = false;
+    let nextPoll = 0;
+    let processedPoll = 0;
     const poll = () => {
+      const pollId = ++nextPoll;
       fetch("/api/status", { credentials: "same-origin" })
         .then((res) => (res.ok ? res.json() : null))
         .catch(() => null)
         .then((d: { server?: boolean; client?: boolean } | null) => {
-          if (!cancelled) setGame(d ? { server: d.server === true, client: d.client === true } : null);
+          if (cancelled || pollId < processedPoll) return;
+          processedPoll = pollId;
+          const next = d ? { server: d.server === true, client: d.client === true } : null;
+          setGame((cur) =>
+            cur === next ||
+            (cur !== null &&
+              next !== null &&
+              cur.server === next.server &&
+              cur.client === next.client)
+              ? cur
+              : next
+          );
+          const nextServer = next ? next.server : null;
+          if (getState().gameServer !== nextServer) setState({ gameServer: nextServer });
         });
     };
     poll();

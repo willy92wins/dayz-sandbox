@@ -12,7 +12,7 @@ if (!BASE || !HUMAN_KEY) {
 }
 
 const WORLD_M = 15360;
-const ROW_ORDER = ["MP1", "MP2", "MP3", "MP4", "MP5", "MP6", "MP7", "MP8", "MP9", "MP10", "MP11"];
+const ROW_ORDER = ["MP1", "MP2", "MP3", "MP4", "MP5", "MP6", "MP7", "MP8", "MP9", "MP10", "MP11", "MP12", "MP13", "MP14", "MP15", "MP16", "MP17"];
 function resolveSelectedRows() {
   const raw = process.env.DSBX_ONLY;
   if (!raw || !raw.trim()) return ROW_ORDER.slice();
@@ -196,7 +196,7 @@ async function MP1(browser) {
     const { context, page } = await openStudio(browser);
     try {
       const panel = await waitMapReady(page);
-      const img = panel.locator('img[src="/api/map/image"]').first();
+      const img = panel.locator('img.map-img[src^="/api/map/image"]').first();
       await img.waitFor({ state: "visible", timeout: 5000 });
       const loaded = await img.evaluate((el) => el.complete && el.naturalWidth > 0);
       assert(loaded, "MP1(con imagen): la imagen del mapa no se cargó");
@@ -920,7 +920,146 @@ async function MP10(browser) {
   }
 }
 
-const RUNNERS = { MP1, MP2, MP3, MP4, MP5, MP6, MP7, MP8, MP9, MP10, MP11 };
+// MP12: a late game-server signal refreshes only unresolved map metadata.
+async function MP12(browser) {
+  await clearScene();
+  let live = false, calls = 0, outage = false;
+  let releaseOld;
+  const oldGate = new Promise((resolve) => { releaseOld = resolve; });
+  const variant = await openStudio(browser, async (page) => {
+    await page.route("**/api/status", (route) => route.fulfill({
+      status: outage ? 503 : 200, contentType: "application/json",
+      body: JSON.stringify({server:live,client:false})
+    }));
+    await page.route("**/api/map", async (route) => {
+      calls += 1;
+      if (calls === 1) {
+        await oldGate;
+        try { await route.fulfill({status:200,contentType:"application/json",body:JSON.stringify({world_size_m:15360,px:4,m_per_px:3840})}); } catch {}
+      } else {
+        await route.fulfill({status:404,contentType:"application/json",body:JSON.stringify({code:"map_missing",world_size_m:12800})});
+      }
+    });
+  });
+  try {
+    const page=variant.page;
+    await activatePanel(page,"mapa");
+    const deadline=Date.now()+5000;
+    while(calls<1&&Date.now()<deadline)await sleep(50);
+    assert(calls===1,"MP12: missing initial map request");
+    live=true;
+    await page.locator('[data-testid="luz-servidor"].ok').waitFor({state:"visible",timeout:10000});
+    const panel=await waitMapReady(page);
+    const grid=panel.locator('[data-map-grid]');
+    assert(await grid.getAttribute('viewBox')==='0 0 12800 12800',"MP12: late map extent not resolved before old response");
+    assert(calls===2,"MP12: repeated map requests after live connection");
+    releaseOld();
+    await sleep(2500);
+    assert(await grid.getAttribute('viewBox')==='0 0 12800 12800' && await panel.locator('img').count()===0,"MP12: old response overwrote grid or image");
+    outage=true;
+    await page.locator('[data-testid="luz-servidor"].ok').waitFor({state:"hidden",timeout:8000});
+    outage=false;
+    await page.locator('[data-testid="luz-servidor"].ok').waitFor({state:"visible",timeout:8000});
+    await sleep(2500);
+    assert(calls===2 && await grid.getAttribute('viewBox')==='0 0 12800 12800',"MP12: stable authority re-fetched after temporary status outage");
+  }finally{releaseOld();await variant.context.close().catch(()=>{});}
+}
+
+// MP13/MP14: even a configured image already on screen is provisional until the first live hello.
+async function firstHelloImage(browser, imageCase, sameExtent = false) {
+  await clearScene();
+  let live=false, metaCalls=0, imageCalls=0;
+  const oldPng=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGOQs4mCIwbiOAAhAwtBGUvr+QAAAABJRU5ErkJggg==","base64");
+  const newPng=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGPgz7sDRwzEcQAkIhWRs4hhZgAAAABJRU5ErkJggg==","base64");
+  const variant=await openStudio(browser, async(page)=>{
+    await page.route("**/api/status",route=>route.fulfill({status:200,contentType:"application/json",body:JSON.stringify({server:live,client:false})}));
+    await page.route("**/api/map",route=>{
+      metaCalls+=1;
+      if(!live) return route.fulfill({status:200,contentType:"application/json",body:JSON.stringify(sameExtent?{world_size_m:12800,px:4}:imageCase?{px:4}:{world_size_m:15360,px:4})});
+      return route.fulfill({status:imageCase?200:404,contentType:"application/json",body:JSON.stringify({world_size_m:12800,px:4,code:imageCase?undefined:"map_missing"})});
+    });
+    await page.route("**/api/map/image*",route=>{
+      imageCalls+=1;
+      return route.fulfill({status:200,contentType:"image/png",body:live?newPng:oldPng});
+    });
+  });
+  try{
+    const page=variant.page;const panel=await waitMapReady(page);
+    const pixel=()=>page.evaluate(()=>{const img=document.querySelector('img.map-img');if(!img||!img.complete||!img.naturalWidth)return null;const c=document.createElement('canvas');c.width=c.height=1;const ctx=c.getContext('2d');ctx.drawImage(img,0,0,1,1);return Array.from(ctx.getImageData(0,0,1,1).data).slice(0,3)});
+    assert(JSON.stringify(await pixel())==="[30,60,90]","first hello: initial configured image missing");
+    assert(metaCalls===1&&imageCalls===1,"first hello: repeated initial requests");
+    const beforeBox = sameExtent ? await worldBox(page) : null;
+    live=true;
+    await page.locator('[data-testid="luz-servidor"].ok').waitFor({state:"visible",timeout:10000});
+    if(imageCase){
+      const refreshed=await page.waitForFunction(()=>{const img=document.querySelector('img.map-img');if(!img||!img.complete||!img.naturalWidth)return false;const c=document.createElement('canvas');c.width=c.height=1;const ctx=c.getContext('2d');ctx.drawImage(img,0,0,1,1);const p=ctx.getImageData(0,0,1,1).data;return p[0]===15&&p[1]===110&&p[2]===220},null,{timeout:5000}).then(()=>true).catch(()=>false);
+      assert(refreshed,"MP14: stale configured image retained after live 200: "+JSON.stringify(await pixel()));
+      assert(imageCalls===2,"MP14: expected one live image request");
+      if(sameExtent){
+        const afterBox=await worldBox(page);
+        assert(beforeBox&&afterBox&&["x","y","width","height"].every(k=>Math.abs(beforeBox[k]-afterBox[k])<1),"MP15: same-size first-live image needlessly refitted");
+      }
+    }else{
+      const resolved=await page.waitForFunction(()=>document.querySelector('[data-map-grid]')?.getAttribute('viewBox')==='0 0 12800 12800',null,{timeout:5000}).then(()=>true).catch(()=>false);
+      assert(resolved&&await panel.locator('img.map-img').count()===0,"MP13: initial configured image retained after live 404");
+      assert(imageCalls===1,"MP13: missing imagery fetched unnecessarily");
+    }
+    await sleep(2500);assert(metaCalls===2,"first hello: repeated metadata polling");
+  }finally{await variant.context.close().catch(()=>{});}
+}
+async function MP13(browser){await firstHelloImage(browser,false);}
+async function MP14(browser){await firstHelloImage(browser,true);}
+async function MP15(browser){await firstHelloImage(browser,true,true);}
+
+// MP16: first-live request cannot resolve authority after the status reports lost peer.
+async function MP16(browser) {
+  await clearScene();
+  let live=false, calls=0, releaseSecond;
+  const held=new Promise(resolve=>{releaseSecond=resolve});
+  const variant=await openStudio(browser,async(page)=>{
+    await page.route("**/api/status",route=>route.fulfill({status:200,contentType:"application/json",body:JSON.stringify({server:live,client:false})}));
+    await page.route("**/api/map",async route=>{
+      const n=++calls;
+      if(n===2)await held;
+      const size=live?12800:15360;
+      await route.fulfill({status:404,contentType:"application/json",body:JSON.stringify({code:"map_missing",world_size_m:size})}).catch(()=>{});
+    });
+  });
+  try{
+    const page=variant.page;const panel=await waitMapReady(page);const grid=panel.locator('[data-map-grid]');
+    assert(await grid.getAttribute('viewBox')==='0 0 15360 15360'&&calls===1,"MP16: configured initial extent");
+    live=true;
+    await page.locator('[data-testid="luz-servidor"].ok').waitFor({state:"visible",timeout:10000});
+    const deadline=Date.now()+5000;while(calls<2&&Date.now()<deadline)await sleep(50);assert(calls===2,"MP16: no first-live request");
+    live=false;
+    await page.locator('[data-testid="luz-servidor"].ok').waitFor({state:"hidden",timeout:8000});
+    releaseSecond();
+    const offlineFallback=await page.waitForFunction(()=>document.querySelector('[data-map-grid]')?.getAttribute('viewBox')==='0 0 15360 15360'&&!!document.querySelector('[data-map-notice=missing]'),null,{timeout:5000}).then(()=>true).catch(()=>false);
+    assert(offlineFallback&&calls<=3,'MP16: fallback must remain usable while disconnected');
+    const beforeReconnect=calls;
+    live=true;
+    await page.locator('[data-testid="luz-servidor"].ok').waitFor({state:"visible",timeout:8000});
+    const updated=await page.waitForFunction(()=>document.querySelector('[data-map-grid]')?.getAttribute('viewBox')==='0 0 12800 12800',null,{timeout:5000}).then(()=>true).catch(()=>false);
+    assert(updated&&calls===beforeReconnect+1,"MP16: lost-peer response falsely resolved live authority; calls="+calls);
+  }finally{releaseSecond();await variant.context.close().catch(()=>{});}
+}
+// MP17: no valid live extent/imagery cannot retain a provisional world size.
+async function MP17(browser) {
+  await clearScene();let live=false,calls=0;
+  const variant=await openStudio(browser,async(page)=>{
+    await page.route("**/api/status",route=>route.fulfill({status:200,contentType:"application/json",body:JSON.stringify({server:live,client:false})}));
+    await page.route("**/api/map",route=>{calls+=1;return route.fulfill({status:404,contentType:"application/json",body:JSON.stringify(live?{code:"map_missing"}:{code:"map_missing",world_size_m:12800})})});
+  });
+  try{
+    const page=variant.page;const panel=await waitMapReady(page);const grid=panel.locator('[data-map-grid]');
+    assert(await grid.getAttribute('viewBox')==='0 0 12800 12800'&&calls===1,"MP17: provisional extent");
+    live=true;await page.locator('[data-testid="luz-servidor"].ok').waitFor({state:"visible",timeout:10000});
+    const fallback=await page.waitForFunction(()=>document.querySelector('[data-map-grid]')?.getAttribute('viewBox')==='0 0 15360 15360',null,{timeout:5000}).then(()=>true).catch(()=>false);
+    assert(fallback&&calls===2,"MP17: missing live extent retained provisional size");
+  }finally{await variant.context.close().catch(()=>{});}
+}
+
+const RUNNERS = { MP1, MP2, MP3, MP4, MP5, MP6, MP7, MP8, MP9, MP10, MP11, MP12, MP13, MP14, MP15, MP16, MP17 };
 
 async function main() {
   const rows = resolveSelectedRows();
