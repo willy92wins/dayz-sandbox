@@ -1,18 +1,56 @@
 // Idioma de la web. El texto en español es la clave y va en el código; el inglés, en en.ts.
-// Se elige una vez al cargar (lo guardado, o el idioma del navegador): cambiarlo recarga la página.
+// Se elige una vez al cargar: dsbx_lang en la URL (elección explícita), lo guardado o el navegador.
+// Cambiarlo recarga la página; si localStorage no se puede usar, la elección vive en la URL.
 import { EN, EN_BACKEND } from './en';
 
 export type Lang = 'es' | 'en';
 export const LANGS: ReadonlyArray<readonly [Lang, string]> = [['en', 'English'], ['es', 'Español']];
 const STORAGE_KEY = 'dsbx_lang';
 
-function pickLang(): Lang {
+let storageReadable = true;
+
+function readStoredLang(): Lang | null {
   try {
     const saved = localStorage.getItem(STORAGE_KEY);
     if (saved === 'es' || saved === 'en') return saved;
   } catch {
-    // Sin localStorage manda el navegador.
+    storageReadable = false;
   }
+  return null;
+}
+
+function readUrlLang(): Lang | null {
+  try {
+    const value = new URL(location.href).searchParams.get(STORAGE_KEY);
+    if (value === 'es' || value === 'en') return value;
+  } catch {
+    // Sin URL legible: no hay override.
+  }
+  return null;
+}
+
+// Deja la URL con dsbx_lang=lang, o lo quita si lang es null. No toca ruta, otros parámetros ni hash.
+function setUrlLang(lang: Lang | null): void {
+  try {
+    const url = new URL(location.href);
+    if (lang === null) {
+      if (!url.searchParams.has(STORAGE_KEY)) return;
+      url.searchParams.delete(STORAGE_KEY);
+    } else {
+      if (url.searchParams.get(STORAGE_KEY) === lang) return;
+      url.searchParams.set(STORAGE_KEY, lang);
+    }
+    history.replaceState(history.state, '', url.toString());
+  } catch {
+    // Si la URL no se puede editar, setLang nunca debe romper por ello.
+  }
+}
+
+function pickLang(): Lang {
+  const saved = readStoredLang();
+  const fromUrl = readUrlLang();
+  if (fromUrl) return fromUrl;
+  if (saved) return saved;
   return /^es\b/i.test(navigator.language) ? 'es' : 'en';
 }
 
@@ -20,7 +58,20 @@ export const LANG: Lang = pickLang();
 document.documentElement.lang = LANG;
 
 export function setLang(lang: Lang): void {
-  localStorage.setItem(STORAGE_KEY, lang);
+  if (lang !== 'es' && lang !== 'en') return;
+
+  let wrote = false;
+  try {
+    localStorage.setItem(STORAGE_KEY, lang);
+    wrote = true;
+  } catch {
+    // Sin escritura: la elección se guarda en la URL.
+  }
+
+  // Prioridad: URL válida > localStorage > navegador.
+  // Si localStorage sirve (lectura y escritura), se quita el override de la URL para que
+  // no quede viejo y la próxima elección normal mande. Si no sirve, se actualiza la URL.
+  setUrlLang(wrote && storageReadable ? null : lang);
   location.reload();
 }
 

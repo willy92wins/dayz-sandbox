@@ -15,7 +15,7 @@ runInNewContext(compile('en.ts'), { module: dictionary, exports: dictionary.expo
 const source = compile('i18n.ts');
 
 function browser({ saved, language = 'en-US', denyRead = false, denyWrite = false,
-  denyStorage = false, url = 'https://example.test/studio?scene=42&view=wide#camera' } = {}) {
+  denyStorage = false, denyHistory = false, url = 'https://example.test/studio?scene=42&view=wide#camera' } = {}) {
   let href = url;
   let navigations = 0;
   let value = saved;
@@ -36,7 +36,7 @@ function browser({ saved, language = 'en-US', denyRead = false, denyWrite = fals
     reload,
   };
   const history = {
-    replaceState(_state, _title, next) { if (next != null) href = new URL(next, href).href; },
+    replaceState(_state, _title, next) { if (denyHistory) throw new DOMException('History denied', 'SecurityError'); if (next != null) href = new URL(next, href).href; },
     pushState(_state, _title, next) { if (next != null) href = new URL(next, href).href; },
   };
   const storage = {
@@ -58,7 +58,7 @@ function browser({ saved, language = 'en-US', denyRead = false, denyWrite = fals
     assert.equal(document.documentElement.lang, module.exports.LANG);
     return module.exports;
   }
-  return { page, get href() { return href; }, get saved() { return value; },
+  return { page, denyReads() { denyRead = true; }, get href() { return href; }, get saved() { return value; },
     get navigations() { return navigations; } };
 }
 
@@ -122,6 +122,24 @@ test('a stale fallback does not prevent subsequent normal language selection', (
   b.page().setLang('en');
   assert.equal(b.saved, 'en');
   assert.equal(b.page().LANG, 'en');
+  assert.equal(b.navigations, 1);
+  unchangedUrl(b);
+});
+
+test('storage read permission lost after load still respects a new choice', () => {
+  const b = browser({ saved: 'en' });
+  const page = b.page();
+  b.denyReads();
+  assert.doesNotThrow(() => page.setLang('es'));
+  assert.equal(b.page().LANG, 'es');
+  assert.equal(b.navigations, 1);
+  unchangedUrl(b);
+});
+
+test('if history state cannot be replaced, same-page navigation carries the fallback', () => {
+  const b = browser({ denyWrite: true, denyHistory: true });
+  assert.doesNotThrow(() => b.page().setLang('es'));
+  assert.equal(b.page().LANG, 'es');
   assert.equal(b.navigations, 1);
   unchangedUrl(b);
 });
