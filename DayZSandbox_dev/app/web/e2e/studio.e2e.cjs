@@ -1424,8 +1424,16 @@ async function runS5(browser) {
       assert(attrs[p].exists && attrs[p].dataField === p, "S5(+): falta #f-" + p + " con data-field=" + p);
       assert(attrs[p].hasLabel, "S5(+): #f-" + p + " sin label");
     }
-    assert(attrs.x.min === "0" && attrs.x.max === "15360", "S5(+): data-min/max de x incorrectos: " + JSON.stringify(attrs.x));
-    assert(attrs.z.min === "0" && attrs.z.max === "15360", "S5(+): data-min/max de z incorrectos: " + JSON.stringify(attrs.z));
+    const resolveCoordSchema = (prop) => {
+      const node = rawSchema.$defs.nonActorEntity.properties[prop];
+      return node && typeof node.$ref === "string" && node.$ref.startsWith("#/$defs/")
+        ? rawSchema.$defs[node.$ref.slice("#/$defs/".length)]
+        : node;
+    };
+    const xSchema = resolveCoordSchema("x");
+    const zSchema = resolveCoordSchema("z");
+    assert(attrs.x.min === String(xSchema.minimum) && attrs.x.max === String(xSchema.maximum), "S5(+): data-min/max de x incorrectos: " + JSON.stringify(attrs.x));
+    assert(attrs.z.min === String(zSchema.minimum) && attrs.z.max === String(zSchema.maximum), "S5(+): data-min/max de z incorrectos: " + JSON.stringify(attrs.z));
     assert(attrs.yaw.min === "0" && attrs.yaw.max === "360", "S5(+): data-min/max de yaw incorrectos: " + JSON.stringify(attrs.yaw));
 
     // Negativo: sin flechas del navegador en los campos numericos (pruebas-mejoras.js:1860)
