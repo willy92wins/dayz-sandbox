@@ -195,6 +195,9 @@ class MM3MapaPorMundo(ts.Base):
     def test_nombre_de_mundo_raro_no_sale_de_la_carpeta(self):
         d = self.map_dir({"chernarusplus": 15360})
         (d.parent / "fuera.json").write_text("{}", encoding="utf-8")
+        (d.parent / "fuera.png").write_bytes(encode_png(4, 4, bytes([1, 2, 3] * 16)))
+        self.addCleanup((d.parent / "fuera.json").unlink, True)
+        self.addCleanup((d.parent / "fuera.png").unlink, True)
         self.server("../fuera", 12800)
         st, parsed = self.get("/api/map")
         self.assertEqual((st, parsed.get("code")), (404, "map_missing"))
@@ -245,7 +248,9 @@ class MM4Lanzador(tl.Base):
 
     def setup_cli(self, world):
         out = io.StringIO()
-        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+        # running_images solo existe en Windows; la prueba no depende de él.
+        with redirect_stdout(out), redirect_stderr(io.StringIO()), \
+                mock.patch.object(studio, "running_images", return_value=tl.RUNNING):
             rc = studio.main(["setup", "--home", str(self.home), "--steam", str(self.steam),
                               "--mods", str(self.mods), "--map", world])
         return rc, out.getvalue()
@@ -273,6 +278,8 @@ class MM4Lanzador(tl.Base):
         studio.setup(p, say=lambda _m: None)
         self.assertIn('template = "dayzOffline.deerisle";', p.server_cfg.read_text())
         self.assertTrue((p.mission / "init.c").is_file())
+        # Los ficheros de la misión salen de su carpeta, no de mpmissions del servidor.
+        self.assertTrue((p.mission / "cfgeconomycore.xml").is_file())
 
     def test_la_imagen_se_genera_del_pbo_del_mundo(self):
         run = mock.Mock(return_value=types.SimpleNamespace(returncode=0, stdout="", stderr=""))

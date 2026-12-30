@@ -54,7 +54,7 @@
     "coord": {
       "type": "number",
       "minimum": 0,
-      "maximum": 15360
+      "maximum": 99999
     },
     "ambiente": {
       "type": "object",

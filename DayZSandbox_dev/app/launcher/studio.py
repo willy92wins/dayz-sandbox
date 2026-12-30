@@ -724,9 +724,6 @@ def start(p, args, say=print):
             if finish_cleanup(backend.poll) is None:
                 finish_cleanup(backend.terminate)  # es nuestro, sin ventana, y guarda la escena en cada cambio
                 finish_cleanup(lambda: backend.wait(timeout=10))
-                port = cfg.get("port")
-                if port is not None:  # Windows tarda un poco en soltar el puerto al terminar el proceso
-                    wait_for(lambda: port_free(port), lambda: True, 5, step=0.05)
             finish_cleanup(lambda: say(t("stopped")))
 
 
