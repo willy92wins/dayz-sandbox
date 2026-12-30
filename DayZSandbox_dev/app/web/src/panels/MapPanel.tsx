@@ -26,6 +26,18 @@ interface MapMeta {
   m_per_px?: number;
 }
 
+function readWorldSize(meta: MapMeta | null): number | null {
+  if (
+    meta &&
+    typeof meta.world_size_m === 'number' &&
+    Number.isFinite(meta.world_size_m) &&
+    meta.world_size_m > 0
+  ) {
+    return meta.world_size_m;
+  }
+  return null;
+}
+
 interface ViewTransform {
   tx: number;
   ty: number;
@@ -91,6 +103,7 @@ export function MapPanel() {
   const worldSizeRef = useRef<number>(worldSizeM);
   const fittedRef = useRef<boolean>(false);
   const prevSizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
+  const prevWorldSizeRef = useRef<number>(worldSizeM);
   const lastClickedIdRef = useRef<string | null>(null);
   const cleanupDragRef = useRef<(() => void) | null>(null);
   const ignoredPointerDownRef = useRef<PointerEvent | null>(null);
@@ -142,18 +155,12 @@ export function MapPanel() {
           handleSessionExpired();
           return;
         }
-        if (res.status === 200) {
+        if (res.status === 200 || res.status === 404) {
           const meta = (await res.json().catch(() => null)) as MapMeta | null;
           if (cancelled) return;
-          if (
-            meta &&
-            typeof meta.world_size_m === 'number' &&
-            Number.isFinite(meta.world_size_m) &&
-            meta.world_size_m > 0
-          ) {
-            setWorldSizeM(meta.world_size_m);
-          }
-          setMapStatus('image-loading');
+          const size = readWorldSize(meta);
+          if (size !== null) setWorldSizeM(size);
+          setMapStatus(res.status === 200 ? 'image-loading' : 'grid');
           return;
         }
         setMapStatus('grid');
@@ -215,6 +222,26 @@ export function MapPanel() {
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
+
+  // Reajustar si cambia el tamaño de mundo conocido después de medir el visor.
+  useLayoutEffect(() => {
+    if (prevWorldSizeRef.current === worldSizeM) return;
+    prevWorldSizeRef.current = worldSizeM;
+    const el = viewportRef.current;
+    if (!el) {
+      fittedRef.current = false;
+      return;
+    }
+    const w = el.clientWidth;
+    const h = el.clientHeight;
+    if (w <= 0 || h <= 0) {
+      fittedRef.current = false;
+      return;
+    }
+    fittedRef.current = true;
+    prevSizeRef.current = { w, h };
+    setView(computeFitView(w, h, worldSizeM));
+  }, [worldSizeM]);
 
   // Limpiar listeners globales si se desmonta durante un arrastre.
   useEffect(() => {

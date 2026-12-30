@@ -105,10 +105,11 @@ async function waitForSnap(predicate, desc, timeoutMs = 6000) {
   throw new Error("timeout esperando snapshot (" + desc + "): " + JSON.stringify(last && last.doc && last.doc.entities));
 }
 
-async function openStudio(browser) {
+async function openStudio(browser, beforeGoto) {
   const context = await browser.newContext({ locale: "es-ES", viewport: { width: 1280, height: 720 }, colorScheme: "dark" });
   const page = await context.newPage();
   track(page);
+  if (beforeGoto) await beforeGoto(page);
   await page.goto(BASE + "/");
   const deadline = Date.now() + 15000;
   while (Date.now() < deadline) {
@@ -398,6 +399,7 @@ async function MP5(browser) {
     );
     await panel.locator('[data-map-grid="1"]').first().waitFor({ state: "visible", timeout: 5000 });
     assert((await panel.locator("img").count()) === 0, "MP5: no debe haber <img> sin imagen");
+    assert(await panel.locator("[data-map-grid]").getAttribute("viewBox") === "0 0 15360 15360", "MP5: default extent");
 
     // Hover sobre la rejilla actualiza coordenadas y escala en la barra inferior
     const wb = await worldBox(page);
@@ -410,6 +412,40 @@ async function MP5(browser) {
     assert(/m\/px$/.test(scaleTxt), "MP5: barra de escala inesperada: " + scaleTxt);
   } finally {
     await context.close().catch(() => {});
+  }
+
+  // The missing-image response may still carry an authoritative live world extent.
+  for (const [size, expected] of [[12800, 12800], ["12800", 15360]]) {
+    let calls = 0;
+    const variant = await openStudio(browser, async (p) => {
+      await p.route("**/api/map", async (route) => {
+        calls++;
+        await route.fulfill({
+          status: 404,
+          contentType: "application/json",
+          body: JSON.stringify({ ok: false, code: "map_missing", world_size_m: size }),
+        });
+      });
+    });
+    try {
+      const panel = await waitMapReady(variant.page);
+      const grid = panel.locator("[data-map-grid]");
+      assert(await grid.getAttribute("viewBox") === `0 0 ${expected} ${expected}`, "MP5: missing-image extent");
+      assert(await panel.locator("img").count() === 0, "MP5: missing imagery still shows an image");
+      const wb = await worldBox(variant.page);
+      const vp = await viewportBox(variant.page);
+      const fit = Math.min(vp.width, vp.height) * 0.96;
+      if (typeof size === "number") assert(Math.abs(wb.width - fit) < 3 && Math.abs(wb.height - fit) < 3, "MP5: incorrect known-extent fit " + JSON.stringify({size,expected,wb,vp,fit}));
+      assert(Math.abs(wb.x + wb.width / 2 - vp.x - vp.width / 2) < 3 &&
+             Math.abs(wb.y + wb.height / 2 - vp.y - vp.height / 2) < 3, "MP5: incorrect center");
+      await variant.page.mouse.move(wb.x + wb.width / 2, wb.y + wb.height / 2);
+      const coords = await panel.locator("[data-map-coords]").innerText();
+      const values = coords.match(/\d+(?:,\d+)?/g)?.map(v => Number(v.replace(",", "."))) || [];
+      assert(values.length === 2 && values.every(v => Math.abs(v - expected / 2) < 60), "MP5: incorrect world coordinates " + coords);
+      assert(calls === 1, "MP5: unexpected repeated map request");
+    } finally {
+      await variant.context.close().catch(() => {});
+    }
   }
 }
 
