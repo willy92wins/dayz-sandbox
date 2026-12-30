@@ -4,7 +4,8 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "build": "tsc --noEmit -p tsconfig.json && vite build"
+    "build": "tsc --noEmit -p tsconfig.json && vite build",
+    "test:i18n": "node --test tests/i18n-storage.test.mjs"
   },
   "dependencies": {
     "dockview-react": "8.8.3",
