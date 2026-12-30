@@ -181,6 +181,10 @@ export default function App() {
   const [guide, setGuide] = useState(readGuide);
   const [game, setGame] = useState<{ server: boolean; client: boolean } | null>(null);
   const [queueFresh, setQueueFresh] = useState(false);
+  const [sceneCommitWatermark, setSceneCommitWatermark] = useState<{
+    docId: string | null;
+    rev: number;
+  } | null>(null);
   const guideOpen = guide ? guide === "on" : st.docInfo?.doc_id === FIRST_SCENE_ID;
   const showGuide = (open: boolean) => {
     const value = open ? "on" : "off";
@@ -262,6 +266,7 @@ export default function App() {
   useEffect(() => {
     if (st.view !== "studio") {
       setQueueFresh(false);
+      setSceneCommitWatermark(null);
       return;
     }
     let cancelled = false;
@@ -344,11 +349,26 @@ export default function App() {
         noteEvent(ev as MessageEvent);
         let ok = false;
         try {
-          handleSnapshotEvent(
-            JSON.parse((ev as MessageEvent).data) as Parameters<
-              typeof handleSnapshotEvent
-            >[0]
-          );
+          const snap = JSON.parse((ev as MessageEvent).data) as Parameters<
+            typeof handleSnapshotEvent
+          >[0];
+          handleSnapshotEvent(snap);
+          if (
+            typeof snap.doc_id === "string" &&
+            snap.doc_id.length > 0 &&
+            typeof snap.rev === "number" &&
+            Number.isInteger(snap.rev)
+          ) {
+            setSceneCommitWatermark((prev) => {
+              if (prev !== null && prev.docId !== null && prev.docId !== snap.doc_id) {
+                return { docId: snap.doc_id, rev: snap.rev };
+              }
+              return {
+                docId: snap.doc_id,
+                rev: prev === null ? snap.rev : Math.max(prev.rev, snap.rev),
+              };
+            });
+          }
           ok = true;
         } catch {
           // evento malformado: se ignora
@@ -376,7 +396,14 @@ export default function App() {
         noteEvent(ev as MessageEvent);
         void fetchAuthoritativeScene(true);
         try {
-          onCommitEvent(JSON.parse((ev as MessageEvent).data) as BatchRecord);
+          const batch = JSON.parse((ev as MessageEvent).data) as BatchRecord;
+          onCommitEvent(batch);
+          if (typeof batch.rev === "number" && Number.isInteger(batch.rev)) {
+            setSceneCommitWatermark((prev) => ({
+              docId: prev?.docId ?? null,
+              rev: prev === null ? batch.rev : Math.max(prev.rev, batch.rev),
+            }));
+          }
         } catch {
           // evento malformado: se ignora
         }
@@ -879,12 +906,19 @@ export default function App() {
     st.docInfo.hash.length > 0
       ? st.docInfo
       : null;
+  const currentSceneDocCaughtUp =
+    currentSceneDoc !== null &&
+    (sceneCommitWatermark === null ||
+      ((sceneCommitWatermark.docId === null || sceneCommitWatermark.docId === currentSceneDoc.doc_id) &&
+        currentSceneDoc.rev >= sceneCommitWatermark.rev));
   const currentSceneApplyMatches =
+    currentSceneDocCaughtUp &&
     currentSceneDoc !== null &&
     latestObservedSceneApply !== null &&
     latestObservedSceneApply.rev === currentSceneDoc.rev &&
     latestObservedSceneApply.hash === currentSceneDoc.hash;
   const pendingChanges =
+    currentSceneDocCaughtUp &&
     currentSceneDoc !== null &&
     latestObservedSceneApply !== null &&
     currentSceneDoc.rev > latestObservedSceneApply.rev

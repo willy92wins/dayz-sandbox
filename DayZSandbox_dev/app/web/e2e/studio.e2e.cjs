@@ -11,7 +11,7 @@ if (!BASE || !HUMAN_KEY) {
   process.exit(2);
 }
 
-const ALL_ROWS = ["S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9", "S10", "S11", "S12", "S13", "S14", "S15", "S16"];
+const ALL_ROWS = ["S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9", "S10", "S11", "S12", "S13", "S14", "S15", "S16", "S17"];
 function resolveSelectedRows() {
   const raw = process.env.DSBX_ONLY;
   if (!raw || !raw.trim()) return ALL_ROWS.slice();
@@ -5551,6 +5551,59 @@ async function runS16(browser) {
   }
 }
 
+// S17: replay completion alone cannot certify a stale document revision.
+async function runS17(browser) {
+  await resetBackendState();
+  const { context, page } = await openStudio(browser);
+  let releaseReconnect, releaseScene;
+  const reconnectGate = new Promise((resolve) => { releaseReconnect = resolve; });
+  const sceneGate = new Promise((resolve) => { releaseScene = resolve; });
+  let reconnectSeen = false, sceneGets = 0;
+  const holdReconnect = async (route) => {
+    reconnectSeen = true;
+    await reconnectGate;
+    try { await route.continue(); } catch {}
+  };
+  const holdScene = async (route) => {
+    sceneGets += 1;
+    await sceneGate;
+    try { await route.continue(); } catch {}
+  };
+  const header = page.locator('.doc-summary .doc-meta').first();
+  const waitLabel = async (text) => {
+    const matched = await page.waitForFunction(exp => document.querySelector('.doc-summary .doc-meta')?.textContent?.trim() === exp,text,{timeout:5000}).then(()=>true).catch(()=>false);
+    assert(matched, "S17: expected " + text + "; actual " + await header.innerText());
+  };
+  try {
+    await activatePanel(page, "actividad");
+    const observed = await cmd({cmd:"op_state",op_id:"op-s17-observed",state:"observado",origin:"servidor"});
+    assert(observed.ok,"S17: observed apply fixture");
+    await waitLabel("Aplicado y comprobado");
+    await page.route("**/api/events*", holdReconnect);
+    await page.route("**/api/scene", holdScene);
+    const cut = await cmd({cmd:"cut_events"});
+    assert(cut.ok && cut.n>0,"S17: no stream cut");
+    await page.getByText("Reconectando…",{exact:true}).waitFor({state:"visible",timeout:10000});
+    await waitLabel("Sin aplicar");
+    const result = await cmd({cmd:"ai_ops",label:"S17 edit during cut",ops:[{name:"entity.add",args:{kind:"objeto",cls:"Barrel_Red",name:"S17 edit",x:6000,z:7000,yaw:0}}]});
+    assert(result.ok,"S17: edit failed");
+    const deadline=Date.now()+12000;
+    while(!reconnectSeen&&Date.now()<deadline)await new Promise(r=>setTimeout(r,50));
+    assert(reconnectSeen,"S17: no reconnect attempted");
+    releaseReconnect();
+    await page.getByText("Conectado",{exact:true}).waitFor({state:"visible",timeout:15000});
+    const getDeadline=Date.now()+5000;
+    while(!sceneGets&&Date.now()<getDeadline)await new Promise(r=>setTimeout(r,50));
+    assert(sceneGets>0,"S17: authoritative scene GET was not held");
+    await page.waitForTimeout(500);
+    assert(await header.innerText()==="Sin aplicar", "S17: stale document confirmed during replay before authoritative GET: " + await header.innerText());
+    releaseScene();
+    await waitLabel("1 cambio sin aplicar");
+    await page.locator('[data-panel="jerarquia"] [data-entity-id="'+result.created[0]+'"]').waitFor({state:"visible",timeout:5000});
+    console.log("S17 OK");
+  } finally {releaseReconnect();releaseScene();await context.close();}
+}
+
 const ROW_RUNNERS = {
   S1: runS1,
   S2: runS2,
@@ -5568,6 +5621,7 @@ const ROW_RUNNERS = {
   S14: runS14,
   S15: runS15,
   S16: runS16,
+  S17: runS17,
 };
 
 async function main() {

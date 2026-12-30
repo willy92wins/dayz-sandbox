@@ -114,24 +114,12 @@ async function waitApplyEnabled(page) {
 }
 
 async function forceSnapshot(page) {
-  let count = 0;
-  const handler = async (route) => {
-    count += 1;
-    if (count === 1) {
-      await route.fulfill({ status: 503, contentType: "text/plain; charset=utf-8", body: "x" });
-    } else {
-      await route.continue();
-    }
-  };
-  await page.route("**/api/events*", handler);
-  try {
-    await cmd({ cmd: "drop_sse" });
-    const deadline = Date.now() + 10000;
-    while (count < 2 && Date.now() < deadline) await sleep(100);
-    await sleep(700);
-  } finally {
-    await page.unroute("**/api/events*", handler);
-  }
+  // Simulate an expired replay horizon in the disposable test backend. This forces a real
+  // snapshot even with cursor-preserving reconnect and a paused JS test clock.
+  const result = await cmd({cmd:"drop_sse", force_snapshot:true});
+  assert(result && result.ok, "forceSnapshot: backend drop failed");
+  await page.getByText("Conectado", {exact:true}).waitFor({state:"visible",timeout:10000});
+  await sleep(700);
 }
 
 async function main() {
