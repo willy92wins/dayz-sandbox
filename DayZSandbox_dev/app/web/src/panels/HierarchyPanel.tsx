@@ -46,9 +46,20 @@ export function HierarchyPanel() {
     }
   }
 
-  const allTreeItemIds = ['ambiente', ...orderedEntities.map((e) => e.id)];
+  const allTreeItemIds = [
+    'ambiente',
+    ...orderedEntities.map((e) => e.id),
+    ...(doc?.cameras ?? []).map((c) => c.id),
+  ];
+  const lastClickedId = lastClickedIdRef.current;
   const activeRovingId =
-    selectedIds.find((id) => allTreeItemIds.includes(id)) ?? allTreeItemIds[0] ?? 'ambiente';
+    lastClickedId !== null &&
+    selectedIds.includes(lastClickedId) &&
+    allTreeItemIds.includes(lastClickedId)
+      ? lastClickedId
+      : (allTreeItemIds.find((id) => selectedIds.includes(id)) ??
+        allTreeItemIds[0] ??
+        'ambiente');
 
   const focusTreeItem = (id: string) => {
     if (!treeRef.current) return;
@@ -236,8 +247,9 @@ export function HierarchyPanel() {
                 role="treeitem"
                 className="trow"
                 data-cam-id={cam.id}
+                data-tree-id={cam.id}
                 aria-selected={isSelected}
-                tabIndex={-1}
+                tabIndex={activeRovingId === cam.id ? 0 : -1}
                 onClick={() => {
                   lastClickedIdRef.current = cam.id;
                   setState({ selectedIds: [cam.id] });
