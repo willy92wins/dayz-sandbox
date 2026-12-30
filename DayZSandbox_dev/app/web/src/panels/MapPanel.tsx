@@ -704,7 +704,7 @@ export function MapPanel() {
               ref={imgRef}
               className="map-img"
               src="/api/map/image"
-              alt={tr('Mapa satélite de Chernarus')}
+              alt={tr('Mapa satélite')}
               draggable={false}
               onLoad={() => setMapStatus('image-ready')}
               onError={() => setMapStatus('grid')}

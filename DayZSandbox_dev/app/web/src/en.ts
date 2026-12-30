@@ -247,7 +247,7 @@ export const EN: Record<string, string> = {
   'Lluvia': 'Rain',
   'MCP apagado': 'MCP off',
   'Mapa': 'Map',
-  'Mapa satélite de Chernarus': 'Chernarus satellite map',
+  'Mapa satélite': 'Satellite map',
   'Marca {0} · {1}': 'Mark {0} · {1}',
   'Marcas': 'Marks',
   'Mayús': 'Shift',

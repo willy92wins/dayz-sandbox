@@ -29,7 +29,7 @@
     },
     "map": {
       "type": "string",
-      "const": "chernarusplus"
+      "pattern": "^[A-Za-z0-9_]{1,64}$"
     },
     "ambiente": {
       "$ref": "#/$defs/ambiente"
