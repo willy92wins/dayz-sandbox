@@ -51,8 +51,15 @@ export function HierarchyPanel() {
     ...orderedEntities.map((e) => e.id),
     ...(doc?.cameras ?? []).map((c) => c.id),
   ];
+  const lastClickedId = lastClickedIdRef.current;
   const activeRovingId =
-    selectedIds.find((id) => allTreeItemIds.includes(id)) ?? allTreeItemIds[0] ?? 'ambiente';
+    lastClickedId !== null &&
+    selectedIds.includes(lastClickedId) &&
+    allTreeItemIds.includes(lastClickedId)
+      ? lastClickedId
+      : (allTreeItemIds.find((id) => selectedIds.includes(id)) ??
+        allTreeItemIds[0] ??
+        'ambiente');
 
   const focusTreeItem = (id: string) => {
     if (!treeRef.current) return;
