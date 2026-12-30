@@ -12,7 +12,7 @@ if (!BASE || !HUMAN_KEY) {
 }
 
 const WORLD_M = 15360;
-const ROW_ORDER = ["MP1", "MP2", "MP3", "MP4", "MP5", "MP6", "MP7", "MP8", "MP9", "MP10", "MP11", "MP12", "MP13", "MP14", "MP15"];
+const ROW_ORDER = ["MP1", "MP2", "MP3", "MP4", "MP5", "MP6", "MP7", "MP8", "MP9", "MP10", "MP11", "MP12", "MP13", "MP14", "MP15", "MP16", "MP17"];
 function resolveSelectedRows() {
   const raw = process.env.DSBX_ONLY;
   if (!raw || !raw.trim()) return ROW_ORDER.slice();
@@ -1011,7 +1011,55 @@ async function MP13(browser){await firstHelloImage(browser,false);}
 async function MP14(browser){await firstHelloImage(browser,true);}
 async function MP15(browser){await firstHelloImage(browser,true,true);}
 
-const RUNNERS = { MP1, MP2, MP3, MP4, MP5, MP6, MP7, MP8, MP9, MP10, MP11, MP12, MP13, MP14, MP15 };
+// MP16: first-live request cannot resolve authority after the status reports lost peer.
+async function MP16(browser) {
+  await clearScene();
+  let live=false, calls=0, releaseSecond;
+  const held=new Promise(resolve=>{releaseSecond=resolve});
+  const variant=await openStudio(browser,async(page)=>{
+    await page.route("**/api/status",route=>route.fulfill({status:200,contentType:"application/json",body:JSON.stringify({server:live,client:false})}));
+    await page.route("**/api/map",async route=>{
+      const n=++calls;
+      if(n===2)await held;
+      const size=live?12800:15360;
+      await route.fulfill({status:404,contentType:"application/json",body:JSON.stringify({code:"map_missing",world_size_m:size})}).catch(()=>{});
+    });
+  });
+  try{
+    const page=variant.page;const panel=await waitMapReady(page);const grid=panel.locator('[data-map-grid]');
+    assert(await grid.getAttribute('viewBox')==='0 0 15360 15360'&&calls===1,"MP16: configured initial extent");
+    live=true;
+    await page.locator('[data-testid="luz-servidor"].ok').waitFor({state:"visible",timeout:10000});
+    const deadline=Date.now()+5000;while(calls<2&&Date.now()<deadline)await sleep(50);assert(calls===2,"MP16: no first-live request");
+    live=false;
+    await page.locator('[data-testid="luz-servidor"].ok').waitFor({state:"hidden",timeout:8000});
+    releaseSecond();
+    const offlineFallback=await page.waitForFunction(()=>document.querySelector('[data-map-grid]')?.getAttribute('viewBox')==='0 0 15360 15360'&&!!document.querySelector('[data-map-notice=missing]'),null,{timeout:5000}).then(()=>true).catch(()=>false);
+    assert(offlineFallback&&calls<=3,'MP16: fallback must remain usable while disconnected');
+    const beforeReconnect=calls;
+    live=true;
+    await page.locator('[data-testid="luz-servidor"].ok').waitFor({state:"visible",timeout:8000});
+    const updated=await page.waitForFunction(()=>document.querySelector('[data-map-grid]')?.getAttribute('viewBox')==='0 0 12800 12800',null,{timeout:5000}).then(()=>true).catch(()=>false);
+    assert(updated&&calls===beforeReconnect+1,"MP16: lost-peer response falsely resolved live authority; calls="+calls);
+  }finally{releaseSecond();await variant.context.close().catch(()=>{});}
+}
+// MP17: no valid live extent/imagery cannot retain a provisional world size.
+async function MP17(browser) {
+  await clearScene();let live=false,calls=0;
+  const variant=await openStudio(browser,async(page)=>{
+    await page.route("**/api/status",route=>route.fulfill({status:200,contentType:"application/json",body:JSON.stringify({server:live,client:false})}));
+    await page.route("**/api/map",route=>{calls+=1;return route.fulfill({status:404,contentType:"application/json",body:JSON.stringify(live?{code:"map_missing"}:{code:"map_missing",world_size_m:12800})})});
+  });
+  try{
+    const page=variant.page;const panel=await waitMapReady(page);const grid=panel.locator('[data-map-grid]');
+    assert(await grid.getAttribute('viewBox')==='0 0 12800 12800'&&calls===1,"MP17: provisional extent");
+    live=true;await page.locator('[data-testid="luz-servidor"].ok').waitFor({state:"visible",timeout:10000});
+    const fallback=await page.waitForFunction(()=>document.querySelector('[data-map-grid]')?.getAttribute('viewBox')==='0 0 15360 15360',null,{timeout:5000}).then(()=>true).catch(()=>false);
+    assert(fallback&&calls===2,"MP17: missing live extent retained provisional size");
+  }finally{await variant.context.close().catch(()=>{});}
+}
+
+const RUNNERS = { MP1, MP2, MP3, MP4, MP5, MP6, MP7, MP8, MP9, MP10, MP11, MP12, MP13, MP14, MP15, MP16, MP17 };
 
 async function main() {
   const rows = resolveSelectedRows();

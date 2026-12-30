@@ -107,6 +107,7 @@ export function MapPanel() {
   const prevWorldSizeRef = useRef<number>(worldSizeM);
   const mapRequestIdRef = useRef<number>(0);
   const authorityResolvedRef = useRef<boolean>(false);
+  const liveValidationIdRef = useRef<number>(0);
   const imageRequestIdRef = useRef<number>(0);
   const prevGameServerRef = useRef<boolean | null>(gameServer);
   const lastClickedIdRef = useRef<string | null>(null);
@@ -152,10 +153,15 @@ export function MapPanel() {
 
   const loadMap = (live: boolean) => {
     const requestId = ++mapRequestIdRef.current;
+    const liveValidationId = live ? ++liveValidationIdRef.current : null;
     if (live && !authorityResolvedRef.current) {
       imageRequestIdRef.current += 1;
       setMapStatus('loading');
     }
+    const isLiveRequestCurrent = () =>
+      liveValidationId === null ||
+      (liveValidationIdRef.current === liveValidationId &&
+        getState().gameServer === true);
     fetch('/api/map', { credentials: 'same-origin' })
       .then(async (res) => {
         if (requestId !== mapRequestIdRef.current) return;
@@ -166,10 +172,13 @@ export function MapPanel() {
         if (res.status === 200 || res.status === 404) {
           const meta = (await res.json().catch(() => null)) as MapMeta | null;
           if (requestId !== mapRequestIdRef.current) return;
+          if (!isLiveRequestCurrent()) return;
           const size = readWorldSize(meta);
           if (size !== null) {
             if (live) authorityResolvedRef.current = true;
             setWorldSizeM(size);
+          } else if (res.status === 404 && live && !authorityResolvedRef.current) {
+            setWorldSizeM(DEFAULT_WORLD_M);
           }
           if (res.status === 200) {
             const nextImageRequestId = imageRequestIdRef.current + 1;
@@ -181,10 +190,13 @@ export function MapPanel() {
           }
           return;
         }
+        if (!isLiveRequestCurrent()) return;
         setMapStatus('grid');
       })
       .catch(() => {
-        if (requestId === mapRequestIdRef.current) setMapStatus('grid');
+        if (requestId !== mapRequestIdRef.current) return;
+        if (!isLiveRequestCurrent()) return;
+        setMapStatus('grid');
       });
   };
 
@@ -200,6 +212,9 @@ export function MapPanel() {
   useEffect(() => {
     const prev = prevGameServerRef.current;
     prevGameServerRef.current = gameServer;
+    if (gameServer !== true) {
+      liveValidationIdRef.current += 1;
+    }
     if (gameServer === true && prev !== true && !authorityResolvedRef.current) {
       loadMap(true);
     }
