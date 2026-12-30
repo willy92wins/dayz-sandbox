@@ -1,18 +1,20 @@
 """Generador local del mapa satélite 2D de Chernarus (solo biblioteca estándar).
 
 Uso, desde DayZSandbox_dev/:
-    python tools/mapa_satelite.py [--pbo RUTA] [--out DIR]
+    python tools/mapa_satelite.py [--pbo RUTA] [--out DIR] [--world MUNDO] [--world-size M]
 
-Lee las 1024 teselas satélite (`layers/S_AAA_BBB_lco.paa`) del PBO local de DayZ,
+Lee las teselas satélite (`layers/S_AAA_BBB_lco.paa`) del PBO local de DayZ,
 decodifica el mipmap 128x128 DXT1 sin comprimir, recorta 4 px de solape por lado
 (120x120 útil -> mosaico 3840x3840 a 4 m/px), estira niveles por canal (percentiles
-1 y 99) y escribe `chernarus.png` y `chernarus.json`.
+1 y 99) y escribe `chernarus.png` y `chernarus.json`. Con `--world <mundo>` escribe
+`<mundo>.png|json` y, si el mundo no es chernarusplus, deduce la rejilla del PBO.
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
+import re
 import struct
 import sys
 import zlib
@@ -33,6 +35,8 @@ TILE_CROP_PX = 4
 TILE_USEFUL_PX = TILE_MIP_PX - 2 * TILE_CROP_PX  # 120
 MOSAIC_PX = GRID_SIZE * TILE_USEFUL_PX  # 3840
 M_PER_PX = WORLD_SIZE_M // MOSAIC_PX  # 4
+WORLD_RE = re.compile(r"^[A-Za-z0-9_]{1,64}$")
+TILE_RE = re.compile(r"^layers/s_(\d{3})_(\d{3})_lco\.paa$")
 
 _R5_LUT = tuple((i << 3) | (i >> 2) for i in range(32))
 _G6_LUT = tuple((i << 2) | (i >> 4) for i in range(64))
@@ -385,8 +389,46 @@ def write_png(path: str | Path, w: int, h: int, rgb: bytes | bytearray) -> bytes
     return png_bytes
 
 
-def build_map(pbo_path: str | Path, out_dir: str | Path) -> dict:
-    """Genera `chernarus.png` y `chernarus.json` a partir del PBO local de Chernarus."""
+def deduced_grid(lower_entries: dict[str, bytes]) -> int:
+    """Deduce la rejilla n x n de las teselas `layers/s_AAA_BBB_lco.paa` del PBO."""
+    coords: list[tuple[int, int]] = []
+    for key in lower_entries:
+        m = TILE_RE.match(key)
+        if m:
+            coords.append((int(m.group(1)), int(m.group(2))))
+    if not coords:
+        raise ValueError("No hay teselas layers/s_AAA_BBB_lco.paa en el PBO")
+    n = max(max(a, b) for a, b in coords) + 1
+    missing = [
+        f"layers/s_{a:03d}_{b:03d}_lco.paa"
+        for a in range(n)
+        for b in range(n)
+        if f"layers/s_{a:03d}_{b:03d}_lco.paa" not in lower_entries
+    ]
+    if missing:
+        shown = ", ".join(missing[:3])
+        raise ValueError(
+            f"Faltan {len(missing)} teselas en el PBO (primeras 3: {shown})"
+        )
+    return n
+
+
+def build_map(
+    pbo_path: str | Path,
+    out_dir: str | Path,
+    world: str | None = None,
+    world_size: float | None = None,
+) -> dict:
+    """Genera `<mundo>.png|json` a partir del PBO local (sin `world`, como Chernarus)."""
+    if world is not None and not WORLD_RE.fullmatch(world):
+        raise ValueError(f"Nombre de mundo inválido: {world!r}")
+    if world_size is not None:
+        world_size = float(world_size)
+        if not world_size > 0:
+            raise ValueError(f"Tamaño de mundo inválido: {world_size}")
+        if world_size.is_integer():
+            world_size = int(world_size)
+
     pbo_file = Path(pbo_path)
     if not pbo_file.is_file():
         raise FileNotFoundError(f"No se encontró el PBO: {pbo_file}")
@@ -396,10 +438,15 @@ def build_map(pbo_path: str | Path, out_dir: str | Path) -> dict:
     entries = read_pbo(pbo_bytes)
     lower_entries = {k.lstrip("/").lower(): v for k, v in entries.items()}
 
+    if world is None or world == "chernarusplus":
+        grid = GRID_SIZE
+    else:
+        grid = deduced_grid(lower_entries)
+
     missing: list[str] = []
     expected_keys: list[tuple[int, int, str]] = []
-    for a in range(GRID_SIZE):
-        for b in range(GRID_SIZE):
+    for a in range(grid):
+        for b in range(grid):
             name = f"layers/s_{a:03d}_{b:03d}_lco.paa"
             if name not in lower_entries:
                 missing.append(name)
@@ -423,22 +470,30 @@ def build_map(pbo_path: str | Path, out_dir: str | Path) -> dict:
     rgb = mosaic(tiles)
     rgb = stretch_levels(rgb)
 
+    px = grid * TILE_USEFUL_PX
+    out_name = world or "chernarus"
     out_path = Path(out_dir)
     out_path.mkdir(parents=True, exist_ok=True)
-    png_path = out_path / "chernarus.png"
-    png_bytes = write_png(png_path, MOSAIC_PX, MOSAIC_PX, rgb)
+    png_path = out_path / f"{out_name}.png"
+    png_bytes = write_png(png_path, px, px, rgb)
     png_sha256 = hashlib.sha256(png_bytes).hexdigest()
 
-    meta = {
-        "world_size_m": WORLD_SIZE_M,
-        "px": MOSAIC_PX,
-        "m_per_px": M_PER_PX,
+    meta: dict = {}
+    if world_size is not None:
+        meta["world_size_m"] = world_size
+        meta["m_per_px"] = world_size / px
+    elif world is None:
+        meta["world_size_m"] = WORLD_SIZE_M
+        meta["m_per_px"] = M_PER_PX
+    meta.update({
+        "px": px,
         "origin": "top-left",
-        "source": "satélite del juego (worlds_chernarusplus_data.pbo), generado en local",
+        "source": ("satélite del juego (worlds_chernarusplus_data.pbo), generado en local"
+                   if world is None else f"satélite del juego ({pbo_file.name}), generado en local"),
         "pbo_sha256": pbo_sha256,
         "png_sha256": png_sha256,
-    }
-    json_path = out_path / "chernarus.json"
+    })
+    json_path = out_path / f"{out_name}.json"
     json_path.write_text(
         json.dumps(meta, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
@@ -453,15 +508,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument("--pbo", default=str(DEFAULT_PBO), help="Ruta a worlds_chernarusplus_data.pbo")
     ap.add_argument("--out", default=str(DEFAULT_OUT), help="Carpeta de salida (por defecto data/mapa)")
+    ap.add_argument("--world", default=None, help="mundo del PBO (p. ej. chernarusplus, enoch)")
+    ap.add_argument("--world-size", type=float, default=None, help="tamaño del mundo en metros")
     args = ap.parse_args(argv)
     try:
-        meta = build_map(args.pbo, args.out)
+        meta = build_map(args.pbo, args.out, world=args.world, world_size=args.world_size)
     except (FileNotFoundError, ValueError, OSError) as exc:
         print(f"mapa_satelite: {exc}", file=sys.stderr)
         return 1
-    print(
-        f"mapa_satelite: generado {meta['px']}x{meta['px']} ({meta['m_per_px']} m/px) en {args.out}"
-    )
+    rate = f" ({meta['m_per_px']} m/px)" if "m_per_px" in meta else ""
+    print(f"mapa_satelite: generado {meta['px']}x{meta['px']}{rate} en {args.out}")
     return 0
 
 

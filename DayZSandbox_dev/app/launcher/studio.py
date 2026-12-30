@@ -36,6 +36,8 @@ from app.version import VERSION  # noqa: E402
 
 PRODUCT = "DayZ Sandbox"  # el único sitio del lanzador con el nombre del producto
 MISSION = "dayzOffline.chernarusplus"
+DEFAULT_WORLD = "chernarusplus"
+WORLD_RE = re.compile(r"^[A-Za-z0-9_]{1,64}$")
 MARKER = ".studio-copy.json"
 # La misión de DayZ Server de un modder suele llevar cambios de otros mods. Se copian solo los
 # ficheros vanilla, por nombre, y el init.c es nuestro: el suyo puede necesitar mods que aquí no hay.
@@ -75,8 +77,8 @@ TEXT = {
     "exe_fix": ("In Steam, verify the integrity of the game files.",
                 "En Steam, comprueba la integridad de los archivos del juego."),
     "server_ok": ("DayZ Server found: {0}", "DayZ Server encontrado: {0}"),
-    "server_bad": ("DayZ Server not found, or it has no Chernarus mission.",
-                   "No encuentro DayZ Server, o no trae la misión de Chernarus."),
+    "server_bad": ("DayZ Server not found, or it has no mission for {0}.",
+                   "No encuentro DayZ Server, o no trae la misión de {0}."),
     "server_fix": ("Install \"DayZ Server\" from Steam (Library > Tools; free), or pass --server <folder>.",
                    "Instala «DayZ Server» desde Steam (Biblioteca > Herramientas; gratis) o indica --server <carpeta>."),
     "mod_ok": ("Mod found: {0}", "Mod encontrado: {0}"),
@@ -108,7 +110,7 @@ TEXT = {
     "home_bad": ("Not set up yet.", "Todavía sin preparar."),
     "home_fix": ("Nothing to do: it is prepared the first time you start the studio.",
                  "No hagas nada: se prepara solo la primera vez que arrancas el estudio."),
-    "setup_mission": ("Copied the vanilla Chernarus mission.", "Copiada la misión vanilla de Chernarus."),
+    "setup_mission": ("Copied the vanilla mission of {0}.", "Copiada la misión vanilla de {0}."),
     "setup_mission_kept": ("Mission already up to date.", "La misión ya está al día."),
     "setup_map": ("Map image built from your own game files.", "Imagen del mapa generada con tus ficheros del juego."),
     "setup_map_bad": ("Could not build the map image; the map will show a grid instead.",
@@ -195,6 +197,10 @@ class Paths:
     def __init__(self, args):
         # Absolutas: DayZ y el servidor arrancan con cwd en su propia carpeta, y -mod= es relativo a ella.
         libs = steam_libraries(Path(args.steam).resolve() if args.steam else steam_root())
+        self.world = getattr(args, "map", None) or DEFAULT_WORLD
+        mission_name = "dayzOffline." + self.world
+        own_mission = Path(args.mission).resolve() if getattr(args, "mission", None) else None
+        self.mission_source = own_mission
         self.build = args.build
         # La escena del tráiler va en su propia carpeta: abrirla no toca la escena de nadie.
         self.example = args.example
@@ -203,7 +209,11 @@ class Paths:
             home.with_name(home.name + "-" + args.example) if args.example else home)
         self.client = Path(args.dayz).resolve() if args.dayz else first(
             [lib / "steamapps/common/DayZ" for lib in libs], lambda p: (p / "DayZ_x64.exe").is_file())
-        has_mission = lambda p: (p / "mpmissions" / MISSION / "init.c").is_file()  # noqa: E731
+
+        def has_mission(p):  # noqa: E306
+            if own_mission is not None:
+                return p.is_dir() and (own_mission / "init.c").is_file()
+            return (p / "mpmissions" / mission_name / "init.c").is_file()
         self.server = Path(args.server).resolve() if args.server else first(
             [lib / "steamapps/common/DayZServer" for lib in libs], has_mission)
         if self.server is not None and not has_mission(self.server):
@@ -219,7 +229,7 @@ class Paths:
             [lib / "steamapps" / ("appmanifest_%s.acf" % APP_SERVER) for lib in libs], lambda p: p.is_file())
         self.web = ROOT / "app" / "web" / "dist"
         self.config = self.home / "backend.json"
-        self.mission = self.home / "mission" / MISSION
+        self.mission = self.home / "mission" / mission_name
         self.server_cfg = self.home / "server" / "serverDZ.cfg"
         self.profile_server = self.home / "profile-server"
         self.profile_client = self.home / "profile-client"
@@ -369,7 +379,7 @@ def check(p, args, images=None):
         out.append((cid, "ok", good, "") if ok else (cid, "warn" if soft else "fail", bad, fix))
 
     add("dayz", p.client is not None, t("client_ok", p.client), t("client_bad"), t("client_fix"))
-    add("server", p.server is not None, t("server_ok", p.server), t("server_bad"), t("server_fix"))
+    add("server", p.server is not None, t("server_ok", p.server), t("server_bad", p.world), t("server_fix"))
     for exe in {str(e): e for e in (p.server_exe, p.client_exe) if e is not None}.values():
         if not exe.is_file():
             out.append(("exe", "fail", t("exe_bad", exe), t("exe_fix")))
@@ -408,7 +418,7 @@ def write_text(path, text):
     os.replace(tmp, path)
 
 
-def server_cfg_text(password, build):
+def server_cfg_text(password, build, mission=MISSION):
     lines = [
         'hostname = "%s (local)";' % PRODUCT,
         'password = "%s";' % password,
@@ -430,7 +440,7 @@ def server_cfg_text(password, build):
     ]
     if build == "retail":
         lines.append("BattlEye = 1;")  # DayZServer lo carga igualmente; tiene que ir antes de Missions
-    lines += ["class Missions", "{", "\tclass DayZ", "\t{", '\t\ttemplate = "%s";' % MISSION, "\t};", "};"]
+    lines += ["class Missions", "{", "\tclass DayZ", "\t{", '\t\ttemplate = "%s";' % mission, "\t};", "};"]
     return "\n".join(lines) + "\n"
 
 
@@ -455,10 +465,10 @@ def copy_mission(p):
             raise StudioError("%s: %s" % (p.mission, MARKER))  # no la creamos nosotros: no se toca
         if read_json(marker).get("server_build") == build and (p.mission / "init.c").is_file():
             return False
-    tmp = p.mission.with_name(MISSION + ".new")
+    tmp = p.mission.with_name(p.mission.name + ".new")
     if tmp.exists():
         shutil.rmtree(tmp)
-    source = p.server / "mpmissions" / MISSION
+    source = p.mission_source or (p.server / "mpmissions" / p.mission.name)
     for src in [f for d in (source, source / "db", source / "env") if d.is_dir() for f in d.iterdir()]:
         rel = src.relative_to(source).as_posix()
         if src.is_file() and MISSION_FILES.fullmatch(rel):
@@ -497,9 +507,10 @@ def quiet_expansion(p):
 
 
 def build_map(p):
-    pbo = p.client / "Addons" / "worlds_chernarusplus_data.pbo"
+    pbo = p.client / "Addons" / ("worlds_%s_data.pbo" % p.world)
     run = subprocess.run([sys.executable, str(ROOT / "tools" / "mapa_satelite.py"), "--pbo", str(pbo),
-                          "--out", str(p.map_dir)], capture_output=True, text=True, errors="replace")
+                          "--out", str(p.map_dir), "--world", p.world], capture_output=True, text=True,
+                         errors="replace")
     return run.returncode == 0
 
 
@@ -536,21 +547,21 @@ def setup(p, say=print):
     state = read_config(state_path)  # si está roto, no se regenera server_password a escondidas
     p.home.mkdir(parents=True, exist_ok=True)
     cfg.update({"scene": str(p.home / "data" / "scene.json"), "web": str(p.web), "map_dir": str(p.map_dir),
-                "catalog": str(ROOT / "fixtures" / "catalog-m1.json")})
+                "catalog": str(ROOT / "fixtures" / "catalog-m1.json"), "map": p.world})
     write_text(p.config, json.dumps(cfg, ensure_ascii=False, indent=2) + "\n")
     load_config(str(p.config), persist_peer_key=True)  # genera las claves que falten
     write_peer_config(p)
     state.setdefault("server_password", secrets.token_hex(12))
     state["build"] = p.build
     write_text(state_path, json.dumps(state, indent=2) + "\n")
-    write_text(p.server_cfg, server_cfg_text(state["server_password"], p.build))
+    write_text(p.server_cfg, server_cfg_text(state["server_password"], p.build, p.mission.name))
     scene = Path(cfg["scene"])
     if not scene.exists():
         doc = example_scene(p.example, p.actors) if p.example else first_scene(p.actors)
         write_text(scene, json.dumps({"rev": 1, "doc": doc}, ensure_ascii=False) + "\n")
-    say(t("setup_mission") if copy_mission(p) else t("setup_mission_kept"))
+    say(t("setup_mission", p.world) if copy_mission(p) else t("setup_mission_kept"))
     quiet_expansion(p)
-    if not (p.map_dir / "chernarus.png").is_file():
+    if not (p.map_dir / (p.world + ".png")).is_file():
         say(t("setup_map") if build_map(p) else t("setup_map_bad"))
     say(t("setup_done", p.home))
 
@@ -713,6 +724,9 @@ def start(p, args, say=print):
             if finish_cleanup(backend.poll) is None:
                 finish_cleanup(backend.terminate)  # es nuestro, sin ventana, y guarda la escena en cada cambio
                 finish_cleanup(lambda: backend.wait(timeout=10))
+                port = cfg.get("port")
+                if port is not None:  # Windows tarda un poco en soltar el puerto al terminar el proceso
+                    wait_for(lambda: port_free(port), lambda: True, 5, step=0.05)
             finish_cleanup(lambda: say(t("stopped")))
 
 
@@ -771,11 +785,19 @@ def connect_ai(p, wanted=None, say=print, ask=input):
     return 1 if failed else 0
 
 
+def world_arg(value):
+    if not WORLD_RE.fullmatch(value):
+        raise argparse.ArgumentTypeError("nombre de mundo no válido: %r" % value)
+    return value
+
+
 def main(argv=None):
     global LANG
     ap = argparse.ArgumentParser(prog="studio", description="%s %s" % (PRODUCT, VERSION))
     ap.add_argument("command", choices=("doctor", "setup", "start", "connect-ai"))
     ap.add_argument("--home", help="working folder / carpeta de trabajo")
+    ap.add_argument("--map", type=world_arg, default=DEFAULT_WORLD, help="world / mundo (p. ej. enoch)")
+    ap.add_argument("--mission", help="carpeta de la misión propia (mapas de comunidad)")
     ap.add_argument("--example", choices=("trailer",), help="open a sample scene in its own folder")
     ap.add_argument("--build", choices=("diag", "retail"), default="diag")
     ap.add_argument("--dayz", help="DayZ folder")
@@ -800,8 +822,8 @@ def main(argv=None):
         if args.command == "doctor":
             report(rows)
             return 1 if any(r[1] == "fail" for r in rows) else 0
-        # setup no necesita el juego ni Steam en marcha; --no-game y --dry-run, tampoco.
-        skip = {"steam", "game", "ports"} if args.command == "setup" else set()
+        # setup no necesita el juego, Steam ni la web en marcha; --no-game y --dry-run, tampoco.
+        skip = {"steam", "game", "ports", "web"} if args.command == "setup" else set()
         if args.command == "start" and (args.no_game or args.dry_run):
             skip = {"steam", "game"} | ({"ports"} if args.dry_run else set())
         failed = [r for r in rows if r[1] == "fail" and r[0] not in skip]
