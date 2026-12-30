@@ -281,6 +281,30 @@ class MM4Lanzador(tl.Base):
         # Los ficheros de la misión salen de su carpeta, no de mpmissions del servidor.
         self.assertTrue((p.mission / "cfgeconomycore.xml").is_file())
 
+    def scene_doc(self, p):
+        cfg = json.loads(p.config.read_text(encoding="utf-8"))
+        return json.loads(Path(cfg["scene"]).read_text(encoding="utf-8"))["doc"]
+
+    def test_la_primera_escena_es_del_mundo_elegido_y_vacia(self):
+        p = self.paths(map="enoch")
+        studio.setup(p, say=lambda _m: None)
+        doc = self.scene_doc(p)
+        self.assertEqual((doc["map"], doc["entities"], doc["cameras"]), ("enoch", [], []))
+        self.assertEqual(validate(doc, CATALOG), [])
+
+    def test_cada_mundo_tiene_su_escena_y_chernarus_no_cambia(self):
+        cher = self.paths()
+        studio.setup(cher, say=lambda _m: None)
+        cher_scene = self.home / "data" / "scene.json"  # la de siempre, para no perder escenas
+        before = cher_scene.read_bytes()
+        self.assertEqual(self.scene_doc(cher)["map"], "chernarusplus")
+        enoch = self.paths(map="enoch")
+        studio.setup(enoch, say=lambda _m: None)
+        self.assertEqual(self.scene_doc(enoch)["map"], "enoch")
+        self.assertEqual(cher_scene.read_bytes(), before)
+        studio.setup(cher, say=lambda _m: None)
+        self.assertEqual(self.scene_doc(cher)["map"], "chernarusplus")
+
     def test_la_imagen_se_genera_del_pbo_del_mundo(self):
         run = mock.Mock(return_value=types.SimpleNamespace(returncode=0, stdout="", stderr=""))
         with mock.patch.object(studio.subprocess, "run", run):

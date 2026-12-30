@@ -546,7 +546,9 @@ def setup(p, say=print):
     state_path = p.home / "studio.json"
     state = read_config(state_path)  # si está roto, no se regenera server_password a escondidas
     p.home.mkdir(parents=True, exist_ok=True)
-    cfg.update({"scene": str(p.home / "data" / "scene.json"), "web": str(p.web), "map_dir": str(p.map_dir),
+    # Una escena por mundo: aplicar la de otro mapa da map_mismatch. Chernarus conserva la de siempre.
+    scene_name = "scene.json" if p.world == DEFAULT_WORLD else "scene-%s.json" % p.world
+    cfg.update({"scene": str(p.home / "data" / scene_name), "web": str(p.web), "map_dir": str(p.map_dir),
                 "catalog": str(ROOT / "fixtures" / "catalog-m1.json"), "map": p.world})
     write_text(p.config, json.dumps(cfg, ensure_ascii=False, indent=2) + "\n")
     load_config(str(p.config), persist_peer_key=True)  # genera las claves que falten
@@ -558,6 +560,8 @@ def setup(p, say=print):
     scene = Path(cfg["scene"])
     if not scene.exists():
         doc = example_scene(p.example, p.actors) if p.example else first_scene(p.actors)
+        if p.world != DEFAULT_WORLD:  # las escenas de muestra son de Chernarus: en otro mundo, vacía
+            doc.update(map=p.world, entities=[], cameras=[])
         write_text(scene, json.dumps({"rev": 1, "doc": doc}, ensure_ascii=False) + "\n")
     say(t("setup_mission", p.world) if copy_mission(p) else t("setup_mission_kept"))
     quiet_expansion(p)
