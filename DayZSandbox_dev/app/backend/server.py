@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import hmac
 import json
+import math
 import os
 import queue
 import re
@@ -944,23 +945,35 @@ class Handler(BaseHTTPRequestHandler):
         elif url.path == "/api/take":
             self.send_json(200, self.backend.get_take())
         elif url.path == "/api/map":
+            ws = self.backend.map_world_size()
+            if not (
+                isinstance(ws, (int, float))
+                and not isinstance(ws, bool)
+                and ws > 0
+                and (isinstance(ws, int) or math.isfinite(ws))
+            ):
+                ws = None
             paths = self.backend.map_paths()
             if paths is None:
-                self.send_json(404, fail("map_missing", "Falta la imagen del mapa: python tools/mapa_satelite.py"))
+                err = fail("map_missing", "Falta la imagen del mapa: python tools/mapa_satelite.py")
+                if ws is not None:
+                    err["world_size_m"] = ws
+                self.send_json(404, err)
             else:
                 try:
                     with open(paths[0], encoding="utf-8") as f:
                         meta = json.load(f)
                 except (OSError, ValueError):
-                    self.send_json(404, fail("map_missing", "Falta la imagen del mapa: python tools/mapa_satelite.py"))
-                    return
-                if isinstance(meta, dict) and "world_size_m" not in meta:
-                    ws = self.backend.map_world_size()
+                    err = fail("map_missing", "Falta la imagen del mapa: python tools/mapa_satelite.py")
                     if ws is not None:
-                        meta["world_size_m"] = ws
-                        px = meta.get("px")
-                        if isinstance(px, (int, float)) and not isinstance(px, bool) and px > 0:
-                            meta["m_per_px"] = ws / px
+                        err["world_size_m"] = ws
+                    self.send_json(404, err)
+                    return
+                if isinstance(meta, dict) and "world_size_m" not in meta and ws is not None:
+                    meta["world_size_m"] = ws
+                    px = meta.get("px")
+                    if isinstance(px, (int, float)) and not isinstance(px, bool) and px > 0:
+                        meta["m_per_px"] = ws / px
                 self.send_json(200, meta)
         elif url.path == "/api/map/image":
             paths = self.backend.map_paths()
