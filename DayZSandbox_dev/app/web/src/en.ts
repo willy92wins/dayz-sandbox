@@ -532,6 +532,7 @@ export const EN: Record<string, string> = {
 
 // Mensajes que manda el backend; los huecos son lo que rellena él.
 export const EN_BACKEND: Record<string, string> = {
+  'El mapa de la escena \'{0}\' no coincide con el mundo del servidor \'{1}\'.': 'The scene map \'{0}\' does not match the server world \'{1}\'.',
   'Aplica la escena antes de preparar': 'Apply the scene before arming',
   'Atajo no válido para {0}': 'Invalid shortcut for {0}',
   'CSRF no válido': 'Invalid CSRF',
@@ -622,7 +623,7 @@ export const EN_BACKEND: Record<string, string> = {
   'La toma no esta armada': 'Take is not armed',
   'La toma no esta viva': 'Take is not live',
   'Las claves de cámara deben tener t estrictamente creciente.': 'Camera keys must have strictly increasing t.',
-  'Mapa no soportado en M1.': 'Map not supported in M1.',
+  'map debe cumplir ^[A-Za-z0-9_]{1,64}$.': 'map must match ^[A-Za-z0-9_]{1,64}$.',
   'Marca {0} fuera de [0, {1}].': 'Mark {0} outside [0, {1}].',
   'Mas de {0} actores.': 'More than {0} actors.',
   'Mas de {0} claves': 'More than {0} keys',
@@ -752,6 +753,6 @@ export const EN_BACKEND: Record<string, string> = {
   '{0} debe estar en [0, 1].': '{0} must be in [0, 1].',
   '{0} debe ser finito.': '{0} must be finite.',
   '{0} debe ser numérico.': '{0} must be numeric.',
-  '{0} fuera del mapa [0, 15360].': '{0} outside the map [0, 15360].',
+  '{0} fuera del mapa [0, {1}].': '{0} outside the map [0, {1}].',
   '{0} sin marcas.': '{0} has no marks.',
 };
