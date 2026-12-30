@@ -788,15 +788,54 @@ export default function App() {
   const canUndo = co.view ? co.view.canUndo : false;
   const canRedo = co.view ? co.view.canRedo : false;
   const docName = st.doc?.name ?? (st.docInfo ? tr('Escena') : tr('Sin escena'));
-  const lastObservedRevs = st.rows
-    .filter((r) => r.state === "observado" && typeof r.rev === "number")
-    .map((r) => r.rev as number);
-  const lastObservedRev =
-    lastObservedRevs.length > 0 ? Math.max(...lastObservedRevs) : null;
+  const lastSceneResetIndex = st.rows.reduce(
+    (index, row, i) => (row.verb === 'scene.reset' ? i : index),
+    -1
+  );
+  const latestSceneApplyRow =
+    st.rows
+      .slice(lastSceneResetIndex + 1)
+      .filter(
+        (r) =>
+          r.verb === null ||
+          r.verb === undefined ||
+          r.verb === 'scene.apply'
+      )
+      .pop() ?? null;
+  const latestObservedSceneApply =
+    latestSceneApplyRow !== null &&
+    latestSceneApplyRow.state === 'observado' &&
+    typeof latestSceneApplyRow.rev === 'number' &&
+    Number.isFinite(latestSceneApplyRow.rev) &&
+    typeof latestSceneApplyRow.hash === 'string' &&
+    latestSceneApplyRow.hash.length > 0
+      ? { rev: latestSceneApplyRow.rev, hash: latestSceneApplyRow.hash }
+      : null;
+  const currentSceneDoc =
+    !st.sinBackend &&
+    st.docInfo &&
+    typeof st.docInfo.doc_id === 'string' &&
+    st.docInfo.doc_id.length > 0 &&
+    typeof st.docInfo.rev === 'number' &&
+    Number.isFinite(st.docInfo.rev) &&
+    typeof st.docInfo.hash === 'string' &&
+    st.docInfo.hash.length > 0
+      ? st.docInfo
+      : null;
+  const currentSceneApplyMatches =
+    currentSceneDoc !== null &&
+    latestObservedSceneApply !== null &&
+    latestObservedSceneApply.rev === currentSceneDoc.rev &&
+    latestObservedSceneApply.hash === currentSceneDoc.hash;
   const pendingChanges =
-    st.docInfo && lastObservedRev !== null ? st.docInfo.rev - lastObservedRev : 0;
-  const pendingLabel =
-    pendingChanges > 0
+    currentSceneDoc !== null &&
+    latestObservedSceneApply !== null &&
+    currentSceneDoc.rev > latestObservedSceneApply.rev
+      ? currentSceneDoc.rev - latestObservedSceneApply.rev
+      : 0;
+  const pendingLabel = currentSceneApplyMatches
+    ? tr('Aplicado y comprobado')
+    : pendingChanges > 0
       ? `${pendingChanges} ${pendingChanges === 1 ? tr('cambio sin aplicar') : tr('cambios sin aplicar')}`
       : tr('Sin aplicar');
 

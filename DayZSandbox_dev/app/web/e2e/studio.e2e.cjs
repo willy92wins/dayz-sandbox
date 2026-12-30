@@ -11,7 +11,7 @@ if (!BASE || !HUMAN_KEY) {
   process.exit(2);
 }
 
-const ALL_ROWS = ["S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9", "S10", "S11", "S12", "S13", "S14"];
+const ALL_ROWS = ["S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9", "S10", "S11", "S12", "S13", "S14", "S15"];
 function resolveSelectedRows() {
   const raw = process.env.DSBX_ONLY;
   if (!raw || !raw.trim()) return ALL_ROWS.slice();
@@ -5390,6 +5390,64 @@ async function runS14(browser) {
   }
 }
 
+// S15: the top bar distinguishes a confirmed current apply from pending edits.
+async function runS15(browser) {
+  await resetBackendState();
+  const { context, page } = await openStudio(browser);
+  try {
+    await activatePanel(page, "actividad");
+    const header = '.doc-summary .doc-meta';
+    const waitLabel = async (label) => {
+      const matched = await page.waitForFunction(
+        ({ selector, expected }) => document.querySelector(selector)?.textContent?.trim() === expected,
+        { selector: header, expected: label }, { timeout: 5000 }
+      ).then(() => true).catch(() => false);
+      assert(matched, "S15: expected " + label + "; actual " + await page.locator(header).first().innerText());
+    };
+    const emit = async (id, state, verb) => {
+      const row = { cmd: "op_state", op_id: id, state, origin: "servidor" };
+      if (verb !== undefined) row.verb = verb;
+      assert((await cmd(row)).ok, "S15: op_state failed " + id);
+      await page.locator('tr[data-op-id="' + id + '"] .chip.' + state).waitFor({ state: "visible", timeout: 5000 });
+    };
+    const edit = async (name) => {
+      const result = await cmd({ cmd: "ai_ops", label: name, ops: [{
+        name: "entity.add", args: { kind: "objeto", cls: "Barrel_Red", name, x: 6000, z: 7000, yaw: 0 }
+      }] });
+      assert(result && result.ok, "S15: edit failed");
+      await page.locator('[data-panel="jerarquia"] [data-entity-id="' + result.created[0] + '"]').waitFor({ state: "visible", timeout: 5000 });
+    };
+    await waitLabel("Sin aplicar");
+    await emit("op-s15-other-1", "observado", "take.run");
+    await waitLabel("Sin aplicar");
+    await emit("op-s15-apply-1", "pendiente");
+    await waitLabel("Sin aplicar");
+    await emit("op-s15-apply-1", "observado");
+    await waitLabel("Aplicado y comprobado");
+    await emit("op-s15-apply-2", "pendiente");
+    await waitLabel("Sin aplicar");
+    await emit("op-s15-apply-2", "fallido");
+    await waitLabel("Sin aplicar");
+    await emit("op-s15-apply-3", "observado");
+    await waitLabel("Aplicado y comprobado");
+    await edit("S15 first edit");
+    await waitLabel("1 cambio sin aplicar");
+    await emit("op-s15-other-2", "observado", "take.run");
+    await waitLabel("1 cambio sin aplicar");
+    await emit("op-s15-reset", "observado", "scene.reset");
+    await waitLabel("Sin aplicar");
+    await edit("S15 second edit");
+    await waitLabel("Sin aplicar");
+    await emit("op-s15-apply-4", "observado");
+    await waitLabel("Aplicado y comprobado");
+    await emit("op-s15-apply-5", "parcial");
+    await waitLabel("Sin aplicar");
+    console.log("S15 OK");
+  } finally {
+    await context.close();
+  }
+}
+
 const ROW_RUNNERS = {
   S1: runS1,
   S2: runS2,
@@ -5405,6 +5463,7 @@ const ROW_RUNNERS = {
   S12: runS12,
   S13: runS13,
   S14: runS14,
+  S15: runS15,
 };
 
 async function main() {
