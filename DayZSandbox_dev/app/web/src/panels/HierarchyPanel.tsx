@@ -46,7 +46,11 @@ export function HierarchyPanel() {
     }
   }
 
-  const allTreeItemIds = ['ambiente', ...orderedEntities.map((e) => e.id)];
+  const allTreeItemIds = [
+    'ambiente',
+    ...orderedEntities.map((e) => e.id),
+    ...(doc?.cameras ?? []).map((c) => c.id),
+  ];
   const activeRovingId =
     selectedIds.find((id) => allTreeItemIds.includes(id)) ?? allTreeItemIds[0] ?? 'ambiente';
 
@@ -236,8 +240,9 @@ export function HierarchyPanel() {
                 role="treeitem"
                 className="trow"
                 data-cam-id={cam.id}
+                data-tree-id={cam.id}
                 aria-selected={isSelected}
-                tabIndex={-1}
+                tabIndex={activeRovingId === cam.id ? 0 : -1}
                 onClick={() => {
                   lastClickedIdRef.current = cam.id;
                   setState({ selectedIds: [cam.id] });
