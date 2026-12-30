@@ -7,14 +7,12 @@ export type Lang = 'es' | 'en';
 export const LANGS: ReadonlyArray<readonly [Lang, string]> = [['en', 'English'], ['es', 'Español']];
 const STORAGE_KEY = 'dsbx_lang';
 
-let storageReadable = true;
-
 function readStoredLang(): Lang | null {
   try {
     const saved = localStorage.getItem(STORAGE_KEY);
     if (saved === 'es' || saved === 'en') return saved;
   } catch {
-    storageReadable = false;
+    // Sin lectura: no hay valor guardado utilizable.
   }
   return null;
 }
@@ -30,19 +28,31 @@ function readUrlLang(): Lang | null {
 }
 
 // Deja la URL con dsbx_lang=lang, o lo quita si lang es null. No toca ruta, otros parámetros ni hash.
-function setUrlLang(lang: Lang | null): void {
+// Devuelve true si ya se ha navegado con location.replace; false si no se ha navegado.
+function setUrlLang(lang: Lang | null): boolean {
+  let url: URL;
   try {
-    const url = new URL(location.href);
-    if (lang === null) {
-      if (!url.searchParams.has(STORAGE_KEY)) return;
-      url.searchParams.delete(STORAGE_KEY);
-    } else {
-      if (url.searchParams.get(STORAGE_KEY) === lang) return;
-      url.searchParams.set(STORAGE_KEY, lang);
-    }
-    history.replaceState(history.state, '', url.toString());
+    url = new URL(location.href);
   } catch {
-    // Si la URL no se puede editar, setLang nunca debe romper por ello.
+    return false;
+  }
+
+  if (lang === null) {
+    if (!url.searchParams.has(STORAGE_KEY)) return false;
+    url.searchParams.delete(STORAGE_KEY);
+  } else {
+    if (url.searchParams.get(STORAGE_KEY) === lang) return false;
+    url.searchParams.set(STORAGE_KEY, lang);
+  }
+
+  const next = url.toString();
+  try {
+    history.replaceState(history.state, '', next);
+    return false;
+  } catch {
+    // Si no se puede editar el historial, navega una sola vez conservando la URL elegida.
+    location.replace(next);
+    return true;
   }
 }
 
@@ -63,16 +73,18 @@ export function setLang(lang: Lang): void {
   let wrote = false;
   try {
     localStorage.setItem(STORAGE_KEY, lang);
-    wrote = true;
+    // Comprobar de verdad que se puede leer lo escrito: el permiso de lectura puede faltar
+    // aunque setItem funcione, y no podemos confiar en el estado de la carga inicial.
+    wrote = localStorage.getItem(STORAGE_KEY) === lang;
   } catch {
-    // Sin escritura: la elección se guarda en la URL.
+    // Sin escritura/lectura: la elección se guarda en la URL.
   }
 
   // Prioridad: URL válida > localStorage > navegador.
-  // Si localStorage sirve (lectura y escritura), se quita el override de la URL para que
-  // no quede viejo y la próxima elección normal mande. Si no sirve, se actualiza la URL.
-  setUrlLang(wrote && storageReadable ? null : lang);
-  location.reload();
+  // Si localStorage sirve (escritura y lectura comprobadas), se quita el override de la URL
+  // para que no quede viejo y la próxima elección normal mande. Si no sirve, se actualiza la URL.
+  const navigated = setUrlLang(wrote ? null : lang);
+  if (!navigated) location.reload();
 }
 
 function fill(text: string, args: readonly unknown[]): string {
