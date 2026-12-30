@@ -18,21 +18,24 @@ function browser({ saved, language = 'en-US', denyRead = false, denyWrite = fals
   denyStorage = false, denyHistory = false, url = 'https://example.test/studio?scene=42&view=wide#camera' } = {}) {
   let href = url;
   let navigations = 0;
+  let replacements = 0;
+  let assignments = 0;
+  let reloads = 0;
   let value = saved;
-  const reload = () => { navigations++; };
+  const reload = () => { navigations++; reloads++; };
   const navigate = (next) => {
     href = new URL(next, href).href;
     navigations++;
   };
   const location = {
     get href() { return href; },
-    set href(next) { navigate(next); },
+    set href(next) { assignments++; navigate(next); },
     get search() { return new URL(href).search; },
     get hash() { return new URL(href).hash; },
     get pathname() { return new URL(href).pathname; },
     get origin() { return new URL(href).origin; },
-    assign: navigate,
-    replace: navigate,
+    assign(next) { assignments++; navigate(next); },
+    replace(next) { replacements++; navigate(next); },
     reload,
   };
   const history = {
@@ -59,11 +62,13 @@ function browser({ saved, language = 'en-US', denyRead = false, denyWrite = fals
     return module.exports;
   }
   return { page, denyReads() { denyRead = true; }, get href() { return href; }, get saved() { return value; },
-    get navigations() { return navigations; } };
+    get navigations() { return navigations; }, get replacements() { return replacements; },
+    get assignments() { return assignments; }, get reloads() { return reloads; } };
 }
 
 function unchangedUrl(state) {
   const u = new URL(state.href);
+  assert.equal(u.origin, 'https://example.test');
   assert.equal(u.pathname, '/studio');
   assert.equal(u.searchParams.get('scene'), '42');
   assert.equal(u.searchParams.get('view'), 'wide');
@@ -123,6 +128,7 @@ test('a stale fallback does not prevent subsequent normal language selection', (
   assert.equal(b.saved, 'en');
   assert.equal(b.page().LANG, 'en');
   assert.equal(b.navigations, 1);
+  assert.equal(new URL(b.href).searchParams.has('dsbx_lang'), false);
   unchangedUrl(b);
 });
 
@@ -141,5 +147,21 @@ test('if history state cannot be replaced, same-page navigation carries the fall
   assert.doesNotThrow(() => b.page().setLang('es'));
   assert.equal(b.page().LANG, 'es');
   assert.equal(b.navigations, 1);
+  assert.equal(b.replacements, 1);
+  assert.equal(b.assignments, 0);
+  assert.equal(b.reloads, 0);
   unchangedUrl(b);
+});
+
+
+test('fallback preserves raw unrelated query segments, including bare flags and encoding', () => {
+  const b = browser({ denyWrite: true,
+    url: 'https://example.test/studio?scene=a%20b&preview#camera' });
+  b.page().setLang('es');
+  const u = new URL(b.href);
+  assert.equal(u.searchParams.get('dsbx_lang'), 'es');
+  assert.equal(u.search.slice(1).split('&').filter(s => !s.startsWith('dsbx_lang=')).join('&'),
+    'scene=a%20b&preview');
+  assert.equal(u.hash, '#camera');
+  assert.equal(u.origin, 'https://example.test');
 });
