@@ -37,13 +37,34 @@ function setUrlLang(lang: Lang | null): boolean {
     return false;
   }
 
-  if (lang === null) {
-    if (!url.searchParams.has(STORAGE_KEY)) return false;
-    url.searchParams.delete(STORAGE_KEY);
-  } else {
-    if (url.searchParams.get(STORAGE_KEY) === lang) return false;
-    url.searchParams.set(STORAGE_KEY, lang);
+  const rawQuery = url.search.startsWith('?') ? url.search.slice(1) : url.search;
+  const segments = rawQuery === '' ? [] : rawQuery.split('&');
+  const kept: string[] = [];
+  let langCount = 0;
+  let singleValue: string | null = null;
+
+  for (const segment of segments) {
+    const params = new URLSearchParams('?' + segment);
+    const firstKey = params.keys().next();
+    if (!firstKey.done && firstKey.value === STORAGE_KEY) {
+      langCount++;
+      singleValue = params.get(STORAGE_KEY);
+    } else {
+      kept.push(segment);
+    }
   }
+
+  if (lang === null) {
+    if (langCount === 0) return false;
+  } else {
+    // Ya hay una unica clave con el valor pedido: no se reordena ni se recodifica la URL.
+    if (langCount === 1 && singleValue === lang) return false;
+    kept.push(STORAGE_KEY + '=' + lang);
+  }
+
+  const nextQuery = kept.join('&');
+  if (nextQuery === rawQuery) return false;
+  url.search = nextQuery === '' ? '' : '?' + nextQuery;
 
   const next = url.toString();
   try {

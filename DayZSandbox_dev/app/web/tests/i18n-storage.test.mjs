@@ -165,3 +165,28 @@ test('fallback preserves raw unrelated query segments, including bare flags and 
   assert.equal(u.hash, '#camera');
   assert.equal(u.origin, 'https://example.test');
 });
+
+test('confirmed storage write removes encoded and duplicate language keys only', () => {
+  const b = browser({ saved: 'en',
+    url: 'https://example.test/studio?scene=a%20b&dsbx%5Flang=es&preview&dsbx_lang=en#camera' });
+  assert.equal(b.page().LANG, 'es');
+  b.page().setLang('en');
+  const u = new URL(b.href);
+  assert.equal(u.search, '?scene=a%20b&preview');
+  assert.equal(u.hash, '#camera');
+  assert.equal(b.page().LANG, 'en');
+  assert.equal(b.reloads, 1);
+});
+
+test('URL fallback consolidates duplicate language overrides without editing other segments', () => {
+  const b = browser({ denyWrite: true,
+    url: 'https://example.test/studio?dsbx%5Flang=es&scene=a%20b&preview&dsbx_lang=en#camera' });
+  b.page().setLang('es');
+  const u = new URL(b.href);
+  assert.deepEqual(u.searchParams.getAll('dsbx_lang'), ['es']);
+  assert.equal(u.search.slice(1).split('&').filter(s => !s.startsWith('dsbx_lang=')).join('&'),
+    'scene=a%20b&preview');
+  assert.equal(u.hash, '#camera');
+  assert.equal(b.page().LANG, 'es');
+  assert.equal(b.navigations, 1);
+});
