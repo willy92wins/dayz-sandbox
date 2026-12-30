@@ -234,6 +234,10 @@ def main():
                 with b.store.lock:
                     for q in list(b.clients):
                         b._close_client(q)
+                    if obj.get("force_snapshot") is True:
+                        # Simulate eviction beyond the client cursor, without emitting a live event.
+                        b.seq += 1
+                        b.ring.clear()
                 return {"ok": True}
             if cmd == "replay_stolen":
                 name = "dsbx_session_%d=" % port
