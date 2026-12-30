@@ -214,6 +214,9 @@ export function MapPanel() {
     prevGameServerRef.current = gameServer;
     if (gameServer !== true) {
       liveValidationIdRef.current += 1;
+      if (prev === true && !authorityResolvedRef.current) {
+        loadMap(false);
+      }
     }
     if (gameServer === true && prev !== true && !authorityResolvedRef.current) {
       loadMap(true);
