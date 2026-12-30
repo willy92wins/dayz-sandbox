@@ -56,7 +56,7 @@ elif GUION == "mapa":
     SCRIPT = "mapa.e2e.cjs"
 else:
     # S13: entrada por el tique del lanzador (/#ticket=…), con el backend real.
-    ALL_ROWS = ["S%d" % i for i in range(1, 15)]
+    ALL_ROWS = ["S%d" % i for i in range(1, 18)]
     SCRIPT = "studio.e2e.cjs"
 
 
@@ -369,6 +369,15 @@ def main():
                         for l in live
                     ],
                 }
+
+            if cmd == "cut_events":
+                if b is None:
+                    return {"ok": False, "code": "no_backend"}
+                with b.store.lock:
+                    clients = list(b.clients)
+                    for client in clients:
+                        b._close_client(client)
+                return {"ok": True, "n": len(clients)}
 
             if cmd == "stop_backend":
                 if b is not None:

@@ -11,7 +11,7 @@ if (!BASE || !HUMAN_KEY) {
   process.exit(2);
 }
 
-const ALL_ROWS = ["S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9", "S10", "S11", "S12", "S13", "S14"];
+const ALL_ROWS = ["S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9", "S10", "S11", "S12", "S13", "S14", "S15", "S16", "S17"];
 function resolveSelectedRows() {
   const raw = process.env.DSBX_ONLY;
   if (!raw || !raw.trim()) return ALL_ROWS.slice();
@@ -1936,7 +1936,7 @@ async function runS5(browser) {
         if (holdSceneOn && route.request().method() === "GET") await sceneGate3;
         await continueSafe(route);
       };
-      await page.route("**/api/events", sseCut3);
+      await page.route("**/api/events*", sseCut3);
       await page.route("**/api/scene", holdScene3);
       await page.route("**/api/scene/ops", holdResp3);
       try {
@@ -1986,7 +1986,7 @@ async function runS5(browser) {
         await sleep(200);
         await page.unroute("**/api/scene/ops", holdResp3);
         await page.unroute("**/api/scene", holdScene3);
-        await page.unroute("**/api/events", sseCut3);
+        await page.unroute("**/api/events*", sseCut3);
       }
       // Vuelta al estudio con SSE para lo que sigue
       await page.goto(BASE + "/");
@@ -2226,7 +2226,7 @@ async function runS5(browser) {
       const sseCut4 = async (route) => {
         await route.fulfill({ status: 503, contentType: "text/plain; charset=utf-8", body: "sse-cut" });
       };
-      await page.route("**/api/events", sseCut4);
+      await page.route("**/api/events*", sseCut4);
       await page.route("**/api/scene", sceneFail);
       try {
         await releaseLeases();
@@ -2326,7 +2326,7 @@ async function runS5(browser) {
       } finally {
         fail503 = false;
         await page.unroute("**/api/scene", sceneFail);
-        await page.unroute("**/api/events", sseCut4);
+        await page.unroute("**/api/events*", sseCut4);
       }
     }
 
@@ -3882,7 +3882,7 @@ async function runS9(browser) {
     const sseCutHandler = async (route) => {
       await route.fulfill({ status: 503, contentType: "text/plain; charset=utf-8", body: "sse-cut" });
     };
-    await page.route("**/api/events", sseCutHandler);
+    await page.route("**/api/events*", sseCutHandler);
     try {
       await page.reload();
       await page.locator('[data-testid="barra-superior"]').waitFor({ state: "visible", timeout: 10000 });
@@ -3989,7 +3989,7 @@ async function runS9(browser) {
           snapBeforeApplyNoSse.rev
       );
     } finally {
-      await page.unroute("**/api/events", sseCutHandler);
+      await page.unroute("**/api/events*", sseCutHandler);
     }
 
     console.log("S9 OK");
@@ -5390,6 +5390,220 @@ async function runS14(browser) {
   }
 }
 
+// S15: the top bar distinguishes a confirmed current apply from pending edits.
+async function runS15(browser) {
+  await resetBackendState();
+  const { context, page } = await openStudio(browser);
+  try {
+    await activatePanel(page, "actividad");
+    const header = '.doc-summary .doc-meta';
+    const waitLabel = async (label) => {
+      const matched = await page.waitForFunction(
+        ({ selector, expected }) => document.querySelector(selector)?.textContent?.trim() === expected,
+        { selector: header, expected: label }, { timeout: 5000 }
+      ).then(() => true).catch(() => false);
+      assert(matched, "S15: expected " + label + "; actual " + await page.locator(header).first().innerText());
+    };
+    const emit = async (id, state, verb) => {
+      const row = { cmd: "op_state", op_id: id, state, origin: "servidor" };
+      if (verb !== undefined) row.verb = verb;
+      assert((await cmd(row)).ok, "S15: op_state failed " + id);
+      await page.locator('tr[data-op-id="' + id + '"] .chip.' + state).waitFor({ state: "visible", timeout: 5000 });
+    };
+    const edit = async (name) => {
+      const result = await cmd({ cmd: "ai_ops", label: name, ops: [{
+        name: "entity.add", args: { kind: "objeto", cls: "Barrel_Red", name, x: 6000, z: 7000, yaw: 0 }
+      }] });
+      assert(result && result.ok, "S15: edit failed");
+      await page.locator('[data-panel="jerarquia"] [data-entity-id="' + result.created[0] + '"]').waitFor({ state: "visible", timeout: 5000 });
+    };
+    await waitLabel("Sin aplicar");
+    await emit("op-s15-other-1", "observado", "take.run");
+    await waitLabel("Sin aplicar");
+    await emit("op-s15-apply-1", "pendiente");
+    await waitLabel("Sin aplicar");
+    await emit("op-s15-apply-1", "observado");
+    await waitLabel("Aplicado y comprobado");
+    await emit("op-s15-apply-2", "pendiente");
+    await waitLabel("Sin aplicar");
+    await emit("op-s15-apply-2", "fallido");
+    await waitLabel("Sin aplicar");
+    await emit("op-s15-apply-3", "observado");
+    await waitLabel("Aplicado y comprobado");
+    await edit("S15 first edit");
+    await waitLabel("1 cambio sin aplicar");
+    await emit("op-s15-other-2", "observado", "take.run");
+    await waitLabel("1 cambio sin aplicar");
+    await emit("op-s15-reset", "observado", "scene.reset");
+    await waitLabel("Sin aplicar");
+    await edit("S15 second edit");
+    await waitLabel("Sin aplicar");
+    await emit("op-s15-apply-4", "observado");
+    await waitLabel("Aplicado y comprobado");
+    await emit("op-s15-apply-5", "parcial");
+    await waitLabel("Sin aplicar");
+
+    // A live HTTP backend does not make a stale SSE queue authoritative.
+    await emit("op-s15-apply-6", "observado");
+    await waitLabel("Aplicado y comprobado");
+    const failEvents = (route) => route.fulfill({ status: 503, contentType: "text/plain", body: "cut" });
+    await page.route("**/api/events*", failEvents);
+    const cut = await cmd({ cmd: "cut_events" });
+    assert(cut.ok && cut.n > 0, "S15: no event stream was cut");
+    await page.getByText("Reconectando…", { exact: true }).waitFor({ state: "visible", timeout: 10000 });
+    await page.waitForFunction(() => {
+      const b = document.querySelector('[data-testid="accion-principal"] button');
+      return !!b && !b.disabled;
+    }, null, { timeout: 10000 });
+    assert((await cmd({ cmd: "op_state", op_id: "op-s15-reset-during-cut", state: "observado", origin: "servidor", verb: "scene.reset" })).ok, "S15: reset during cut");
+    await waitLabel("Sin aplicar");
+    await page.unroute("**/api/events*", failEvents);
+    await page.getByText("Conectado", { exact: true }).waitFor({ state: "visible", timeout: 15000 });
+    await page.locator('tr[data-op-id="op-s15-reset-during-cut"] .chip.observado').waitFor({state:"visible",timeout:10000});
+    await waitLabel("Sin aplicar");
+    await emit("op-s15-apply-7", "observado");
+    await waitLabel("Aplicado y comprobado");
+
+    // Recoverable stream interruption: replay the AI proposal, not just queue state.
+    let releaseReconnect;
+    const reconnectGate = new Promise((resolve) => { releaseReconnect = resolve; });
+    let reconnectSeen = false;
+    let continuedReconnect;
+    const reconnectContinued = new Promise((resolve) => { continuedReconnect = resolve; });
+    const holdReconnect = async (route) => {
+      reconnectSeen = true;
+      await reconnectGate;
+      try { await route.continue(); } finally { continuedReconnect(); }
+    };
+    await page.route("**/api/events*", holdReconnect);
+    try {
+      const stopped = await cmd({ cmd: "cut_events" });
+      assert(stopped.ok && stopped.n > 0, "S15: no recoverable stream was cut");
+      await page.getByText("Reconectando…", { exact: true }).waitFor({ state: "visible", timeout: 10000 });
+      await waitLabel("Sin aplicar");
+      const before = await cmd({ cmd: "count_ops" });
+      const snap = await cmd({ cmd: "snapshot" });
+      assert((await cmd({ cmd: "ai_apply_request", rev: snap.rev, hash: snap.hash })).status === 200, "S15: proposal during SSE cut");
+      const deadline = Date.now() + 12000;
+      while (!reconnectSeen && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
+      assert(reconnectSeen, "S15: no reconnection attempted");
+      releaseReconnect();
+      await reconnectContinued;
+      await page.unroute("**/api/events*", holdReconnect);
+      await page.getByText("Conectado", { exact: true }).waitFor({ state: "visible", timeout: 15000 });
+      await waitLabel("Aplicado y comprobado");
+      await activatePanel(page, "ia");
+      const card = page.locator('[data-testid="propuesta-ia"]');
+      const visible = await card.waitFor({state:"visible",timeout:5000}).then(() => true).catch(() => false);
+      assert(visible, "S15: accepted AI proposal was lost on SSE reconnect");
+      assert((await card.innerText()).includes(String(snap.rev)), "S15: recovered proposal revision mismatch");
+      assert((await cmd({ cmd: "count_ops" })).n === before.n, "S15: proposal applied without approval");
+    } finally {
+      releaseReconnect();
+    }
+    console.log("S15 OK");
+  } finally {
+    await context.close();
+  }
+}
+
+// S16: transiently hung session validation cannot strand the event stream.
+async function runS16(browser) {
+  await resetBackendState();
+  const { context, page } = await openStudio(browser);
+  let releaseHeld;
+  const heldGate = new Promise((resolve) => { releaseHeld = resolve; });
+  let hold = true;
+  let held = 0;
+  let later = 0;
+  const holdSession = async (route) => {
+    if (hold) {
+      held += 1;
+      await heldGate;
+    } else later += 1;
+    try { await route.continue(); } catch { /* a timed-out request was already aborted */ }
+  };
+  let refuse = true;
+  const failEvents = (route) => refuse
+    ? route.fulfill({status:503,contentType:"text/plain",body:"cut"})
+    : route.continue();
+  try {
+    await page.route("**/api/session", holdSession);
+    await page.route("**/api/events*", failEvents);
+    const cut = await cmd({cmd:"cut_events"});
+    assert(cut.ok && cut.n > 0, "S16: no stream was cut");
+    await page.getByText("Reconectando…", {exact:true}).waitFor({state:"visible",timeout:10000});
+    // Leave original checks pending even after later requests/backend recover.
+    await new Promise((resolve) => setTimeout(resolve, 9000));
+    assert(held > 0, "S16: no session request held");
+    hold = false;
+    refuse = false;
+    const recovered = await page.getByText("Conectado", {exact:true}).waitFor({state:"visible",timeout:24000}).then(() => true).catch(() => false);
+    assert(recovered, "S16: hung session check stranded the stream after later HTTP recovery (later=" + later + ")");
+    // A native reconnect may succeed without needing another session request.
+    assert(await page.locator('.doc-summary .doc-meta').first().innerText() === "Sin aplicar", "S16: unexpected confirmed header");
+    console.log("S16 OK");
+  } finally {
+    hold = false;
+    refuse = false;
+    releaseHeld();
+    await context.close();
+  }
+}
+
+// S17: replay completion alone cannot certify a stale document revision.
+async function runS17(browser) {
+  await resetBackendState();
+  const { context, page } = await openStudio(browser);
+  let releaseReconnect, releaseScene;
+  const reconnectGate = new Promise((resolve) => { releaseReconnect = resolve; });
+  const sceneGate = new Promise((resolve) => { releaseScene = resolve; });
+  let reconnectSeen = false, sceneGets = 0;
+  const holdReconnect = async (route) => {
+    reconnectSeen = true;
+    await reconnectGate;
+    try { await route.continue(); } catch {}
+  };
+  const holdScene = async (route) => {
+    sceneGets += 1;
+    await sceneGate;
+    try { await route.continue(); } catch {}
+  };
+  const header = page.locator('.doc-summary .doc-meta').first();
+  const waitLabel = async (text) => {
+    const matched = await page.waitForFunction(exp => document.querySelector('.doc-summary .doc-meta')?.textContent?.trim() === exp,text,{timeout:5000}).then(()=>true).catch(()=>false);
+    assert(matched, "S17: expected " + text + "; actual " + await header.innerText());
+  };
+  try {
+    await activatePanel(page, "actividad");
+    const observed = await cmd({cmd:"op_state",op_id:"op-s17-observed",state:"observado",origin:"servidor"});
+    assert(observed.ok,"S17: observed apply fixture");
+    await waitLabel("Aplicado y comprobado");
+    await page.route("**/api/events*", holdReconnect);
+    await page.route("**/api/scene", holdScene);
+    const cut = await cmd({cmd:"cut_events"});
+    assert(cut.ok && cut.n>0,"S17: no stream cut");
+    await page.getByText("Reconectando…",{exact:true}).waitFor({state:"visible",timeout:10000});
+    await waitLabel("Sin aplicar");
+    const result = await cmd({cmd:"ai_ops",label:"S17 edit during cut",ops:[{name:"entity.add",args:{kind:"objeto",cls:"Barrel_Red",name:"S17 edit",x:6000,z:7000,yaw:0}}]});
+    assert(result.ok,"S17: edit failed");
+    const deadline=Date.now()+12000;
+    while(!reconnectSeen&&Date.now()<deadline)await new Promise(r=>setTimeout(r,50));
+    assert(reconnectSeen,"S17: no reconnect attempted");
+    releaseReconnect();
+    await page.getByText("Conectado",{exact:true}).waitFor({state:"visible",timeout:15000});
+    const getDeadline=Date.now()+5000;
+    while(!sceneGets&&Date.now()<getDeadline)await new Promise(r=>setTimeout(r,50));
+    assert(sceneGets>0,"S17: authoritative scene GET was not held");
+    await page.waitForTimeout(500);
+    assert(await header.innerText()==="Sin aplicar", "S17: stale document confirmed during replay before authoritative GET: " + await header.innerText());
+    releaseScene();
+    await waitLabel("1 cambio sin aplicar");
+    await page.locator('[data-panel="jerarquia"] [data-entity-id="'+result.created[0]+'"]').waitFor({state:"visible",timeout:5000});
+    console.log("S17 OK");
+  } finally {releaseReconnect();releaseScene();await context.close();}
+}
+
 const ROW_RUNNERS = {
   S1: runS1,
   S2: runS2,
@@ -5405,6 +5619,9 @@ const ROW_RUNNERS = {
   S12: runS12,
   S13: runS13,
   S14: runS14,
+  S15: runS15,
+  S16: runS16,
+  S17: runS17,
 };
 
 async function main() {

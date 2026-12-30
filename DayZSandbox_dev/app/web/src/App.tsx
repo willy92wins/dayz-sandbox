@@ -180,6 +180,11 @@ export default function App() {
   const [captureMsg, setCaptureMsg] = useState<string | null>(null);
   const [guide, setGuide] = useState(readGuide);
   const [game, setGame] = useState<{ server: boolean; client: boolean } | null>(null);
+  const [queueFresh, setQueueFresh] = useState(false);
+  const [sceneCommitWatermark, setSceneCommitWatermark] = useState<{
+    docId: string | null;
+    rev: number;
+  } | null>(null);
   const guideOpen = guide ? guide === "on" : st.docInfo?.doc_id === FIRST_SCENE_ID;
   const showGuide = (open: boolean) => {
     const value = open ? "on" : "off";
@@ -259,11 +264,17 @@ export default function App() {
 
   // SSE y reconexión (P1-P9b).
   useEffect(() => {
-    if (st.view !== "studio") return;
+    if (st.view !== "studio") {
+      setQueueFresh(false);
+      setSceneCommitWatermark(null);
+      return;
+    }
     let cancelled = false;
     let es: EventSource | null = null;
     let retryTimer: number | null = null;
+    let sessionAbort: AbortController | null = null;
     let checking = false;
+    let lastEventId: number | null = null;
 
     function close() {
       if (es) {
@@ -274,17 +285,37 @@ export default function App() {
 
     function scheduleRetry() {
       if (cancelled) return;
-      retryTimer = window.setTimeout(checkSession, 3000);
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
+      retryTimer = window.setTimeout(() => {
+        retryTimer = null;
+        checkSession();
+      }, 3000);
+    }
+
+    function noteEvent(ev: MessageEvent) {
+      const raw = (ev as MessageEvent).lastEventId;
+      if (!raw) return;
+      const id = Number(raw);
+      if (Number.isInteger(id) && id >= 0) lastEventId = id;
     }
 
     function checkSession() {
       if (cancelled || checking) return;
       checking = true;
-      fetch("/api/session", { credentials: "same-origin" })
+      const controller = new AbortController();
+      sessionAbort = controller;
+      const timer = window.setTimeout(() => controller.abort(), 5000);
+      const finish = () => {
+        window.clearTimeout(timer);
+        if (sessionAbort === controller) sessionAbort = null;
+        checking = false;
+      };
+      fetch("/api/session", { credentials: "same-origin", signal: controller.signal })
         .then((res) => {
-          checking = false;
+          finish();
           if (cancelled) return;
           if (res.status === 401) {
+            setQueueFresh(false);
             close();
             expireSession();
           } else {
@@ -292,7 +323,7 @@ export default function App() {
           }
         })
         .catch(() => {
-          checking = false;
+          finish();
           if (cancelled) return;
           markBackendDown();
           scheduleRetry();
@@ -302,22 +333,54 @@ export default function App() {
     function start() {
       if (cancelled) return;
       close();
-      const src = new EventSource("/api/events");
+      setQueueFresh(false);
+      const url = lastEventId === null
+        ? "/api/events?replay_complete=1"
+        : `/api/events?replay_complete=1&last_event_id=${encodeURIComponent(String(lastEventId))}`;
+      const src = new EventSource(url);
       es = src;
+      src.addEventListener("replay.complete", (ev) => {
+        if (cancelled || es !== src) return;
+        noteEvent(ev as MessageEvent);
+        setQueueFresh(true);
+      });
       src.addEventListener("snapshot", (ev) => {
+        if (cancelled || es !== src) return;
+        noteEvent(ev as MessageEvent);
+        let ok = false;
         try {
-          handleSnapshotEvent(
-            JSON.parse((ev as MessageEvent).data) as Parameters<
-              typeof handleSnapshotEvent
-            >[0]
-          );
+          const snap = JSON.parse((ev as MessageEvent).data) as Parameters<
+            typeof handleSnapshotEvent
+          >[0];
+          handleSnapshotEvent(snap);
+          if (
+            typeof snap.doc_id === "string" &&
+            snap.doc_id.length > 0 &&
+            typeof snap.rev === "number" &&
+            Number.isInteger(snap.rev)
+          ) {
+            setSceneCommitWatermark((prev) => {
+              if (prev !== null && prev.docId !== null && prev.docId !== snap.doc_id) {
+                return { docId: snap.doc_id, rev: snap.rev };
+              }
+              return {
+                docId: snap.doc_id,
+                rev: prev === null ? snap.rev : Math.max(prev.rev, snap.rev),
+              };
+            });
+          }
+          ok = true;
         } catch {
           // evento malformado: se ignora
         }
+        if (cancelled || es !== src) return;
+        if (ok) setQueueFresh(true);
         void loadHistory();
         void refreshCoedit();
       });
       src.addEventListener("op.state", (ev) => {
+        if (cancelled || es !== src) return;
+        noteEvent(ev as MessageEvent);
         try {
           handleOpStateEvent(
             JSON.parse((ev as MessageEvent).data) as Parameters<
@@ -329,17 +392,30 @@ export default function App() {
         }
       });
       src.addEventListener("scene.commit", (ev) => {
+        if (cancelled || es !== src) return;
+        noteEvent(ev as MessageEvent);
         void fetchAuthoritativeScene(true);
         try {
-          onCommitEvent(JSON.parse((ev as MessageEvent).data) as BatchRecord);
+          const batch = JSON.parse((ev as MessageEvent).data) as BatchRecord;
+          onCommitEvent(batch);
+          if (typeof batch.rev === "number" && Number.isInteger(batch.rev)) {
+            setSceneCommitWatermark((prev) => ({
+              docId: prev?.docId ?? null,
+              rev: prev === null ? batch.rev : Math.max(prev.rev, batch.rev),
+            }));
+          }
         } catch {
           // evento malformado: se ignora
         }
       });
-      src.addEventListener("ai.state", () => {
+      src.addEventListener("ai.state", (ev) => {
+        if (cancelled || es !== src) return;
+        noteEvent(ev as MessageEvent);
         onAiStateEvent();
       });
       src.addEventListener("apply.request", (ev) => {
+        if (cancelled || es !== src) return;
+        noteEvent(ev as MessageEvent);
         try {
           onApplyRequestEvent(JSON.parse((ev as MessageEvent).data));
         } catch {
@@ -347,16 +423,17 @@ export default function App() {
         }
       });
       src.onopen = () => {
-        if (cancelled) return;
+        if (cancelled || es !== src) return;
         markBackendAlive();
         setState({ connected: true });
       };
       src.onerror = () => {
-        if (cancelled) return;
+        if (cancelled || es !== src) return;
+        setQueueFresh(false);
         setState({ connected: false });
-        if (src.readyState === EventSource.CLOSED) {
-          checkSession();
-        }
+        if (src.readyState === EventSource.CONNECTING) return;
+        close();
+        scheduleRetry();
       };
     }
 
@@ -364,6 +441,11 @@ export default function App() {
     return () => {
       cancelled = true;
       if (retryTimer !== null) window.clearTimeout(retryTimer);
+      if (sessionAbort) {
+        sessionAbort.abort();
+        sessionAbort = null;
+      }
+      setQueueFresh(false);
       close();
     };
   }, [st.view, expireSession]);
@@ -788,15 +870,63 @@ export default function App() {
   const canUndo = co.view ? co.view.canUndo : false;
   const canRedo = co.view ? co.view.canRedo : false;
   const docName = st.doc?.name ?? (st.docInfo ? tr('Escena') : tr('Sin escena'));
-  const lastObservedRevs = st.rows
-    .filter((r) => r.state === "observado" && typeof r.rev === "number")
-    .map((r) => r.rev as number);
-  const lastObservedRev =
-    lastObservedRevs.length > 0 ? Math.max(...lastObservedRevs) : null;
+  const lastSceneResetIndex = st.rows.reduce(
+    (index, row, i) => (row.verb === 'scene.reset' ? i : index),
+    -1
+  );
+  const latestSceneApplyRow =
+    st.rows
+      .slice(lastSceneResetIndex + 1)
+      .filter(
+        (r) =>
+          r.verb === null ||
+          r.verb === undefined ||
+          r.verb === 'scene.apply'
+      )
+      .pop() ?? null;
+  const latestObservedSceneApply =
+    latestSceneApplyRow !== null &&
+    latestSceneApplyRow.state === 'observado' &&
+    typeof latestSceneApplyRow.rev === 'number' &&
+    Number.isFinite(latestSceneApplyRow.rev) &&
+    typeof latestSceneApplyRow.hash === 'string' &&
+    latestSceneApplyRow.hash.length > 0
+      ? { rev: latestSceneApplyRow.rev, hash: latestSceneApplyRow.hash }
+      : null;
+  const currentSceneDoc =
+    st.connected &&
+    queueFresh &&
+    !st.sinBackend &&
+    st.docInfo &&
+    typeof st.docInfo.doc_id === 'string' &&
+    st.docInfo.doc_id.length > 0 &&
+    typeof st.docInfo.rev === 'number' &&
+    Number.isFinite(st.docInfo.rev) &&
+    typeof st.docInfo.hash === 'string' &&
+    st.docInfo.hash.length > 0
+      ? st.docInfo
+      : null;
+  const currentSceneDocCaughtUp =
+    currentSceneDoc !== null &&
+    (sceneCommitWatermark === null ||
+      ((sceneCommitWatermark.docId === null || sceneCommitWatermark.docId === currentSceneDoc.doc_id) &&
+        currentSceneDoc.rev >= sceneCommitWatermark.rev));
+  const currentSceneApplyMatches =
+    currentSceneDocCaughtUp &&
+    currentSceneDoc !== null &&
+    latestObservedSceneApply !== null &&
+    latestObservedSceneApply.rev === currentSceneDoc.rev &&
+    latestObservedSceneApply.hash === currentSceneDoc.hash;
   const pendingChanges =
-    st.docInfo && lastObservedRev !== null ? st.docInfo.rev - lastObservedRev : 0;
-  const pendingLabel =
-    pendingChanges > 0
+    currentSceneDocCaughtUp &&
+    currentSceneDoc !== null &&
+    latestObservedSceneApply !== null &&
+    currentSceneDoc.rev > latestObservedSceneApply.rev
+      ? currentSceneDoc.rev - latestObservedSceneApply.rev
+      : 0;
+  const pendingLabel = currentSceneApplyMatches
+    ? tr('Aplicado y comprobado')
+    : pendingChanges > 0
       ? `${pendingChanges} ${pendingChanges === 1 ? tr('cambio sin aplicar') : tr('cambios sin aplicar')}`
       : tr('Sin aplicar');
 

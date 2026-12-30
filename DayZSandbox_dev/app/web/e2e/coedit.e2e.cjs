@@ -548,7 +548,7 @@ async function C6(browser) {
 
     // Sin SSE: la lectura de cada 3 s trae las tandas (Yp)
     const cut = async (route) => route.abort();
-    await page.route("**/api/events", cut);
+    await page.route("**/api/events*", cut);
     await page.reload();
     await login(context, page).catch(() => {});
     await page.locator('[data-testid="barra-superior"]').waitFor({ state: "visible", timeout: 10000 });
@@ -556,7 +556,7 @@ async function C6(browser) {
     const late = await cmd({ cmd: "ai_ops", label: "IA sin SSE", ops: [{ name: "entity.move", target: eid, args: { x: 6640, z: 6640 } }] });
     assert(late.ok, "C6: ai_ops sin SSE");
     await hist().locator('[data-batch="' + late.batch + '"]').waitFor({ state: "visible", timeout: 5000 });
-    await page.unroute("**/api/events", cut);
+    await page.unroute("**/api/events*", cut);
   } finally {
     await closeAudited(context);
   }
@@ -706,7 +706,7 @@ async function C9(browser) {
 
   // W2-02: ante stale_base se recupera lo que el backend todavía guarda.
   ctx = await openStudio(browser, async (context) => {
-    await context.route("**/api/events", (route) => route.abort());
+    await context.route("**/api/events*", (route) => route.abort());
   }, true);
   try {
     const { page } = ctx;

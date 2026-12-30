@@ -89,12 +89,12 @@ def fog(v):
 class Sse:
     """Cliente SSE mínimo sobre http.client."""
 
-    def __init__(self, env, last_id=None, key=HK):
+    def __init__(self, env, last_id=None, key=HK, path="/api/events"):
         self.conn = http.client.HTTPConnection("127.0.0.1", env.port, timeout=10)
         headers = {"Authorization": "Bearer " + key}
         if last_id is not None:
             headers["Last-Event-ID"] = str(last_id)
-        self.conn.request("GET", "/api/events", headers=headers)
+        self.conn.request("GET", path, headers=headers)
         self.resp = self.conn.getresponse()
         assert self.resp.status == 200, self.resp.status
 
@@ -315,6 +315,60 @@ class T12Sse(Base):
         for bad in (self.env.backend.seq + 5, "x"):
             s = Sse(self.env, last_id=bad)
             self.assertEqual(s.next()["event"], "snapshot")
+            s.close()
+
+
+class T12ReplayComplete(Base):
+    def test_zero_replay_marker_and_later_event(self):
+        start = self.env.backend.seq
+        s = Sse(self.env, last_id=start, path="/api/events?replay_complete=1")
+        try:
+            self.assertEqual(s.next(), {"event": "replay.complete", "data": {}})
+            self.env.ops([fog(0.13)], key=AK)
+            ev = s.next()
+            self.assertEqual((ev["event"], ev["id"]), ("scene.commit", start + 1))
+        finally:
+            s.close()
+
+    def test_query_cursor_proposal_replay_and_header_precedence(self):
+        start = self.env.backend.seq
+        self.env.ops([fog(0.15)], key=AK)
+        snap = self.env.scene()
+        st, _ = self.env.req("POST", "/api/apply/request", {"doc_id": snap["doc_id"], "rev": snap["rev"], "hash": snap["hash"]}, key=AK)
+        self.assertEqual(st, 200)
+        for path, last in ((f"/api/events?replay_complete=1&last_event_id={start+1}", None),
+                           (f"/api/events?replay_complete=1&last_event_id={start}", start+1)):
+            s = Sse(self.env, last_id=last, path=path)
+            try:
+                ev = s.next()
+                self.assertEqual((ev["event"], ev["id"]), ("apply.request", start + 2))
+                self.assertEqual((ev["data"]["rev"],ev["data"]["hash"]),(snap["rev"],snap["hash"]))
+                self.assertEqual(s.next(), {"event": "replay.complete", "data": {}})
+            finally:
+                s.close()
+
+    def test_full_replay_no_queue_slot_consumed(self):
+        start = self.env.backend.seq
+        with self.env.store.lock:
+            for i in range(1000):
+                self.env.backend._emit("diagnostic.fixture", {"i": i})
+        s = Sse(self.env, last_id=start, path="/api/events?replay_complete=1")
+        try:
+            got = s.take(1000)
+            self.assertEqual([x["id"] for x in got], list(range(start+1,start+1001)))
+            self.assertEqual([x["data"]["i"] for x in got], list(range(1000)))
+            self.assertEqual(s.next(), {"event": "replay.complete", "data": {}})
+        finally:
+            s.close()
+
+    def test_out_of_horizon_snapshot_not_marker(self):
+        start = self.env.backend.seq
+        s = Sse(self.env, last_id=start+10, path="/api/events?replay_complete=1")
+        try:
+            self.assertEqual(s.next()["event"], "snapshot")
+            self.env.ops([fog(0.17)], key=AK)
+            self.assertEqual(s.next()["event"], "scene.commit")
+        finally:
             s.close()
 
 

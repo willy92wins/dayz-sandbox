@@ -318,9 +318,12 @@ class Backend:
             first = self.ring[0][0] if self.ring else self.seq + 1
             if last_event_id is not None and first - 1 <= last_event_id <= self.seq \
                     and self.seq - last_event_id <= CLIENT_QUEUE:
+                replay = 0
                 for ev in self.ring:
                     if ev[0] > last_event_id:
                         q.put_nowait(ev)
+                        replay += 1
+                q.replay_after = replay
             else:
                 snap = self.store.snapshot()
                 now = self.clock()
@@ -332,6 +335,7 @@ class Backend:
                 data = {"rev": snap["rev"], "hash": snap["hash"], "doc_id": snap["doc_id"],
                         "doc": snap["doc"], "ops": ops}
                 q.put_nowait((self.seq, "snapshot", json.dumps(data, ensure_ascii=False, separators=(",", ":"))))
+                q.replay_after = None
             self.clients.add(q)
         return q
 
@@ -932,7 +936,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(400, fail("bad_request", "since_rev o timeout_s no válidos"))
                 return
             self.send_result(self.backend.changes(since, wait))
-        elif self.path == "/api/events":
+        elif url.path == "/api/events":
             self.stream_events(author)
         elif url.path == "/api/observation":
             self.send_json(200, self.backend.get_observation())
@@ -1234,11 +1238,22 @@ class Handler(BaseHTTPRequestHandler):
 
     def stream_events(self, author):
         raw = self.headers.get("Last-Event-ID")
-        try:
-            last = int(raw) if raw is not None else None
-        except ValueError:
-            last = None
+        last = None
+        if raw is not None:
+            try:
+                last = int(raw)
+            except ValueError:
+                last = None
+        if last is None:
+            raw_query = parse_qs(urlsplit(self.path).query).get("last_event_id", [None])[0]
+            if raw_query is not None:
+                try:
+                    last = int(raw_query)
+                except ValueError:
+                    last = None
         q = self.backend.subscribe(last)
+        wants_replay_complete = parse_qs(urlsplit(self.path).query).get("replay_complete") == ["1"]
+        replay_after = getattr(q, "replay_after", None) if wants_replay_complete else None
         if author["role"] == "ai":
             with self.backend.store.lock:
                 if self.backend.ai_revoked:
@@ -1251,6 +1266,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "no-cache")
             self.end_headers()
             self.wfile.flush()
+            if replay_after == 0:
+                self.wfile.write(b"event: replay.complete\ndata: {}\n\n")
+                self.wfile.flush()
+                replay_after = None
             while True:
                 try:
                     ev = q.get(timeout=PING_S)
@@ -1264,6 +1283,12 @@ class Handler(BaseHTTPRequestHandler):
                 seq, kind, data = ev
                 self.wfile.write(("id: %d\nevent: %s\ndata: %s\n\n" % (seq, kind, data)).encode("utf-8"))
                 self.wfile.flush()
+                if replay_after is not None:
+                    replay_after -= 1
+                    if replay_after == 0:
+                        self.wfile.write(b"event: replay.complete\ndata: {}\n\n")
+                        self.wfile.flush()
+                        replay_after = None
         except OSError:
             pass
         finally:

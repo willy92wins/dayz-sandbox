@@ -114,24 +114,24 @@ async function waitApplyEnabled(page) {
 }
 
 async function forceSnapshot(page) {
-  let count = 0;
-  const handler = async (route) => {
-    count += 1;
-    if (count === 1) {
-      await route.fulfill({ status: 503, contentType: "text/plain; charset=utf-8", body: "x" });
-    } else {
-      await route.continue();
+  // Simulate an expired replay horizon in the disposable test backend. This forces a real
+  // snapshot even with cursor-preserving reconnect and a paused JS test clock.
+  const before = await page.evaluate(() => window.__queueSnapshotCount);
+  assert(Number.isInteger(before), "forceSnapshot: snapshot observer missing");
+  const result = await cmd({cmd:"drop_sse", force_snapshot:true});
+  assert(result && result.ok, "forceSnapshot: backend drop failed");
+  const deadline = Date.now() + 15000;
+  let received = false;
+  while (Date.now() < deadline) {
+    if (await page.evaluate(n => window.__queueSnapshotCount > n, before)) {
+      received = true;
+      break;
     }
-  };
-  await page.route("**/api/events", handler);
-  try {
-    await cmd({ cmd: "drop_sse" });
-    const deadline = Date.now() + 10000;
-    while (count < 2 && Date.now() < deadline) await sleep(100);
-    await sleep(700);
-  } finally {
-    await page.unroute("**/api/events", handler);
+    await sleep(100);
   }
+  assert(received, "forceSnapshot: replacement snapshot not received");
+  await page.getByText("Conectado", {exact:true}).waitFor({state:"visible",timeout:10000});
+  await sleep(100);
 }
 
 async function main() {
@@ -192,6 +192,16 @@ async function main() {
     const page2 = await ctx2.newPage();
     track(page2);
     await page2.clock.install();
+    await page2.addInitScript(() => {
+      window.__queueSnapshotCount = 0;
+      const NativeEventSource = window.EventSource;
+      window.EventSource = class extends NativeEventSource {
+        constructor(...args) {
+          super(...args);
+          this.addEventListener("snapshot", () => { window.__queueSnapshotCount += 1; });
+        }
+      };
+    });
     await page2.goto(BASE + "/");
     await waitLoginForm(page2);
     await login(page2, HUMAN_KEY);
@@ -290,7 +300,7 @@ async function main() {
         await route.continue();
       }
     };
-    await page.route("**/api/events", fakeHandler);
+    await page.route("**/api/events*", fakeHandler);
     await page.reload();
     await page.getByRole("button", { name: /^Aplicar/ }).waitFor({ state: "visible", timeout: 10000 });
     await waitRow(page, "op-9999", 10000);
@@ -306,7 +316,7 @@ async function main() {
     assert(countAfterP4.n === countBeforeP4.n + 1, "P4: count_ops no sube 1");
     await sleep(3000);
     assert((await rowLoc(page, realOpId).count()) === 0, "P4: fila optimista de la orden real");
-    await page.unroute("**/api/events", fakeHandler);
+    await page.unroute("**/api/events*", fakeHandler);
     await page.reload();
     await waitQueue(page);
     await waitRow(page, realOpId, 10000);
