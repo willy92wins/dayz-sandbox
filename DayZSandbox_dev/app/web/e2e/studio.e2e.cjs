@@ -2826,7 +2826,7 @@ async function runS6(browser) {
       { timeout: 5000 }
     );
     assert(/0\s*\/\s*3/.test(await page.locator('[data-budget="animal"]').innerText()), "S6(+): budget animal != 0 / 3");
-    assert(/0\s*\/\s*2/.test(await page.locator('[data-budget="actor"]').innerText()), "S6(+): budget actor != 0 / 2");
+    assert(/0\s*\/\s*\u2014/.test(await page.locator('[data-budget="actor"]').innerText()), "S6(+): budget actor != 0 / —");
     const anadirBudgetTxt = await anadir.innerText();
     assert(
       /2 entidades\s*·\s*Tope total a[úu]n sin certificar/.test(anadirBudgetTxt),
