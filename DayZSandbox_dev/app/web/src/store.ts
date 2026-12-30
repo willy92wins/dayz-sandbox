@@ -122,6 +122,7 @@ export interface StudioState {
   loginMessage: string | null;
   connected: boolean;
   sinBackend: boolean;
+  gameServer: boolean | null;
   lastEventPerfMs: number;
   lastCommitPerfMs: number | null;
   docInfo: { doc_id: string; rev: number; hash: string } | null;
@@ -173,6 +174,7 @@ let state: StudioState = {
   loginMessage: null,
   connected: false,
   sinBackend: false,
+  gameServer: null,
   lastEventPerfMs: performance.now(),
   lastCommitPerfMs: null,
   docInfo: null,
@@ -246,6 +248,7 @@ export function resetStudioState() {
     loginMessage: null,
     connected: false,
     sinBackend: false,
+    gameServer: null,
     lastEventPerfMs: performance.now(),
     lastCommitPerfMs: null,
     docInfo: null,

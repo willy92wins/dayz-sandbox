@@ -12,7 +12,7 @@ if (!BASE || !HUMAN_KEY) {
 }
 
 const WORLD_M = 15360;
-const ROW_ORDER = ["MP1", "MP2", "MP3", "MP4", "MP5", "MP6", "MP7", "MP8", "MP9", "MP10", "MP11"];
+const ROW_ORDER = ["MP1", "MP2", "MP3", "MP4", "MP5", "MP6", "MP7", "MP8", "MP9", "MP10", "MP11", "MP12"];
 function resolveSelectedRows() {
   const raw = process.env.DSBX_ONLY;
   if (!raw || !raw.trim()) return ROW_ORDER.slice();
@@ -920,7 +920,52 @@ async function MP10(browser) {
   }
 }
 
-const RUNNERS = { MP1, MP2, MP3, MP4, MP5, MP6, MP7, MP8, MP9, MP10, MP11 };
+// MP12: a late game-server signal refreshes only unresolved map metadata.
+async function MP12(browser) {
+  await clearScene();
+  let live = false, calls = 0, outage = false;
+  let releaseOld;
+  const oldGate = new Promise((resolve) => { releaseOld = resolve; });
+  const variant = await openStudio(browser, async (page) => {
+    await page.route("**/api/status", (route) => route.fulfill({
+      status: outage ? 503 : 200, contentType: "application/json",
+      body: JSON.stringify({server:live,client:false})
+    }));
+    await page.route("**/api/map", async (route) => {
+      calls += 1;
+      if (calls === 1) {
+        await oldGate;
+        try { await route.fulfill({status:200,contentType:"application/json",body:JSON.stringify({world_size_m:15360,px:4,m_per_px:3840})}); } catch {}
+      } else {
+        await route.fulfill({status:404,contentType:"application/json",body:JSON.stringify({code:"map_missing",world_size_m:12800})});
+      }
+    });
+  });
+  try {
+    const page=variant.page;
+    await activatePanel(page,"mapa");
+    const deadline=Date.now()+5000;
+    while(calls<1&&Date.now()<deadline)await sleep(50);
+    assert(calls===1,"MP12: missing initial map request");
+    live=true;
+    await page.locator('[data-testid="luz-servidor"].ok').waitFor({state:"visible",timeout:10000});
+    const panel=await waitMapReady(page);
+    const grid=panel.locator('[data-map-grid]');
+    assert(await grid.getAttribute('viewBox')==='0 0 12800 12800',"MP12: late map extent not resolved before old response");
+    assert(calls===2,"MP12: repeated map requests after live connection");
+    releaseOld();
+    await sleep(2500);
+    assert(await grid.getAttribute('viewBox')==='0 0 12800 12800' && await panel.locator('img').count()===0,"MP12: old response overwrote grid or image");
+    outage=true;
+    await page.locator('[data-testid="luz-servidor"].ok').waitFor({state:"hidden",timeout:8000});
+    outage=false;
+    await page.locator('[data-testid="luz-servidor"].ok').waitFor({state:"visible",timeout:8000});
+    await sleep(2500);
+    assert(calls===2 && await grid.getAttribute('viewBox')==='0 0 12800 12800',"MP12: stable authority re-fetched after temporary status outage");
+  }finally{releaseOld();await variant.context.close().catch(()=>{});}
+}
+
+const RUNNERS = { MP1, MP2, MP3, MP4, MP5, MP6, MP7, MP8, MP9, MP10, MP11, MP12 };
 
 async function main() {
   const rows = resolveSelectedRows();
