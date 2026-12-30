@@ -29,7 +29,7 @@
     },
     "map": {
       "type": "string",
-      "const": "chernarusplus"
+      "pattern": "^[A-Za-z0-9_]{1,64}$"
     },
     "ambiente": {
       "$ref": "#/$defs/ambiente"
@@ -54,7 +54,7 @@
     "coord": {
       "type": "number",
       "minimum": 0,
-      "maximum": 15360
+      "maximum": 99999
     },
     "ambiente": {
       "type": "object",

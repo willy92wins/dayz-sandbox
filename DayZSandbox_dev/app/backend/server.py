@@ -34,6 +34,7 @@ MAX_BODY = 1024 * 1024
 CLIENT_QUEUE = 1000
 PING_S = 15
 TAKE_LOCKED = ("armada", "rodando")
+MAP_WORLD_RE = re.compile(r"^[A-Za-z0-9_]{1,64}$")
 WAIT_MAX = 30
 TICKET_TTL_S = 60.0  # vida de un tique de entrada (un solo uso)
 DRAIN_S = 2.0  # tope total para descartar el cuerpo de un POST rechazado (C-02)
@@ -55,6 +56,7 @@ STATUS = {
     "bad_request": 400, "not_found": 404, "map_missing": 404, "internal": 500,
     "queue_full": 409, "wire_cap_exceeded": 500,
     "expansion_unavailable": 422, "actor_invalid": 422, "catalog_pending": 409,
+    "map_mismatch": 409,
     "unknown_class": 422, "out_of_map": 422, "budget_exceeded": 422,
     "plan_too_large": 422, "scene_unsupported": 409,
     "client_not_in_game": 409, "camera_busy": 409,
@@ -143,7 +145,7 @@ class Backend:
 
     def __init__(self, store, human_key, ai_key, port=0, horizon=1000, log=None, clock=time.monotonic,
                  web_root=None, bridge_port=None, peer_key=None, bridge_kwargs=None,
-                 profile_path=None, schema_path=None, map_dir=None):
+                 profile_path=None, schema_path=None, map_dir=None, map_world=None):
         if not human_key or not ai_key or human_key == ai_key:
             raise ValueError("human_key y ai_key deben ser distintas y no vacías")
         if peer_key is not None and (not peer_key or peer_key == human_key or peer_key == ai_key):
@@ -155,6 +157,7 @@ class Backend:
         self.clock = clock
         self.web_root = web_root
         self.map_dir = map_dir
+        self.map_world = map_world or "chernarusplus"
         self.sessions = {}
         self._sessions_lock = threading.Lock()
         self._tickets = {}  # tique de entrada -> caducidad en clock()
@@ -573,14 +576,50 @@ class Backend:
                 return {"ok": True, "observation": None, "age_ms": None}
             return self.scene_live.observation_locked()
 
+    def _live_server_peer(self):
+        """Registro del peer servidor presentado y no perdido, o None."""
+        bridge = self.bridge
+        peers = getattr(bridge, "peers", None) if bridge is not None else None
+        if not isinstance(peers, dict):
+            return None
+        srv = peers.get("server")
+        if isinstance(srv, dict) and not srv.get("lost"):
+            return srv
+        return None
+
+    def map_world_name(self):
+        """Mundo cuya imagen sirve /api/map: el del hello vigente o el de la configuracion."""
+        srv = self._live_server_peer()
+        if srv is not None and isinstance(srv.get("map"), str) and srv["map"]:
+            return srv["map"]
+        return self.map_world or "chernarusplus"
+
+    def map_world_size(self):
+        """`world_size` del hello vigente, o None si no hay servidor."""
+        srv = self._live_server_peer()
+        if srv is not None and isinstance(srv.get("world_size"), (int, float)) \
+                and not isinstance(srv.get("world_size"), bool):
+            return srv["world_size"]
+        return None
+
     def map_paths(self):
         if not self.map_dir:
             return None
-        meta = os.path.join(self.map_dir, "chernarus.json")
-        img = os.path.join(self.map_dir, "chernarus.png")
-        if not (os.path.isfile(meta) and os.path.isfile(img)):
+        world = self.map_world_name()
+        if not isinstance(world, str):
             return None
-        return meta, img
+        world = world.lower()
+        if not MAP_WORLD_RE.fullmatch(world):
+            return None
+        names = [world]
+        if world == "chernarusplus":
+            names.append("chernarus")  # instalaciones de antes: data/map/chernarus.*
+        for name in names:
+            meta = os.path.join(self.map_dir, name + ".json")
+            img = os.path.join(self.map_dir, name + ".png")
+            if os.path.isfile(meta) and os.path.isfile(img):
+                return meta, img
+        return None
 
     def author_for(self, header):
         token = header[7:] if header and header.startswith("Bearer ") else None
@@ -915,6 +954,13 @@ class Handler(BaseHTTPRequestHandler):
                 except (OSError, ValueError):
                     self.send_json(404, fail("map_missing", "Falta la imagen del mapa: python tools/mapa_satelite.py"))
                     return
+                if isinstance(meta, dict) and "world_size_m" not in meta:
+                    ws = self.backend.map_world_size()
+                    if ws is not None:
+                        meta["world_size_m"] = ws
+                        px = meta.get("px")
+                        if isinstance(px, (int, float)) and not isinstance(px, bool) and px > 0:
+                            meta["m_per_px"] = ws / px
                 self.send_json(200, meta)
         elif url.path == "/api/map/image":
             paths = self.backend.map_paths()
@@ -1278,7 +1324,8 @@ def main(argv=None):
         backend = Backend(store, cfg["human_key"], cfg["ai_key"],
                           port=args.port if args.port is not None else cfg["port"],
                           web_root=cfg.get("web"), bridge_port=bridge_port,
-                          peer_key=cfg.get("peer_key"), map_dir=cfg.get("map_dir"))
+                          peer_key=cfg.get("peer_key"), map_dir=cfg.get("map_dir"),
+                          map_world=cfg.get("map"))
     except ValueError as e:
         print(str(e), file=sys.stderr)
         return 2

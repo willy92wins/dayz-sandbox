@@ -6,6 +6,7 @@ import re
 
 SCHEMA_VERSION = "dsbx.scene/1"
 MAP_SIZE = 15360.0
+MAP_MAX_SIZE = 99999.0
 KINDS = ("actor", "objeto", "infectado", "animal")
 KIND_PREFIX = {
     "actor": "act",
@@ -38,6 +39,7 @@ GESTURE_FIELDS = ("emote", "at", "t")
 CAMERA_FIELDS = ("id", "name", "keys")
 CAMERA_KEY_FIELDS = ("t", "x", "y", "z", "yaw", "pitch", "fov", "focus")
 
+_MAP_RE = re.compile(r"^[A-Za-z0-9_]{1,64}$")
 _HORA_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 _FECHA_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _ID_NUM_RE = re.compile(r"^(0[1-9]|[1-9]\d+)$")
@@ -102,7 +104,8 @@ def _valid_cam_id(val: str) -> bool:
     return bool(_ID_NUM_RE.match(val[4:]))
 
 
-def _validate_coord(val: object, pointer: str, label: str, errors: list[dict]) -> None:
+def _validate_coord(val: object, pointer: str, label: str, errors: list[dict],
+                    limit: float = MAP_SIZE) -> None:
     if not _is_num(val):
         errors.append(_err("bad_type", pointer, f"{label} debe ser numérico."))
         return
@@ -110,11 +113,12 @@ def _validate_coord(val: object, pointer: str, label: str, errors: list[dict]) -
     if not math.isfinite(fval):
         errors.append(_err("bad_value", pointer, f"{label} debe ser finito."))
         return
-    if fval < 0.0 or fval > MAP_SIZE:
-        errors.append(_err("out_of_map", pointer, f"{label} fuera del mapa [0, 15360]."))
+    if fval < 0.0 or fval > limit:
+        lim = str(int(limit)) if float(limit).is_integer() else str(limit)
+        errors.append(_err("out_of_map", pointer, f"{label} fuera del mapa [0, {lim}]."))
 
 
-def validate(doc: dict, catalog: dict) -> list[dict]:
+def validate(doc: dict, catalog: dict, world_size: float | None = None) -> list[dict]:
     errors: list[dict] = []
     if not isinstance(doc, dict):
         return [_err("bad_type", "", "El documento debe ser un objeto JSON.")]
@@ -135,6 +139,16 @@ def validate(doc: dict, catalog: dict) -> list[dict]:
         if "emotes" in cat and cat["emotes"] is not None
         else set(DEFAULT_EMOTES)
     )
+
+    world = doc.get("map")
+    world_l = world.lower() if isinstance(world, str) else None
+    if world_size is not None and _is_num(world_size) and math.isfinite(float(world_size)) \
+            and float(world_size) > 0.0:
+        coord_limit = float(world_size)
+    elif world_l == "chernarusplus":
+        coord_limit = MAP_SIZE
+    else:
+        coord_limit = MAP_MAX_SIZE
 
     for k in doc:
         if k not in ROOT_FIELDS:
@@ -165,8 +179,8 @@ def validate(doc: dict, catalog: dict) -> list[dict]:
     if "map" in doc:
         if not isinstance(doc["map"], str):
             errors.append(_err("bad_type", _ptr("map"), "map debe ser una cadena."))
-        elif doc["map"] != "chernarusplus":
-            errors.append(_err("bad_value", _ptr("map"), "Mapa no soportado en M1."))
+        elif not _MAP_RE.fullmatch(doc["map"]):
+            errors.append(_err("bad_value", _ptr("map"), "map debe cumplir ^[A-Za-z0-9_]{1,64}$."))
 
     if "ambiente" in doc:
         amb = doc["ambiente"]
@@ -321,9 +335,9 @@ def validate(doc: dict, catalog: dict) -> list[dict]:
                         errors.append(_err("bad_value", nmp, "name no puede estar vacío."))
 
                 if "x" in ent:
-                    _validate_coord(ent["x"], _ptr("entities", i, "x"), "x", errors)
+                    _validate_coord(ent["x"], _ptr("entities", i, "x"), "x", errors, coord_limit)
                 if "z" in ent:
-                    _validate_coord(ent["z"], _ptr("entities", i, "z"), "z", errors)
+                    _validate_coord(ent["z"], _ptr("entities", i, "z"), "z", errors, coord_limit)
 
                 if "yaw" in ent:
                     yaw = ent["yaw"]
@@ -393,11 +407,13 @@ def validate(doc: dict, catalog: dict) -> list[dict]:
                                         )
                                 if "x" in m:
                                     _validate_coord(
-                                        m["x"], _ptr("entities", i, "marks", mi, "x"), "x", errors
+                                        m["x"], _ptr("entities", i, "marks", mi, "x"), "x", errors,
+                                        coord_limit,
                                     )
                                 if "z" in m:
                                     _validate_coord(
-                                        m["z"], _ptr("entities", i, "marks", mi, "z"), "z", errors
+                                        m["z"], _ptr("entities", i, "marks", mi, "z"), "z", errors,
+                                        coord_limit,
                                     )
 
                     if "gestures" in ent:
@@ -620,11 +636,13 @@ def validate(doc: dict, catalog: dict) -> list[dict]:
 
                             if "x" in key:
                                 _validate_coord(
-                                    key["x"], _ptr("cameras", i, "keys", ki, "x"), "x", errors
+                                    key["x"], _ptr("cameras", i, "keys", ki, "x"), "x", errors,
+                                    coord_limit,
                                 )
                             if "z" in key:
                                 _validate_coord(
-                                    key["z"], _ptr("cameras", i, "keys", ki, "z"), "z", errors
+                                    key["z"], _ptr("cameras", i, "keys", ki, "z"), "z", errors,
+                                    coord_limit,
                                 )
                             if "y" in key:
                                 yv = key["y"]

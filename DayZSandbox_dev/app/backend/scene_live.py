@@ -335,6 +335,13 @@ class SceneLive:
             return srv["world_size"]
         return 0
 
+    def _world_map_locked(self):
+        """Nombre del mundo del hello vigente, o None si no lo trae."""
+        srv = self.bridge.peers.get("server")
+        if isinstance(srv, dict) and isinstance(srv.get("map"), str) and srv["map"]:
+            return srv["map"]
+        return None
+
     def state_read_args_locked(self):
         """Devuelve `{"f2": 1, "doc_id": ...}` si el servidor tiene escena o `{}` si no.
 
@@ -367,6 +374,14 @@ class SceneLive:
         """
         if not self.server_has_scene_locked():
             return self._error("scene_unsupported", 409, "El servidor presentado no soporta escena F2")
+        srv_map = self._world_map_locked()
+        doc_map = doc.get("map") if isinstance(doc, dict) else None
+        if srv_map is not None and isinstance(doc_map, str) and srv_map.lower() != doc_map.lower():
+            return self._error(
+                "map_mismatch", 409,
+                f"El mapa de la escena '{doc_map}' no coincide con el mundo del servidor '{srv_map}'.",
+                "/map",
+            )
         catalog_valid = self.catalog_ok_locked()
         srv = self.bridge.peers.get("server")
         conn = srv.get("conn") if isinstance(srv, dict) else None

@@ -59,6 +59,7 @@ HTTP_STATUS = {
     "expansion_unavailable": 422,
     "actor_invalid": 422,
     "catalog_pending": 409,
+    "map_mismatch": 409,
     "unknown_class": 422,
     "out_of_map": 422,
     "budget_exceeded": 422,
