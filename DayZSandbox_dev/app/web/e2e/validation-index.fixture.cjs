@@ -1,0 +1,27 @@
+const path=require('node:path');
+const web=path.resolve(process.argv[2]), outfile=path.resolve(process.argv[3]), dep=path.join(web,'node_modules');
+const esbuild=require(path.join(dep,'esbuild'));
+const entry=`
+import React from 'react';
+import {createRoot} from 'react-dom/client';
+import {flushSync} from 'react-dom';
+import {ValidationPanel} from ${JSON.stringify(path.join(web,'src/panels/ValidationPanel.tsx'))};
+import {resetStudioState,setState,getState} from ${JSON.stringify(path.join(web,'src/store.ts'))};
+window.idReads=0;
+const entities=Array.from({length:500},(_,i)=>({get id(){window.idReads++;return 'entity'+i},name:'Generic '+i,kind:'objeto',cls:'Fixture'}));
+const validationErrors=Array.from({length:40},(_,i)=>({id:'err'+i,pointer:'/entities/'+i+'/x',code:'TEST',msg:'Fixture validation',targetId:'entity'+(460+i),field:'x'}));
+validationErrors.push({id:'missing',pointer:'/entities/0/x',code:'TEST',msg:'Missing target',targetId:'missing',field:'x'});
+validationErrors.push({id:'unknown',pointer:'/entities/0/x',code:'TEST',msg:'Unknown target',targetId:null,field:'x'});
+validationErrors.push({id:'env',pointer:'/ambiente/hora',code:'TEST',msg:'Environment field',targetId:'ambiente',field:'hora'});
+resetStudioState();
+setState({doc:{doc_id:'synthetic',entities,cameras:[],ambiente:{}},validationErrors});
+const root=createRoot(document.getElementById('root'));
+flushSync(()=>root.render(<ValidationPanel/>));
+window.initial=window.idReads;
+window.advance=()=>{window.idReads=0;for(let i=0;i<12;i++)flushSync(()=>setState({tick:getState().tick+1}));return window.idReads};
+window.removeTarget=()=>{const doc=getState().doc;window.idReads=0;flushSync(()=>setState({doc:{...doc,entities:doc.entities.slice(0,480)}}));return window.idReads};
+window.onlyNonEntity=()=>{window.idReads=0;flushSync(()=>setState({validationErrors:[...validationErrors.slice(41),{id:"list",pointer:"/entities",code:"TEST",msg:"Whole list",targetId:"entity460",field:null}]}));return window.idReads};
+window.restoreNotices=()=>{window.idReads=0;flushSync(()=>setState({validationErrors}));return window.idReads};
+window.selection=()=>({selectedIds:getState().selectedIds,pendingFocusField:getState().pendingFocusField});
+`;
+esbuild.buildSync({stdin:{contents:entry,resolveDir:web,loader:'jsx'},bundle:true,format:'iife',jsx:'automatic',outfile,nodePaths:[dep],define:{'process.env.NODE_ENV':'"production"'}});
