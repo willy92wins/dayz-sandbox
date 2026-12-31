@@ -21,6 +21,7 @@ window.advance=()=>{window.counts={kind:0,name:0,includes:0};for(let i=0;i<6;i++
 window.replace=()=>{const doc=getState().doc;flushSync(()=>setState({doc:{...doc,entities:entities.slice(0,400)}}));};
 window.empty=()=>flushSync(()=>setState({hierarchyQuery:'missing'}));
 window.restore=()=>flushSync(()=>setState({hierarchyQuery:'fixture'}));
+window.emptySelectionIndex=()=>{let navSets=0;const NativeSet=window.Set;class CountingSet extends NativeSet{constructor(values){super(values);if(Array.isArray(values)&&values.length>1&&values[0]==='ambiente')navSets++;}};window.Set=CountingSet;try{const doc=getState().doc;flushSync(()=>setState({doc:{...doc,entities:doc.entities.slice()},selectedIds:[],hierarchyQuery:'fixture'}));return navSets;}finally{window.Set=NativeSet;}};
 window.modify=()=>{const doc=getState().doc;const entities=doc.entities.slice();entities[0]={id:'entity0',kind:'actor',name:'Replacement',cls:'SpecialClass'};flushSync(()=>setState({doc:{...doc,entities,cameras:[{id:'camera-replaced',name:'Replacement Camera',keys:[]} ]},hierarchyQuery:'specialclass'}));};
 window.touch=()=>flushSync(()=>onCommitEvent({batch:'fixture-ai',author:{role:'ai'},created:['entity0'],fp:[],ops:[],partial:[]}));
 window.age=(ms)=>{clock+=ms;flushSync(()=>setState({tick:getState().tick+1}));};

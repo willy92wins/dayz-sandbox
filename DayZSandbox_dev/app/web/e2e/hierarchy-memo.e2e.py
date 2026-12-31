@@ -28,5 +28,8 @@ with tempfile.TemporaryDirectory() as d:
    page.locator('input[type=search]').fill('entity0');assert page.locator('[data-entity-id=entity0]').count()==1
    page.locator('input[type=search]').fill('replacement');assert page.locator('[data-entity-id=entity0]').count()==1
    assert ticks['kind']<=3000 and ticks['name']<=3000 and ticks['includes']==0, ticks
+   nav_sets=page.evaluate('window.emptySelectionIndex()');assert nav_sets==0, nav_sets
+   assert page.locator('[role=treeitem][aria-selected=true]').count()==0
+   assert page.locator('[role=treeitem][tabindex="0"]').get_attribute('data-tree-id')=='ambiente'
    print('actual mounted hierarchy memo',initial,ticks)
   finally:b.close()

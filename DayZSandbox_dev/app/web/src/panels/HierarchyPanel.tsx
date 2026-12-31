@@ -92,20 +92,21 @@ export function HierarchyPanel() {
     () => ['ambiente', ...orderedEntityIds, ...cameraIds],
     [orderedEntityIds, cameraIds]
   );
-  const allTreeItemIdSet = useMemo(
-    () => new Set(allTreeItemIds),
-    [allTreeItemIds]
-  );
-
   const lastClickedId = lastClickedIdRef.current;
-  const activeRovingId =
-    lastClickedId !== null &&
-    selectedIdSet.has(lastClickedId) &&
-    allTreeItemIdSet.has(lastClickedId)
-      ? lastClickedId
-      : (allTreeItemIds.find((id) => selectedIdSet.has(id)) ??
-        allTreeItemIds[0] ??
-        'ambiente');
+  const activeRovingId = useMemo(() => {
+    const firstTreeItemId = allTreeItemIds[0] ?? 'ambiente';
+    if (selectedIdSet.size === 0) return firstTreeItemId;
+    if (
+      lastClickedId !== null &&
+      selectedIdSet.has(lastClickedId) &&
+      allTreeItemIds.includes(lastClickedId)
+    ) {
+      return lastClickedId;
+    }
+    return (
+      allTreeItemIds.find((id) => selectedIdSet.has(id)) ?? firstTreeItemId
+    );
+  }, [lastClickedId, selectedIdSet, allTreeItemIds]);
 
   const focusTreeItem = (id: string) => {
     if (!treeRef.current) return;
