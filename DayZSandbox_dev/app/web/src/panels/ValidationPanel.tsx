@@ -6,6 +6,20 @@ import { ValidationErrorItem } from '../types';
 
 export function ValidationPanel() {
   const { validationErrors, doc, mode } = useStudioStore();
+  const entities = doc?.entities;
+  const needsEntityIndex = validationErrors.some(
+    (err) =>
+      err.pointer !== '/entities' &&
+      err.targetId !== 'ambiente' &&
+      !err.pointer.startsWith('/ambiente/') &&
+      Boolean(err.targetId)
+  );
+  const entityIds = React.useMemo(() => {
+    if (!needsEntityIndex || !entities) {
+      return null;
+    }
+    return new Set(entities.map((entity) => entity.id));
+  }, [entities, needsEntityIndex]);
 
   const resolveTarget = (
     err: ValidationErrorItem
@@ -28,7 +42,7 @@ export function ValidationPanel() {
       };
     }
     if (err.targetId) {
-      const found = Boolean(doc?.entities.some((e) => e.id === err.targetId));
+      const found = entityIds ? entityIds.has(err.targetId) : false;
       return {
         hasEntityPointer: true,
         targetId: err.targetId,
