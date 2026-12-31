@@ -10,7 +10,7 @@ const transformed = ts.transpileModule(source, {compilerOptions:{module:ts.Modul
 function fixture(entities, cameras, selectedIds=['ambiente'], hierarchyQuery='') {
   const state={doc:{entities,cameras},catalog:{caps:{}},selectedIds,hierarchyQuery,mode:'escena'};
   const refs=[];let hookIndex=0;let focused=null;let currentTree;
-  const react={Fragment:Symbol('Fragment'),useRef:(v)=>{const i=hookIndex++;return refs[i]??(refs[i]={current:v});}};
+  const react={Fragment:Symbol('Fragment'),useRef:(v)=>{const i=hookIndex++;return refs[i]??(refs[i]={current:v});},useMemo:(fn,deps)=>{const i=hookIndex++;const prev=refs[i];if(prev&&prev.deps.length===deps.length&&deps.every((d,j)=>Object.is(d,prev.deps[j])))return prev.value;const value=fn();refs[i]={deps:[...deps],value};return value;}};
   const jsx=(type,props,key)=>({type,props,key});
   const mocks={react,'react/jsx-runtime':{jsx,jsxs:jsx},'../i18n':{tr:x=>x},'../icons':{KindGlyph:()=>null},'../store':{useStudioStore:()=>state,setState:v=>Object.assign(state,v),getDockviewApi:()=>null},'../layout':{openOrFocusPanel(){}},'../coedit':{AI_FRESH_MS:1000,formatAgo:()=>'',useCoedit:()=>({aiTouched:{}})}};
   const module={exports:{}};

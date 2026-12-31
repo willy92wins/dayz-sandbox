@@ -1,5 +1,5 @@
 import { tr } from '../i18n';
-import React, { useRef } from 'react';
+import React, { useMemo, useRef } from 'react';
 import { EntityKind, SceneEntity } from '../types';
 import { KindGlyph } from '../icons';
 import {
@@ -17,6 +17,17 @@ const KIND_ORDER: readonly { kind: EntityKind; label: string }[] = [
   { kind: 'actor', label: tr('Actores') },
 ];
 
+type HierarchyRow = Pick<SceneEntity, 'id' | 'kind' | 'cls' | 'name'>;
+
+type HierarchyGroup = {
+  kind: EntityKind;
+  label: string;
+  total: number;
+  visible: HierarchyRow[];
+};
+
+const EMPTY_ENTITIES: readonly SceneEntity[] = [];
+
 export function HierarchyPanel() {
   const { doc, catalog, selectedIds, hierarchyQuery, mode } = useStudioStore();
   const { aiTouched } = useCoedit();
@@ -24,64 +35,78 @@ export function HierarchyPanel() {
   const lastClickedIdRef = useRef<string | null>(null);
   const treeRef = useRef<HTMLDivElement | null>(null);
 
-  const entities = doc?.entities ?? [];
-  const q = hierarchyQuery.trim().toLowerCase();
+  const entities = doc?.entities ?? EMPTY_ENTITIES;
+  const q = useMemo(() => hierarchyQuery.trim().toLowerCase(), [hierarchyQuery]);
 
-  const matchesQuery = (e: SceneEntity): boolean => {
-    if (!q) return true;
-    return (
-      e.name.toLowerCase().includes(q) ||
-      e.cls.toLowerCase().includes(q) ||
-      e.id.toLowerCase().includes(q)
-    );
-  };
-
-  // Build per-kind totals and visible rows in one pass, preserving group order
-  type HierarchyGroup = {
-    kind: EntityKind;
-    label: string;
-    total: number;
-    visible: SceneEntity[];
-  };
-  const groups: HierarchyGroup[] = KIND_ORDER.map(({ kind, label }) => ({
-    kind,
-    label,
-    total: 0,
-    visible: [],
-  }));
-  const groupsByKind = new Map<EntityKind, HierarchyGroup>();
-  for (const group of groups) {
-    groupsByKind.set(group.kind, group);
-  }
-  for (const e of entities) {
-    const group = groupsByKind.get(e.kind);
-    if (!group) continue;
-    group.total += 1;
-    if (matchesQuery(e)) {
-      group.visible.push(e);
+  const { groups, orderedEntityIds } = useMemo(() => {
+    const nextGroups: HierarchyGroup[] = KIND_ORDER.map(({ kind, label }) => ({
+      kind,
+      label,
+      total: 0,
+      visible: [],
+    }));
+    const groupsByKind = new Map<EntityKind, HierarchyGroup>();
+    for (const group of nextGroups) {
+      groupsByKind.set(group.kind, group);
     }
-  }
-  const orderedEntities: SceneEntity[] = [];
-  for (const group of groups) {
-    for (const e of group.visible) {
-      orderedEntities.push(e);
+    const matchesQuery = (e: SceneEntity): boolean => {
+      if (!q) return true;
+      return (
+        e.name.toLowerCase().includes(q) ||
+        e.cls.toLowerCase().includes(q) ||
+        e.id.toLowerCase().includes(q)
+      );
+    };
+    for (const e of entities) {
+      const group = groupsByKind.get(e.kind);
+      if (!group) continue;
+      group.total += 1;
+      if (matchesQuery(e)) {
+        group.visible.push({
+          id: e.id,
+          kind: group.kind,
+          cls: e.cls,
+          name: e.name,
+        });
+      }
     }
-  }
+    const orderedRows: HierarchyRow[] = [];
+    for (const group of nextGroups) {
+      for (const row of group.visible) {
+        orderedRows.push(row);
+      }
+    }
+    return {
+      groups: nextGroups,
+      orderedEntityIds: orderedRows.map((row) => row.id),
+    };
+  }, [entities, q]);
 
-  const allTreeItemIds = [
-    'ambiente',
-    ...orderedEntities.map((e) => e.id),
-    ...(doc?.cameras ?? []).map((c) => c.id),
-  ];
+  const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const docCameras = doc?.cameras;
+  const cameraIds = useMemo(
+    () => (docCameras ?? []).map((c) => c.id),
+    [docCameras]
+  );
+  const allTreeItemIds = useMemo(
+    () => ['ambiente', ...orderedEntityIds, ...cameraIds],
+    [orderedEntityIds, cameraIds]
+  );
   const lastClickedId = lastClickedIdRef.current;
-  const activeRovingId =
-    lastClickedId !== null &&
-    selectedIds.includes(lastClickedId) &&
-    allTreeItemIds.includes(lastClickedId)
-      ? lastClickedId
-      : (allTreeItemIds.find((id) => selectedIds.includes(id)) ??
-        allTreeItemIds[0] ??
-        'ambiente');
+  const activeRovingId = useMemo(() => {
+    const firstTreeItemId = allTreeItemIds[0] ?? 'ambiente';
+    if (selectedIdSet.size === 0) return firstTreeItemId;
+    if (
+      lastClickedId !== null &&
+      selectedIdSet.has(lastClickedId) &&
+      allTreeItemIds.includes(lastClickedId)
+    ) {
+      return lastClickedId;
+    }
+    return (
+      allTreeItemIds.find((id) => selectedIdSet.has(id)) ?? firstTreeItemId
+    );
+  }, [lastClickedId, selectedIdSet, allTreeItemIds]);
 
   const focusTreeItem = (id: string) => {
     if (!treeRef.current) return;
@@ -99,7 +124,7 @@ export function HierarchyPanel() {
     }
 
     if (e.shiftKey && lastClickedIdRef.current && lastClickedIdRef.current !== 'ambiente') {
-      const ids = orderedEntities.map((ent) => ent.id);
+      const ids = orderedEntityIds;
       const a = ids.indexOf(lastClickedIdRef.current);
       const b = ids.indexOf(id);
       if (a !== -1 && b !== -1) {
@@ -112,7 +137,7 @@ export function HierarchyPanel() {
 
     if (e.ctrlKey || e.metaKey) {
       const withoutAmb = selectedIds.filter((x) => x !== 'ambiente');
-      const exists = withoutAmb.includes(id);
+      const exists = selectedIdSet.has(id);
       const next = exists ? withoutAmb.filter((x) => x !== id) : [...withoutAmb, id];
       lastClickedIdRef.current = id;
       setState({ selectedIds: next });
@@ -199,7 +224,7 @@ export function HierarchyPanel() {
             role="treeitem"
             className="trow"
             data-tree-id="ambiente"
-            aria-selected={selectedIds.includes('ambiente')}
+            aria-selected={selectedIdSet.has('ambiente')}
             tabIndex={activeRovingId === 'ambiente' ? 0 : -1}
             onClick={(e) => handleRowClick(e, 'ambiente')}
           >
@@ -222,28 +247,28 @@ export function HierarchyPanel() {
                     <span>{total}</span>
                   )}
                 </div>
-                {visible.map((ent) => {
-                  const isSelected = selectedIds.includes(ent.id);
+                {visible.map((row) => {
+                  const isSelected = selectedIdSet.has(row.id);
                   return (
                     <div
-                      key={ent.id}
+                      key={row.id}
                       role="treeitem"
                       className="trow"
-                      data-entity-id={ent.id}
-                      data-tree-id={ent.id}
+                      data-entity-id={row.id}
+                      data-tree-id={row.id}
                       aria-selected={isSelected}
-                      tabIndex={activeRovingId === ent.id ? 0 : -1}
-                      onClick={(e) => handleRowClick(e, ent.id)}
+                      tabIndex={activeRovingId === row.id ? 0 : -1}
+                      onClick={(e) => handleRowClick(e, row.id)}
                     >
-                      <KindGlyph kind={ent.kind} cls={ent.cls} />
-                      <span className="name">{ent.name}</span>
-                      {aiTouched[ent.id] !== undefined && now - aiTouched[ent.id] < AI_FRESH_MS ? (
+                      <KindGlyph kind={row.kind} cls={row.cls} />
+                      <span className="name">{row.name}</span>
+                      {aiTouched[row.id] !== undefined && now - aiTouched[row.id] < AI_FRESH_MS ? (
                         <span
                           className="ai-b"
                           data-ia-reciente
                           title={tr('Cambiado por la IA hace un momento')}
                         >
-                          {tr('IA ·')} {formatAgo(now - aiTouched[ent.id])}
+                          {tr('IA ·')} {formatAgo(now - aiTouched[row.id])}
                         </span>
                       ) : null}
                     </div>
@@ -258,7 +283,7 @@ export function HierarchyPanel() {
             <span>{(doc?.cameras ?? []).length === 0 ? tr('Ninguna') : (doc?.cameras ?? []).length}</span>
           </div>
           {(doc?.cameras ?? []).map((cam) => {
-            const isSelected = selectedIds.includes(cam.id);
+            const isSelected = selectedIdSet.has(cam.id);
             return (
               <div
                 key={cam.id}
