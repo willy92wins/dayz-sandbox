@@ -1,0 +1,27 @@
+const path=require('node:path');
+const web=path.resolve(process.argv[2]), outfile=path.resolve(process.argv[3]), dep=path.join(web,'node_modules');
+const esbuild=require(path.join(dep,'esbuild'));
+const entry=`
+import React from 'react';
+import {createRoot} from 'react-dom/client';
+import {flushSync} from 'react-dom';
+import {AddPanel} from ${JSON.stringify(path.join(web,'src/panels/AddPanel.tsx'))};
+import {resetStudioState,setState,getState} from ${JSON.stringify(path.join(web,'src/store.ts'))};
+const types=['objeto','infectado','animal','actor'];
+window.counts={kind:0,name:0};
+const lower=String.prototype.toLowerCase;
+String.prototype.toLowerCase=function(){if(String(this).startsWith('FixtureProp'))window.counts.name++;return lower.call(this)};
+const entities=Array.from({length:1000},(_,i)=>({id:'entity'+i,name:'Generic '+i,cls:'Fixture',get kind(){window.counts.kind++;return types[i%4]}}));
+const classes=Array.from({length:500},(_,i)=>'FixtureProp'+i);
+const catalog={classes:{objeto:classes,infectado:['GenericOther'],animal:['GenericAnimal'],actor:['GenericActor']},caps:{objeto:250,infectado:500,animal:500,actor:500},wardrobes:['generic']};
+resetStudioState();
+setState({doc:{doc_id:'synthetic',entities,cameras:[],ambiente:{}},catalog,addCategory:'objeto',addQuery:'fixtureprop1'});
+const root=createRoot(document.getElementById('root'));
+flushSync(()=>root.render(<AddPanel/>));
+window.initial={...window.counts};
+window.advance=()=>{window.counts={kind:0,name:0};for(let i=0;i<12;i++)flushSync(()=>setState({tick:getState().tick+1}));return {...window.counts}};
+window.changeQuery=()=>{window.counts={kind:0,name:0};flushSync(()=>setState({addQuery:'fixtureprop2'}));return {...window.counts}};
+window.replaceClasses=()=>{window.counts={kind:0,name:0};const cur=getState().catalog;flushSync(()=>setState({catalog:{...cur,classes:{...cur.classes,objeto:['FixtureProp201','FixtureProp299']}}}));return {...window.counts}};
+window.replaceEntities=()=>{window.counts={kind:0,name:0};const cur=getState().doc;flushSync(()=>setState({doc:{...cur,entities:entities.slice(0,400)}}));return {...window.counts}};
+`;
+esbuild.buildSync({stdin:{contents:entry,resolveDir:web,loader:'jsx'},bundle:true,format:'iife',jsx:'automatic',outfile,nodePaths:[dep],define:{'process.env.NODE_ENV':'"production"'}});

@@ -1,5 +1,5 @@
 import { tr } from '../i18n';
-import React, { useRef } from 'react';
+import React, { useMemo, useRef } from 'react';
 import { EntityKind } from '../types';
 import { KindGlyph, KNOWN_CLASS_NAMES } from '../icons';
 import { setFlash, setState, useStudioStore } from '../store';
@@ -15,6 +15,9 @@ const TABS: readonly {
   { kind: 'actor', label: tr('Actores'), singular: tr('Actor') },
 ];
 
+const EMPTY_ENTITIES: { kind: EntityKind }[] = [];
+const EMPTY_CLASSES: string[] = [];
+
 export function AddPanel() {
   const {
     doc,
@@ -28,17 +31,28 @@ export function AddPanel() {
 
   const listRef = useRef<HTMLDivElement | null>(null);
 
-  const entities = doc?.entities ?? [];
-  const classesForKind = catalog?.classes?.[addCategory] ?? [];
+  const entities = doc?.entities ?? EMPTY_ENTITIES;
+  const classesForKind = catalog?.classes?.[addCategory] ?? EMPTY_CLASSES;
   const q = addQuery.trim().toLowerCase();
 
-  const filteredClasses = classesForKind.filter((cls) => {
-    if (!q) return true;
-    const friendly = (KNOWN_CLASS_NAMES[cls] ?? '').toLowerCase();
-    return cls.toLowerCase().includes(q) || friendly.includes(q);
-  });
+  const filteredClasses = useMemo(() => {
+    if (!q) return classesForKind;
+    return classesForKind.filter((cls) => {
+      const friendly = (KNOWN_CLASS_NAMES[cls] ?? '').toLowerCase();
+      return cls.toLowerCase().includes(q) || friendly.includes(q);
+    });
+  }, [classesForKind, q]);
 
-  const currentCount = entities.filter((e) => e.kind === addCategory).length;
+  const entityCounts = useMemo(() => {
+    const counts = new Map<EntityKind, number>();
+    for (const e of entities) {
+      const kind = e.kind;
+      counts.set(kind, (counts.get(kind) ?? 0) + 1);
+    }
+    return counts;
+  }, [entities]);
+
+  const currentCount = entityCounts.get(addCategory) ?? 0;
   const currentCap = catalog?.caps?.[addCategory];
   const atCap = typeof currentCap === 'number' && currentCount >= currentCap;
 
@@ -252,7 +266,7 @@ export function AddPanel() {
         <div className="budgets-title">{tr('Presupuesto · provisional')}</div>
         <div className="budgets-grid">
           {TABS.map((t) => {
-            const c = entities.filter((e) => e.kind === t.kind).length;
+            const c = entityCounts.get(t.kind) ?? 0;
             const cap = catalog?.caps?.[t.kind];
             return (
               <div key={t.kind} className="bmeter" data-budget={t.kind}>
