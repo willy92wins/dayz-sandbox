@@ -36,6 +36,7 @@ window.sameIdInsideApp=()=>{document.getElementById('outside').focus();const oth
 window.batchedReturnToA=()=>{document.getElementById('outside').focus();flushSync(()=>setState({selectedIds:['a'],pendingFocusField:{targetId:'a',field:'x'}}));flushSync(()=>{setState({selectedIds:['b']});setState({selectedIds:['a']});});};
 window.docReload=()=>{document.getElementById('outside').focus();const {doc,docInfo}=getState();flushSync(()=>setState({selectedIds:['a'],pendingFocusField:{targetId:'a',field:'x'}}));flushSync(()=>setState({doc:null,docInfo:null}));window.setTimeout(()=>flushSync(()=>setState({doc,docInfo})),70);};
 window.strictMount=()=>{document.getElementById('outside').focus();flushSync(()=>root.unmount());flushSync(()=>setState({selectedIds:['a'],pendingFocusField:{targetId:'a',field:'x'}}));root=createRoot(document.getElementById('root'));flushSync(()=>root.render(<React.StrictMode><PropertiesPanel/></React.StrictMode>));};
+window.focusEventSupersede=()=>{document.getElementById('f-x').addEventListener('focus',()=>flushSync(()=>setState({pendingFocusField:{targetId:'a',field:'z'}})),{once:true});window.normal();};
 window.current=()=>({id:document.activeElement?.id,value:document.activeElement?.value,selected:getState().selectedIds,requests:window.requests,focused:window.focused});
 `;
 esbuild.buildSync({stdin:{contents:entry,resolveDir:web,loader:'jsx'},bundle:true,format:'iife',jsx:'automatic',outfile,nodePaths:[dep],define:{'process.env.NODE_ENV':JSON.stringify(process.argv[4]==='development'?'development':'production')}});

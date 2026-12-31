@@ -498,6 +498,7 @@ export function PropertiesPanel() {
         : null;
       if (el) {
         el.focus();
+        if (focusRequestRef.current?.requestId !== activeRequest.requestId) return;
         if (document.activeElement === el) {
           focusRequestRef.current = null;
           return;

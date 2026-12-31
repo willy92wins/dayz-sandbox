@@ -72,7 +72,10 @@ def main():
                 assert reload["selected"] == ["a"] and reload["id"] == "f-x" and reload["value"] == "10", reload
                 strict = run("strictMount", dev_bundle)
                 assert strict["selected"] == ["a"] and strict["id"] == "f-x" and strict["value"] == "10", strict
-                print("Properties focus e2e passed: fifteen real-store cases (one development StrictMode)")
+                focus_event = run("focusEventSupersede")
+                assert focus_event["selected"] == ["a"] and focus_event["id"] == "f-z" and focus_event["value"] == "20", focus_event
+                assert focus_event["focused"][-1] == {"id": "f-z", "value": "20"}, focus_event
+                print("Properties focus e2e passed: sixteen real-store cases (one development StrictMode)")
             finally:
                 browser.close()
 
