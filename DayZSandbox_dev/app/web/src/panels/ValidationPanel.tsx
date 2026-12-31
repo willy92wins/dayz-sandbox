@@ -91,6 +91,7 @@ export function ValidationPanel() {
                         <button
                           type="button"
                           className="btn"
+                          disabled={!exists}
                           onClick={() => handleVer(err)}
                         >
                           {tr('Ver')}

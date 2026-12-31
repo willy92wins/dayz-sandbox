@@ -235,3 +235,50 @@ test('history status suffixes are rendered in both supported languages', async (
   assert.deepEqual(render('en'), { base: 'Original title', undone: 'Undo target · undone',
     partial: 'Partial target · partial', both: 'Both target · undone · partial' });
 });
+
+test('validation View is disabled for missing targets but enabled for existing targets', async () => {
+  const React = await import('react');
+  const jsxRuntime = await import('react/jsx-runtime');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const src = ts.transpileModule(
+    readFileSync(new URL('../src/panels/ValidationPanel.tsx', import.meta.url), 'utf8'),
+    { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022,
+      jsx: ts.JsxEmit.ReactJSX } },
+  ).outputText;
+  function render(lang, ambiente) {
+    const i18n = browser({ saved: lang }).page();
+    const writes = [];
+    const state = { mode: 'escena', doc: { entities: [{ id: 'existing' }], ambiente },
+      validationErrors: [
+        { id: 'stale', pointer: '/entities/0/x', targetId: 'deleted', field: 'x', msg: 'Stale', code: 'E' },
+        { id: 'valid', pointer: '/entities/1/x', targetId: 'existing', field: 'x', msg: 'Valid', code: 'E' },
+        { id: 'amb', pointer: '/ambiente/sky', targetId: 'ambiente', field: 'sky', msg: 'Environment', code: 'E' },
+        { id: 'general', pointer: '/entities', targetId: null, field: null, msg: 'General', code: 'E' },
+      ] };
+    const module = { exports: {} };
+    const imports = { react: React, 'react/jsx-runtime': jsxRuntime, '../i18n': i18n,
+      '../layout': { openOrFocusPanel() {} },
+      '../store': { useStudioStore: () => state, getDockviewApi: () => null, setState: (x) => writes.push(x) } };
+    runInNewContext(src, { module, exports: module.exports, require: (name) => {
+      assert.ok(name in imports, name);
+      return imports[name];
+    } });
+    const html = renderToStaticMarkup(React.createElement(module.exports.ValidationPanel));
+    const rows = [...html.matchAll(/<li\b[^>]*data-error-pointer="([^"]*)"[^>]*>([\s\S]*?)<\/li>/g)];
+    assert.equal(rows.length, 4);
+    assert.deepEqual(writes, [], 'render does not navigate');
+    return Object.fromEntries(rows.map((m) => {
+      const button = m[2].match(/<button\b[^>]*>/)?.[0];
+      return [m[1], { button: Boolean(button), disabled: Boolean(button && /\sdisabled(?:=|\s|>)/.test(button)),
+        missing: m[2].includes(i18n.tr('Ya no existe')) }];
+    }));
+  }
+  for (const lang of ['en', 'es']) {
+    const normal = render(lang, {});
+    assert.deepEqual(normal['/entities/0/x'], { button: true, disabled: true, missing: true });
+    assert.deepEqual(normal['/entities/1/x'], { button: true, disabled: false, missing: false });
+    assert.deepEqual(normal['/ambiente/sky'], { button: true, disabled: false, missing: false });
+    assert.deepEqual(normal['/entities'], { button: false, disabled: false, missing: false });
+    assert.deepEqual(render(lang, null)['/ambiente/sky'], { button: true, disabled: true, missing: true });
+  }
+});
