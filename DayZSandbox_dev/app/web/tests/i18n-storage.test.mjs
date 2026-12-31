@@ -282,3 +282,40 @@ test('validation View is disabled for missing targets but enabled for existing t
     assert.deepEqual(render(lang, null)['/ambiente/sky'], { button: true, disabled: true, missing: true });
   }
 });
+
+test('history distinguishes genuinely empty session from empty author filter in both languages', async () => {
+  const React = await import('react');
+  const jsxRuntime = await import('react/jsx-runtime');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const src = ts.transpileModule(
+    readFileSync(new URL('../src/panels/HistoryPanel.tsx', import.meta.url), 'utf8'),
+    { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022,
+      jsx: ts.JsxEmit.ReactJSX } },
+  ).outputText;
+  const batch = role => ({batch: role, rev: 1, author: {role}, label: role, at_ms: 0, ops: []});
+  function render(lang, filter, batches, historyGap=false) {
+    const module = {exports:{}};
+    const coedit={useCoedit:()=>({batches,historyGap}),batchLabel:b=>b.label,formatAgo:()=>'',undoneBatches:()=>new Set()};
+    const imports={react:{...React,useState:()=>[filter,()=>{}]},'react/jsx-runtime':jsxRuntime,
+      '../coedit':coedit,'../i18n':browser({saved:lang}).page()};
+    runInNewContext(src,{module,exports:module.exports,require:n=>{assert.ok(n in imports,n);return imports[n];}});
+    return renderToStaticMarkup(React.createElement(module.exports.HistoryPanel));
+  }
+  for(const lang of ['en','es']){
+    const empty=lang==='en'?'No changes yet in this backend session.':'Todav\u00eda no hay cambios en esta sesi\u00f3n del backend.';
+    const filtered=lang==='en'?'No changes match this filter.':'No hay cambios que coincidan con este filtro.';
+    for(const filter of ['todas','tuyas','ia']) {
+      assert.ok(render(lang,filter,[]).includes(empty),'empty session must retain existing copy');
+    }
+    for(const [filter,role] of [['ia','human'],['tuyas','ai']]){
+      const html=render(lang,filter,[batch(role)]);
+      assert.ok(html.includes(filtered),'filter hides recorded changes');
+      assert.ok(!html.includes(empty),'must not assert there are no changes in this session');
+      assert.ok(!html.includes('data-batch='));
+    }
+    const all=render(lang,'todas',[batch('human'),batch('ai')],true);
+    assert.ok(all.includes('data-batch="human"')&&all.includes('data-batch="ai"'));
+    assert.ok(all.includes('hist-note'));
+    assert.ok(!all.includes(empty)&&!all.includes(filtered));
+  }
+});
