@@ -34,11 +34,15 @@ const fixture=rows=>{
   return {state,render,tick:v=>{tick=v},get parses(){return parses;},get ages(){return ages;}};
 };
 test('stable rows do not sort during age ticks, but ages keep rendering',()=>{
-  const f=fixture(Array.from({length:500},(_,i)=>row('op-'+(i+1),i%2?'fallido':'pendiente')));
+  let excludedReads=0;
+  const excluded=Object.freeze({op_id:'op-1',get state(){excludedReads++;return 'pendiente';},reason:'op-1'});
+  const f=fixture(Array.from({length:500},(_,i)=>i===0?excluded:row('op-'+(i+1),i%2?'fallido':'pendiente')));
   f.state.activityFilter='fallos';const first=f.render(),initial=f.parses,initialAges=f.ages;
+  const initialExcludedReads=excludedReads;assert.equal(initialExcludedReads,2);
   assert.equal(first.length,250);assert.equal(first[0].id,'op-500');assert.ok(initial>0);
   for(let i=1;i<=59;i++){f.tick(i);const rendered=f.render();assert.equal(rendered[0].age,i+' s');assert.deepEqual(rendered.map(x=>x.id),first.map(x=>x.id));}
   assert.equal(f.parses,initial,'stable rows must not re-sort');assert.equal(f.ages-initialAges,59*250);
+  assert.equal(excludedReads,initialExcludedReads,'stable filter must not reread excluded rows');
 });
 test('filter switches and replacement rows invalidate without changing stable tie order',()=>{
   const f=fixture([row('op-2','pendiente'),row('bad-a','fallido'),row('op-10','parcial'),row('bad-b','observado'),row('op-3','ejecutando')]);
