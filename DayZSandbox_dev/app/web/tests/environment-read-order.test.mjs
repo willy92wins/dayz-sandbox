@@ -1,0 +1,92 @@
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import vm from 'node:vm';
+import assert from 'node:assert/strict';
+import test from 'node:test';
+const require = createRequire(import.meta.url);
+const ts = require('typescript');
+const source = readFileSync(new URL('../src/store.ts', import.meta.url), 'utf8');
+const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+function fixture() {
+  const calls = [];
+  const exports = {};
+  const identity = text => text;
+  const context = {
+    exports, performance,
+    require: name => {
+      if (name === './i18n') return {tr:identity, trMsg:identity};
+      if (name === 'react') return {useSyncExternalStore(){}};
+      if (name === './shortcuts') return {getDefaultKeymap:()=>({}),sanitizeKeymap:x=>x};
+      if (name === './layout' || name === 'dockview-react') return {};
+      throw Error('unexpected import '+name);
+    },
+    fetch: (url, opts) => new Promise((resolve,reject) => {
+      assert.equal(url, '/api/env');
+      assert.equal(opts.credentials, 'same-origin');
+      resolve.reject = reject;
+      calls.push(resolve);
+    }),
+  };
+  vm.runInNewContext(code,context);
+  return {api:exports,calls};
+}
+const snapshot = match => ({ok:true,env:{label:match?'new':'old'},age_ms:1,asked:{},match,diffs:match?[]:['old']});
+const response = data => ({ok:true,status:200,json:async()=>data});
+test('new valid response cannot be overwritten by older read',async()=>{
+  const {api,calls}=fixture();
+  const a=api.fetchEnvLive(),b=api.fetchEnvLive();
+  calls[1](response(snapshot(true)));await b;
+  calls[0](response(snapshot(false)));await a;
+  assert.equal(api.getState().envLive.match,true);
+});
+test('late JSON completion cannot overwrite newer accepted read',async()=>{
+  const {api,calls}=fixture();let parse,started;const parsing=new Promise(resolve=>{started=resolve;});
+  const a=api.fetchEnvLive(),b=api.fetchEnvLive();
+  calls[0]({ok:true,status:200,json:()=>new Promise(resolve=>{parse=resolve;started();})});
+  await parsing;
+  calls[1](response(snapshot(true)));await b;
+  parse(snapshot(false));await a;
+  assert.equal(api.getState().envLive.match,true);
+});
+test('a later unparseable response does not eclipse earlier valid read',async()=>{
+  const {api,calls}=fixture();
+  const a=api.fetchEnvLive(),b=api.fetchEnvLive();
+  calls[1]({status:200,ok:true,json:async()=>{throw SyntaxError('invalid');}});await b;
+  calls[0](response(snapshot(true)));await a;
+  assert.equal(api.getState().envLive.match,true);
+});
+test('reset invalidates in-flight old snapshot',async()=>{
+  const {api,calls}=fixture();
+  const a=api.fetchEnvLive();api.resetStudioState();
+  calls[0](response(snapshot(false)));await a;
+  assert.equal(api.getState().envLive,null);
+  const b=api.fetchEnvLive();calls[1](response(snapshot(true)));await b;
+  assert.equal(api.getState().envLive.match,true);
+});
+test('leave studio view while read is outstanding',async()=>{
+  const {api,calls}=fixture();const a=api.fetchEnvLive();
+  api.setState({view:'login'});calls[0](response(snapshot(false)));await a;
+  assert.equal(api.getState().envLive,null);
+});
+test('ordinary first valid read accepted',async()=>{
+  const {api,calls}=fixture();const a=api.fetchEnvLive();
+  calls[0](response(snapshot(true)));await a;
+  assert.equal(api.getState().envLive.match,true);
+});
+
+test('obsolete network error cannot mark backend down after newer accepted read',async()=>{
+  const {api,calls}=fixture();
+  const a=api.fetchEnvLive(),b=api.fetchEnvLive();
+  calls[1](response(snapshot(true)));await b;
+  calls[0].reject(new Error('old network failure'));await a;
+  assert.equal(api.getState().sinBackend,false);
+  assert.equal(api.getState().envLive.match,true);
+});
+test('reset during deferred JSON invalidates snapshot',async()=>{
+  const {api,calls}=fixture();let parse,started;const parsing=new Promise(resolve=>{started=resolve;});
+  const a=api.fetchEnvLive();
+  calls[0]({ok:true,status:200,json:()=>new Promise(resolve=>{parse=resolve;started();})});
+  await parsing;
+  api.resetStudioState();parse(snapshot(false));await a;
+  assert.equal(api.getState().envLive,null);
+});

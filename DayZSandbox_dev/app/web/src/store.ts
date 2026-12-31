@@ -240,7 +240,12 @@ export function setFlash(message: string | null) {
   setState({ flash: message });
 }
 
+let envEpoch = 0;
+let envReqSeq = 0;
+let envAppliedSeq = 0;
+
 export function resetStudioState() {
+  envEpoch += 1;
   resetCommitQueue();
   pendingCreated.clear();
   state = {
@@ -1000,24 +1005,34 @@ export function watchEnvLive() {
     envTimer = window.setInterval(fetchEnvLive, 1000);
   }
   return () => {
-    if (--envReaders === 0) window.clearInterval(envTimer);
+    if (--envReaders === 0) {
+      window.clearInterval(envTimer);
+      envEpoch += 1;
+    }
   };
 }
 
 export async function fetchEnvLive(): Promise<void> {
   if (state.sinBackend) return;
+  const epoch = envEpoch;
+  const seq = ++envReqSeq;
   try {
     const res = await fetch('/api/env', { credentials: 'same-origin' });
+    if (epoch !== envEpoch) return;
     if (res.status === 401) {
+      envEpoch += 1;
       handleSessionExpired();
       return;
     }
     markBackendAlive();
     const data = (await res.json().catch(() => null)) as EnvLiveSnapshot | null;
+    if (epoch !== envEpoch) return;
     if (!data || typeof data !== 'object') return;
+    if (seq <= envAppliedSeq) return;
+    envAppliedSeq = seq;
     setState({ envLive: data });
   } catch {
-    markBackendDown();
+    if (epoch === envEpoch) markBackendDown();
   }
 }
 
