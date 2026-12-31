@@ -1,5 +1,5 @@
 import { LANG, LANGS, setLang, tr, trMsg } from './i18n';
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FunctionComponent } from "react";
 import {
   DockviewReact,
@@ -775,11 +775,28 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [capturing, conflict, popoverOpen]);
 
+  const { activeOpsCount, failingRows, latestSceneApplyRow } = useMemo(() => {
+    let active = 0;
+    let failed = 0;
+    let latest: (typeof st.rows)[number] | null = null;
+    for (const row of st.rows) {
+      if (row.state === "pendiente" || row.state === "ejecutando") active += 1;
+      if (row.state === "fallido" || row.state === "parcial") failed += 1;
+      if (row.verb === "scene.reset") {
+        latest = null;
+      } else if (
+        row.verb === null ||
+        row.verb === undefined ||
+        row.verb === "scene.apply"
+      ) {
+        latest = row;
+      }
+    }
+    return { activeOpsCount: active, failingRows: failed, latestSceneApplyRow: latest };
+  }, [st.rows]);
+
   // §5.4: la pestaña de Actividad lleva la cuenta de las órdenes en curso. Solo se toca el
   // título cuando cambia, para no disparar guardados del layout de más.
-  const activeOpsCount = st.rows.filter(
-    (r) => r.state === "pendiente" || r.state === "ejecutando"
-  ).length;
   useEffect(() => {
     const panel = getDockviewApi()?.getPanel("actividad");
     if (!panel) return;
@@ -893,20 +910,7 @@ export default function App() {
   const canUndo = co.view ? co.view.canUndo : false;
   const canRedo = co.view ? co.view.canRedo : false;
   const docName = st.doc?.name ?? (st.docInfo ? tr('Escena') : tr('Sin escena'));
-  const lastSceneResetIndex = st.rows.reduce(
-    (index, row, i) => (row.verb === 'scene.reset' ? i : index),
-    -1
-  );
-  const latestSceneApplyRow =
-    st.rows
-      .slice(lastSceneResetIndex + 1)
-      .filter(
-        (r) =>
-          r.verb === null ||
-          r.verb === undefined ||
-          r.verb === 'scene.apply'
-      )
-      .pop() ?? null;
+
   const latestObservedSceneApply =
     latestSceneApplyRow !== null &&
     latestSceneApplyRow.state === 'observado' &&
@@ -964,9 +968,6 @@ export default function App() {
     ? tr('Sin escena cargada')
     : undefined;
 
-  const failingRows = st.rows.filter(
-    (r) => r.state === "fallido" || r.state === "parcial"
-  ).length;
   const problemCount = st.validationErrors.length + failingRows;
   const validationText = st.sinBackend
     ? tr('Sin validar')
