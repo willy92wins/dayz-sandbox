@@ -47,7 +47,7 @@ export function HistoryPanel() {
       <div className="hist-list">
         {rows.length === 0 ? (
           <div className="empty">
-            <p>{tr('Todavía no hay cambios en esta sesión del backend.')}</p>
+            <p>{co.batches.length === 0 ? tr('Todavía no hay cambios en esta sesión del backend.') : tr('No hay cambios que coincidan con este filtro.')}</p>
           </div>
         ) : (
           rows.map((b) => {

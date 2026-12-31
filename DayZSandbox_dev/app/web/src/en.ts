@@ -405,6 +405,7 @@ export const EN: Record<string, string> = {
   'Tipo': 'Type',
   'Todas': 'All',
   'Todavía no hay cambios en esta sesión del backend.': 'No changes yet in this backend session.',
+  'No hay cambios que coincidan con este filtro.': 'No changes match this filter.',
   'Todavía no hay cámaras.': 'No cameras yet.',
   'Todo listo. Pulsa Rodar y mira la ventana del juego: la cámara se mueve sola.': 'All set. Press Roll and watch the game window: the camera moves by itself.',
   'Toldo de coche': 'Car tent',
