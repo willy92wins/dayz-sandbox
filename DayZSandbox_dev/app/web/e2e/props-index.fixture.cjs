@@ -1,0 +1,37 @@
+const path=require('node:path');
+const web=path.resolve(process.argv[2]), outfile=path.resolve(process.argv[3]), dep=path.join(web,'node_modules');
+const esbuild=require(path.join(dep,'esbuild'));
+const entry=`
+import React from 'react';
+import {createRoot} from 'react-dom/client';
+import {flushSync} from 'react-dom';
+import {PropertiesPanel} from ${JSON.stringify(path.join(web,'src/panels/PropertiesPanel.tsx'))};
+import {resetStudioState,setState,getState} from ${JSON.stringify(path.join(web,'src/store.ts'))};
+window.fetch=async (url,opts)=>{
+ if(String(url)==='/api/env') return {status:200,ok:true,json:async()=>({ok:true,env:null,asked:null,age_ms:null,match:null,diffs:[],last:null,in_flight:null})};
+ return {status:503,ok:false,json:async()=>({ok:false})};
+};
+window.counts={id:0,kind:0};
+const kinds=['objeto','infectado','animal','actor'];
+const entities=Array.from({length:500},(_,i)=>({get id(){window.counts.id++;return 'entity'+i},get kind(){window.counts.kind++;return kinds[i%4]},name:'Object '+i,cls:'Fixture',x:i,z:i}));
+const schema={$defs:{entity:{oneOf:[{properties:{kind:{const:'objeto'},x:{type:'number'},z:{type:'number'}}}]},ambiente:{properties:{hora:{type:'string'}}}}};
+resetStudioState();
+setState({doc:{doc_id:'synthetic',name:'Scene',entities,cameras:[],ambiente:{hora:'12:00'}},docInfo:{doc_id:'synthetic',rev:1,hash:'test'},schema,selectedIds:Array.from({length:250},(_,i)=>'entity'+(250+i))});
+const root=createRoot(document.getElementById('root'));
+flushSync(()=>root.render(<PropertiesPanel/>));
+window.initial={...window.counts};
+window.advance=()=>{window.counts={id:0,kind:0};for(let i=0;i<6;i++)flushSync(()=>setState({tick:getState().tick+1}));return {...window.counts}};
+window.replace=()=>{window.counts={id:0,kind:0};const cur=getState().doc;flushSync(()=>setState({doc:{...cur,entities:entities.slice(0,400)}}));return {...window.counts}};
+window.one=()=>{window.counts={id:0,kind:0};flushSync(()=>setState({selectedIds:['entity300']}));return {...window.counts}};
+window.duplicate=()=>{const doc=getState().doc;flushSync(()=>setState({doc:{...doc,entities:[{id:'dupe',kind:'objeto',name:'First',cls:'Fixture',x:11,z:1},{id:'dupe',kind:'objeto',name:'Second',cls:'Fixture',x:22,z:2},...doc.entities]},selectedIds:['dupe']}));};
+window.missing=()=>flushSync(()=>setState({selectedIds:['unknown']}));
+window.camera=()=>{const doc=getState().doc;flushSync(()=>setState({doc:{...doc,cameras:[{id:'camera-fixture',name:'Fixture Camera',keys:[]},{id:'camera-fixture',name:'Wrong Camera',keys:[]}]},selectedIds:['camera-fixture','missing1','missing2','missing3','missing4']}));};
+window.small=()=>{window.counts={id:0,kind:0};flushSync(()=>setState({selectedIds:['entity0','entity1']}));return {...window.counts}};
+window.fiveEarly=()=>{window.counts={id:0,kind:0};flushSync(()=>setState({selectedIds:['entity0','entity1','entity2','entity3','entity4']}));return {...window.counts}};
+window.changeSceneKind=()=>{const doc=getState().doc;const entities=doc.entities.slice();entities[0]={id:'entity0',kind:'infectado',name:'Object 0',cls:'Fixture',x:0,z:0};flushSync(()=>setState({doc:{...doc,entities}}));};
+window.duplicateIndexed=()=>flushSync(()=>setState({selectedIds:['dupe','missing1','missing2','missing3','missing4']}));
+window.fiveCameras=()=>{let reads=0;const doc=getState().doc;const cameras=Array.from({length:500},(_,i)=>({get id(){reads++;return 'cam'+i},name:'Cam '+i,keys:[]}));flushSync(()=>setState({doc:{...doc,cameras},selectedIds:['cam0','cam1','cam2','cam3','cam4']}));return reads;};
+window.duplicateSelection=()=>flushSync(()=>setState({selectedIds:['dupe','dupe','unknown','ambiente','missing2','missing3','missing4']}));
+window.scene=()=>{window.counts={id:0,kind:0};flushSync(()=>setState({selectedIds:['ambiente']}));return {...window.counts}};
+`;
+esbuild.buildSync({stdin:{contents:entry,resolveDir:web,loader:'jsx'},bundle:true,format:'iife',jsx:'automatic',outfile,nodePaths:[dep],define:{'process.env.NODE_ENV':'"production"'}});

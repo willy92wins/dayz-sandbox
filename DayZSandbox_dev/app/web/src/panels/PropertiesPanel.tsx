@@ -1,5 +1,5 @@
 import { tr, trMsg } from '../i18n';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CameraKey,
   EntityKind,
@@ -415,6 +415,87 @@ export function PropertiesPanel() {
   } | null>(null);
   const focusTimerRef = useRef<number | null>(null);
   const focusSequenceRef = useRef(0);
+
+  const docEntities = doc?.entities;
+  const docCameras = doc?.cameras;
+
+  const selectedEntities = useMemo(() => {
+    if (!docEntities || docEntities.length === 0 || selectedIds.length === 0) return [];
+    const entityIds = selectedIds.filter((id) => id !== 'ambiente');
+    if (entityIds.length === 0) return [];
+    if (entityIds.length <= 4) {
+      return entityIds.map((id) => docEntities.find((e) => e.id === id))
+        .filter((e): e is SceneEntity => Boolean(e));
+    }
+    const wanted = new Set(entityIds);
+    const byId = new Map<string, SceneEntity>();
+    for (const entity of docEntities) {
+      const id = entity.id;
+      if (wanted.delete(id)) {
+        byId.set(id, entity);
+        if (wanted.size === 0) break;
+      }
+    }
+    return entityIds
+      .map((id) => byId.get(id))
+      .filter((e): e is SceneEntity => Boolean(e));
+  }, [docEntities, selectedIds]);
+
+  const selectedCameras = useMemo(() => {
+    if (!docCameras || docCameras.length === 0 || selectedIds.length === 0) return [];
+    if (selectedIds.length <= 4) {
+      return selectedIds.map((id) => docCameras.find((c) => c.id === id))
+        .filter((c): c is SceneCamera => Boolean(c));
+    }
+    const wanted = new Set(selectedIds);
+    const byId = new Map<string, SceneCamera>();
+    for (const camera of docCameras) {
+      const id = camera.id;
+      if (wanted.delete(id)) {
+        byId.set(id, camera);
+        if (wanted.size === 0) break;
+      }
+    }
+    return selectedIds
+      .map((id) => byId.get(id))
+      .filter((c): c is SceneCamera => Boolean(c));
+  }, [docCameras, selectedIds]);
+
+  const selectedKindCounts = useMemo(() => {
+    const countsByKind: Record<EntityKind, number> = {
+      objeto: 0,
+      infectado: 0,
+      animal: 0,
+      actor: 0,
+    };
+    if (selectedEntities.length <= 1) return countsByKind;
+    for (const e of selectedEntities) {
+      const kind = e.kind;
+      countsByKind[kind] = (countsByKind[kind] || 0) + 1;
+    }
+    return countsByKind;
+  }, [selectedEntities]);
+
+  const getSceneKindCounts = useMemo(() => {
+    let cached: Record<EntityKind, number> | null = null;
+    return (): Record<EntityKind, number> => {
+      if (cached) return cached;
+      const counts: Record<EntityKind, number> = {
+        objeto: 0,
+        infectado: 0,
+        animal: 0,
+        actor: 0,
+      };
+      for (const e of docEntities ?? []) {
+        const kind = e.kind;
+        if (kind === 'objeto' || kind === 'infectado' || kind === 'animal' || kind === 'actor') {
+          counts[kind] += 1;
+        }
+      }
+      cached = counts;
+      return counts;
+    };
+  }, [docEntities]);
 
   useEffect(watchEnvLive, []);
 
@@ -972,15 +1053,6 @@ export function PropertiesPanel() {
       </div>
     );
   }
-
-  const selectedEntities = selectedIds
-    .filter((id) => id !== 'ambiente')
-    .map((id) => doc.entities.find((e) => e.id === id))
-    .filter((e): e is SceneEntity => Boolean(e));
-
-  const selectedCameras = selectedIds
-    .map((id) => (doc.cameras ?? []).find((c) => c.id === id))
-    .filter((c): c is SceneCamera => Boolean(c));
 
   const renderSchemaField = (
     targetId: string,
@@ -1606,15 +1678,7 @@ export function PropertiesPanel() {
 
   // Multi-selection view (§5.2)
   if (selectedEntities.length > 1) {
-    const countsByKind: Record<EntityKind, number> = {
-      objeto: 0,
-      infectado: 0,
-      animal: 0,
-      actor: 0,
-    };
-    for (const e of selectedEntities) {
-      countsByKind[e.kind] = (countsByKind[e.kind] || 0) + 1;
-    }
+    const countsByKind = selectedKindCounts;
     return (
       <div ref={panelRootRef} className="panel" data-panel="propiedades">
         <div className="panel-header">
@@ -1752,12 +1816,7 @@ export function PropertiesPanel() {
   // Default: Scene & Ambiente view (§5.2)
   const ambProps = getAmbientProperties(schema);
   const ambEntries = Object.entries(ambProps);
-  const counts: Record<EntityKind, number> = {
-    objeto: doc.entities.filter((e) => e.kind === 'objeto').length,
-    infectado: doc.entities.filter((e) => e.kind === 'infectado').length,
-    animal: doc.entities.filter((e) => e.kind === 'animal').length,
-    actor: doc.entities.filter((e) => e.kind === 'actor').length,
-  };
+  const counts: Record<EntityKind, number> = getSceneKindCounts();
 
   return (
     <div ref={panelRootRef} className="panel" data-panel="propiedades">
