@@ -80,9 +80,17 @@ export function motivoTexto(m: RepeatMotivo): string {
 export function motivosTexto(motivos: RepeatMotivo[] | undefined): string {
   if (!motivos || motivos.length === 0) return '';
   const seen: string[] = [];
+  let seenSet: Set<string> | undefined;
   for (const m of motivos) {
     const t = motivoTexto(m);
-    if (!seen.includes(t)) seen.push(t);
+    if (seenSet) {
+      if (seenSet.has(t)) continue;
+      seenSet.add(t);
+      seen.push(t);
+    } else if (!seen.includes(t)) {
+      seen.push(t);
+      if (seen.length > 8) seenSet = new Set(seen);
+    }
   }
   return seen.join(' · ');
 }
