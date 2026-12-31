@@ -1,5 +1,5 @@
 import { LANG, tr } from '../i18n';
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 import { KindGlyph } from '../icons';
 import { takeControls, useStudioStore } from '../store';
 import type { SceneCamera, SceneDoc, SceneEntity } from '../types';
@@ -26,7 +26,7 @@ function actorSummary(actor: SceneEntity) {
   return `${behaviour} · ${marks} ${marks === 1 ? tr('marca') : tr('marcas')} · ${gestures} ${gestures === 1 ? tr('gesto') : tr('gestos')}`;
 }
 
-function ActorTrack({ actor, span }: { actor: SceneEntity; span: number }) {
+const ActorTrack = memo(function ActorTrack({ actor, span }: { actor: SceneEntity; span: number }) {
   const marks = actor.marks ?? [];
   const arrivals = [0];
   marks.forEach((mark, i) => {
@@ -54,7 +54,7 @@ function ActorTrack({ actor, span }: { actor: SceneEntity; span: number }) {
       })}
     </div>
   );
-}
+});
 
 function Timeline({ camera, doc, blocked }: { camera: SceneCamera; doc: SceneDoc; blocked: boolean }) {
   const [cursor, setCursor] = useState(0);
