@@ -406,12 +406,15 @@ export function PropertiesPanel() {
   const escapedKeyRef = useRef<string | null>(null);
   const focusRequestRef = useRef(0);
   const focusTimerRef = useRef<number | null>(null);
+  const selectionKey = JSON.stringify(selectedIds.slice().sort());
 
   useEffect(watchEnvLive, []);
 
   useEffect(() => {
-    if (!pendingFocusField) return;
-    const { targetId, field } = pendingFocusField;
+    const pendingFocus = pendingFocusField;
+    if (!pendingFocus) return;
+    if (getState().pendingFocusField !== pendingFocus) return;
+    const { targetId, field } = pendingFocus;
     focusRequestRef.current += 1;
     if (focusTimerRef.current !== null) {
       window.clearTimeout(focusTimerRef.current);
@@ -420,16 +423,22 @@ export function PropertiesPanel() {
     setState({ pendingFocusField: null });
     if (!field) return;
     const requestId = focusRequestRef.current;
-    const requestSelection = getState().selectedIds;
     const targetIsCurrent = () => {
       const state = getState();
-      if (state.selectedIds !== requestSelection) return false;
-      if (targetId == null || targetId === '') return state.selectedIds.length === 0;
-      if (state.selectedIds.length === 1) return state.selectedIds[0] === targetId;
-      if (state.selectedIds.length === 0) {
-        return !state.doc?.entities?.some((entity) => entity.id === targetId);
+      const currentSelection = state.selectedIds;
+      if (targetId === 'ambiente') {
+        return (
+          currentSelection.length === 1 &&
+          currentSelection[0] === 'ambiente' &&
+          Boolean(state.doc?.ambiente)
+        );
       }
-      return false;
+      if (targetId == null || targetId === '') return false;
+      if (currentSelection.length !== 1 || currentSelection[0] !== targetId) return false;
+      return Boolean(
+        state.doc?.entities?.some((entity) => entity.id === targetId) ||
+        state.doc?.cameras?.some((camera) => camera.id === targetId)
+      );
     };
     // El panel puede venir de una pestaña oculta: Dockview tarda un poco en volver a colgarlo del
     // DOM, así que se reintenta hasta que el campo exista y tenga el foco (unos 600 ms como mucho).
@@ -437,8 +446,14 @@ export function PropertiesPanel() {
     const tryFocus = () => {
       focusTimerRef.current = null;
       if (focusRequestRef.current !== requestId || !targetIsCurrent()) return;
-      const el = document.getElementById(`f-${field}`) as HTMLElement | null;
-      if (el && el.isConnected) {
+      const fieldId = `f-${field}`;
+      const root = document.getElementById('root');
+      const el = root
+        ? (Array.from(root.querySelectorAll<HTMLElement>('[id^="f-"]')).find(
+            (candidate) => candidate.id === fieldId && candidate.isConnected
+          ) ?? null)
+        : null;
+      if (el) {
         el.focus();
         if (document.activeElement === el) return;
       }
@@ -456,7 +471,7 @@ export function PropertiesPanel() {
       window.clearTimeout(focusTimerRef.current);
       focusTimerRef.current = null;
     }
-  }, [selectedIds]);
+  }, [selectionKey]);
 
   const renderActorMarksAndGestures = (ent: SceneEntity) => {
     const marks: MarkItem[] = Array.isArray(ent.marks) ? ent.marks : [];

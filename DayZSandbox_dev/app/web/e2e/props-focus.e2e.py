@@ -33,7 +33,7 @@ def main():
                     page.add_script_tag(path=str(bundle))
                     page.wait_for_selector("#f-x")
                     page.evaluate(f"window.{scenario}()")
-                    page.wait_for_timeout(160)
+                    page.wait_for_timeout(250)
                     result = page.evaluate("window.current()")
                     page.close()
                     return result
@@ -49,7 +49,20 @@ def main():
                 assert superseded["focused"] == [{"id": "f-z", "value": "20"}], superseded
                 unmounted = run("unmountRace")
                 assert unmounted["selected"] == ["b"] and unmounted["id"] == "outside" and unmounted["focused"] == [], unmounted
-                print("Properties focus e2e passed: same-target, stale selection, superseded request, unmount")
+                same_selection = run("sameSelection")
+                assert same_selection["selected"] == ["a"] and same_selection["id"] == "f-x" and same_selection["value"] == "10", same_selection
+                layout_superseded = run("layoutSupersede")
+                assert layout_superseded["selected"] == ["a"] and layout_superseded["id"] == "f-z" and layout_superseded["value"] == "20", layout_superseded
+                assert layout_superseded["focused"] == [{"id": "f-z", "value": "20"}], layout_superseded
+                deleted = run("deletedBeforeMount")
+                assert deleted["selected"] == [] and deleted["id"] == "outside" and deleted["focused"] == [], deleted
+                environment = run("environment")
+                assert environment["selected"] == ["ambiente"] and environment["id"] == "f-hora" and environment["value"] == "12:00", environment
+                returned = run("returnToA")
+                assert returned["selected"] == ["a"] and returned["id"] == "outside" and returned["focused"] == [], returned
+                duplicate = run("sameIdOutside")
+                assert duplicate["selected"] == ["a"] and duplicate["id"] == "f-x" and duplicate["value"] == "10", duplicate
+                print("Properties focus e2e passed: eleven real-store cases")
             finally:
                 browser.close()
 
