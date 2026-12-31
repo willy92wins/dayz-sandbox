@@ -40,6 +40,7 @@ import {
   BROWSER_RESERVED_COMBOS,
   comboOf,
   findConflict,
+  isValidCombo,
   keyLabel,
   type ShortcutActionDef,
 } from "./shortcuts";
@@ -603,6 +604,11 @@ export default function App() {
           const combo = comboOf(e);
           if (!combo) return;
           e.preventDefault();
+          if (!isValidCombo(combo)) {
+            const action = ACTIONS.find((a) => a.id === capturing);
+            setCaptureMsg(tr('Atajo no válido para {0}', action ? action.name : capturing));
+            return;
+          }
           if (BROWSER_RESERVED_COMBOS.has(combo)) {
             setCaptureMsg(tr('La atiende el navegador. Elige otra.'));
             return;
