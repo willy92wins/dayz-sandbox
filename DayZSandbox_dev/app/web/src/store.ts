@@ -228,7 +228,9 @@ function emitChange() {
 
 export function setState(patch: Partial<StudioState> | ((prev: StudioState) => Partial<StudioState>)) {
   const nextPatch = typeof patch === 'function' ? patch(state) : patch;
+  const prevView = state.view;
   state = { ...state, ...nextPatch };
+  if (state.view !== prevView) envEpoch += 1;
   emitChange();
 }
 
@@ -244,6 +246,27 @@ let envEpoch = 0;
 let envReqSeq = 0;
 let envAppliedSeq = 0;
 let envStatusSeq = 0;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isNullableRecord(value: unknown): value is Record<string, unknown> | null {
+  return value === null || isPlainRecord(value);
+}
+
+function isEnvLiveSnapshot(value: unknown): value is EnvLiveSnapshot {
+  if (!isPlainRecord(value) || value.ok !== true) return false;
+  const diffs = value.diffs;
+  return isNullableRecord(value.env)
+    && isNullableRecord(value.asked)
+    && (value.age_ms === null || typeof value.age_ms === 'number')
+    && (value.match === null || typeof value.match === 'boolean')
+    && Array.isArray(diffs)
+    && diffs.every((d) => typeof d === 'string')
+    && isNullableRecord(value.last)
+    && (value.in_flight === null || typeof value.in_flight === 'string');
+}
 
 export function resetStudioState() {
   envEpoch += 1;
@@ -1017,28 +1040,31 @@ export async function fetchEnvLive(): Promise<void> {
   if (state.sinBackend) return;
   const epoch = envEpoch;
   const view = state.view;
+  const session = sessionGen;
   const seq = ++envReqSeq;
   const inScope = () => epoch === envEpoch && state.view === view;
+  const sameSession = () => session === sessionGen;
   try {
     const res = await fetch('/api/env', { credentials: 'same-origin' });
-    if (!inScope()) return;
     if (res.status === 401) {
-      envEpoch += 1;
-      handleSessionExpired();
+      if (sameSession()) {
+        envEpoch += 1;
+        handleSessionExpired();
+      }
       return;
     }
-    if (seq > envStatusSeq) {
-      envStatusSeq = seq;
-      markBackendAlive();
-    }
-    const data = (await res.json().catch(() => null)) as EnvLiveSnapshot | null;
-    if (!inScope()) return;
-    if (!data || typeof data !== 'object') return;
+    if (!inScope() || !sameSession()) return;
+    markBackendAlive();
+    if (seq > envStatusSeq) envStatusSeq = seq;
+    const data: unknown = await res.json().catch(() => null);
+    if (!inScope() || !sameSession()) return;
+    if (!isEnvLiveSnapshot(data)) return;
     if (seq <= envAppliedSeq) return;
     envAppliedSeq = seq;
     setState({ envLive: data });
   } catch {
-    if (inScope() && seq > envStatusSeq) {
+    if (!inScope() || !sameSession()) return;
+    if (seq > envStatusSeq) {
       envStatusSeq = seq;
       markBackendDown();
     }

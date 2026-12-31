@@ -28,9 +28,11 @@ function fixture() {
     }),
   };
   vm.runInNewContext(code,context);
+  exports.resetStudioState();
+  assert.equal(exports.getState().view,'studio');
   return {api:exports,calls};
 }
-const snapshot = match => ({ok:true,env:{label:match?'new':'old'},age_ms:1,asked:{},match,diffs:match?[]:['old']});
+const snapshot = match => ({ok:true,env:{label:match?'new':'old'},age_ms:1,asked:{},match,diffs:match?[]:['old'],last:null,in_flight:null});
 const response = data => ({ok:true,status:200,json:async()=>data});
 test('new valid response cannot be overwritten by older read',async()=>{
   const {api,calls}=fixture();
@@ -91,12 +93,14 @@ test('reset during deferred JSON invalidates snapshot',async()=>{
   assert.equal(api.getState().envLive,null);
 });
 
-test('newer network failure is not reversed by older success',async()=>{
+test('later-arriving successful HTTP read recovers polling after transient failure',async()=>{
   const {api,calls}=fixture();
   const a=api.fetchEnvLive(),b=api.fetchEnvLive();
   calls[1].reject(new Error('new failure'));await b;
   calls[0](response(snapshot(false)));await a;
-  assert.equal(api.getState().sinBackend,true);
+  assert.equal(api.getState().sinBackend,false);
+  const c=api.fetchEnvLive();assert.equal(calls.length,3);calls[2](response(snapshot(true)));await c;
+  assert.equal(api.getState().envLive.match,true);
 });
 test('unmount last watcher discards old pending snapshot',async()=>{
   const {api,calls}=fixture();
@@ -116,5 +120,40 @@ test('current session expiry keeps existing login transition and ignores outstan
   assert.equal(api.getState().envLive,null);
   api.resetStudioState();
   const c=api.fetchEnvLive();calls[2](response(snapshot(true)));await c;
+  assert.equal(api.getState().envLive.match,true);
+});
+
+test('newer structurally invalid JSON cannot eclipse valid outstanding snapshot',async()=>{
+  for (const bad of [[],{}, {ok:true,match:false,diffs:null}]) {
+    const {api,calls}=fixture();
+    const a=api.fetchEnvLive(),b=api.fetchEnvLive();
+    calls[1](response(bad));await b;calls[0](response(snapshot(true)));await a;
+    assert.equal(api.getState().envLive.match,true);
+  }
+});
+test('last watcher cleanup does not swallow current-session expiry',async()=>{
+  const {api,calls}=fixture();const stop=api.watchEnvLive();stop();
+  calls[0]({status:401,ok:false});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(api.getState().view,'login');
+});
+test('leaving and re-entering studio invalidates an outstanding read',async()=>{
+  const {api,calls}=fixture();const a=api.fetchEnvLive();
+  api.setState({view:'login'});api.setState({view:'studio'});
+  calls[0](response(snapshot(false)));await a;
+  assert.equal(api.getState().envLive,null);
+});
+test('legitimate empty backend snapshot is accepted',async()=>{
+  const {api,calls}=fixture();const a=api.fetchEnvLive();
+  calls[0](response({ok:true,env:null,asked:null,age_ms:null,match:null,diffs:[],last:null,in_flight:null}));await a;
+  assert.equal(api.getState().envLive.ok,true);
+  assert.equal(api.getState().envLive.match,null);
+});
+
+test('obsolete session 401 cannot invalidate a newly reset studio',async()=>{
+  const {api,calls}=fixture();const a=api.fetchEnvLive();api.resetStudioState();
+  const b=api.fetchEnvLive();calls[1](response(snapshot(true)));await b;
+  calls[0]({status:401,ok:false});await a;
+  assert.equal(api.getState().view,'studio');
   assert.equal(api.getState().envLive.match,true);
 });
