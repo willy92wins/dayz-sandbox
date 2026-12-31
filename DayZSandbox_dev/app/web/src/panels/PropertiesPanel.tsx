@@ -427,10 +427,14 @@ export function PropertiesPanel() {
       return entityIds.map((id) => docEntities.find((e) => e.id === id))
         .filter((e): e is SceneEntity => Boolean(e));
     }
+    const wanted = new Set(entityIds);
     const byId = new Map<string, SceneEntity>();
     for (const entity of docEntities) {
       const id = entity.id;
-      if (!byId.has(id)) byId.set(id, entity);
+      if (wanted.delete(id)) {
+        byId.set(id, entity);
+        if (wanted.size === 0) break;
+      }
     }
     return entityIds
       .map((id) => byId.get(id))
@@ -443,10 +447,14 @@ export function PropertiesPanel() {
       return selectedIds.map((id) => docCameras.find((c) => c.id === id))
         .filter((c): c is SceneCamera => Boolean(c));
     }
+    const wanted = new Set(selectedIds);
     const byId = new Map<string, SceneCamera>();
     for (const camera of docCameras) {
       const id = camera.id;
-      if (!byId.has(id)) byId.set(id, camera);
+      if (wanted.delete(id)) {
+        byId.set(id, camera);
+        if (wanted.size === 0) break;
+      }
     }
     return selectedIds
       .map((id) => byId.get(id))

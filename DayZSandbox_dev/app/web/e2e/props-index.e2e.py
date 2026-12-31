@@ -1,6 +1,7 @@
 """Offline production React / real store fixture for selected-property derivations."""
 from pathlib import Path
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -27,19 +28,29 @@ def main():
                 page.add_script_tag(path=str(bundle))
                 page.wait_for_selector(".pgrid")
                 initial = page.evaluate("window.initial")
+                assert initial["id"] <= 500, initial
                 ticks = page.evaluate("window.advance()")
                 assert "250" in page.locator(".panel-header").inner_text()
-                assert ticks["id"] <= 5000 and ticks["kind"] <= 500, (initial, ticks)
+                assert ticks == {"id": 0, "kind": 0}, (initial, ticks)
                 replacement = page.evaluate("window.replace()")
                 assert "150" in page.locator(".panel-header").inner_text()
                 small = page.evaluate("window.small()")
                 assert small["id"] <= 3, small
                 assert "2" in page.locator(".panel-header").inner_text()
+                five = page.evaluate("window.fiveEarly()")
+                assert five["id"] <= 15, five
+                assert "5" in page.locator(".panel-header").inner_text()
                 page.evaluate("window.one()")
                 assert page.locator("#f-x").input_value() == "300"
                 scene = page.evaluate("window.scene()")
                 assert page.locator("#f-scene-name").input_value() == "Scene"
                 assert scene["kind"] <= 400, scene
+                content = page.locator("#f-scene-name").locator("..").locator("span").last
+                text = content.inner_text()
+                assert [int(n) for n in re.findall(r"\d+", text)] == [100, 100, 100, 100], text
+                page.evaluate("window.changeSceneKind()")
+                changed = content.inner_text()
+                assert [int(n) for n in re.findall(r"\d+", changed)] == [99, 101, 100, 100], changed
                 page.evaluate("window.duplicate()")
                 assert page.locator("#f-x").input_value() == "11"
                 page.evaluate("window.duplicateSelection()")
