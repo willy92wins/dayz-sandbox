@@ -6,7 +6,8 @@
   "scripts": {
     "build": "tsc --noEmit -p tsconfig.json && vite build",
     "test:i18n": "node --test tests/i18n-storage.test.mjs",
-    "test:hierarchy": "node --test tests/hierarchy-keyboard.test.mjs"
+    "test:hierarchy": "node --test tests/hierarchy-keyboard.test.mjs",
+    "test:shortcuts": "node --test tests/shortcut-capture.test.mjs"
   },
   "dependencies": {
     "dockview-react": "8.8.3",
