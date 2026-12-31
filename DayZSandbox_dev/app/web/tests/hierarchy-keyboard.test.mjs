@@ -36,3 +36,11 @@ test('last camera is the lower boundary and selection remains stable',()=>{const
 test('after a camera click, Shift-clicking an entity does not create a camera range',()=>{const f=fixture([entity('a'),entity('b')],[cam('cam1')]);f.rows().find(n=>n.props['data-cam-id']==='cam1').props.onClick({});f.render();f.rows().find(n=>n.props['data-tree-id']==='b').props.onClick({shiftKey:true});assert.deepEqual(Array.from(f.state.selectedIds),['b']);});
 test('camera then Ctrl-click entity: roving stop and arrows follow the entity just clicked',()=>{const f=fixture([entity('a'),entity('b')],[cam('cam1')]);f.rows().find(n=>n.props['data-cam-id']==='cam1').props.onClick({});f.render();f.rows().find(n=>n.props['data-tree-id']==='a').props.onClick({ctrlKey:true});assert.deepEqual(Array.from(f.state.selectedIds),['cam1','a']);f.render();assert.deepEqual(f.tabIds(),['a']);assert.deepEqual(f.arrow('ArrowDown'),['b']);assert.equal(f.focused,'b');});
 test('Ctrl-deselecting the last clicked row falls back to the first selected row in tree order',()=>{const f=fixture([entity('a'),entity('b')],[cam('cam1')]);f.rows().find(n=>n.props['data-cam-id']==='cam1').props.onClick({});f.render();f.rows().find(n=>n.props['data-tree-id']==='b').props.onClick({ctrlKey:true});f.render();f.rows().find(n=>n.props['data-tree-id']==='a').props.onClick({ctrlKey:true});f.render();f.rows().find(n=>n.props['data-tree-id']==='a').props.onClick({ctrlKey:true});assert.deepEqual(Array.from(f.state.selectedIds),['cam1','b']);f.render();assert.deepEqual(f.tabIds(),['b']);});
+test('filter and Shift range cross kinds in canonical visible order, not original doc order',()=>{
+  const f=fixture([entity('showActor','actor'),entity('showObject'),entity('hidden','animal'),entity('showInfected','infectado'),entity('showObject2')],[cam('camera')],['ambiente'],'show');
+  const pick=(id)=>f.rows().find(n=>n.props['data-tree-id']===id);
+  pick('showObject').props.onClick({});f.render();
+  pick('showActor').props.onClick({shiftKey:true});
+  assert.deepEqual(Array.from(f.state.selectedIds),['showObject','showObject2','showInfected','showActor']);
+  f.render();assert.deepEqual(f.arrow('ArrowDown'),['showObject2']);
+});
