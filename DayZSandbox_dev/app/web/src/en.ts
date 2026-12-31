@@ -28,6 +28,7 @@ export const EN: Record<string, string> = {
   'Aplicar y preparar': 'Apply and arm',
   'Aprobar y aplicar rev': 'Approve and apply rev',
   'Armada': 'Armed',
+  'Atajo no válido para {0}': 'Invalid shortcut for {0}',
   'Atajos de teclado': 'Keyboard shortcuts',
   'Atajos de teclado…': 'Keyboard shortcuts…',
   'Autobús Ikarus': 'Ikarus bus',
