@@ -36,13 +36,35 @@ export function HierarchyPanel() {
     );
   };
 
-  // Ordered visible entities matching the group order
+  // Build per-kind totals and visible rows in one pass, preserving group order
+  type HierarchyGroup = {
+    kind: EntityKind;
+    label: string;
+    total: number;
+    visible: SceneEntity[];
+  };
+  const groups: HierarchyGroup[] = KIND_ORDER.map(({ kind, label }) => ({
+    kind,
+    label,
+    total: 0,
+    visible: [],
+  }));
+  const groupsByKind = new Map<EntityKind, HierarchyGroup>();
+  for (const group of groups) {
+    groupsByKind.set(group.kind, group);
+  }
+  for (const e of entities) {
+    const group = groupsByKind.get(e.kind);
+    if (!group) continue;
+    group.total += 1;
+    if (matchesQuery(e)) {
+      group.visible.push(e);
+    }
+  }
   const orderedEntities: SceneEntity[] = [];
-  for (const g of KIND_ORDER) {
-    for (const e of entities) {
-      if (e.kind === g.kind && matchesQuery(e)) {
-        orderedEntities.push(e);
-      }
+  for (const group of groups) {
+    for (const e of group.visible) {
+      orderedEntities.push(e);
     }
   }
 
@@ -185,26 +207,22 @@ export function HierarchyPanel() {
             <span className="name">{tr('Ambiente')}</span>
           </div>
 
-          {KIND_ORDER.map(({ kind, label }) => {
-            const totalOfKind = entities.filter((e) => e.kind === kind).length;
+          {groups.map(({ kind, label, total, visible }) => {
             const cap = catalog?.caps?.[kind];
-            const atCap = typeof cap === 'number' && totalOfKind >= cap;
-            const groupEntities = entities.filter(
-              (e) => e.kind === kind && matchesQuery(e)
-            );
+            const atCap = typeof cap === 'number' && total >= cap;
             return (
               <React.Fragment key={kind}>
                 <div className="tgroup" role="presentation">
                   <span>{label}</span>
                   {typeof cap === 'number' ? (
                     <b className={atCap ? 'full' : undefined}>
-                      {totalOfKind} / {cap}
+                      {total} / {cap}
                     </b>
                   ) : (
-                    <span>{totalOfKind}</span>
+                    <span>{total}</span>
                   )}
                 </div>
-                {groupEntities.map((ent) => {
+                {visible.map((ent) => {
                   const isSelected = selectedIds.includes(ent.id);
                   return (
                     <div
