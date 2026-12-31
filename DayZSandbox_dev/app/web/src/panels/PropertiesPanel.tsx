@@ -404,27 +404,59 @@ export function PropertiesPanel() {
   const [fromGameMsg, setFromGameMsg] = useState('');
 
   const escapedKeyRef = useRef<string | null>(null);
+  const focusRequestRef = useRef(0);
+  const focusTimerRef = useRef<number | null>(null);
 
   useEffect(watchEnvLive, []);
 
   useEffect(() => {
     if (!pendingFocusField) return;
-    const { field } = pendingFocusField;
+    const { targetId, field } = pendingFocusField;
+    focusRequestRef.current += 1;
+    if (focusTimerRef.current !== null) {
+      window.clearTimeout(focusTimerRef.current);
+      focusTimerRef.current = null;
+    }
     setState({ pendingFocusField: null });
+    if (!field) return;
+    const requestId = focusRequestRef.current;
+    const requestSelection = getState().selectedIds;
+    const targetIsCurrent = () => {
+      const state = getState();
+      if (state.selectedIds !== requestSelection) return false;
+      if (targetId == null || targetId === '') return state.selectedIds.length === 0;
+      if (state.selectedIds.length === 1) return state.selectedIds[0] === targetId;
+      if (state.selectedIds.length === 0) {
+        return !state.doc?.entities?.some((entity) => entity.id === targetId);
+      }
+      return false;
+    };
     // El panel puede venir de una pestaña oculta: Dockview tarda un poco en volver a colgarlo del
     // DOM, así que se reintenta hasta que el campo exista y tenga el foco (unos 600 ms como mucho).
     let tries = 0;
     const tryFocus = () => {
+      focusTimerRef.current = null;
+      if (focusRequestRef.current !== requestId || !targetIsCurrent()) return;
       const el = document.getElementById(`f-${field}`) as HTMLElement | null;
       if (el && el.isConnected) {
         el.focus();
         if (document.activeElement === el) return;
       }
       tries += 1;
-      if (tries < 20) window.setTimeout(tryFocus, 30);
+      if (tries < 20) {
+        focusTimerRef.current = window.setTimeout(tryFocus, 30);
+      }
     };
-    window.setTimeout(tryFocus, 30);
+    focusTimerRef.current = window.setTimeout(tryFocus, 30);
   }, [pendingFocusField]);
+
+  useEffect(() => () => {
+    focusRequestRef.current += 1;
+    if (focusTimerRef.current !== null) {
+      window.clearTimeout(focusTimerRef.current);
+      focusTimerRef.current = null;
+    }
+  }, [selectedIds]);
 
   const renderActorMarksAndGestures = (ent: SceneEntity) => {
     const marks: MarkItem[] = Array.isArray(ent.marks) ? ent.marks : [];
