@@ -1056,6 +1056,7 @@ export async function fetchEnvLive(): Promise<void> {
     if (!inScope() || !sameSession()) return;
     markBackendAlive();
     if (seq > envStatusSeq) envStatusSeq = seq;
+    if (!res.ok) return;
     const data: unknown = await res.json().catch(() => null);
     if (!inScope() || !sameSession()) return;
     if (!isEnvLiveSnapshot(data)) return;

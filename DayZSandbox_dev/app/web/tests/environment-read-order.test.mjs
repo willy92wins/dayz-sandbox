@@ -157,3 +157,10 @@ test('obsolete session 401 cannot invalidate a newly reset studio',async()=>{
   assert.equal(api.getState().view,'studio');
   assert.equal(api.getState().envLive.match,true);
 });
+
+test('failed HTTP response with valid-shaped body cannot eclipse earlier valid read',async()=>{
+  const {api,calls}=fixture();const a=api.fetchEnvLive(),b=api.fetchEnvLive();
+  calls[1]({status:503,ok:false,json:async()=>({ok:true,env:null,asked:null,age_ms:null,match:null,diffs:[],last:null,in_flight:null})});await b;
+  calls[0](response(snapshot(true)));await a;
+  assert.equal(api.getState().envLive.match,true);
+});
