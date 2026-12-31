@@ -28,6 +28,7 @@ import {
   SceneOp,
   setFieldDraft,
   setState,
+  subscribeStore,
   useStudioStore,
   watchEnvLive,
 } from '../store';
@@ -404,74 +405,130 @@ export function PropertiesPanel() {
   const [fromGameMsg, setFromGameMsg] = useState('');
 
   const escapedKeyRef = useRef<string | null>(null);
-  const focusRequestRef = useRef(0);
+  const panelRootRef = useRef<HTMLDivElement>(null);
+  const focusRequestRef = useRef<{
+    pending: typeof pendingFocusField;
+    requestId: number;
+    targetId: string | null;
+    field: string;
+    tries: number;
+  } | null>(null);
   const focusTimerRef = useRef<number | null>(null);
-  const selectionKey = JSON.stringify(selectedIds.slice().sort());
+  const focusSequenceRef = useRef(0);
 
   useEffect(watchEnvLive, []);
 
   useEffect(() => {
     const pendingFocus = pendingFocusField;
-    if (!pendingFocus) return;
-    if (getState().pendingFocusField !== pendingFocus) return;
-    const { targetId, field } = pendingFocus;
-    focusRequestRef.current += 1;
-    if (focusTimerRef.current !== null) {
-      window.clearTimeout(focusTimerRef.current);
-      focusTimerRef.current = null;
-    }
-    setState({ pendingFocusField: null });
-    if (!field) return;
-    const requestId = focusRequestRef.current;
-    const targetIsCurrent = () => {
-      const state = getState();
-      const currentSelection = state.selectedIds;
-      if (targetId === 'ambiente') {
-        return (
-          currentSelection.length === 1 &&
-          currentSelection[0] === 'ambiente' &&
-          Boolean(state.doc?.ambiente)
-        );
+    const state = getState();
+    let request = focusRequestRef.current;
+
+    if (pendingFocus && state.pendingFocusField === pendingFocus) {
+      if (focusTimerRef.current !== null) {
+        window.clearTimeout(focusTimerRef.current);
+        focusTimerRef.current = null;
       }
+      focusRequestRef.current = null;
+      setState((current) =>
+        current.pendingFocusField === pendingFocus ? { pendingFocusField: null } : {}
+      );
+      if (!pendingFocus.field) return;
+      request = {
+        pending: pendingFocus,
+        requestId: ++focusSequenceRef.current,
+        targetId: pendingFocus.targetId,
+        field: pendingFocus.field,
+        tries: 0,
+      };
+      focusRequestRef.current = request;
+    } else if (pendingFocus) {
+      if (!request || request.pending !== pendingFocus) return;
+    }
+
+    request = focusRequestRef.current;
+    if (!request) return;
+    const activeRequest = request;
+
+    const targetIsCurrent = () => {
+      const current = getState();
+      const currentSelection = current.selectedIds;
+      const targetId = activeRequest.targetId;
       if (targetId == null || targetId === '') return false;
       if (currentSelection.length !== 1 || currentSelection[0] !== targetId) return false;
+      if (targetId === 'ambiente') {
+        if (!current.doc) return true;
+        return Boolean(current.doc.ambiente);
+      }
+      // Missing document is loading, not a deleted target; a known document must still contain it.
+      if (!current.doc) return true;
       return Boolean(
-        state.doc?.entities?.some((entity) => entity.id === targetId) ||
-        state.doc?.cameras?.some((camera) => camera.id === targetId)
+        current.doc.entities?.some((entity) => entity.id === targetId) ||
+        current.doc.cameras?.some((camera) => camera.id === targetId)
       );
     };
-    // El panel puede venir de una pestaña oculta: Dockview tarda un poco en volver a colgarlo del
-    // DOM, así que se reintenta hasta que el campo exista y tenga el foco (unos 600 ms como mucho).
-    let tries = 0;
+
+    const cancelActiveRequest = () => {
+      if (focusTimerRef.current !== null) {
+        window.clearTimeout(focusTimerRef.current);
+        focusTimerRef.current = null;
+      }
+      if (focusRequestRef.current?.requestId === activeRequest.requestId) {
+        focusRequestRef.current = null;
+      }
+    };
+
+    if (!targetIsCurrent()) {
+      cancelActiveRequest();
+      return;
+    }
+
     const tryFocus = () => {
       focusTimerRef.current = null;
-      if (focusRequestRef.current !== requestId || !targetIsCurrent()) return;
-      const fieldId = `f-${field}`;
-      const root = document.getElementById('root');
-      const el = root
-        ? (Array.from(root.querySelectorAll<HTMLElement>('[id^="f-"]')).find(
+      if (focusRequestRef.current?.requestId !== activeRequest.requestId) return;
+      if (!targetIsCurrent()) {
+        cancelActiveRequest();
+        return;
+      }
+      const fieldId = `f-${activeRequest.field}`;
+      const panel = panelRootRef.current;
+      const el = panel
+        ? (Array.from(panel.querySelectorAll<HTMLElement>('[id^="f-"]')).find(
             (candidate) => candidate.id === fieldId && candidate.isConnected
           ) ?? null)
         : null;
       if (el) {
         el.focus();
-        if (document.activeElement === el) return;
+        if (document.activeElement === el) {
+          focusRequestRef.current = null;
+          return;
+        }
       }
-      tries += 1;
-      if (tries < 20) {
+      activeRequest.tries += 1;
+      if (activeRequest.tries < 20) {
         focusTimerRef.current = window.setTimeout(tryFocus, 30);
+      } else {
+        focusRequestRef.current = null;
       }
     };
-    focusTimerRef.current = window.setTimeout(tryFocus, 30);
-  }, [pendingFocusField]);
 
-  useEffect(() => () => {
-    focusRequestRef.current += 1;
+    const unsubscribe = subscribeStore(() => {
+      if (focusRequestRef.current?.requestId !== activeRequest.requestId) return;
+      if (!targetIsCurrent()) cancelActiveRequest();
+    });
+
     if (focusTimerRef.current !== null) {
       window.clearTimeout(focusTimerRef.current);
-      focusTimerRef.current = null;
     }
-  }, [selectionKey]);
+    focusTimerRef.current = window.setTimeout(tryFocus, 30);
+
+    return () => {
+      unsubscribe();
+      if (focusTimerRef.current !== null) {
+        window.clearTimeout(focusTimerRef.current);
+        focusTimerRef.current = null;
+      }
+    };
+  }, [pendingFocusField]);
 
   const renderActorMarksAndGestures = (ent: SceneEntity) => {
     const marks: MarkItem[] = Array.isArray(ent.marks) ? ent.marks : [];
@@ -906,7 +963,7 @@ export function PropertiesPanel() {
 
   if (!doc || !docInfo) {
     return (
-      <div className="panel" data-panel="propiedades">
+      <div ref={panelRootRef} className="panel" data-panel="propiedades">
         <div className="panel-header">
           <span>{tr('Propiedades')}</span>
         </div>
@@ -1395,7 +1452,7 @@ export function PropertiesPanel() {
     };
 
     return (
-      <div className="panel" data-panel="propiedades">
+      <div ref={panelRootRef} className="panel" data-panel="propiedades">
         <div className="panel-header">
           <span>{tr('Propiedades ·')} {cam.name}</span>
         </div>
@@ -1558,7 +1615,7 @@ export function PropertiesPanel() {
       countsByKind[e.kind] = (countsByKind[e.kind] || 0) + 1;
     }
     return (
-      <div className="panel" data-panel="propiedades">
+      <div ref={panelRootRef} className="panel" data-panel="propiedades">
         <div className="panel-header">
           <span>{tr('Propiedades ·')} {selectedEntities.length} {tr('seleccionadas')}</span>
         </div>
@@ -1607,7 +1664,7 @@ export function PropertiesPanel() {
     );
 
     return (
-      <div className="panel" data-panel="propiedades">
+      <div ref={panelRootRef} className="panel" data-panel="propiedades">
         <div className="panel-header">
           <span className="psec-h-title">
             <KindGlyph kind={ent.kind} cls={ent.cls} />
@@ -1702,7 +1759,7 @@ export function PropertiesPanel() {
   };
 
   return (
-    <div className="panel" data-panel="propiedades">
+    <div ref={panelRootRef} className="panel" data-panel="propiedades">
       <div className="panel-header">
         <span className="psec-h-title">
           <KindGlyph kind="ambiente" />

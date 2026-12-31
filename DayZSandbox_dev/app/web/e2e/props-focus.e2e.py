@@ -19,6 +19,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="sandbox-props-focus-") as directory:
         bundle = Path(directory) / "bundle.js"
         subprocess.run([node, str(FIXTURE), str(WEB), str(bundle)], cwd=WEB, check=True, timeout=120)
+        dev_bundle = Path(directory) / "bundle-dev.js"
+        subprocess.run([node, str(FIXTURE), str(WEB), str(dev_bundle), "development"], cwd=WEB, check=True, timeout=120)
         options = {"headless": True}
         chrome = os.environ.get("DSBX_CHROMIUM_PATH")
         if chrome:
@@ -26,11 +28,11 @@ def main():
         with sync_playwright() as pw:
             browser = pw.chromium.launch(**options)
             try:
-                def run(scenario):
+                def run(scenario, script=bundle):
                     page = browser.new_page()
                     page.route("**/*", lambda route: route.fulfill(status=200, content_type="text/html", body="<!doctype html><button id='outside'>Outside</button><div id='root'></div>") if route.request.url == URL else route.abort())
                     page.goto(URL)
-                    page.add_script_tag(path=str(bundle))
+                    page.add_script_tag(path=str(script))
                     page.wait_for_selector("#f-x")
                     page.evaluate(f"window.{scenario}()")
                     page.wait_for_timeout(250)
@@ -62,7 +64,15 @@ def main():
                 assert returned["selected"] == ["a"] and returned["id"] == "outside" and returned["focused"] == [], returned
                 duplicate = run("sameIdOutside")
                 assert duplicate["selected"] == ["a"] and duplicate["id"] == "f-x" and duplicate["value"] == "10", duplicate
-                print("Properties focus e2e passed: eleven real-store cases")
+                inside = run("sameIdInsideApp")
+                assert inside["selected"] == ["a"] and inside["id"] == "f-x" and inside["value"] == "10", inside
+                batched = run("batchedReturnToA")
+                assert batched["selected"] == ["a"] and batched["id"] == "outside" and batched["focused"] == [], batched
+                reload = run("docReload")
+                assert reload["selected"] == ["a"] and reload["id"] == "f-x" and reload["value"] == "10", reload
+                strict = run("strictMount", dev_bundle)
+                assert strict["selected"] == ["a"] and strict["id"] == "f-x" and strict["value"] == "10", strict
+                print("Properties focus e2e passed: fifteen real-store cases (one development StrictMode)")
             finally:
                 browser.close()
 
