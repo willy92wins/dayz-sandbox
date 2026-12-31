@@ -1,5 +1,7 @@
 // Inglés de la web: texto en español -> inglés. test_web_i18n comprueba que no falta ni sobra nada.
 export const EN: Record<string, string> = {
+  ' · deshecha': ' · undone',
+  ' · parcial': ' · partial',
   ' · puede aplicar y rodar': ' · can apply and roll',
   '). Revísala y aplica desde arriba.': '). Review it and apply from the top.',
   '1 cambio': '1 change',

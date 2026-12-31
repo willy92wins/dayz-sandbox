@@ -69,8 +69,8 @@ export function HistoryPanel() {
                 <span className="rv">r{b.rev}</span>
                 <span className="lbl">
                   {batchLabel(b)}
-                  {isUndone ? ' · deshecha' : ''}
-                  {partial ? ' · parcial' : ''}
+                  {isUndone ? tr(' · deshecha') : ''}
+                  {partial ? tr(' · parcial') : ''}
                 </span>
                 <span className={`who${ai ? ' ai' : ''}`}>
                   {ai ? <span className="ai-dot" aria-hidden="true" /> : null}

@@ -190,3 +190,48 @@ test('URL fallback consolidates duplicate language overrides without editing oth
   assert.equal(b.page().LANG, 'es');
   assert.equal(b.navigations, 1);
 });
+
+test('history status suffixes are rendered in both supported languages', async () => {
+  const React = await import('react');
+  const jsxRuntime = await import('react/jsx-runtime');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const src = ts.transpileModule(
+    readFileSync(new URL('../src/panels/HistoryPanel.tsx', import.meta.url), 'utf8'),
+    { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022,
+      jsx: ts.JsxEmit.ReactJSX } },
+  ).outputText;
+  const coedit = {
+    useCoedit: () => ({ historyGap: false, batches: [
+      { batch: 'base', rev: 1, author: { role: 'human' }, label: 'Original title', at_ms: 0, ops: [] },
+      { batch: 'undone', rev: 2, author: { role: 'human' }, label: 'Undo target', at_ms: 0, ops: [] },
+      { batch: 'partial', rev: 3, author: { role: 'ai' }, label: 'Partial target', at_ms: 0, ops: [],
+        partial: [{ target: 't', field: 'f' }] },
+      { batch: 'both', rev: 4, author: { role: 'ai' }, label: 'Both target', at_ms: 0, ops: [],
+        partial: [{ target: 't', field: 'f' }] },
+    ] }),
+    batchLabel: (b) => b.label,
+    formatAgo: () => '',
+    undoneBatches: () => new Set(['undone', 'both']),
+  };
+  function render(lang) {
+    const module = { exports: {} };
+    const imports = { react: React, 'react/jsx-runtime': jsxRuntime,
+      '../coedit': coedit, '../i18n': browser({ saved: lang }).page() };
+    runInNewContext(src, { module, exports: module.exports, require: (name) => {
+      assert.ok(name in imports, name);
+      return imports[name];
+    } });
+    const html = renderToStaticMarkup(React.createElement(module.exports.HistoryPanel));
+    const result = {};
+    for (const id of ['base', 'undone', 'partial', 'both']) {
+      const row = html.match(new RegExp('data-batch="' + id + '"[\\s\\S]*?<span class="lbl">([\\s\\S]*?)</span>'));
+      assert.ok(row, id + ' is rendered');
+      result[id] = row[1];
+    }
+    return result;
+  }
+  assert.deepEqual(render('es'), { base: 'Original title', undone: 'Undo target · deshecha',
+    partial: 'Partial target · parcial', both: 'Both target · deshecha · parcial' });
+  assert.deepEqual(render('en'), { base: 'Original title', undone: 'Undo target · undone',
+    partial: 'Partial target · partial', both: 'Both target · undone · partial' });
+});
