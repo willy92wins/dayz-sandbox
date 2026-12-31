@@ -48,10 +48,13 @@ def main():
                 content = page.locator("#f-scene-name").locator("..").locator("span").last
                 text = content.inner_text()
                 assert [int(n) for n in re.findall(r"\d+", text)] == [100, 100, 100, 100], text
+                assert page.evaluate("window.advance()") == {"id": 0, "kind": 0}
                 page.evaluate("window.changeSceneKind()")
                 changed = content.inner_text()
                 assert [int(n) for n in re.findall(r"\d+", changed)] == [99, 101, 100, 100], changed
                 page.evaluate("window.duplicate()")
+                assert page.locator("#f-x").input_value() == "11"
+                page.evaluate("window.duplicateIndexed()")
                 assert page.locator("#f-x").input_value() == "11"
                 page.evaluate("window.duplicateSelection()")
                 assert "2" in page.locator(".panel-header").inner_text()
@@ -59,6 +62,7 @@ def main():
                 assert page.locator("#f-scene-name").input_value() == "Scene"
                 page.evaluate("window.camera()")
                 assert page.locator("#f-cam-name").input_value() == "Fixture Camera"
+                assert page.evaluate("window.fiveCameras()") == 5
                 print("Properties index e2e passed:", initial, ticks, replacement, scene)
             finally:
                 browser.close()

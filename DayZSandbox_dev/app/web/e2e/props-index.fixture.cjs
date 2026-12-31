@@ -29,6 +29,8 @@ window.camera=()=>{const doc=getState().doc;flushSync(()=>setState({doc:{...doc,
 window.small=()=>{window.counts={id:0,kind:0};flushSync(()=>setState({selectedIds:['entity0','entity1']}));return {...window.counts}};
 window.fiveEarly=()=>{window.counts={id:0,kind:0};flushSync(()=>setState({selectedIds:['entity0','entity1','entity2','entity3','entity4']}));return {...window.counts}};
 window.changeSceneKind=()=>{const doc=getState().doc;const entities=doc.entities.slice();entities[0]={id:'entity0',kind:'infectado',name:'Object 0',cls:'Fixture',x:0,z:0};flushSync(()=>setState({doc:{...doc,entities}}));};
+window.duplicateIndexed=()=>flushSync(()=>setState({selectedIds:['dupe','missing1','missing2','missing3','missing4']}));
+window.fiveCameras=()=>{let reads=0;const doc=getState().doc;const cameras=Array.from({length:500},(_,i)=>({get id(){reads++;return 'cam'+i},name:'Cam '+i,keys:[]}));flushSync(()=>setState({doc:{...doc,cameras},selectedIds:['cam0','cam1','cam2','cam3','cam4']}));return reads;};
 window.duplicateSelection=()=>flushSync(()=>setState({selectedIds:['dupe','dupe','unknown','ambiente','missing2','missing3','missing4']}));
 window.scene=()=>{window.counts={id:0,kind:0};flushSync(()=>setState({selectedIds:['ambiente']}));return {...window.counts}};
 `;
