@@ -13,17 +13,24 @@ import {
 export function ActivityPanel() {
   const { rows, activityFilter, sinBackend } = useStudioStore();
 
-  const sortedRows = [...rows].sort((a, b) => opNumber(b.op_id) - opNumber(a.op_id));
+  const sortedRows = React.useMemo(
+    () => [...rows].sort((a, b) => opNumber(b.op_id) - opNumber(a.op_id)),
+    [rows],
+  );
 
-  const filteredRows = sortedRows.filter((row) => {
-    if (activityFilter === 'en-curso') {
-      return row.state === 'pendiente' || row.state === 'ejecutando';
-    }
-    if (activityFilter === 'fallos') {
-      return row.state === 'fallido' || row.state === 'parcial';
-    }
-    return true;
-  });
+  const filteredRows = React.useMemo(
+    () =>
+      sortedRows.filter((row) => {
+        if (activityFilter === 'en-curso') {
+          return row.state === 'pendiente' || row.state === 'ejecutando';
+        }
+        if (activityFilter === 'fallos') {
+          return row.state === 'fallido' || row.state === 'parcial';
+        }
+        return true;
+      }),
+    [sortedRows, activityFilter],
+  );
 
   return (
     <div className="panel" data-panel="actividad">
