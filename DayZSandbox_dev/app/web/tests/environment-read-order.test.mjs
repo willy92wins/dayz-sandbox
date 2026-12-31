@@ -12,7 +12,7 @@ function fixture() {
   const exports = {};
   const identity = text => text;
   const context = {
-    exports, performance,
+    exports, performance, window:{setInterval:()=>1,clearInterval(){}},
     require: name => {
       if (name === './i18n') return {tr:identity, trMsg:identity};
       if (name === 'react') return {useSyncExternalStore(){}};
@@ -89,4 +89,32 @@ test('reset during deferred JSON invalidates snapshot',async()=>{
   await parsing;
   api.resetStudioState();parse(snapshot(false));await a;
   assert.equal(api.getState().envLive,null);
+});
+
+test('newer network failure is not reversed by older success',async()=>{
+  const {api,calls}=fixture();
+  const a=api.fetchEnvLive(),b=api.fetchEnvLive();
+  calls[1].reject(new Error('new failure'));await b;
+  calls[0](response(snapshot(false)));await a;
+  assert.equal(api.getState().sinBackend,true);
+});
+test('unmount last watcher discards old pending snapshot',async()=>{
+  const {api,calls}=fixture();
+  const stop=api.watchEnvLive();stop();
+  calls[0](response(snapshot(false)));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(api.getState().envLive,null);
+  const a=api.fetchEnvLive();calls[1](response(snapshot(true)));await a;
+  assert.equal(api.getState().envLive.match,true);
+});
+test('current session expiry keeps existing login transition and ignores outstanding body',async()=>{
+  const {api,calls}=fixture();
+  const a=api.fetchEnvLive(),b=api.fetchEnvLive();
+  calls[1]({status:401,ok:false});await b;
+  assert.equal(api.getState().view,'login');
+  calls[0](response(snapshot(false)));await a;
+  assert.equal(api.getState().envLive,null);
+  api.resetStudioState();
+  const c=api.fetchEnvLive();calls[2](response(snapshot(true)));await c;
+  assert.equal(api.getState().envLive.match,true);
 });

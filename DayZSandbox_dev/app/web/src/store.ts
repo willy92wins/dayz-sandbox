@@ -243,6 +243,7 @@ export function setFlash(message: string | null) {
 let envEpoch = 0;
 let envReqSeq = 0;
 let envAppliedSeq = 0;
+let envStatusSeq = 0;
 
 export function resetStudioState() {
   envEpoch += 1;
@@ -1015,24 +1016,32 @@ export function watchEnvLive() {
 export async function fetchEnvLive(): Promise<void> {
   if (state.sinBackend) return;
   const epoch = envEpoch;
+  const view = state.view;
   const seq = ++envReqSeq;
+  const inScope = () => epoch === envEpoch && state.view === view;
   try {
     const res = await fetch('/api/env', { credentials: 'same-origin' });
-    if (epoch !== envEpoch) return;
+    if (!inScope()) return;
     if (res.status === 401) {
       envEpoch += 1;
       handleSessionExpired();
       return;
     }
-    markBackendAlive();
+    if (seq > envStatusSeq) {
+      envStatusSeq = seq;
+      markBackendAlive();
+    }
     const data = (await res.json().catch(() => null)) as EnvLiveSnapshot | null;
-    if (epoch !== envEpoch) return;
+    if (!inScope()) return;
     if (!data || typeof data !== 'object') return;
     if (seq <= envAppliedSeq) return;
     envAppliedSeq = seq;
     setState({ envLive: data });
   } catch {
-    if (epoch === envEpoch) markBackendDown();
+    if (inScope() && seq > envStatusSeq) {
+      envStatusSeq = seq;
+      markBackendDown();
+    }
   }
 }
 
