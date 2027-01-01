@@ -75,6 +75,14 @@ function Timeline({ camera, doc, blocked }: { camera: SceneCamera; doc: SceneDoc
   const step = Math.max(1, Math.ceil(span / 10));
   const ticks = Array.from({ length: Math.floor(span / step) + 1 }, (_, i) => i * step);
   const actors = useMemo(() => doc.entities.filter((e) => e.kind === 'actor'), [doc.entities]);
+  const actorLabels = useMemo(() => actors.map((a) => {
+    const summary = actorSummary(a);
+    return <div key={a.id} title={summary}><KindGlyph kind="actor" />
+      <span>{a.name}<small>{summary}</small></span></div>;
+  }), [actors]);
+  const actorTracks = useMemo(() => actors.map((actor) => (
+    <ActorTrack key={actor.id} actor={actor} span={span} />
+  )), [actors, span]);
   const env = doc.ambiente;
   const weather = tr('{0} · nubes {1} · niebla {2} · lluvia {3}', env.hora, weatherNumber.format(env.nubes), weatherNumber.format(env.niebla), weatherNumber.format(env.lluvia));
   const prev = previousKey(keys, time);
@@ -122,11 +130,7 @@ function Timeline({ camera, doc, blocked }: { camera: SceneCamera; doc: SceneDoc
           <div className="preview-labels">
             <div className="preview-ruler">{tr('Pistas')}</div>
             <div><KindGlyph kind="camara" /><span>{camera.name}<small>{tr('trayectoria prevista')}</small></span></div>
-            {actors.map((a) => {
-              const summary = actorSummary(a);
-              return <div key={a.id} title={summary}><KindGlyph kind="actor" />
-                <span>{a.name}<small>{summary}</small></span></div>;
-            })}
+            {actorLabels}
             <div><KindGlyph kind="ambiente" /><span>{tr('Ambiente')}<small>{tr('se pone al arrancar')}</small></span></div>
           </div>
           <div className="preview-tracks">
@@ -140,7 +144,7 @@ function Timeline({ camera, doc, blocked }: { camera: SceneCamera; doc: SceneDoc
               {keys.map((k, i) => <button key={i} type="button" className="preview-key" style={{ left: percent(k.t, span) }}
                 aria-label={tr('K{0} a {1} s', i + 1, fmt1(k.t))} onClick={() => seek(k.t)}>K{i + 1}</button>)}
             </div>
-            {actors.map((actor) => <ActorTrack key={actor.id} actor={actor} span={span} />)}
+            {actorTracks}
             <div className="preview-lane" aria-label={tr('Ambiente')}>
               <span className="preview-segment" title={weather}>{weather}</span>
             </div>
