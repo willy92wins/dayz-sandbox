@@ -132,6 +132,10 @@ const holes = (template: string): number => template.split('{').length;
 /** Mensaje que manda el backend, siempre en español. Si no se reconoce, se enseña tal cual. */
 export function trMsg(msg: string): string {
   if (LANG === 'es') return msg;
+  if (!msg.includes('{') && !msg.includes('}') && Object.prototype.hasOwnProperty.call(EN_BACKEND, msg)) {
+    const en = EN_BACKEND[msg]!;
+    return en.includes('{') ? fill(en, []) : en;
+  }
   patterns ??= Object.entries(EN_BACKEND)
     // Primero las concretas: «No existe esa clave» antes que «No existe {0}».
     .sort(([a], [b]) => holes(a) - holes(b) || b.length - a.length)
