@@ -337,6 +337,7 @@ export function useStudioStore(): StudioState {
 // Dockview reference & layout guard
 let dockApiRef: DockviewApi | null = null;
 let suppressLayoutSave = false;
+let layoutGuardTimer: number | null = null;
 let layoutDebounceTimer: number | null = null;
 let profileInFlight = false;
 let profileQueued = false;
@@ -353,6 +354,16 @@ export function setDockviewApi(api: DockviewApi | null) {
 
 export function getDockviewApi(): DockviewApi | null {
   return dockApiRef;
+}
+
+function armLayoutSaveGuard() {
+  if (layoutGuardTimer !== null) {
+    window.clearTimeout(layoutGuardTimer);
+  }
+  layoutGuardTimer = window.setTimeout(() => {
+    layoutGuardTimer = null;
+    suppressLayoutSave = false;
+  }, 50);
 }
 
 export function applyLayoutToDockview(
@@ -391,9 +402,7 @@ export function applyLayoutToDockview(
       applyFactoryLayoutForMode(api, mode);
     }
   } finally {
-    window.setTimeout(() => {
-      suppressLayoutSave = false;
-    }, 50);
+    armLayoutSaveGuard();
   }
 }
 
@@ -2147,9 +2156,7 @@ export function resetCurrentModeLayoutToFactory(): void {
       },
     }));
   } finally {
-    window.setTimeout(() => {
-      suppressLayoutSave = false;
-    }, 50);
+    armLayoutSaveGuard();
   }
   scheduleProfileSave(false);
 }
@@ -2168,9 +2175,7 @@ export function applyCurrentModePropsLeftPreset(): void {
       },
     }));
   } finally {
-    window.setTimeout(() => {
-      suppressLayoutSave = false;
-    }, 50);
+    armLayoutSaveGuard();
   }
   scheduleProfileSave(false);
 }
