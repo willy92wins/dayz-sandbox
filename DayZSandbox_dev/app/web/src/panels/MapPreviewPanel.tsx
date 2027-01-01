@@ -1,5 +1,5 @@
 import { LANG, tr } from '../i18n';
-import { memo, useEffect, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import { KindGlyph } from '../icons';
 import { takeControls, useStudioStore } from '../store';
 import type { SceneCamera, SceneDoc, SceneEntity } from '../types';
@@ -74,7 +74,7 @@ function Timeline({ camera, doc, blocked }: { camera: SceneCamera; doc: SceneDoc
   const span = Math.max(7, Math.ceil(duration + 1));
   const step = Math.max(1, Math.ceil(span / 10));
   const ticks = Array.from({ length: Math.floor(span / step) + 1 }, (_, i) => i * step);
-  const actors = doc.entities.filter((e) => e.kind === 'actor');
+  const actors = useMemo(() => doc.entities.filter((e) => e.kind === 'actor'), [doc.entities]);
   const env = doc.ambiente;
   const weather = tr('{0} · nubes {1} · niebla {2} · lluvia {3}', env.hora, weatherNumber.format(env.nubes), weatherNumber.format(env.niebla), weatherNumber.format(env.lluvia));
   const prev = previousKey(keys, time);
