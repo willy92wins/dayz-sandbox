@@ -46,7 +46,7 @@ assert.ok(fs.existsSync(enPath) && fs.statSync(enPath).isFile(), 'en.ts must be 
 const ts = loadTypeScript(path.dirname(i18nPath));
 
 function createRealm(lang) {
-  const execState = { count: 0 };
+  const execState = { count: 0, patternScans: 0, target: null };
   const storage = new Map();
   const navigation = { reloads: 0, replaced: [], replaceStates: 0 };
   const localLocation = {
@@ -100,6 +100,9 @@ function createRealm(lang) {
     '  var originalExec = RegExp.prototype.exec;',
     '  RegExp.prototype.exec = function (value) {',
     '    __execState.count += 1;',
+    '    if (__execState.target !== null && value === __execState.target) {',
+    '      __execState.patternScans += 1;',
+    '    }',
     '    return originalExec.call(this, value);',
     '  };',
     '})();',
@@ -225,7 +228,8 @@ function instantiate(template, values) {
   assert.equal(literalKeys.length + bracedKeys.length, keys.length);
 
   const reference = makeReference(EN, EN_BACKEND);
-  const suffixes = ['', '\n', '\r', '\r\n', '\u2028', '\u2029', '\n\n', '\r\n\n', '\r\r', ' z', '\nz'];
+  const lineTerminators = ['\n', '\r', '\r\n', '\u2028', '\u2029'];
+  const suffixes = ['', ...lineTerminators, '\n\n', '\r\n\n', '\r\r', ' z', '\nz'];
 
   // Every dictionary key, including the unusual regex-brace key, across ordinary
   // and trailing line-terminator suffixes must match the full legacy algorithm.
@@ -281,7 +285,31 @@ function instantiate(template, values) {
 
   const regexBraceKey = 'map debe cumplir ^[A-Za-z0-9_]{1,64}$.';
   assert.ok(Object.prototype.hasOwnProperty.call(EN_BACKEND, regexBraceKey));
+  const regexPositiveWitness = 'map debe cumplir ^[A-Za-z0-9_]]]$.';
   const regexVariant = 'map debe cumplir ^[A-Za-z0-9_]]].';
+  assert.equal(
+    i18n.trMsg(regexPositiveWitness),
+    'map must match ^[A-Za-z0-9_]{1,64}$.',
+    'positive legacy regex-brace witness must translate'
+  );
+  assert.equal(i18n.trMsg(regexPositiveWitness), EN_BACKEND[regexBraceKey]);
+  assert.equal(i18n.trMsg(regexPositiveWitness), reference.trMsg(regexPositiveWitness));
+  assert.equal(
+    i18n.trMsg(regexVariant),
+    regexVariant,
+    'negative regex-brace variant without $ must remain unchanged'
+  );
+  assert.equal(i18n.trMsg(regexVariant), reference.trMsg(regexVariant));
+  for (const suffix of lineTerminators) {
+    const suffixedWitness = regexPositiveWitness + suffix;
+    assert.equal(
+      i18n.trMsg(suffixedWitness),
+      suffixedWitness,
+      'positive legacy regex-brace witness with trailing terminator must remain unchanged: ' +
+        JSON.stringify(suffix)
+    );
+    assert.equal(i18n.trMsg(suffixedWitness), reference.trMsg(suffixedWitness));
+  }
 
   const unknownOrdinary = 'mensaje desconocido ordinario zzz_154';
   const unknownMessages = [
@@ -299,6 +327,8 @@ function instantiate(template, values) {
     'Coordenada a=b fuera de [0, c].',
     "El vestuario 'zzz_154' no existe.",
     regexBraceKey,
+    regexPositiveWitness,
+    regexPositiveWitness + '\n',
     regexVariant,
     regexVariant + '\n',
   ];
@@ -309,7 +339,13 @@ function instantiate(template, values) {
       reference.trMsg(msg),
       'unknown/literal-regex/template parity: ' + JSON.stringify(msg)
     );
-    if (msg === unknownOrdinary || msg === 'zzz .*+?^$()|[]\\ {1,64}' || msg === 'zzz ^[a-z]+$ (x) \\') {
+    if (
+      msg === unknownOrdinary ||
+      msg === 'zzz .*+?^$()|[]\\ {1,64}' ||
+      msg === 'zzz ^[a-z]+$ (x) \\' ||
+      msg === regexVariant ||
+      msg === regexVariant + '\n'
+    ) {
       assert.equal(i18n.trMsg(msg), msg, 'unknown message must remain unchanged: ' + JSON.stringify(msg));
     }
   }
@@ -340,18 +376,105 @@ function instantiate(template, values) {
   i18n.trMsg(unknownOrdinary);
   i18n.trMsg(unknownOrdinary);
   enRealm.execState.count = 0;
+  enRealm.execState.patternScans = 0;
+  enRealm.execState.target = unknownOrdinary;
   assert.equal(i18n.trMsg(unknownOrdinary), reference.trMsg(unknownOrdinary));
   assert.equal(
     enRealm.execState.count,
     bracedKeys.length,
     'warmed ordinary fallback must test every braced/non-literal pattern once and no literal pattern'
   );
+  assert.equal(enRealm.execState.patternScans, bracedKeys.length);
+
+  // Warmed fallback with trailing line terminators must scan only braced/non-literal patterns.
+  for (const suffix of lineTerminators) {
+    const msg = unknownOrdinary + suffix;
+    enRealm.execState.count = 0;
+    enRealm.execState.patternScans = 0;
+    enRealm.execState.target = msg;
+    const actual = i18n.trMsg(msg);
+    assert.equal(actual, msg, 'warmed terminator unknown must remain unchanged: ' + JSON.stringify(msg));
+    assert.equal(actual, reference.trMsg(msg), 'warmed terminator EN parity: ' + JSON.stringify(msg));
+    assert.equal(
+      enRealm.execState.count,
+      bracedKeys.length,
+      'warmed terminator fallback must scan only braced/non-literal patterns: ' + JSON.stringify(suffix)
+    );
+    assert.equal(enRealm.execState.patternScans, bracedKeys.length);
+  }
+
+  // Fresh realm warmed only by an ordinary unknown must not rebuild or scan literals on first terminator.
+  const ordWarmedRealm = createRealm('en');
+  const ordWarmedI18n = createTsLoader(ordWarmedRealm.context)(i18nPath);
+  assert.equal(ordWarmedI18n.LANG, 'en');
+  assert.equal(ordWarmedI18n.trMsg(unknownOrdinary), unknownOrdinary);
+  for (const suffix of lineTerminators) {
+    const msg = unknownOrdinary + suffix;
+    ordWarmedRealm.execState.count = 0;
+    ordWarmedRealm.execState.patternScans = 0;
+    ordWarmedRealm.execState.target = msg;
+    const actual = ordWarmedI18n.trMsg(msg);
+    assert.equal(actual, msg);
+    assert.equal(actual, reference.trMsg(msg));
+    assert.equal(
+      ordWarmedRealm.execState.count,
+      bracedKeys.length,
+      'ordinary-warmed first terminator call must reuse single braced cache: ' + JSON.stringify(suffix)
+    );
+    assert.equal(ordWarmedRealm.execState.patternScans, bracedKeys.length);
+  }
+
+  // Cold first call with each trailing line terminator in a fresh realm, followed by warm reuse.
+  for (const suffix of lineTerminators) {
+    const coldRealm = createRealm('en');
+    const coldI18n = createTsLoader(coldRealm.context)(i18nPath);
+    assert.equal(coldI18n.LANG, 'en');
+    const msg = unknownOrdinary + suffix;
+
+    coldRealm.execState.count = 0;
+    coldRealm.execState.patternScans = 0;
+    coldRealm.execState.target = msg;
+    const coldActual = coldI18n.trMsg(msg);
+    assert.equal(coldActual, msg, 'cold terminator unknown must remain unchanged: ' + JSON.stringify(msg));
+    assert.equal(coldActual, reference.trMsg(msg), 'cold terminator EN parity: ' + JSON.stringify(msg));
+    assert.equal(
+      coldRealm.execState.patternScans,
+      bracedKeys.length,
+      'cold terminator fallback must scan only braced/non-literal patterns: ' + JSON.stringify(suffix)
+    );
+
+    coldRealm.execState.count = 0;
+    coldRealm.execState.patternScans = 0;
+    coldRealm.execState.target = msg;
+    const warmActual = coldI18n.trMsg(msg);
+    assert.equal(warmActual, msg);
+    assert.equal(warmActual, reference.trMsg(msg));
+    assert.equal(
+      coldRealm.execState.count,
+      bracedKeys.length,
+      'warmed post-cold terminator fallback must run exact braced regex count: ' + JSON.stringify(suffix)
+    );
+    assert.equal(coldRealm.execState.patternScans, bracedKeys.length);
+
+    coldRealm.execState.count = 0;
+    coldRealm.execState.patternScans = 0;
+    coldRealm.execState.target = unknownOrdinary;
+    assert.equal(coldI18n.trMsg(unknownOrdinary), unknownOrdinary);
+    assert.equal(
+      coldRealm.execState.count,
+      bracedKeys.length,
+      'ordinary fallback after cold terminator must reuse single braced cache: ' + JSON.stringify(suffix)
+    );
+    assert.equal(coldRealm.execState.patternScans, bracedKeys.length);
+  }
 
   const directKey = literalKeys.find(function (key) {
     return !EN_BACKEND[key].includes('{');
   });
   assert.ok(directKey, 'there must be a brace-free literal translation');
   enRealm.execState.count = 0;
+  enRealm.execState.patternScans = 0;
+  enRealm.execState.target = directKey;
   assert.equal(i18n.trMsg(directKey), reference.trMsg(directKey));
   assert.equal(enRealm.execState.count, 0, 'direct lookup must keep using zero regex executions');
 
@@ -365,9 +488,13 @@ function instantiate(template, values) {
     generic,
     instantiate(generic, ['zzz\n']),
     unknownOrdinary,
-    concrete + '\n',
     regexBraceKey,
+    regexPositiveWitness,
+    regexVariant,
   ];
+  for (const suffix of lineTerminators) {
+    spanishMessages.push(concrete + suffix, unknownOrdinary + suffix, regexPositiveWitness + suffix);
+  }
   for (const msg of spanishMessages) {
     assert.equal(esI18n.trMsg(msg), msg, 'Spanish passthrough parity: ' + JSON.stringify(msg));
   }

@@ -126,24 +126,18 @@ export function decimal(text: string): string {
 const words = (arg: string): string => arg.split(/([,;:·] )/).map((w) => EN[w] ?? w).join('');
 
 let patterns: Array<[RegExp, string]> | null = null;
-let ordinaryPatterns: Array<[RegExp, string]> | null = null;
 
 const holes = (template: string): number => template.split('{').length;
 
-function buildPatterns(includeLiterals: boolean): Array<[RegExp, string]> {
+function buildPatterns(): Array<[RegExp, string]> {
   return Object.entries(EN_BACKEND)
-    // Primero las concretas: «No existe esa clave» antes que «No existe {0}».
+    .filter(([es]) => es.includes('{') || es.includes('}'))
+    // Primero las más concretas (menos huecos y mayor longitud).
     .sort(([a], [b]) => holes(a) - holes(b) || b.length - a.length)
-    .filter(([es]) => includeLiterals || es.includes('{') || es.includes('}'))
     .map(([es, en]): [RegExp, string] => [
       new RegExp('^' + es.replace(/[.*+?^$()|[\]\\]/g, '\\$&').replace(/\{\d\}/g, '([\\s\\S]*?)') + '$'),
       en,
     ]);
-}
-
-function endsWithLineTerminator(msg: string): boolean {
-  const code = msg.charCodeAt(msg.length - 1);
-  return code === 0x0a || code === 0x0d || code === 0x2028 || code === 0x2029;
 }
 
 /** Mensaje que manda el backend, siempre en español. Si no se reconoce, se enseña tal cual. */
@@ -153,11 +147,9 @@ export function trMsg(msg: string): string {
     const en = EN_BACKEND[msg]!;
     return en.includes('{') ? fill(en, []) : en;
   }
-  // Las claves sin llaves ya se han resuelto por coincidencia exacta o no pueden coincidir
-  // salvo antes de un terminador final. Para ese caso se conserva la lista completa original.
-  const list = endsWithLineTerminator(msg)
-    ? (patterns ??= buildPatterns(true))
-    : (ordinaryPatterns ??= buildPatterns(false));
+  // Las claves sin llaves ya se han resuelto por coincidencia exacta; en JS, sin flag `m`,
+  // `^...$` exige el final real de la cadena, así que ninguna clave literal puede coincidir aquí.
+  const list = (patterns ??= buildPatterns());
   for (const [re, en] of list) {
     const m = re.exec(msg);
     if (m) return fill(en, m.slice(1).map(words));
