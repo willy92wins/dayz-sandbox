@@ -161,6 +161,36 @@ export async function refreshCoedit(): Promise<void> {
 function mergeBatches(recs: BatchRecord[]): void {
   if (recs.length === 0) return;
   set((prev) => {
+    if (recs.length === 1) {
+      const r = recs[0];
+      if (
+        r &&
+        typeof r.batch === 'string' &&
+        typeof r.rev === 'number' &&
+        Number.isFinite(r.rev)
+      ) {
+        const prevBatches = prev.batches;
+        const last = prevBatches[prevBatches.length - 1];
+        let canAppend =
+          prevBatches.length === 0 ||
+          (last !== undefined && Number.isFinite(last.rev) && r.rev > last.rev);
+        if (canAppend) {
+          for (const b of prevBatches) {
+            if (
+              !b ||
+              typeof b.batch !== 'string' ||
+              typeof b.rev !== 'number' ||
+              !Number.isFinite(b.rev) ||
+              b.batch === r.batch
+            ) {
+              canAppend = false;
+              break;
+            }
+          }
+        }
+        if (canAppend) return { batches: [...prevBatches, r] };
+      }
+    }
     const byId = new Map(prev.batches.map((b) => [b.batch, b]));
     for (const r of recs) {
       if (r && typeof r.batch === 'string' && typeof r.rev === 'number') byId.set(r.batch, r);
