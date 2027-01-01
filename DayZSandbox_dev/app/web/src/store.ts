@@ -947,8 +947,12 @@ export function releaseFieldLease(targetId: string, field: string): void {
   releaseActiveLeaseOnUnmount();
 }
 
+let cameraLiveReadSeq = 0;
+let cameraLiveStatusSeq = 0;
+let lastCameraLiveRead = 0;
 export async function fetchCameraLive(): Promise<void> {
   if (state.sinBackend) return;
+  const seq = ++cameraLiveReadSeq;
   try {
     const res = await fetch('/api/camera', { credentials: 'same-origin' });
     if (res.status === 401) {
@@ -956,11 +960,17 @@ export async function fetchCameraLive(): Promise<void> {
       return;
     }
     markBackendAlive();
+    if (seq > cameraLiveStatusSeq) cameraLiveStatusSeq = seq;
     const data = (await res.json().catch(() => null)) as CameraLiveSnapshot | null;
     if (!data || typeof data !== 'object') return;
+    if (seq < lastCameraLiveRead) return;
+    lastCameraLiveRead = seq;
     setState({ camLive: data });
   } catch {
-    markBackendDown();
+    if (seq > cameraLiveStatusSeq) {
+      cameraLiveStatusSeq = seq;
+      markBackendDown();
+    }
   }
 }
 
