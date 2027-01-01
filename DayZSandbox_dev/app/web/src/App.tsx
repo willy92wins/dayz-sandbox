@@ -587,6 +587,7 @@ export default function App() {
       const target = e.target as HTMLElement | null;
 
       if (cur.shortcutsOpen) {
+        if (e.isComposing || e.keyCode === 229) return;
         if (conflict) {
           if (e.key === "Escape") {
             e.preventDefault();
