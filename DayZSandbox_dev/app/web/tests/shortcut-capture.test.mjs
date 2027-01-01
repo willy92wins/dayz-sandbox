@@ -32,3 +32,47 @@ for(const key of ['Dead','Unidentified','F13']) test(`unsupported ${key} leaves 
 test('valid binding round-trips through the saved-profile sanitizer',()=>{const f=fixture();assert.equal(f.press('k',{ctrlKey:true}),1);assert.deepEqual(f.updates,[['guardar','Ctrl+K']]);assert.equal(f.capturing,null);assert.equal(shortcuts.sanitizeKeymap(f.state.keymap).keymap.guardar,'Ctrl+K');});
 test('browser-reserved and mandatory-conflicting combinations keep capture open',()=>{const f=fixture();f.press('t',{ctrlKey:true});assert.equal(f.capturing,'guardar');assert.equal(f.updates.length,0);assert.match(f.msg,/navegador/);f.press('Enter',{ctrlKey:true});assert.equal(f.capturing,'guardar');assert.equal(f.updates.length,0);assert.match(f.msg,/no puede quedarse/);});
 test('a modifier alone does not bind and Escape still cancels',()=>{const f=fixture();assert.equal(f.press('Control',{ctrlKey:true}),0);assert.equal(f.capturing,'guardar');assert.equal(f.press('Escape'),1);assert.equal(f.capturing,null);assert.equal(f.updates.length,0);});
+
+function conflictFixture(){
+  for(const id of Object.keys(shortcuts.getDefaultKeymap())){
+    if(id==='guardar') continue;
+    const f=fixture();
+    f.state.keymap[id]='Ctrl+K';
+    f.press('k',{ctrlKey:true});
+    if(f.conflict) return f;
+  }
+  assert.fail('no non-mandatory shortcut to conflict with');
+}
+test('IME composition leaves capture open and does not bind or cancel',()=>{
+  for(const ime of [{isComposing:true},{keyCode:229}]){
+    const f=fixture();
+    assert.equal(f.press('k',{ctrlKey:true,...ime}),0);
+    assert.equal(f.capturing,'guardar');
+    assert.equal(f.updates.length,0);
+    assert.equal(f.msg,null);
+    assert.equal(f.press('Escape',ime),0);
+    assert.equal(f.capturing,'guardar');
+    assert.equal(f.press('Escape'),1);
+    assert.equal(f.capturing,null);
+  }
+});
+test('IME composition never cancels a conflict and ordinary Escape still does',()=>{
+  for(const ime of [{isComposing:true},{keyCode:229}]){
+    const f=conflictFixture();
+    assert.ok(f.conflict);
+    assert.equal(f.press('Escape',ime),0);
+    assert.ok(f.conflict);
+    assert.equal(f.state.shortcutsOpen,true);
+    assert.equal(f.press('Escape'),1);
+    assert.equal(f.conflict,null);
+    assert.equal(f.state.shortcutsOpen,true);
+  }
+});
+test('IME composition never closes the open shortcut dialog',()=>{
+  for(const ime of [{isComposing:true},{keyCode:229}]){
+    const f=fixture(null);
+    assert.equal(f.press('Escape',ime),0);
+    assert.equal(f.press('k',{ctrlKey:true,...ime}),0);
+    assert.equal(f.state.shortcutsOpen,true);
+  }
+});
