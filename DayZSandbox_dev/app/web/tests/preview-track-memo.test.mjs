@@ -9,18 +9,22 @@ const React = require('react');
 const {renderToStaticMarkup}=require('react-dom/server');
 const source = readFileSync(new URL('../src/panels/MapPreviewPanel.tsx',import.meta.url),'utf8');
 const code = ts.transpileModule(source+'\nexport { ActorTrack, previousKey, Timeline };',{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText;
-const exports = {};
 const tr=(s,...args)=>s.replace(/\{(\d+)\}/g,(_,n)=>args[n]??'');
-vm.runInNewContext(code,{exports,Intl,Math,require:name=>{
-  if(name==='react')return React;
-  if(name==='react/jsx-runtime')return require(name);
-  if(name==='../i18n')return {LANG:'en',tr};
-  if(name==='../icons')return {KindGlyph:()=>null};
-  if(name==='../store')return {};
-  if(name==='./CamerasPanel')return {fmt1:x=>Number(x).toFixed(1)};
-  throw Error('unexpected import '+name);
-}});
-const {ActorTrack,previousKey,Timeline}=exports;
+const loadModule=(reactImpl)=>{
+  const exports={};
+  vm.runInNewContext(code,{exports,Intl,Math,require:name=>{
+    if(name==='react')return reactImpl;
+    if(name==='react/jsx-runtime')return require(name);
+    if(name==='../i18n')return {LANG:'en',tr};
+    if(name==='../icons')return {KindGlyph:()=>null};
+    if(name==='../store')return {};
+    if(name==='./CamerasPanel')return {fmt1:x=>Number(x).toFixed(1)};
+    throw Error('unexpected import '+name);
+  }});
+  return exports;
+};
+const {ActorTrack,previousKey,Timeline}=loadModule(React);
+const {Timeline:TimelineTree}=loadModule({...React,useState:initial=>[initial,()=>{}],useEffect:()=>{}});
 const actor={name:'Actor',x:0,z:0,behaviour:'LOOP',marks:[{x:2.8,z:0},{x:5.6,z:0}],gestures:[{emote:'Wave',at:1}]};
 const markup=(actor,span)=>renderToStaticMarkup(React.createElement(ActorTrack,{actor,span}));
 test('actor track uses React memo with its ordinary shallow prop comparison',()=>{
@@ -101,15 +105,39 @@ test('previousKey stops at the last matching key rather than scanning earlier ke
 });
 test('Timeline next selection and transport controls stay unchanged',()=>{
   const doc={entities:[],ambiente:{hora:12,nubes:0,niebla:0,lluvia:0}};
-  const render=(keys)=>renderToStaticMarkup(React.createElement(Timeline,{camera:{name:'Cam',keys},doc,blocked:false}));
-  const withNegative=render([{t:-1},{t:5}]);
-  assert.doesNotMatch(withNegative,/aria-label=.Clave anterior.[^>]*disabled/);
-  assert.doesNotMatch(withNegative,/aria-label=.Clave siguiente.[^>]*disabled/);
-  assert.match(withNegative,/>Previsualizar</);
-  const atZero=render([{t:0},{t:5}]);
-  assert.match(atZero,/aria-label=.Clave anterior.[^>]*disabled/);
-  assert.doesNotMatch(atZero,/aria-label=.Clave siguiente.[^>]*disabled/);
-  const noNext=render([{t:-1},{t:0}]);
-  assert.doesNotMatch(noNext,/aria-label=.Clave anterior.[^>]*disabled/);
-  assert.match(noNext,/aria-label=.Clave siguiente.[^>]*disabled/);
+  // This component uses native buttons with an explicit aria-label or text children.
+  // Inspect the initial React element tree, not attribute-like text in HTML strings.
+  const visit=(node,buttons=[])=>{
+    if(Array.isArray(node)){for(const child of node)visit(child,buttons);}
+    else if(React.isValidElement(node)){
+      const p=node.props;
+      if(p.hidden||p['aria-hidden']===true||p['aria-hidden']==='true')return buttons;
+      if((p.role??(node.type==='button'?'button':undefined))==='button')buttons.push(node);
+      visit(p.children,buttons);
+    }
+    return buttons;
+  };
+  const text=(node)=>Array.isArray(node)?node.map(text).join(''):
+    React.isValidElement(node)?text(node.props.children):
+    typeof node==='string'||typeof node==='number'?String(node):'';
+  const control=(tree,name)=>{
+    const matches=visit(tree).filter(({props})=>String(props['aria-label']||text(props.children)).trim()===name);
+    assert.equal(matches.length,1,name);
+    assert.equal(matches[0].type,'button',name);
+    return matches[0];
+  };
+  const render=(keys,blocked=false)=>{
+    const props={camera:{name:'Cam',keys},doc,blocked};
+    assert.match(renderToStaticMarkup(React.createElement(Timeline,props)),/>Previsualizar</);
+    return TimelineTree(props);
+  };
+  const assertControls=(tree,previous,next,preview=false)=>{
+    assert.equal(control(tree,'Clave anterior').props.disabled,previous);
+    assert.equal(control(tree,'Clave siguiente').props.disabled,next);
+    assert.equal(control(tree,'Previsualizar').props.disabled,preview);
+  };
+  assertControls(render([{t:-1},{t:5}]),false,false);
+  assertControls(render([{t:0},{t:5}]),true,false);
+  assertControls(render([{t:-1},{t:0}]),false,true);
+  assertControls(render([{t:-1},{t:5}],true),false,false,true);
 });
