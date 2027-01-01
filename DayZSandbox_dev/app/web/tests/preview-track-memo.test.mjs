@@ -102,14 +102,21 @@ test('previousKey stops at the last matching key rather than scanning earlier ke
 test('Timeline next selection and transport controls stay unchanged',()=>{
   const doc={entities:[],ambiente:{hora:12,nubes:0,niebla:0,lluvia:0}};
   const render=(keys)=>renderToStaticMarkup(React.createElement(Timeline,{camera:{name:'Cam',keys},doc,blocked:false}));
+  const control=(html,label)=>{
+    const tags=html.match(new RegExp(`<button[ \t][^>]*aria-label="${label}"[^>]*>`,'g'))??[];
+    assert.equal(tags.length,1,label);
+    return tags[0];
+  };
+  const isDisabled=(tag)=>/\sdisabled(?:=|\s|>)/.test(tag);
+  const assertControls=(html,previous,next)=>{
+    assert.equal(isDisabled(control(html,'Clave anterior')),previous);
+    assert.equal(isDisabled(control(html,'Clave siguiente')),next);
+  };
   const withNegative=render([{t:-1},{t:5}]);
-  assert.doesNotMatch(withNegative,/aria-label=.Clave anterior.[^>]*disabled/);
-  assert.doesNotMatch(withNegative,/aria-label=.Clave siguiente.[^>]*disabled/);
+  assertControls(withNegative,false,false);
   assert.match(withNegative,/>Previsualizar</);
   const atZero=render([{t:0},{t:5}]);
-  assert.match(atZero,/aria-label=.Clave anterior.[^>]*disabled/);
-  assert.doesNotMatch(atZero,/aria-label=.Clave siguiente.[^>]*disabled/);
+  assertControls(atZero,true,false);
   const noNext=render([{t:-1},{t:0}]);
-  assert.doesNotMatch(noNext,/aria-label=.Clave anterior.[^>]*disabled/);
-  assert.match(noNext,/aria-label=.Clave siguiente.[^>]*disabled/);
+  assertControls(noNext,false,true);
 });
