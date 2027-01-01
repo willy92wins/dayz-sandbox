@@ -1147,6 +1147,7 @@ export function takeControls(st: StudioState) {
 }
 
 let takeReadSeq = 0;
+let takeStatusSeq = 0;
 let lastTakeRead = 0;
 export async function fetchTakeLive(): Promise<void> {
   if (state.sinBackend) return;
@@ -1158,6 +1159,7 @@ export async function fetchTakeLive(): Promise<void> {
       return;
     }
     markBackendAlive();
+    if (seq > takeStatusSeq) takeStatusSeq = seq;
     const data = (await res.json().catch(() => null)) as TakeLiveSnapshot | null;
     if (!res.ok || !data?.ok || seq < lastTakeRead || state.view !== 'studio') return;
     lastTakeRead = seq;
@@ -1166,7 +1168,10 @@ export async function fetchTakeLive(): Promise<void> {
       ['preparando', 'armada', 'rodando', 'parando'].includes(take.state);
     setState({ takeLive: data, stoppingTakeId: stillStopping ? take.take_id : null });
   } catch {
-    markBackendDown();
+    if (seq > takeStatusSeq) {
+      takeStatusSeq = seq;
+      markBackendDown();
+    }
   }
 }
 
