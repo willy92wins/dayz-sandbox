@@ -48,3 +48,25 @@ for(const lang of ['es','en']){
     }
   });
 }
+
+for(const lang of ['es','en']){
+  test(lang+': muerto translates with and without actor and keeps mixed dedup',()=>{
+    const f=getFormat(lang);
+    const withActor=lang==='es'?'actor-fixture: muerto':'actor-fixture: dead';
+    const withoutActor=lang==='es'?'muerto':'dead';
+    const otherActor=lang==='es'?'otro: muerto':'otro: dead';
+    assert.equal(f.motivoTexto({tipo:'muerto',actor:'actor-fixture'}),withActor);
+    assert.equal(f.motivoTexto({tipo:'muerto'}),withoutActor);
+    assert.equal(f.motivoTexto({tipo:'desconocido',actor:'actor-fixture'}),'actor-fixture: desconocido');
+    assert.equal(f.motivoTexto({tipo:'desconocido'}),'desconocido');
+    const mixed=[
+      {tipo:'muerto',actor:'actor-fixture'},
+      {tipo:'muerto',actor:'actor-fixture'},
+      {tipo:'muerto'},
+      {tipo:'muerto',actor:'otro'},
+      {tipo:'muerto'},
+      {tipo:'muerto',actor:'otro'}
+    ];
+    assert.equal(f.motivosTexto(mixed),[withActor,withoutActor,otherActor].join(' · '));
+  });
+}

@@ -73,7 +73,7 @@ export function motivoTexto(m: RepeatMotivo): string {
     return tr('{0}fuera de marca{1}', actor, d);
   }
   if (m.tipo === 'lectura') return tr('lectura no válida{0}', m.detalle ? ` (${m.detalle})` : '');
-  if (m.tipo === 'muerto') return `${actor}muerto`;
+  if (m.tipo === 'muerto') return tr('{0}muerto', actor);
   return `${actor}${String(m.tipo)}`;
 }
 

@@ -522,6 +522,7 @@ export const EN: Record<string, string> = {
   '{0} · nubes {1} · niebla {2} · lluvia {3}': '{0} · clouds {1} · fog {2} · rain {3}',
   '{0}, {1} · altura {2} m · FOV {3}°': '{0}, {1} · height {2} m · FOV {3}°',
   '{0}fuera de marca{1}': '{0}off mark{1}',
+  '{0}muerto': '{0}dead',
   '{0}personaje distinto': '{0}different character',
   '{0}vestuario distinto': '{0}different outfit',
   '{0}{1} de {2} comprobaciones': '{0}{1} of {2} checks',
