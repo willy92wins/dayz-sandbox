@@ -228,19 +228,51 @@ function instantiate(template, values) {
   assert.ok(bracedKeys.length > 0, 'there must be braced/template keys');
   assert.equal(staticKeys.length + bracedKeys.length, keys.length);
 
-  // Warm the lazy pattern table once, then measure only a pass over all
-  // no-brace literal dictionary keys.
-  i18n.trMsg('No existe zzz_calor_154');
-  enRealm.execState.count = 0;
-  for (const key of staticKeys) {
-    const got = i18n.trMsg(key);
-    assert.equal(got, EN_BACKEND[key], 'static literal translation: ' + key);
-    assert.equal(got, reference.trMsg(key), 'static literal parity: ' + key);
+  function checkLiteralKeys(label, messages, dictionary, referenceMessages, execState) {
+    const literalKeys = Object.keys(dictionary).filter(function (key) {
+      return !key.includes('{') && !key.includes('}');
+    });
+    assert.ok(literalKeys.length > 0, label + ': there must be no-brace literal keys');
+    const measuredKeys = literalKeys.filter(function (key) {
+      return !dictionary[key].includes('{');
+    });
+
+    // Compare ALL no-brace literal keys to baseline reference semantics,
+    // including values with an opening brace: R2 fills with [] and preserves fill().
+    for (const key of literalKeys) {
+      assert.equal(
+        messages.trMsg(key),
+        referenceMessages.trMsg(key),
+        label + ' literal baseline parity: ' + key
+      );
+    }
+
+    // Warm the lazy pattern table once, then measure only literal keys whose
+    // translation lacks an opening brace.
+    messages.trMsg('No existe zzz_calor_154');
+    execState.count = 0;
+    for (const key of measuredKeys) {
+      assert.equal(
+        messages.trMsg(key),
+        referenceMessages.trMsg(key),
+        label + ' warmed literal baseline parity: ' + key
+      );
+    }
+    assert.equal(
+      execState.count,
+      0,
+      label + ' warmed EN pass over ' + measuredKeys.length +
+        ' no-brace literal keys with brace-free translations must use zero RegExp.exec calls'
+    );
+    return { literalKeys: literalKeys.length, measuredKeys: measuredKeys.length };
   }
-  assert.equal(
-    enRealm.execState.count,
-    0,
-    'warmed EN pass over ' + staticKeys.length + ' no-brace literal keys must use zero RegExp.exec calls'
+
+  const shippedLiteralCounts = checkLiteralKeys(
+    'shipped EN_BACKEND',
+    i18n,
+    EN_BACKEND,
+    reference,
+    enRealm.execState
   );
 
   // Every braced key, including the literal regex key with {1,64}, must stay
@@ -406,14 +438,38 @@ function instantiate(template, values) {
 
   const futureRealm = createRealm('en');
   const futureLoad = createTsLoader(futureRealm.context, true);
-  assert.equal(futureLoad(i18nPath).trMsg('isolated literal fixture'), 'fixture undefined',
-    'literal-key translation with an unmatched placeholder preserves baseline fill semantics');
+  const futureEnModule = futureLoad(enPath);
+  const futureI18n = futureLoad(i18nPath);
+  assert.equal(futureI18n.LANG, 'en');
+  assert.ok(
+    Object.prototype.hasOwnProperty.call(futureEnModule.EN_BACKEND, 'isolated literal fixture'),
+    'future fixture must expose the isolated literal key'
+  );
+  assert.equal(
+    futureI18n.trMsg('isolated literal fixture'),
+    'fixture undefined',
+    'literal-key translation with an unmatched placeholder preserves baseline fill semantics'
+  );
+  const futureReference = makeReference(futureEnModule.EN, futureEnModule.EN_BACKEND);
+  const futureLiteralCounts = checkLiteralKeys(
+    'future EN_BACKEND fixture',
+    futureI18n,
+    futureEnModule.EN_BACKEND,
+    futureReference,
+    futureRealm.execState
+  );
 
   console.log(
     'i18n trMsg checks passed: ' +
       keys.length +
       ' EN_BACKEND keys (' +
       staticKeys.length +
-      ' no-brace literals, zero warmed RegExp.exec calls), templates/braces/newlines/unknown/inherited/words/ES bypass'
+      ' no-brace literals, ' +
+      shippedLiteralCounts.measuredKeys +
+      ' brace-free literal translations measured for zero warmed RegExp.exec calls; future fixture: ' +
+      futureLiteralCounts.literalKeys +
+      ' literal keys, ' +
+      futureLiteralCounts.measuredKeys +
+      ' measured), templates/braces/newlines/unknown/inherited/words/ES bypass'
   );
 })();
