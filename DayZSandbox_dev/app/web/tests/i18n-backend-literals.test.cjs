@@ -109,7 +109,7 @@ function createRealm(lang) {
   return { context, execState, navigation };
 }
 
-function createTsLoader(context, fixtureLiteral = false) {
+function createTsLoader(context, fixtureLiteral = false, fixtureConcrete = false) {
   const cache = new Map();
 
   function resolveFile(spec, from) {
@@ -148,6 +148,9 @@ function createTsLoader(context, fixtureLiteral = false) {
       return load(resolveFile(spec, absolute));
     };
     wrapper(module.exports, localRequire, module, absolute, path.dirname(absolute));
+    if (fixtureConcrete && absolute === enPath) {
+      module.exports.EN_BACKEND['No existe esa clave'] = 'Missing key {0}';
+    }
     return module.exports;
   }
 
@@ -309,7 +312,7 @@ function instantiate(template, values) {
   }
 
   // Concrete template wins over generic, unknown text wins nothing.
-  assert.equal(i18n.trMsg(concreteKey), EN_BACKEND[concreteKey]);
+  assert.equal(i18n.trMsg(concreteKey), reference.fill(EN_BACKEND[concreteKey], []));
   assert.equal(i18n.trMsg('No existe ' + CAP), expectedGeneric(CAP));
   assert.equal(i18n.trMsg('No existe ' + CAP), reference.trMsg('No existe ' + CAP));
 
@@ -457,6 +460,41 @@ function instantiate(template, values) {
     futureEnModule.EN_BACKEND,
     futureReference,
     futureRealm.execState
+  );
+
+  const concreteFixtureRealm = createRealm('en');
+  const concreteFixtureLoad = createTsLoader(concreteFixtureRealm.context, false, true);
+  const concreteFixtureEn = concreteFixtureLoad(enPath);
+  const concreteFixtureI18n = concreteFixtureLoad(i18nPath);
+  assert.equal(concreteFixtureI18n.LANG, 'en');
+  assert.equal(concreteFixtureEn.EN_BACKEND[concreteKey], 'Missing key {0}');
+  const concreteFixtureReference = makeReference(concreteFixtureEn.EN, concreteFixtureEn.EN_BACKEND);
+  assert.equal(
+    concreteFixtureI18n.trMsg(concreteKey),
+    concreteFixtureReference.fill(concreteFixtureEn.EN_BACKEND[concreteKey], []),
+    'concrete literal key expected via fill with empty captures'
+  );
+  assert.equal(concreteFixtureI18n.trMsg(concreteKey), 'Missing key undefined');
+  assert.equal(
+    concreteFixtureI18n.trMsg('No existe ' + CAP),
+    concreteFixtureReference.fill(concreteFixtureEn.EN_BACKEND[genericKey], [CAP]),
+    'generic precedence expected via capture fill'
+  );
+  assert.notEqual(
+    concreteFixtureI18n.trMsg(concreteKey),
+    concreteFixtureI18n.trMsg('No existe ' + CAP),
+    'concrete exact and generic precedence outputs must be distinct'
+  );
+  const concreteFixtureCounts = checkLiteralKeys(
+    'concrete fixture EN_BACKEND',
+    concreteFixtureI18n,
+    concreteFixtureEn.EN_BACKEND,
+    concreteFixtureReference,
+    concreteFixtureRealm.execState
+  );
+  assert.ok(
+    concreteFixtureCounts.measuredKeys < concreteFixtureCounts.literalKeys,
+    'concrete fixture placeholder value must stay out of warmed brace-free zero-exec measurement'
   );
 
   console.log(
