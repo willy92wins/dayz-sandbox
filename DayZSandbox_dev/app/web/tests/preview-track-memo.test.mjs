@@ -24,7 +24,7 @@ const loadModule=(reactImpl)=>{
   return exports;
 };
 const {ActorTrack,previousKey,Timeline}=loadModule(React);
-const {Timeline:TimelineTree}=loadModule({...React,useState:initial=>[initial,()=>{}],useEffect:()=>{}});
+const {Timeline:TimelineTree}=loadModule({...React,useState:initial=>[initial,()=>{}],useEffect:()=>{},useMemo:factory=>factory()});
 const actor={name:'Actor',x:0,z:0,behaviour:'LOOP',marks:[{x:2.8,z:0},{x:5.6,z:0}],gestures:[{emote:'Wave',at:1}]};
 const markup=(actor,span)=>renderToStaticMarkup(React.createElement(ActorTrack,{actor,span}));
 test('actor track uses React memo with its ordinary shallow prop comparison',()=>{
@@ -140,4 +140,146 @@ test('Timeline next selection and transport controls stay unchanged',()=>{
   assertControls(render([{t:0},{t:5}]),true,false);
   assertControls(render([{t:-1},{t:0}]),false,true);
   assertControls(render([{t:-1},{t:5}],true),false,false,true);
+});
+
+const createHookTimeline = () => {
+  const hooks = [];
+  let hook = 0;
+  const react = {
+    ...React,
+    useState(initial) {
+      const i = hook++;
+      if (!(i in hooks)) hooks[i] = typeof initial === 'function' ? initial() : initial;
+      return [hooks[i], (next) => {
+        hooks[i] = typeof next === 'function' ? next(hooks[i]) : next;
+      }];
+    },
+    useMemo(factory, deps) {
+      const i = hook++;
+      const cached = hooks[i];
+      if (!cached || cached.deps.length !== deps.length || deps.some((dep, j) => !Object.is(dep, cached.deps[j]))) {
+        hooks[i] = { deps: [...deps], value: factory() };
+      }
+      return hooks[i].value;
+    },
+    useEffect() { hook++; },
+  };
+  const { Timeline: HarnessTimeline, ActorTrack: HarnessActorTrack } = loadModule(react);
+  const render = (props) => {
+    hook = 0;
+    return HarnessTimeline(props);
+  };
+  render.ActorTrack = HarnessActorTrack;
+  return render;
+};
+
+const collectActorTracks = (node, ActorTrackType, out = []) => {
+  if (Array.isArray(node)) {
+    for (const child of node) collectActorTracks(child, ActorTrackType, out);
+  } else if (React.isValidElement(node)) {
+    if (node.type === ActorTrackType) out.push(node.props.actor);
+    collectActorTracks(node.props.children, ActorTrackType, out);
+  }
+  return out;
+};
+
+const findRangeInput = (node) => {
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const found = findRangeInput(child);
+      if (found) return found;
+    }
+  } else if (React.isValidElement(node)) {
+    if (node.type === 'input' && node.props.type === 'range') return node;
+    const found = findRangeInput(node.props.children);
+    if (found) return found;
+  }
+  return undefined;
+};
+
+test('Timeline dependency harness avoids kind scans across 200 same-array cursor renders', () => {
+  for (const size of [100, 1000, 2000]) {
+    let reads = 0;
+    const entities = Array.from({ length: size }, (_, i) => ({
+      id: `actor-${i}`,
+      name: `Actor ${i}`,
+      behaviour: 'HOLD',
+      marks: [],
+      gestures: [],
+      get kind() { reads++; return 'actor'; },
+    }));
+    const doc = { entities, ambiente: { hora: 12, nubes: 0, niebla: 0, lluvia: 0 } };
+    const props = { camera: { name: 'Cam', keys: [{ t: 0 }, { t: 10 }] }, doc, blocked: false };
+    const render = createHookTimeline();
+    let tree = render(props);
+    assert.equal(reads, size);
+    let output = collectActorTracks(tree, render.ActorTrack);
+    assert.equal(output.length, size);
+    assert.strictEqual(output[0], entities[0]);
+    assert.strictEqual(output[size - 1], entities[size - 1]);
+    reads = 0;
+    for (let i = 0; i < 200; i++) {
+      const range = findRangeInput(tree);
+      assert.ok(range);
+      range.props.onChange({ target: { valueAsNumber: (i % 10) + 0.25 } });
+      tree = render(props);
+    }
+    assert.equal(reads, 0, `${size} entities were scanned on cursor-only rerenders`);
+    output = collectActorTracks(tree, render.ActorTrack);
+    assert.equal(output.length, size);
+    for (let i = 0; i < size; i++) assert.strictEqual(output[i], entities[i]);
+  }
+});
+
+test('Timeline dependency harness invalidates on a new entities array and preserves actor output', () => {
+  let reads = 0;
+  const makeActor = (id, name) => ({
+    id,
+    name,
+    behaviour: 'HOLD',
+    marks: [],
+    gestures: [],
+    get kind() { reads++; return 'actor'; },
+  });
+  const makeAmbient = (id) => ({ id, get kind() { reads++; return 'ambiente'; } });
+  const a = makeActor('a', 'Actor A');
+  const b = makeActor('b', 'Actor B');
+  const env = makeAmbient('env');
+  let entities = [a, env, b];
+  const camera = { name: 'Cam', keys: [{ t: 0 }, { t: 10 }] };
+  const doc = { entities, ambiente: { hora: 12, nubes: 0, niebla: 0, lluvia: 0 } };
+  const render = createHookTimeline();
+  let tree = render({ camera, doc, blocked: false });
+  assert.equal(reads, 3);
+  let output = collectActorTracks(tree, render.ActorTrack);
+  assert.equal(output.length, 2);
+  assert.strictEqual(output[0], a);
+  assert.strictEqual(output[1], b);
+  reads = 0;
+  tree = render({ camera, doc: { ...doc, ambiente: { hora: 13, nubes: 1, niebla: 2, lluvia: 3 } }, blocked: false });
+  assert.equal(reads, 0);
+  output = collectActorTracks(tree, render.ActorTrack);
+  assert.strictEqual(output[0], a);
+  assert.strictEqual(output[1], b);
+  const changedA = makeActor('a', 'Actor A changed');
+  const c = makeActor('c', 'Actor C');
+  const env2 = makeAmbient('env2');
+  entities = [c, env2, changedA];
+  reads = 0;
+  tree = render({ camera, doc: { ...doc, entities }, blocked: false });
+  assert.equal(reads, 3);
+  output = collectActorTracks(tree, render.ActorTrack);
+  assert.equal(output.length, 2);
+  assert.strictEqual(output[0], c);
+  assert.strictEqual(output[1], changedA);
+  assert.notStrictEqual(output[1], a);
+  reads = 0;
+  const range = findRangeInput(tree);
+  assert.ok(range);
+  range.props.onChange({ target: { valueAsNumber: 2.5 } });
+  tree = render({ camera, doc: { ...doc, entities }, blocked: false });
+  assert.equal(reads, 0);
+  output = collectActorTracks(tree, render.ActorTrack);
+  assert.strictEqual(output[0], c);
+  assert.strictEqual(output[1], changedA);
 });
