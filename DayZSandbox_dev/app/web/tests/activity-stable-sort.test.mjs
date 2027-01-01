@@ -31,7 +31,7 @@ const fixture=rows=>{
     return out;
   };
   function render(){hook=0;return Array.from(collect(module.exports.ActivityPanel()),n=>({id:n.props['data-op-id'],age:n.props.children[3].props.children,reason:n.props.children[5].props.children}));}
-  return {state,render,tick:v=>{tick=v},get parses(){return parses;},get ages(){return ages;}};
+  return {state,render,tick:v=>{tick=v},get parses(){return parses;},get ages(){return ages;},get sorted(){return memo[0].value;}};
 };
 test('stable rows do not sort during age ticks, but ages keep rendering',()=>{
   let excludedReads=0;
@@ -54,4 +54,61 @@ test('filter switches and replacement rows invalidate without changing stable ti
   f.state.rows=Object.freeze([...f.state.rows,row('op-11','fallido')]);assert.deepEqual(ids(),['op-11','op-10','op-2','bad-a']);
   f.state.rows=Object.freeze([row('op-1','fallido')]);assert.deepEqual(ids(),['op-1']);
   f.state.rows=Object.freeze([]);assert.deepEqual(ids(),[]);
+});
+
+test('replacement parses exactly once, keeps frozen duplicate-row order, and does not reparse stable rows',()=>{
+  const input=Object.freeze([
+    row('op-2','observado','dupe-a'),
+    row('op-10','observado','ten'),
+    row('bad-a','observado','invalid-a'),
+    row('op-2','observado','dupe-b'),
+    row('op-02','observado','leading-zero'),
+    row('bad-b','observado','invalid-b'),
+  ]);
+  const before=input.map(x=>x.reason);
+  const f=fixture(input);
+  const first=f.render();
+  assert.equal(f.parses,6);
+  assert.deepEqual(first.map(x=>x.id),['op-10','op-2','op-2','op-02','bad-a','bad-b']);
+  assert.deepEqual(first.map(x=>x.reason),['ten','dupe-a','dupe-b','leading-zero','invalid-a','invalid-b']);
+  assert.deepEqual(input.map(x=>x.reason),before);
+  const expected=[input[1],input[0],input[3],input[4],input[2],input[5]];
+  assert.ok(expected.every((original,i)=>f.sorted[i]===original),"sort keeps exact row identities");
+  const second=f.render();
+  assert.deepEqual(second.map(x=>x.id),first.map(x=>x.id));
+  assert.deepEqual(second.map(x=>x.reason),first.map(x=>x.reason));
+  assert.equal(f.parses,6,'stable rows must not reparse');
+});
+
+test('replacement preserves Infinity tie order for long numeric IDs',()=>{
+  const longA='op-'+'9'.repeat(400),longB='op-'+'8'.repeat(401);
+  const input=Object.freeze([
+    row('op-3','observado','three'),
+    row(longA,'observado','long-a'),
+    row('op-20','observado','twenty'),
+    row(longB,'observado','long-b'),
+    row('op-04','observado','four-leading'),
+    row('op-4','observado','four'),
+  ]);
+  const f=fixture(input);
+  const out=f.render();
+  assert.equal(f.parses,6);
+  assert.deepEqual(out.map(x=>x.id),[longA,longB,'op-20','op-04','op-4','op-3']);
+  assert.deepEqual(out.map(x=>x.reason),['long-a','long-b','twenty','four-leading','four','three']);
+});
+
+test('replacement leaves n=0 and n=1 unchanged without parsing',()=>{
+  const emptyInput=Object.freeze([]);
+  const empty=fixture(emptyInput);
+  assert.deepEqual(empty.render(),[]);
+  assert.equal(empty.parses,0);
+  const only=row('op-7','fallido','only');
+  const oneInput=Object.freeze([only]);
+  const one=fixture(oneInput);
+  const out=one.render();
+  assert.deepEqual(out.map(x=>x.id),['op-7']);
+  assert.deepEqual(out.map(x=>x.reason),['only']);
+  assert.equal(one.parses,0);
+  assert.deepEqual(one.render().map(x=>x.id),['op-7']);
+  assert.equal(one.parses,0);
 });

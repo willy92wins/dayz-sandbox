@@ -13,10 +13,13 @@ import {
 export function ActivityPanel() {
   const { rows, activityFilter, sinBackend } = useStudioStore();
 
-  const sortedRows = React.useMemo(
-    () => [...rows].sort((a, b) => opNumber(b.op_id) - opNumber(a.op_id)),
-    [rows],
-  );
+  const sortedRows = React.useMemo(() => {
+    if (rows.length < 2) return [...rows];
+    return rows
+      .map((row) => ({ row, key: opNumber(row.op_id) }))
+      .sort((a, b) => b.key - a.key)
+      .map((entry) => entry.row);
+  }, [rows]);
 
   const filteredRows = React.useMemo(
     () =>
