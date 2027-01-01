@@ -283,3 +283,212 @@ test('Timeline dependency harness invalidates on a new entities array and preser
   assert.strictEqual(output[0], c);
   assert.strictEqual(output[1], changedA);
 });
+
+const collectActorLabels = (node, out = []) => {
+  if (Array.isArray(node)) {
+    for (const child of node) collectActorLabels(child, out);
+  } else if (React.isValidElement(node)) {
+    if (node.type === 'div' && node.props.className === 'preview-labels') {
+      const gather = (child) => {
+        if (Array.isArray(child)) {
+          for (const item of child) gather(item);
+        } else if (React.isValidElement(child)) {
+          if (child.type === 'div' && typeof child.props.title === 'string') out.push(child);
+          gather(child.props.children);
+        }
+      };
+      gather(node.props.children);
+      return out;
+    }
+    collectActorLabels(node.props.children, out);
+  }
+  return out;
+};
+
+const collectActorTrackElements = (node, ActorTrackType, out = []) => {
+  if (Array.isArray(node)) {
+    for (const child of node) collectActorTrackElements(child, ActorTrackType, out);
+  } else if (React.isValidElement(node)) {
+    if (node.type === ActorTrackType) out.push(node);
+    collectActorTrackElements(node.props.children, ActorTrackType, out);
+  }
+  return out;
+};
+
+const findButtonByLabel = (node, name) => {
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const found = findButtonByLabel(child, name);
+      if (found) return found;
+    }
+  } else if (React.isValidElement(node)) {
+    if (node.type === 'button' && (node.props['aria-label'] === name || node.props.children === name)) return node;
+    const found = findButtonByLabel(node.props.children, name);
+    if (found) return found;
+  }
+  return undefined;
+};
+
+const trackedActor = (id, name, behaviour, marks, gestures) => {
+  const reads = { id: 0, kind: 0, name: 0, behaviour: 0, marks: 0, gestures: 0 };
+  const actor = {
+    get id() { reads.id++; return id; },
+    get kind() { reads.kind++; return 'actor'; },
+    get name() { reads.name++; return name; },
+    get behaviour() { reads.behaviour++; return behaviour; },
+    get marks() { reads.marks++; return marks; },
+    get gestures() { reads.gestures++; return gestures; },
+  };
+  return { actor, reads };
+};
+
+const resetReads = (...states) => {
+  for (const { reads } of states) {
+    for (const key of Object.keys(reads)) reads[key] = 0;
+  }
+};
+
+const assertNoActorReads = (states, message) => {
+  for (const { reads } of states) {
+    assert.deepEqual(reads, { id: 0, kind: 0, name: 0, behaviour: 0, marks: 0, gestures: 0 }, message);
+  }
+};
+
+test('Timeline reuses actor label and track element arrays on cursor-only renders', () => {
+  const a = trackedActor('a', 'Ana', 'LOOP', [{ x: 2.8, z: 0 }, { x: 5.6, z: 0 }], [{ emote: 'Wave', at: 1 }]);
+  const b = trackedActor('b', 'Beto', 'HOLD', [], []);
+  const doc = { entities: [a.actor, b.actor], ambiente: { hora: 12, nubes: 0, niebla: 0, lluvia: 0 } };
+  const props = { camera: { name: 'Cam', keys: [{ t: 0 }, { t: 10 }] }, doc, blocked: false };
+  const render = createHookTimeline();
+  let tree = render(props);
+  for (const state of [a, b]) {
+    for (const field of ['kind', 'id', 'name', 'behaviour', 'marks', 'gestures']) {
+      assert.ok(state.reads[field] > 0, `initial render should read ${field}`);
+    }
+  }
+  const labels = collectActorLabels(tree);
+  const tracks = collectActorTrackElements(tree, render.ActorTrack);
+  assert.equal(labels.length, 2);
+  assert.equal(tracks.length, 2);
+  assert.deepEqual(labels.map((element) => element.key), ['a', 'b']);
+  assert.deepEqual(tracks.map((element) => element.key), ['a', 'b']);
+  assert.strictEqual(tracks[0].props.actor, a.actor);
+  assert.strictEqual(tracks[1].props.actor, b.actor);
+  assert.equal(tracks[0].props.span, 11);
+  assert.equal(tracks[1].props.span, 11);
+  const html = renderToStaticMarkup(tree);
+  assert.ok(html.includes('title="Repetir recorrido · 2 marcas · 1 gesto"'));
+  assert.ok(html.includes('>Ana<small>Repetir recorrido · 2 marcas · 1 gesto</small>'));
+  assert.ok(html.includes('>Beto<small>Quieto · 0 marcas · 0 gestos</small>'));
+  assert.ok(html.includes('aria-label="Ana"'));
+  assert.ok(html.includes('Wave'));
+  assert.ok(html.includes('>Previsualizar<'));
+  resetReads(a, b);
+  for (let i = 0; i < 4; i++) {
+    const range = findRangeInput(tree);
+    assert.ok(range);
+    const value = 1.25 + i;
+    range.props.onChange({ target: { valueAsNumber: value } });
+    tree = render(props);
+    assert.equal(findRangeInput(tree).props.value, value);
+    assertNoActorReads([a, b], 'cursor-only render read actor fields');
+    const nextLabels = collectActorLabels(tree);
+    const nextTracks = collectActorTrackElements(tree, render.ActorTrack);
+    assert.equal(nextLabels.length, 2);
+    assert.equal(nextTracks.length, 2);
+    for (let j = 0; j < 2; j++) {
+      assert.strictEqual(nextLabels[j], labels[j]);
+      assert.strictEqual(nextTracks[j], tracks[j]);
+    }
+  }
+});
+
+test('Timeline invalidates labels and tracks on entities replacement and tracks on span change', () => {
+  const a = trackedActor('a', 'Ana', 'LOOP', [{ x: 2.8, z: 0 }, { x: 5.6, z: 0 }], [{ emote: 'Wave', at: 1 }]);
+  const b = trackedActor('b', 'Beto', 'HOLD', [], []);
+  const camera = { name: 'Cam', keys: [{ t: 0 }, { t: 10 }] };
+  const doc = { entities: [a.actor, b.actor], ambiente: { hora: 12, nubes: 0, niebla: 0, lluvia: 0 } };
+  const render = createHookTimeline();
+  let tree = render({ camera, doc, blocked: false });
+  const oldLabels = collectActorLabels(tree);
+  const oldTracks = collectActorTrackElements(tree, render.ActorTrack);
+  resetReads(a, b);
+  const a2 = trackedActor('a', 'Ana nueva', 'LOOP', [{ x: 2.8, z: 0 }, { x: 5.6, z: 0 }], [{ emote: 'Clap', at: 1 }, { emote: 'Bow', at: 2 }]);
+  const changedDoc = { ...doc, entities: [a2.actor, b.actor] };
+  tree = render({ camera, doc: changedDoc, blocked: false });
+  for (const state of [a2, b]) {
+    for (const field of ['kind', 'id', 'name', 'behaviour', 'marks', 'gestures']) {
+      assert.ok(state.reads[field] > 0, `replacement render should read ${field}`);
+    }
+  }
+  const newLabels = collectActorLabels(tree);
+  const newTracks = collectActorTrackElements(tree, render.ActorTrack);
+  assert.equal(newLabels.length, 2);
+  assert.equal(newTracks.length, 2);
+  for (let i = 0; i < 2; i++) {
+    assert.notStrictEqual(newLabels[i], oldLabels[i]);
+    assert.notStrictEqual(newTracks[i], oldTracks[i]);
+  }
+  assert.deepEqual(newLabels.map((element) => element.key), ['a', 'b']);
+  assert.deepEqual(newTracks.map((element) => element.key), ['a', 'b']);
+  assert.strictEqual(newTracks[0].props.actor, a2.actor);
+  assert.strictEqual(newTracks[1].props.actor, b.actor);
+  const changedHtml = renderToStaticMarkup(tree);
+  assert.ok(changedHtml.includes('title="Repetir recorrido · 2 marcas · 2 gestos"'));
+  assert.ok(changedHtml.includes('>Ana nueva<small>Repetir recorrido · 2 marcas · 2 gestos</small>'));
+  assert.ok(changedHtml.includes('Clap'));
+  assert.ok(changedHtml.includes('Bow'));
+  assert.equal(changedHtml.includes('Wave'), false);
+  resetReads(a2, b);
+  const nextCamera = { name: 'Cam', keys: [{ t: 0 }, { t: 20 }] };
+  tree = render({ camera: nextCamera, doc: changedDoc, blocked: false });
+  const spannedLabels = collectActorLabels(tree);
+  const spannedTracks = collectActorTrackElements(tree, render.ActorTrack);
+  assert.equal(spannedLabels.length, 2);
+  assert.equal(spannedTracks.length, 2);
+  for (let i = 0; i < 2; i++) {
+    assert.strictEqual(spannedLabels[i], newLabels[i]);
+    assert.notStrictEqual(spannedTracks[i], newTracks[i]);
+    assert.equal(spannedTracks[i].props.span, 21);
+    assert.strictEqual(spannedTracks[i].props.actor, i ? b.actor : a2.actor);
+  }
+  assert.deepEqual(spannedLabels.map((element) => element.key), ['a', 'b']);
+  assert.deepEqual(spannedTracks.map((element) => element.key), ['a', 'b']);
+  for (const state of [a2, b]) {
+    assert.ok(state.reads.id > 0, 'new span should recreate track elements');
+    assert.equal(state.reads.kind, 0);
+    assert.equal(state.reads.name, 0);
+    assert.equal(state.reads.behaviour, 0);
+    assert.equal(state.reads.marks, 0);
+    assert.equal(state.reads.gestures, 0);
+  }
+});
+
+test('Timeline keeps empty actor lists and live cursor and transport controls working', () => {
+  const doc = { entities: [], ambiente: { hora: 12, nubes: 0, niebla: 0, lluvia: 0 } };
+  const camera = { name: 'Cam', keys: [{ t: 0 }, { t: 5 }, { t: 10 }] };
+  const render = createHookTimeline();
+  let tree = render({ camera, doc, blocked: false });
+  assert.equal(collectActorLabels(tree).length, 0);
+  assert.equal(collectActorTrackElements(tree, render.ActorTrack).length, 0);
+  assert.equal(findRangeInput(tree).props.value, 0);
+  assert.equal(findButtonByLabel(tree, 'Clave anterior').props.disabled, true);
+  assert.equal(findButtonByLabel(tree, 'Clave siguiente').props.disabled, false);
+  assert.equal(findButtonByLabel(tree, 'Previsualizar').props.disabled, false);
+  findRangeInput(tree).props.onChange({ target: { valueAsNumber: 2.5 } });
+  tree = render({ camera, doc, blocked: false });
+  assert.equal(findRangeInput(tree).props.value, 2.5);
+  assert.equal(findButtonByLabel(tree, 'Clave anterior').props.disabled, false);
+  assert.equal(findButtonByLabel(tree, 'Clave siguiente').props.disabled, false);
+  findButtonByLabel(tree, 'Clave siguiente').props.onClick();
+  tree = render({ camera, doc, blocked: false });
+  assert.equal(findRangeInput(tree).props.value, 5);
+  assert.equal(findButtonByLabel(tree, 'Clave anterior').props.disabled, false);
+  assert.equal(findButtonByLabel(tree, 'Clave siguiente').props.disabled, false);
+  findButtonByLabel(tree, 'Ir al final').props.onClick();
+  tree = render({ camera, doc, blocked: false });
+  assert.equal(findRangeInput(tree).props.value, 10);
+  assert.equal(findButtonByLabel(tree, 'Clave siguiente').props.disabled, true);
+  assert.equal(collectActorLabels(tree).length, 0);
+  assert.equal(collectActorTrackElements(tree, render.ActorTrack).length, 0);
+});
