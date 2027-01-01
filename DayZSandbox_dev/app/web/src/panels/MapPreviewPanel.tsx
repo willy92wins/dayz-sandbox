@@ -56,6 +56,15 @@ const ActorTrack = memo(function ActorTrack({ actor, span }: { actor: SceneEntit
   );
 });
 
+function previousKey(keys: SceneCamera['keys'], time: number) {
+  for (let i = keys.length - 1; i >= 0; i--) {
+    if (!(i in keys)) continue;
+    const key = keys[i];
+    if (key.t < time) return key;
+  }
+  return undefined;
+}
+
 function Timeline({ camera, doc, blocked }: { camera: SceneCamera; doc: SceneDoc; blocked: boolean }) {
   const [cursor, setCursor] = useState(0);
   const [play, setPlay] = useState<{ from: number; at: number } | null>(null);
@@ -68,7 +77,7 @@ function Timeline({ camera, doc, blocked }: { camera: SceneCamera; doc: SceneDoc
   const actors = doc.entities.filter((e) => e.kind === 'actor');
   const env = doc.ambiente;
   const weather = tr('{0} · nubes {1} · niebla {2} · lluvia {3}', env.hora, weatherNumber.format(env.nubes), weatherNumber.format(env.niebla), weatherNumber.format(env.lluvia));
-  const prev = keys.filter((k) => k.t < time).at(-1);
+  const prev = previousKey(keys, time);
   const next = keys.find((k) => k.t > time);
 
   useEffect(() => {
